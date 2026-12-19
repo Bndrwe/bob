@@ -13,7 +13,7 @@ usage: run_compare.py [--spp 64] [--reps 2]
 import json, os, re, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BOB = os.environ.get('BOB', os.path.join(HERE, '..', '..', 'target', 'release', 'bob'))
+BOB = os.environ.get('BOB', os.path.join(HERE, '..', '..', 'bazel-bin', 'bob'))
 BLENDER = os.environ.get('BLENDER', 'blender')
 
 
@@ -23,7 +23,12 @@ def arg(name, default):
 
 def run(cmd):
     t = time.perf_counter()
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=float(os.environ.get('RUN_TIMEOUT', '1800')))
+    except subprocess.TimeoutExpired:
+        sys.exit('%s: timed out' % cmd[0])
+    except OSError as e:
+        sys.exit('%s: %s' % (cmd[0], e))
     return time.perf_counter() - t, p.stdout + p.stderr
 
 
@@ -41,12 +46,17 @@ def main():
         for _ in range(reps):
             w, out = run([BOB, 'eval', '--render', bob_png, '--spp', str(spp), pipe])
             m = re.search(r'trace=([\d.]+)ms denoise=([\d.]+)ms', out)
+            if not m:
+                sys.exit('bob printed no trace/denoise stats:\n' + out[-1000:])
             r['bob_wall'].append(round(w, 3))
             r['bob_render'].append(round((float(m.group(1)) + float(m.group(2))) / 1000, 3))
             w, out = run([BLENDER, '-b', '--factory-startup', '--python', os.path.join(HERE, 'blender_scene.py'),
                           '--', cy_png, str(spp), str(dn)])
+            bm = re.search(r'RENDER_SECONDS=([\d.]+)', out)
+            if not bm:
+                sys.exit('blender printed no RENDER_SECONDS:\n' + out[-1000:])
             r['blender_wall'].append(round(w, 3))
-            r['blender_render'].append(float(re.search(r'RENDER_SECONDS=([\d.]+)', out).group(1)))
+            r['blender_render'].append(float(bm.group(1)))
         os.remove(pipe)
         res['runs'][tag] = r
         try:
