@@ -17,7 +17,10 @@ of the scene.
 
 ## Quick start
 
-Paste this to your coding agent (Claude Code, Codex, Cursor, or any agent with a shell):
+[Build for Apple Silicon Macs](#macos-on-apple-silicon). On Windows, run the Linux version
+in WSL or a Linux container.
+
+On x86-64 Linux, paste this to your coding agent (Claude Code, Codex, Cursor, or any agent with a shell).
 
 ```
 Install Bob from github.com/bndrwe/bob: download bob-linux-x86_64 from the latest release into
@@ -25,7 +28,7 @@ Install Bob from github.com/bndrwe/bob: download bob-linux-x86_64 from the lates
 (for Claude Code: ~/.claude/skills/bob/SKILL.md). Run `bob spec` to learn the language.
 ```
 
-Or install it yourself:
+Or install it yourself on x86-64 Linux.
 
 ```sh
 mkdir -p ~/.local/bin ~/.claude/skills/bob
@@ -35,9 +38,7 @@ curl -L -o ~/.claude/skills/bob/SKILL.md https://raw.githubusercontent.com/bndrw
 bob version
 ```
 
-The binary is for 64-bit Linux. On macOS or Windows, run it in WSL or a container, or
-[build it](#building). For agents other than Claude Code, put `SKILL.md` wherever the agent reads
-its instructions.
+For agents other than Claude Code, put `SKILL.md` wherever the agent reads its instructions.
 
 Then write a script, `plate.pipe`:
 
@@ -157,12 +158,38 @@ language. Every source file is `.rt`.
 - `kernel/`: Rattle with proved contracts for the closed-solid check and the GLB container. See
   [kernel/README.md](kernel/README.md).
 
+### Linux on x86-64
+
 ```sh
 ln -s /path/to/rattle third_party/rattle   # a checkout of anthropics/rattle, with build/rattle bootstrapped
 bazel build //:bob                         # optimized, proofs skipped
 bazel build //:bob_with_symbols            # with function names, for profilers
 bazel build //:bob_proved                  # proves the kernel's contracts and the whole program safe
 ```
+
+### macOS on Apple Silicon
+
+The experimental native build uses the [community port of Rattle](https://github.com/xymoxy/rattle/blob/v0.1.1-arm64-macos/rattle/bootstrap/macos/README.md).
+It compiles Bob and its kernel directly to a Mach-O executable targeting macOS 15 or later.
+The build skips the Linux-only ELF strip step and uses `--unproved`. The community backend
+does not carry the Linux backend's formal guarantees.
+
+Use the [v0.1.1-arm64-macos release](https://github.com/xymoxy/rattle/releases/tag/v0.1.1-arm64-macos)
+and its matching source checkout. Put `rattle` and `libantt_facade.dylib` from the release in
+the checkout's `build/` directory, or build the compiler from source following the port's guide.
+Run these commands from the Bob checkout, passing the root of the Rattle checkout.
+
+```sh
+tools/build-macos.sh /path/to/rattle
+target/bob version
+python3 bench/check_reference.py target/bob
+target/bob eval --scene --out target/scene.glb --render target/scene.png \
+  --size 128x96 --spp 2 examples/threejs_scene.pipe
+```
+
+Only `target/bob` is needed to run Bob. The optional Python 3 check compares the benchmark
+parts with Bob's recorded Linux results and validates each GLB. It needs no Blender or Sculta.
+The size and performance figures above are for Linux.
 
 ## License
 
