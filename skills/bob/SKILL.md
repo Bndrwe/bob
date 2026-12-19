@@ -7,6 +7,8 @@ description: Model 3D parts and scenes with Bob, a headless modeler and path tra
 
 Bob reads a script (`.pipe`), builds each named part, checks it, and writes files. Run
 `bob spec` once to get the whole language; this page adds what the spec leaves you to find out.
+Through MCP (`tools/mcp/bob-mcp.py`) the same steps are the tools `spec`, `eval`, `render` (which
+also shows you the PNG) and `inspect`.
 
 ## The loop
 
@@ -32,7 +34,9 @@ Bob reads a script (`.pipe`), builds each named part, checks it, and writes file
 
 - Two solids that touch only along an edge give a non-manifold edge, so `watertight: false`. Overlap
   them a little, or move them apart.
-- A handle or stem placed beside a body, not into it, stays a separate component.
+- A handle or stem placed beside a body, not into it, stays a separate component. When two shown
+  parts come within 2% of the smaller one's size without touching, `eval` prints
+  `warning: parts "a" and "b" almost touch (gap ...)` on stderr.
 - Coplanar faces in a `cut` are handled, but cutters that end exactly on a face are slower. Push
   them a little past it.
 - `scale` with one number scales all three axes; give three to scale one.

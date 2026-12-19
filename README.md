@@ -1,48 +1,114 @@
 # Bob
 
-> **Apple Silicon** · [Build Bob and the optimized Rattle compiler on macOS](MAC.md). The original size and benchmark figures below refer to Linux.
-
 **A 3D modeling, lighting and rendering engine for AI agents.** One 1.02 MB file, no dependencies.
 
-If you want to support future work on Bob, you can [buy me a coffee](https://buymeacoffee.com/bndrw88).
+> **Bob is built for AI agents.** You tell your agent what you want; it writes a short Bob script,
+> reads the checks Bob sends back, fixes its own mistakes and hands you the model, picture or video.
+> To edit by hand, open Bob's files in Blender or any 3D tool.
 
-An agent writes a short script. Bob builds solid parts from it, checks that each one is a closed
-solid, exports GLB, STL or OBJ for other tools, and renders a physically based picture or animation
-of the scene.
+**[Download the latest release](https://github.com/bndrwe/bob/releases/latest)** or [install in one
+line](#how-to-use-it). If you want to support future work on Bob,
+[buy me a coffee](https://buymeacoffee.com/bndrw88).
 
-- **Small:** a single static binary of 1,019,456 bytes.
-- **Fast:** up to 497x faster than Blender (220x on average) and up to 2.9x faster than Sculta (2.0x on average) on 31 benchmark parts ([numbers](#benchmarks)).
-- **Photoreal:** a path tracer with HDRI and physical skies, real metals, glass, photo textures, depth of field and lens effects.
-- **Made for agents:** the whole language fits on one screen (`bob spec`), and every part comes back with checks an agent can read.
+- **Small:** one static binary of 1,019,408 bytes, no dependencies.
+- **Fast:** on Bob's 31-part benchmark set, up to 497x faster than Blender (220x on average) and
+  up to 2.9x faster than Sculta (2.0x on average) ([numbers and limits](#benchmarks)).
+- **Photoreal:** a CPU path tracer with HDRI and physical skies, real metals, glass, subsurface
+  scattering, photo textures, depth of field and lens effects.
+- **Made for agents:** the whole language fits on one screen (`bob spec`), and every part comes
+  back with checks an agent can read (closed solid, holes, volume, parts that almost touch), so it
+  can see and fix its own mistakes. Works from the shell or as an [MCP server](tools/mcp/README.md).
 
 ![Bob against Sculta and Blender](bench/results/figures/summary.png)
 
-## Quick start
+## How to use it
 
-[Build for Apple Silicon Macs](#macos-on-apple-silicon). On Windows, run the Linux version
-in WSL or a Linux container.
+You don't need to learn Bob. Your agent does.
 
-On x86-64 Linux, paste this to your coding agent (Claude Code, Codex, Cursor, or any agent with a shell).
+**1. Install it.** Paste this to your coding agent (Claude Code, Codex, Cursor, or any agent with a
+shell):
 
 ```
-Install Bob from github.com/bndrwe/bob: download bob-linux-x86_64 from the latest release into
-~/.local/bin/bob and make it executable, then save skills/bob/SKILL.md from the repo as a skill
-(for Claude Code: ~/.claude/skills/bob/SKILL.md). Run `bob spec` to learn the language.
+Install Bob from github.com/bndrwe/bob by running its installer: tools/install.sh on Linux or
+macOS, tools/install.ps1 in PowerShell on Windows. Then run `bob spec` to learn the language.
 ```
 
-Or install it yourself on x86-64 Linux.
+The installer runs Bob directly on Linux, through Docker on macOS and through WSL on Windows.
+On Apple Silicon you can also [build a native version from source](MAC.md).
+The installer also sets up Bob's [MCP server](tools/mcp/README.md) for Claude Desktop, Cursor
+and other MCP apps, and prints the line to add.
+
+**2. Ask for what you want, in plain words.**
+
+> A white ceramic coffee mug on a walnut table, soft morning light from a window. Render it at
+> 1080p and give me a GLB I can open in Blender.
+
+> A wall bracket for a 25 mm pipe with two screw holes, as an STL I can 3D print.
+
+> A 5 second camera orbit around a brass desk lamp, as a looping GIF.
+
+**3. Your agent builds it with Bob.** It writes a few lines of Bob script and runs it. Bob builds
+each part, usually in milliseconds, and reports back on each one: is it a closed solid, how many pieces,
+how many holes, its volume and size, and whether two parts almost touch without being joined.
+That last one catches mistakes a person would only notice in the picture:
+
+```
+warning: parts "mug" and "handle" almost touch (gap 0.0055); join them with add() or move one
+- mug: V=128 F=98 WT=ok NM=0 B=0 g=0 vol=0.167 bbox=[-0.40,-0.40,0.00]..[0.40,0.40,1.00]
+- handle: V=300 F=290 WT=ok NM=0 B=0 g=0 vol=0.005 bbox=[0.41,-0.05,0.20]..[0.64,0.05,0.80]
+```
+
+The agent reads that, attaches the handle, and runs it again:
+
+```
+- mug: V=422 F=400 WT=ok NM=0 B=0 g=1 vol=0.172 bbox=[-0.40,-0.40,0.00]..[0.62,0.40,1.00]
+```
+
+One solid part with one hole through it (`g=1`, the handle loop). Then Bob renders the scene.
+
+**4. Get your files.** Pictures as PNG, animations as GIF or video, and models as GLB, STL or OBJ
+for Blender, a 3D printer, a game engine or a web page.
+
+**5. Change it by asking.** "Make the mug blue and the handle thicker." The agent edits the script
+and Bob rebuilds it, usually in well under a second. To edit by hand, open the GLB in Blender; Bob's add-on
+brings in its materials, camera and lights ([details](#using-bobs-files-in-other-tools)).
+
+<details>
+<summary><b>Install it yourself</b></summary>
+
+On Linux or macOS:
 
 ```sh
-mkdir -p ~/.local/bin ~/.claude/skills/bob
-curl -L -o ~/.local/bin/bob https://github.com/bndrwe/bob/releases/latest/download/bob-linux-x86_64
-chmod +x ~/.local/bin/bob
-curl -L -o ~/.claude/skills/bob/SKILL.md https://raw.githubusercontent.com/bndrwe/bob/main/skills/bob/SKILL.md
-bob version
+curl -fsSL https://raw.githubusercontent.com/bndrwe/bob/main/tools/install.sh | sh
 ```
 
-For agents other than Claude Code, put `SKILL.md` wherever the agent reads its instructions.
+On Windows, in PowerShell:
 
-Then write a script, `plate.pipe`:
+```powershell
+irm https://raw.githubusercontent.com/bndrwe/bob/main/tools/install.ps1 | iex
+```
+
+The release binary targets x86-64 Linux. Cloud agents, CI and dev containers can run it directly.
+On a Mac the installer runs it through Docker (Docker Desktop, OrbStack or Colima), on Windows
+through WSL. The installers also save `skills/bob/SKILL.md` as a Claude Code skill. For other
+agents, put it wherever the agent reads its instructions.
+
+To download the binary by hand, take it from the
+[latest release](https://github.com/bndrwe/bob/releases/latest). Every new build on `main` is
+published as a release automatically and kept in [`dist/`](dist).
+
+```sh
+curl -LO https://github.com/bndrwe/bob/releases/latest/download/bob-linux-x86_64
+curl -LO https://github.com/bndrwe/bob/releases/latest/download/SHA256SUMS
+sha256sum -c SHA256SUMS && chmod +x bob-linux-x86_64
+```
+
+</details>
+
+<details>
+<summary><b>Write a script yourself</b></summary>
+
+`plate.pipe`:
 
 ```
 plate = box(4.0, 2.0, 0.4)
@@ -57,10 +123,12 @@ render(size=(1280,720), spp=64)
 
 ```sh
 bob eval --json --out plate.glb --render plate.png plate.pipe
-bob spec        # the whole language on one screen, for an agent's context
+bob spec        # the whole language on one screen
 ```
 
 More scenes are in [examples/](examples).
+
+</details>
 
 ## What it does
 
@@ -70,17 +138,20 @@ More scenes are in [examples/](examples).
 - **Checks:** every part reports watertightness, non-manifold and boundary edges, shell count,
   genus, volume, area and bounding box, so an agent can see its own mistakes and fix them.
 - **Materials:** a Principled-style BSDF (metal, roughness, glass, clearcoat, sheen, emission) with
-  energy-conserving rough metals, measured metal edge tints and brushed metal. Procedural shaders
+  energy-conserving rough metals, measured metal edge tints, brushed metal and subsurface
+  scattering for porcelain, marble and wax. Procedural shaders
   (wood and floor planks, marble, brick, noise, voronoi, water ripples, wear and dirt, and more)
   and photo textures mapped onto any mesh with no UVs (`tools/totex.py` converts photos).
 - **Light and rendering:** point, spot, area and sun lights, HDRI and physical skies. A path tracer
   with a BVH and denoiser on every core, depth of field, bloom, lens effects and AgX or ACES tone
   mapping.
-- **Animation:** the script runs once per frame with the time `t` set, so anything can move. Bob
-  writes PNG frames, a looping GIF or a Y4M video.
+- **Animation:** anything can move; Bob writes PNG frames, a looping GIF or a Y4M video
+  ([below](#animation)).
 - **Export:** GLB with PBR materials, lights and camera, plus STL and OBJ.
 
-The language is compatible with Sculta-Pipe, so scripts for Sculta (formerly Forma) run unchanged.
+The language follows Sculta-Pipe (Sculta was formerly Forma), and Sculta scripts that use only
+operations Bob has run unchanged. Bob does not have Sculta's `loft`, `sweep`, `sheet`, `deform`,
+`inst` or `text3d` yet, so many larger Sculta scenes don't run (see [Limits](#limits)).
 
 ## Animation
 
@@ -121,7 +192,7 @@ Procedural shaders (wood, marble, windows and so on) are computed inside Bob, so
 their base colour, with the shader's settings stored in the material's `extras`. For Blender,
 the add-on `tools/blender/bob_import.py` rebuilds those shaders as editable node materials and
 sets up Bob's camera, lights, sky and ground. Install it with Edit > Preferences > Add-ons >
-Install, then use File > Import > Bob scene, on a `--scene` GLB or straight on a `.pipe`
+Install, then use File > Import > Bob scene on a `--scene` GLB or a `.pipe`
 ([details](tools/blender/README.md)).
 
 ## Benchmarks
@@ -141,26 +212,39 @@ it is not the same job. Every engine starts, builds the part and saves a GLB.
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 
 Bob is faster than Sculta on all 31 parts (1.45x to 2.94x) and faster than Blender on every part's
-whole run (70x to 497x). Full method and per-part tables: [bench/results/BLENDER.md](bench/results/BLENDER.md).
+whole run (70x to 497x). These are Bob's own test parts, small and quick to build, so Blender's
+startup time dominates its numbers; on a large scene (Shanghai, 62 meshes) Bob built it about 7x
+faster than Blender. Outside this set, an outside test found Bob about 1.5x faster than Sculta on
+random parts without bevels, and much slower on parts with large bevels (being fixed). Full method and per-part tables: [bench/results/BLENDER.md](bench/results/BLENDER.md).
 Charts: [bench/results/figures/benchmarks.pdf](bench/results/figures/benchmarks.pdf).
 
 To run them: `python3 bench/compare.py` checks and times every part against Sculta,
 `python3 bench/blender_bench.py` adds Blender, and `bench/tests.sh` runs the regression suite.
 Prerequisites are in [bench/README.md](bench/README.md).
 
+## Limits
+
+- **CPU only:** the renderer runs on the CPU, with no GPU support. A 1280x720 still takes from a
+  few seconds to a couple of minutes depending on the scene and machine.
+- **Release binary:** the installers use Docker on macOS and WSL on Windows. The experimental
+  [Apple Silicon source build](MAC.md) uses a community Rattle compiler with an ARM64 backend.
+  The size and speed figures above describe the Linux build.
+- **Not all of Sculta:** no `loft`, `sweep`, `sheet`, `deform`, `inst` or `text3d` yet, unknown
+  options are not yet rejected, and bevels on outlines with many points are slow.
+- **Denoising:** Bob's denoiser is simple; for final frames Blender's OIDN denoiser is likely
+  better.
+
 ## Building
 
 Bob is written in [Rattle](https://github.com/anthropics/rattle), Anthropic's verified systems
 language. Every source file is `.rt`.
 
-- `src/*.rt`: the modeller, booleans, exporters and path tracer. Only `cli.rt` does IO; every other
-  module is confined. `bazel build //:bob_proved` proves every operator, index, cast and float
+- `src/**/*.rt`: the modeller, booleans, exporters and path tracer. File I/O lives in `cli.rt` and
+  `cli/batch.rt`. `bazel build //:bob_proved` proves every operator, index, cast and float
   operation safe. Where a bound depends on the input, `src/at.rt` and `src/conv.rt` check it at
   run time and panic, as Rust would.
 - `kernel/`: Rattle with proved contracts for the closed-solid check and the GLB container. See
   [kernel/README.md](kernel/README.md).
-
-### Linux on x86-64
 
 ```sh
 ln -s /path/to/rattle third_party/rattle   # a checkout of anthropics/rattle, with build/rattle bootstrapped
@@ -169,23 +253,12 @@ bazel build //:bob_with_symbols            # with function names, for profilers
 bazel build //:bob_proved                  # proves the kernel's contracts and the whole program safe
 ```
 
-### macOS on Apple Silicon
+### Native macOS build on Apple Silicon
 
-This branch includes [the compiler patch and a setup guide](MAC.md). On a
-fresh checkout, run the bootstrap once to build Rattle in a new sibling
-directory, then build Bob directly from the Rattle sources.
-
-```sh
-tools/rattle-macos/bootstrap.sh
-tools/build-macos.sh
-target/bob-rattle eval --scene --out target/scene.glb examples/threejs_scene.pipe
-target/bob-rattle batch target/new-parts bench/tasks/*.pipe
-```
-
-The executable runs independently. The build checks reference models,
-batch output and rendering across thread counts. See [Mac timings and
-verification scope](MAC.md#checks-and-timing) for details.
+Follow the [Mac build guide](MAC.md) for the one-time compiler setup, checks and measured timings.
+The build compiles Bob and its kernel from Rattle sources. To export all 32 benchmark parts
+into a new directory in one process, run `target/bob-rattle batch target/parts bench/tasks/*.pipe`.
 
 ## License
 
-Bob is MIT licensed. See [LICENSE](LICENSE). The Rattle compiler patch is [Apache 2.0](tools/rattle-macos/LICENSE).
+Bob is [MIT licensed](LICENSE). The included Rattle compiler patch is [Apache 2.0](tools/rattle-macos/LICENSE).

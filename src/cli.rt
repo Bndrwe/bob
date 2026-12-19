@@ -12,7 +12,7 @@ use crate::{export, render};
 use crate::conv::{Strict, ToF64, ToUsize};
 use crate::at::{At, AtMut, StrSpan};
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.1.2";
 
 #[derive(Drop)]
 struct Opts {
@@ -367,7 +367,7 @@ fn render_frame(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: u
     // part (helpers) are left out, unless --scene asks for everything.
     let mut all: Vec<&Mesh> = Vec::new();
     for (n, m) in &sc.parts {
-        if o.scene || !sc.used.iter().any(|u| u == n) {
+        if o.scene || sc.shown(n) {
             all.push(m);
         }
     }
@@ -474,6 +474,7 @@ fn cmd_eval(o: &Opts) -> Result<(), String> {
     if o.quiet {
         return Ok(());
     }
+    near_misses(sc);
     let mut pj = String::new();
     let mut pt = String::new();
     for (n, m) in &sc.parts {

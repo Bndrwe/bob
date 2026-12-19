@@ -660,6 +660,24 @@ def check_cli(src, how, ok=False):
     return [("renders" if ok else "error", how, f"exit {out[0]}: {out[1]}")]
 
 
+def check_warns(src, want):
+    """'# check: warns N': eval must succeed and print exactly N near-miss warnings on stderr."""
+    with tempfile.NamedTemporaryFile("w", suffix=".pipe", delete=False) as f:
+        f.write(src)
+        path = f.name
+    try:
+        p = subprocess.run([BOB, "eval", "--json", path], capture_output=True, text=True, timeout=TIMEOUT,
+                           preexec_fn=_limit)
+        out = (p.returncode, [l for l in p.stderr.splitlines() if "almost touch" in l])
+    except subprocess.TimeoutExpired:
+        out = ("timeout", [])
+    finally:
+        os.unlink(path)
+    if out[0] == 0 and len(out[1]) == want:
+        return []
+    return [("warns", str(want), f"exit {out[0]}: {out[1]}")]
+
+
 def check_y4m(src, size):
     """'# check: y4m BYTES': the script renders (frames from the script) to a .y4m of exactly BYTES."""
     with tempfile.TemporaryDirectory() as d:
@@ -673,6 +691,27 @@ def check_y4m(src, size):
     if p.returncode == 0 and got == size:
         return []
     return [("y4m", str(size), f"exit {p.returncode}, {got} bytes: {(p.stderr + p.stdout).strip()[-200:]}")]
+
+
+def check_luma(src, spec):
+    """'# check: luma LO..HI': every pixel's Y luma in a rendered single-frame .y4m lies in LO..HI."""
+    lo, hi = (int(x) for x in spec.split(".."))
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "a.pipe")
+        open(path, "w").write(src)
+        try:
+            p = subprocess.run([BOB, "render", "-q", "--out", path + ".y4m", path], capture_output=True, text=True, timeout=TIMEOUT, preexec_fn=_limit)
+        except subprocess.TimeoutExpired:
+            return [("luma", spec, "timeout")]
+        raw = open(path + ".y4m", "rb").read() if os.path.exists(path + ".y4m") else b""
+    m = re.match(rb"YUV4MPEG2 W(\d+) H(\d+) [^\n]*\nFRAME\n", raw)
+    if p.returncode != 0 or not m:
+        return [("luma", spec, f"exit {p.returncode}: {(p.stderr + p.stdout).strip()[-200:]}")]
+    n = int(m.group(1)) * int(m.group(2))
+    ys = list(raw[m.end():m.end() + n])
+    if len(ys) == n and lo <= min(ys) and max(ys) <= hi:
+        return []
+    return [("luma", spec, f"got Y in {min(ys) if ys else -1}..{max(ys) if ys else -1}, expected {lo}..{hi}")]
 
 
 def check_normals(src):
@@ -729,8 +768,12 @@ def check_file(path):
         return check_cli(src, "render", ok=True)
     if kind == "y4m":
         return check_y4m(src, int(part))
+    if kind == "luma":
+        return check_luma(src, part)
     if kind == "normals":
         return check_normals(src)
+    if kind == "warns":
+        return check_warns(src, int(part))
     lm = re.search(r"^# loose: (.*)$", src, re.M)
     loose = set(lm.group(1).split()) if lm else set()
     b, s = run_script(src)

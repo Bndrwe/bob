@@ -459,7 +459,7 @@ fn poly_box(p: &Poly) -> (V3, V3) {
 // Compare the inner floats in hot geometry tests. This avoids building
 // Option<Ordering> for Real while retaining IEEE comparisons, including NaN.
 #[inline]
-fn boxes_overlap(alo: V3, ahi: V3, blo: V3, bhi: V3, pad: Real) -> bool {
+pub fn boxes_overlap(alo: V3, ahi: V3, blo: V3, bhi: V3, pad: Real) -> bool {
     !(ahi.x.get() < (blo.x - pad).get() || bhi.x.get() < (alo.x - pad).get()
         || ahi.y.get() < (blo.y - pad).get() || bhi.y.get() < (alo.y - pad).get()
         || ahi.z.get() < (blo.z - pad).get() || bhi.z.get() < (alo.z - pad).get())
@@ -679,29 +679,21 @@ fn flip_all(ps: Vec<Poly>) -> Vec<Poly> {
 }
 
 pub fn boolean(a: &Mesh, b: &Mesh, op: Op) -> Mesh {
-    boolean_result(a, b, op).0
+    let mut r = boolean_checked(a, b, op);
+    split_nonmanifold(&mut r);
+    r
 }
 
-/// A bevel may check hundreds of successive cuts. Reuse the kernel's
-/// result only while the exact same mesh is still in hand.
-pub fn boolean_result(a: &Mesh, b: &Mesh, op: Op) -> (Mesh, bool) {
-    let (mut r, checked) = boolean_checked(a, b, op);
-    let changed = split_nonmanifold(&mut r);
-    (r, checked && !changed)
-}
-
-/// Local exact boolean first; fall back to the BSP boolean if the local
-/// result of two closed inputs is not closed. True means the kernel already
-/// checked the returned mesh. False means a check is still needed.
-fn boolean_checked(a: &Mesh, b: &Mesh, op: Op) -> (Mesh, bool) {
+/// Local exact boolean first; falls back to the BSP boolean if the local
+/// result of two closed inputs is not closed.
+fn boolean_checked(a: &Mesh, b: &Mesh, op: Op) -> Mesh {
     if a.faces.is_empty() || b.faces.is_empty() || !bbox_overlap(a, b) {
-        return (boolean_impl(a, b, op), false);
+        return boolean_impl(a, b, op);
     }
     let local = boolean_local(a, b, op);
     if let Some(r) = &local {
-        let checked = is_watertight(r);
-        if checked || !(is_watertight(a) && is_watertight(b)) {
-            return (local.unwrap(), checked);
+        if is_watertight(r) || !(is_watertight(a) && is_watertight(b)) {
+            return local.unwrap();
         }
     }
     // Long polygons that cross at grazing angles can leave cracks that their
@@ -709,15 +701,15 @@ fn boolean_checked(a: &Mesh, b: &Mesh, op: Op) -> (Mesh, bool) {
     if has_polygons(a) || has_polygons(b) {
         if let Some(r) = boolean_local(&tri_copy(a), &tri_copy(b), op) {
             if is_watertight(&r) {
-                return (r, true);
+                return r;
             }
         }
     }
     let bsp = boolean_impl(a, b, op);
     match local {
         // Neither is closed: keep the one with fewer open edges.
-        Some(r) if !is_watertight(&bsp) && open_edges(&r) < open_edges(&bsp) => (r, false),
-        _ => (bsp, false),
+        Some(r) if !is_watertight(&bsp) && open_edges(&r) < open_edges(&bsp) => r,
+        _ => bsp,
     }
 }
 
@@ -1522,29 +1514,26 @@ fn triangulate_loops(loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<Vec<Vec<V
 /// fan of faces around a vertex its own copy of the vertex, so such pieces
 /// become separate closed shells. Only applied when every edge is balanced
 /// (as many a->b as b->a half-edges); open or inconsistent meshes are left as is.
-/// False guarantees that no vertex or face was edited.
-fn split_nonmanifold(m: &mut Mesh) -> bool {
+pub fn split_nonmanifold(m: &mut Mesh) {
     let mut orig: Option<Mesh> = None;
-    let (nonmanifold, changed) = split_fans(m, true, &mut orig);
-    if !nonmanifold {
-        return changed;
+    if !split_fans(m, true, &mut orig) {
+        return;
     }
     // Pairing faces by the solid between them can disagree with how the fans
     // at the edge's ends connect; keep whichever split leaves fewer open edges.
     if let Some(mut o) = orig {
-        let _ = split_fans(&mut o, false, &mut None);
+        split_fans(&mut o, false, &mut None);
         if open_edges(&o) < open_edges(m) {
             *m = o;
         }
     }
-    true
 }
 
 /// Gives each fan of faces around a vertex its own copy of the vertex. With
 /// `radial`, faces around a non-manifold edge are first paired by the solid
 /// between them (see pair_radial), and `orig` keeps the mesh as it was.
-/// Returns whether there was such an edge and whether we rewrote any corner.
-fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<Mesh>) -> (bool, bool) {
+/// Returns whether there was such an edge.
+fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<Mesh>) -> bool {
     // Corners in face order. Corner c sits at vertex cv[c]; its directed edge
     // runs to the vertex of the next corner of its face, cnext[c].
     let mut cv: Vec<u32> = Vec::new();
@@ -1627,7 +1616,7 @@ fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<Mesh>) -> (bool, boo
             }
             let bw = e.minus(i).minus(fw);
             if fw != bw {
-                return (false, false);
+                return false;
             }
             let mut j = i;
             while j < e {
@@ -1698,7 +1687,7 @@ fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<Mesh>) -> (bool, boo
         (*(*m.faces.at_mut(fi)).at_mut(i)) = nv;
         j += 1;
     }
-    (nonman, !need.is_empty())
+    nonman
 }
 
 /// Around each non-manifold edge, pairs every face that runs a->b with the
@@ -1906,6 +1895,8 @@ pub fn fix_tjunctions(m: &mut Mesh, eps: Real) {
     let mut hitv: Vec<u32> = Vec::new();
     let mut cand: Vec<u32> = Vec::new();
     let mut hits: Vec<(Real, u32)> = Vec::new();
+    let mut ks: Vec<u64> = Vec::new();
+    let mut s: Vec<(Real, u32)> = Vec::new();
     let mut r = 0;
     while r < nc {
         let key = (*keys.at((*ord.at(r))));
@@ -1977,16 +1968,16 @@ pub fn fix_tjunctions(m: &mut Mesh, eps: Real) {
                     }
                 }
                 if hits.len() > 1 {
-                    let mut ks: Vec<u64> = Vec::with_capacity(hits.len());
+                    ks.clear();
                     for h in &hits {
                         ks.push(fkey(h.0));
                     }
                     let ord = sort_order(&ks);
-                    let mut s: Vec<(Real, u32)> = Vec::with_capacity(hits.len());
+                    s.clear();
                     for i in &ord {
                         s.push((*hits.at(*i)));
                     }
-                    hits = s;
+                    std::mem::swap(&mut hits, &mut s);
                 }
                 (*hs.at_mut(c)) = hitv.len();
                 (*hl.at_mut(c)) = hits.len();
@@ -2379,16 +2370,19 @@ fn boolean_local(a: &Mesh, b: &Mesh, op: Op) -> Option<Mesh> {
         pa.push(p);
     }
     let mut out: Vec<Poly> = Vec::new();
+    let mut near: Vec<u32> = Vec::new();
+    let mut crossing: Vec<&Poly> = Vec::new();
     // Side A.
     let mut i = 0;
     while i < na {
         let p = &(*pa.at(i)).0;
         let pbx = (*boxes_a.at(i));
-        let near = grid_b.query(pbx.0, pbx.1, pad);
-        let mut crossing: Vec<&Poly> = Vec::new();
-        for j in near {
-            let q = &(*pa.at(na.plus(j as usize))).0;
-            if may_cross(p, &pbx, q, &(*boxes_b.at(j as usize)), eps) {
+        grid_b.query(pbx.0, pbx.1, pad, &mut near);
+        crossing.clear();
+        for j in &near {
+            let j = *j as usize;
+            let q = &(*pa.at(na.plus(j))).0;
+            if may_cross(p, &pbx, q, &(*boxes_b.at(j)), eps) {
                 crossing.push(q);
             }
         }
@@ -2435,11 +2429,12 @@ fn boolean_local(a: &Mesh, b: &Mesh, op: Op) -> Option<Mesh> {
     while i < nb {
         let p = &(*pa.at(na.plus(i))).0;
         let pbx = (*boxes_b.at(i));
-        let near = grid_a.query(pbx.0, pbx.1, pad);
-        let mut crossing: Vec<&Poly> = Vec::new();
-        for j in near {
-            let q = &(*pa.at(j as usize)).0;
-            if may_cross(p, &pbx, q, &(*boxes_a.at(j as usize)), eps) {
+        grid_a.query(pbx.0, pbx.1, pad, &mut near);
+        crossing.clear();
+        for j in &near {
+            let j = *j as usize;
+            let q = &(*pa.at(j)).0;
+            if may_cross(p, &pbx, q, &(*boxes_a.at(j)), eps) {
                 crossing.push(q);
             }
         }
@@ -2503,10 +2498,10 @@ fn boolean_local(a: &Mesh, b: &Mesh, op: Op) -> Option<Mesh> {
 }
 
 impl Grid {
-    fn query(&self, lo: V3, hi: V3, pad: Real) -> Vec<u32> {
-        let mut out: Vec<u32> = Vec::new();
+    fn query(&self, lo: V3, hi: V3, pad: Real, out: &mut Vec<u32>) {
+        out.clear();
         if !boxes_overlap(lo, hi, self.lo, self.lo.add(self.cell.mul(rl(self.n.f64()))), pad) {
-            return out;
+            return;
         }
         let (x0, y0, z0) = self.coord(lo.sub(V3::splat(pad)));
         let (x1, y1, z1) = self.coord(hi.add(V3::splat(pad)));
@@ -2529,8 +2524,7 @@ impl Grid {
             }
             z = z.plus(1);
         }
-        sort_dedup_u32(&mut out);
-        out
+        sort_dedup_u32(out);
     }
 }
 
