@@ -95,14 +95,14 @@ impl V3 {
 }
 
 pub fn fmin(a: Real, b: Real) -> Real {
-    if a < b {
+    if a.get() < b.get() {
         a
     } else {
         b
     }
 }
 pub fn fmax(a: Real, b: Real) -> Real {
-    if a > b {
+    if a.get() > b.get() {
         a
     } else {
         b

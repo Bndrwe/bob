@@ -304,7 +304,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> Mesh {
     // Shells and genus of `out`, kept while it is unchanged so a run of fills reports it once.
     let mut known: Option<(usize, i64)> = None;
     for (c, fill) in cutters {
-        let next = boolean(&out, &c, if fill { Op::Union } else { Op::Subtract });
+        let (next, checked) = boolean_result(&out, &c, if fill { Op::Union } else { Op::Subtract });
         // A cutter that would open a closed solid is left out: every later cut
         // of an open mesh only opens it further, so an open mesh takes every cut unchecked.
         // So is a fill that would leave a loose sliver or a tunnel where it meets its neighbours.
@@ -322,7 +322,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> Mesh {
                 r1.watertight && r1.shells == s0 && r1.genus == g0
             } else {
                 known = None;
-                crate::mesh::is_watertight(&next)
+                checked || crate::mesh::is_watertight(&next)
             };
         if ok {
             out = next;

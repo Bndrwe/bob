@@ -245,7 +245,7 @@ impl Bvh {
         let mut tbest = tmax;
         let mut sp = 0usize;
         let root = &(*self.nodes.at(0));
-        if slab(root.lo, root.hi, o, inv, tbest) >= rl(1e300) {
+        if slab(root.lo, root.hi, o, inv, tbest).get() >= 1e300 {
             return None;
         }
         let mut cur = 0u32;
@@ -258,16 +258,16 @@ impl Bvh {
                     let t = &(*self.tris.at(k));
                     let pv = d.cross(t.e2);
                     let det = t.e1.dot(pv);
-                    if det.abs() > rl(1e-14) {
+                    if det.abs().get() > 1e-14 {
                         let id = 1.0 / det;
                         let tv = o.sub(t.p0);
                         let u = tv.dot(pv) * id;
-                        if u >= rl(0.0) && u <= rl(1.0) {
+                        if u.get() >= 0.0 && u.get() <= 1.0 {
                             let qv = tv.cross(t.e1);
                             let v = d.dot(qv) * id;
-                            if v >= rl(0.0) && u + v <= rl(1.0) {
+                            if v.get() >= 0.0 && (u + v).get() <= 1.0 {
                                 let tt = t.e2.dot(qv) * id;
-                                if tt > rl(1e-7) && tt < tbest {
+                                if tt.get() > 1e-7 && tt.get() < tbest.get() {
                                     match shadow {
                                         None => {
                                             tbest = tt;
@@ -279,7 +279,7 @@ impl Bvh {
                                                 return Some(Hit { t: tt, u, v, tri: k });
                                             }
                                             *tr = tr.hadamard(pass_through(&(*mats.at(mi)), t.e1.cross(t.e2).norm(), d, tt));
-                                            if tr.max_comp() < rl(1e-3) {
+                                            if tr.max_comp().get() < 1e-3 {
                                                 return Some(Hit { t: tt, u, v, tri: k });
                                             }
                                         }
@@ -298,18 +298,18 @@ impl Bvh {
                 let rn = &(*self.nodes.at(r as usize));
                 let tl = slab(ln.lo, ln.hi, o, inv, tbest);
                 let tr2 = slab(rn.lo, rn.hi, o, inv, tbest);
-                if tl < rl(1e300) && tr2 < rl(1e300) {
-                    let (near, far, tf) = if tl <= tr2 { (l, r, tr2) } else { (r, l, tl) };
+                if tl.get() < 1e300 && tr2.get() < 1e300 {
+                    let (near, far, tf) = if tl.get() <= tr2.get() { (l, r, tr2) } else { (r, l, tl) };
                     if sp < 64 {
                         stack[sp] = (far, tf);
                         sp += 1;
                     }
                     cur = near;
                     continue;
-                } else if tl < rl(1e300) {
+                } else if tl.get() < 1e300 {
                     cur = l;
                     continue;
-                } else if tr2 < rl(1e300) {
+                } else if tr2.get() < 1e300 {
                     cur = r;
                     continue;
                 }
@@ -318,7 +318,7 @@ impl Bvh {
             let mut found = false;
             while sp > 0 {
                 sp -= 1;
-                if (*stack.at(sp)).1 < tbest {
+                if (*stack.at(sp)).1.get() < tbest.get() {
                     cur = (*stack.at(sp)).0;
                     found = true;
                     break;
@@ -376,7 +376,7 @@ fn slab(lo: V3, hi: V3, o: V3, inv: V3, tmax: Real) -> Real {
     let tn = fmax(fmin(tx0, tx1), fmax(fmin(ty0, ty1), fmin(tz0, tz1)));
     let tf = fmin(fmax(tx0, tx1), fmin(fmax(ty0, ty1), fmax(tz0, tz1)));
     // NaNs from 0 * inf compare false and keep the box (conservative).
-    if !(tn > tf * 1.0000001 + 1e-12) && tf > rl(0.0) && tn < tmax {
+    if !(tn.get() > (tf * 1.0000001 + 1e-12).get()) && tf.get() > 0.0 && tn.get() < tmax.get() {
         fmax(tn, rl(0.0))
     } else {
         rl(1e301)
@@ -2094,7 +2094,7 @@ pub fn render<C: Fn() -> Real + Unconditional + Drop>(sc: &Scene, parts: &Vec<&M
     let spp = if rs.spp < 1 { 1 } else { rs.spp };
     let threads = if rs.threads > 0 { rs.threads } else { 1 };
     let aspect = rl(w.f64()) / h.f64();
-    // Render rows interleaved across threads.
+    // Each row has its own deterministic seed, independent of its worker.
     let mut color = vec![V3::zero(); w.times(h)];
     let mut alb = vec![V3::zero(); w.times(h)];
     let mut nrm = vec![V3::zero(); w.times(h)];
@@ -2437,33 +2437,34 @@ fn atrous_row(cur: &Vec<V3>, sd: &Vec<Real>, nrm: &Vec<V3>, alb: &Vec<V3>, w: us
 }
 
 
-/// Runs f on every row 0..h, rows interleaved across threads; returns the
-/// rows in order. One non-generic helper keeps the binary small.
+/// A worker picks up the next row as soon as it finishes its previous
+/// one. Keep the index so different core speeds cannot affect pixel order.
 #[inline(never)]
 fn par_rows(h: usize, threads: usize, f: &(dyn Fn(usize) -> Vec<V3> + Sync + Unconditional)) -> Vec<Vec<V3>> {
-    let mut out: Vec<Vec<V3>> = Vec::with_capacity(h);
-    let parts: Vec<Vec<Vec<V3>>> = std::thread::scope(|scope| {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let index = &next;
+    let parts: Vec<Vec<(usize, Vec<V3>)>> = std::thread::scope(|scope| {
         let mut hs = Vec::new();
-        let mut t = 0;
-        while t < threads {
-            let t0 = t;
+        for _ in 0..threads.min(h) {
             hs.push(scope.spawn(move || {
                 let mut rows = Vec::new();
-                let mut y = t0;
-                while y < h {
-                    rows.push(f(y));
-                    y = y.plus(threads);
+                loop {
+                    let y = index.fetch_add(1, Ordering::Relaxed);
+                    if y >= h { break; }
+                    rows.push((y, f(y)));
                 }
                 rows
             }));
-            t = t.plus(1);
         }
         hs.into_iter().map(|hd| hd.join()).collect()
     });
-    let mut y = 0;
-    while y < h {
-        out.push((*(*parts.at(y.modulo(threads))).at(y.over(threads))).clone());
-        y += 1;
+    let mut out: Vec<Vec<V3>> = Vec::with_capacity(h);
+    for _ in 0..h { out.push(Vec::new()); }
+    for rows in parts {
+        for (y, row) in rows {
+            *out.at_mut(y) = row;
+        }
     }
     out
 }

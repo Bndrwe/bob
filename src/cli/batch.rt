@@ -1,0 +1,120 @@
+// Export several independent scripts. Only the calling thread touches the filesystem.
+use super::{Opts, cmd_parts, complain, eval_at, frame_settings, io_failed, parse_opts, read_script, say};
+use crate::at::At;
+use crate::conv::Strict;
+use crate::export;
+use crate::lang::Interp;
+use crate::math::rl;
+use crate::text::{Fixed, st};
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn model(src: &str, options: &Opts) -> Result<Vec<u8>, String> {
+    let mut it = Interp::new();
+    eval_at(&mut it, src, options, 0, 1, 30)?;
+    frame_settings(&it.scene, options)?;
+    let parts = cmd_parts(&it.scene, options.scene);
+    Ok(export::glb(&parts, Some(&it.scene)))
+}
+
+#[unconfined]
+fn save(path: &str, data: &[u8]) -> Result<(), String> {
+    // Reject equivalent names on the actual volume, even on a case-insensitive Mac.
+    let mut f = fs::File::create_new(path).map_err(|e| io_failed("creating ", path, &e))?;
+    if let Err(e) = f.write_all(data) {
+        let _ = fs::remove_file(path);
+        return Err(io_failed("writing ", path, &e));
+    }
+    Ok(())
+}
+
+type Output = (usize, Result<Vec<u8>, String>);
+
+fn compute(sources: &Vec<Result<String, String>>, options: &Opts) -> Vec<Vec<Output>> {
+    let next = AtomicUsize::new(0);
+    let index = &next;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..sources.len().min(8) {
+            handles.push(scope.spawn_with_stack(8 << 20, move || {
+                let mut results = Vec::new();
+                loop {
+                    let i = index.fetch_add(1, Ordering::Relaxed);
+                    let Some(source) = sources.get(i) else { break; };
+                    let output = match source {
+                        Ok(src) => model(src, options),
+                        Err(error) => Err(error.clone()),
+                    };
+                    results.push((i, output));
+                }
+                results
+            }));
+        }
+        handles.into_iter().map(|h| h.join()).collect()
+    })
+}
+
+#[unconfined]
+pub fn run(args: &Vec<String>) -> Result<(), String> {
+    let scene = args.get(2).map(|s| s.as_str()) == Some("--scene");
+    let start = if scene { 3usize } else { 2usize };
+    let first = start.plus(1);
+    if args.len() <= first || args.at(start).starts_with("--") {
+        return Err(st("usage: bob batch [--scene] NEW_DIRECTORY SCRIPT.pipe..."));
+    }
+    let dir = args.at(start).as_str();
+    let mut options = parse_opts(&Vec::new(), 0)?;
+    options.scene = scene;
+    options.quiet = true;
+    let mut names = std::collections::HashSet::new();
+    let mut paths = Vec::new();
+    for input in args.iter().skip(first) {
+        let path = Path::new(input.as_str());
+        if path.extension().and_then(|s| s.to_str()) != Some("pipe")
+            || !fs::metadata(input.as_str()).map(|m| m.is_file()).unwrap_or(false) {
+            return Err(cat!("expected a .pipe file: ", input));
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            return Err(cat!("invalid input: ", input));
+        };
+        let output = cat!(dir, "/", stem, ".glb");
+        if !names.insert(output.as_str().to_lowercase()) {
+            return Err(cat!("duplicate output: ", output));
+        }
+        paths.push(output);
+    }
+    fs::create_dir(dir).map_err(|e| io_failed("creating ", dir, &e))?;
+    let began = std::time::Instant::now();
+    let mut failed = 0usize;
+    // Bound intermediate memory independently of the number of input files.
+    let mut base = 0usize;
+    while base < paths.len() {
+        let count = paths.len().minus(base).min(32);
+        let mut sources = Vec::new();
+        for i in 0..count {
+            sources.push(read_script(args.at(first.plus(base).plus(i))));
+        }
+        for results in compute(&sources, &options) {
+            for (i, result) in results {
+                let path = paths.at(base.plus(i));
+                let saved = match result {
+                    Ok(bytes) => save(path, &bytes),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = saved {
+                    failed = failed.plus(1);
+                    complain(&cat!(args.at(first.plus(base).plus(i)), ": ", error));
+                }
+            }
+        }
+        base = base.plus(count);
+    }
+    if failed > 0 {
+        return Err(cat!(failed, " of ", paths.len(), " exports failed"));
+    }
+    let elapsed_ms = rl(began.elapsed().as_secs_f64()) * 1000.0;
+    say(&cat!(paths.len(), " GLBs in ", dir, " (", Fixed(elapsed_ms, 2), " ms)\n"));
+    Ok(())
+}

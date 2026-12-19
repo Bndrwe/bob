@@ -1,5 +1,7 @@
 // The command line: `bob eval`, `bob render`, `bob check` and the rest.
 
+mod batch;
+
 use std::io::Read;
 
 use crate::lang::*;
@@ -80,7 +82,7 @@ fn usage() -> String {
     st(
         "bob - headless 3D modeling + lighting/rendering engine for AI agents\n\
          usage:\n  bob eval [--json] [--out FILE.glb|.stl|.obj]... [--render FILE.png|.gif|.y4m] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [SCRIPT|-]\n  \
-         bob render --out FILE.png|.gif|.y4m [--spp N] [--size WxH] [--frames N] [--fps F] SCRIPT\n  bob inspect FILE.stl|FILE.obj\n  bob spec\n  bob version",
+         bob render --out FILE.png|.gif|.y4m [--spp N] [--size WxH] [--frames N] [--fps F] SCRIPT\n  bob batch [--scene] NEW_DIRECTORY SCRIPT.pipe...\n  bob inspect FILE.stl|FILE.obj\n  bob spec\n  bob version",
     )
 }
 
@@ -404,6 +406,30 @@ fn render_frame(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: u
     Ok(st(&img.stats))
 }
 
+fn frame_settings(sc: &Scene, o: &Opts) -> Result<(usize, usize), String> {
+    let n = if o.frames > 0 { o.frames } else { sc.render.frames.to_usize() };
+    let fps = if o.fps > 0 { o.fps } else { sc.render.fps.to_usize() };
+    if n < 1 || n > 10000 || fps < 1 || fps > 1000 {
+        return Err(st("frames must be 1 to 10000 and fps 1 to 1000"));
+    }
+    Ok((n, fps))
+}
+
+/// Export borrows meshes directly. In particular, JSON-only runs need no mesh copies.
+fn cmd_parts(sc: &Scene, scene: bool) -> Vec<(&str, &Mesh)> {
+    let mut parts = Vec::new();
+    if scene {
+        for (name, mesh) in &sc.parts {
+            parts.push((name.as_str(), mesh));
+        }
+    } else if !sc.last.is_empty() {
+        if let Some(mesh) = sc.part(&sc.last) {
+            parts.push((sc.last.as_str(), mesh));
+        }
+    }
+    parts
+}
+
 #[unconfined]
 fn cmd_eval(o: &Opts) -> Result<(), String> {
     let t0 = std::time::Instant::now();
@@ -421,25 +447,10 @@ fn cmd_eval(o: &Opts) -> Result<(), String> {
         return Err(String::new());
     }
     let sc = &it.scene;
-    let n = if o.frames > 0 { o.frames } else { sc.render.frames.to_usize() };
-    let fps = if o.fps > 0 { o.fps } else { sc.render.fps.to_usize() };
-    if n < 1 || n > 10000 || fps < 1 || fps > 1000 {
-        return Err(st("frames must be 1 to 10000 and fps 1 to 1000"));
-    }
-    // Which parts to export.
-    let mut chosen: Vec<(String, Mesh)> = Vec::new();
-    if o.scene {
-        for (n, m) in &sc.parts {
-            chosen.push((st(n), m.clone()));
-        }
-    } else if !sc.last.is_empty() {
-        if let Some(m) = sc.part(&sc.last) {
-            chosen.push((st(&sc.last), m.clone()));
-        }
-    }
+    let (n, fps) = frame_settings(sc, o)?;
     let mut written: Vec<String> = Vec::new();
     for path in &o.outs {
-        let refs: Vec<(&str, &Mesh)> = chosen.iter().map(|(n, m)| (n.as_str(), m)).collect();
+        let refs = cmd_parts(sc, o.scene);
         let data = if is_stl(path) {
             export::stl(&refs.iter().map(|p| p.1).collect())
         } else if is_obj(path) {
@@ -623,6 +634,7 @@ fn real_main() -> Result<(), String> {
         return Ok(());
     }
     match args[1].as_str() {
+        "batch" => batch::run(&args),
         "eval" => {
             let o = parse_opts(&args, 2)?;
             cmd_eval(&o)

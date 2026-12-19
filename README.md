@@ -1,5 +1,7 @@
 # Bob
 
+> **Apple Silicon** · [Build Bob and the optimized Rattle compiler on macOS](MAC.md). The original size and benchmark figures below refer to Linux.
+
 **A 3D modeling, lighting and rendering engine for AI agents.** One 1.02 MB file, no dependencies.
 
 If you want to support future work on Bob, you can [buy me a coffee](https://buymeacoffee.com/bndrw88).
@@ -169,28 +171,21 @@ bazel build //:bob_proved                  # proves the kernel's contracts and t
 
 ### macOS on Apple Silicon
 
-The experimental native build uses the [community port of Rattle](https://github.com/xymoxy/rattle/blob/v0.1.1-arm64-macos/rattle/bootstrap/macos/README.md).
-It compiles Bob and its kernel directly to a Mach-O executable targeting macOS 15 or later.
-The build skips the Linux-only ELF strip step and uses `--unproved`. The community backend
-does not carry the Linux backend's formal guarantees.
-
-Use the [v0.1.1-arm64-macos release](https://github.com/xymoxy/rattle/releases/tag/v0.1.1-arm64-macos)
-and its matching source checkout. Put `rattle` and `libantt_facade.dylib` from the release in
-the checkout's `build/` directory, or build the compiler from source following the port's guide.
-Run these commands from the Bob checkout, passing the root of the Rattle checkout.
+This branch includes [the compiler patch and a setup guide](MAC.md). On a
+fresh checkout, run the bootstrap once to build Rattle in a new sibling
+directory, then build Bob directly from the Rattle sources.
 
 ```sh
-tools/build-macos.sh /path/to/rattle
-target/bob version
-python3 bench/check_reference.py target/bob
-target/bob eval --scene --out target/scene.glb --render target/scene.png \
-  --size 128x96 --spp 2 examples/threejs_scene.pipe
+tools/rattle-macos/bootstrap.sh
+tools/build-macos.sh
+target/bob-rattle eval --scene --out target/scene.glb examples/threejs_scene.pipe
+target/bob-rattle batch target/new-parts bench/tasks/*.pipe
 ```
 
-Only `target/bob` is needed to run Bob. The optional Python 3 check compares the benchmark
-parts with Bob's recorded Linux results and validates each GLB. It needs no Blender or Sculta.
-The size and performance figures above are for Linux.
+The executable runs independently. The build checks reference models,
+batch output and rendering across thread counts. See [Mac timings and
+verification scope](MAC.md#checks-and-timing) for details.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Bob is MIT licensed. See [LICENSE](LICENSE). The Rattle compiler patch is [Apache 2.0](tools/rattle-macos/LICENSE).

@@ -1,0 +1,2003 @@
+diff --git a/rattle/bootstrap/macos/README.md b/rattle/bootstrap/macos/README.md
+index 366f52c37ba4cc9521ba1fd98cee036ab0d4d30c..b75caca9c546e5a86161973a3c4399b16f1d7363 100644
+--- a/rattle/bootstrap/macos/README.md
++++ b/rattle/bootstrap/macos/README.md
+@@ -7,6 +7,37 @@ Every ARM64 Mach-O binary emitted by `rattle` itself (`rattle build`, `rattle ve
+ > [!NOTE]
+ > This is an unofficial Apple Silicon macOS port of [`anthropics/rattle`](https://github.com/anthropics/rattle) under the [Apache License 2.0](../../../LICENSE). Upstream `--target x86_64-linux` ELF cross-compilation remains intact. Unlike the upstream x86-64 Linux backend, the ARM64 Mach-O backend itself is not formally verified against a formal ARM64/Darwin processor model — AnTT formal proofs verify programs at the MIR/contract level.
+
++## Local Apple Silicon optimizer
++
++This checkout adds an ARM64 whole-program optimization path to the community port.
++The local compiler is `build/rattle`. The saved v0.1.1 bootstrap tools and their hashes
++stay in `build/release/`. The release checksums further down describe the original release.
++
++Run these commands from the root of this checkout.
++
++```sh
++# Check a working compiler.
++python3 -B rattle/bootstrap/macos/check_native.py build/rattle
++
++# Rebuild after changing compiler sources.
++python3 -B rattle/bootstrap/macos/rebuild_local.py -j 4
++```
++
++The offline rebuild needs the saved release tools, `antt/target/release/antt`, Python 3
++and the Mac command line tools. It builds three stages, runs native tests on each
++and compares the last two executables byte for byte before installing. The tests
++cover overlapping record fields, calls, threads, integer and floating-point math,
++and file operations. `prepare_std.py` saves the seven standard library crates under
++`build/arm64-library/`, keyed by compiler and source contents. Bob always compiles
++its own sources and kernel on rebuild.
++
++Use `-O3 --whole-program --no-fallback --target arm64-macos` for optimized programs.
++The compiler applies Rattle's MIR passes before native code generation. The ARM64
++emitter uses shorter calls, promotes private stack slots to registers and reuses
++floating-point results. It also folds redundant branches and keeps loop temporaries
++in registers for shorter intervals when no jump can bypass the defining store. The original distinction between source proofs and unverified native
++code still applies. The local work has no published release.
++
+ ## Self-Hosted Fixed-Point Verification
+
+ Each stage compiles the next compiler binary natively on Apple Silicon. Stage 1 (`bootstrap`, 76 crates) and Stage 2 (first full 210-crate `rattle`, built by Stage 1's AnTT-compiled code) naturally have distinct hashes; the self-hosting fixed point is reached when `rattle` compiles itself twice (**Stage 3 == Stage 4**) and produces bit-for-bit identical Mach-O binaries:
+diff --git a/rattle/bootstrap/macos/check_native.py b/rattle/bootstrap/macos/check_native.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b08ea99d130cb51ca787a3e749cd534b75a9d7eb
+--- /dev/null
++++ b/rattle/bootstrap/macos/check_native.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++"""Run ARM64 engine regressions through the installed Rattle driver, without a network."""
++from pathlib import Path
++import argparse
++import subprocess as sp
++import tempfile
++
++TESTS = Path(__file__).resolve().parent / 'tests'
++
++
++def private_io_test(source):
++    # Use a private file. The bundled test writes to a fixed name under /tmp.
++    data = source.read_text().replace('struct Big {', '#[derive(Drop)]\nstruct Big {')
++    marker = 'let path: [u8; 27] = ['
++    start = data.index(marker) + len(marker)
++    end = data.index('];', start)
++    name = b'rattle_codegen_scratch.tmp\0'
++    assert len(name) == 27
++    return data[:start] + ', '.join(map(str, name)) + data[end:]
++
++
++def check(compiler, folder, suite, args, expected, stdout):
++    lib = TESTS / ('features' if suite == 'registers' else suite)
++    main = lib / 'app/src/main.rt'
++    if suite == 'features':
++        code = private_io_test(main)
++        main = folder / 'main.rt'
++        main.write_text(code)
++    if suite == 'registers':
++        main = TESTS / 'registers/main.rt'
++    core = lib / 'core/src/lib.rt'
++    if suite != 'smoke':
++        # These minimal fixtures originally targeted the older stage-0 frontend.
++        text = core.read_text().replace(
++            'spawn_thread(entry: fn(*mut u8), arg: *mut u8, stack: usize)',
++            'spawn_thread<T>(entry: unsafe fn(*mut T), arg: *mut T, stack: u64)')
++        core = folder / 'core.rt'
++        core.write_text('#[lang = "prelude"] pub mod prelude { pub use crate::Drop; }\n' + text)
++    binary = folder / suite
++    sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args,
++            '--crate-name', 'app', '--output', binary, '--library-crates', 'core,std',
++            f'core={core}', f'std={lib}/std/src/lib.rt,core',
++            f'app={main},core,std'], cwd=folder, check=True, timeout=90)
++    sp.run(['codesign', '--verify', binary], cwd=folder, check=True)
++    run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
++    if (run.returncode, run.stdout) != (expected, stdout):
++        raise SystemExit(f'{suite} {args}: exit={run.returncode}, {run.stdout!r}, {run.stderr!r}')
++    print(f'{suite} {args[0]} OK', flush=True)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('compiler', type=Path)
++    compiler = parser.parse_args().compiler.resolve()
++    with tempfile.TemporaryDirectory() as temp:
++        for args in (['--baseline'], ['-O3', '--whole-program', '--no-fallback']):
++            check(compiler, Path(temp), 'smoke', args, 55, b'Hello from native Rattle ARM64 on macOS!\n')
++            check(compiler, Path(temp), 'features', args, 0, b'ALL 7 SUITES PASSED OK!\n')
++            check(compiler, Path(temp), 'registers', args, 0, b'')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/rattle/bootstrap/macos/prepare_std.py b/rattle/bootstrap/macos/prepare_std.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..628006bd6ca37030911e2c3061f9a32532d2e271
+--- /dev/null
++++ b/rattle/bootstrap/macos/prepare_std.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++"""Cache the Rattle library's checked interfaces and O3 bodies, never user code."""
++from pathlib import Path
++from tempfile import TemporaryDirectory
++import argparse
++import hashlib
++import os
++import subprocess
++import sys
++
++ROOT = Path(__file__).resolve().parents[3]
++LIB = ROOT / "rattle/library"
++CRATES = {
++    "core": (),
++    "os": ("core",),
++    "global": ("core",),
++    "access": ("core", "os"),
++    "alloc": ("core", "global"),
++    "heap": ("core", "os", "access", "alloc"),
++    "std": ("core", "os", "access", "heap", "global", "alloc"),
++}
++
++
++def key_for(compiler):
++    # The files are compiled together. A change anywhere in this small set
++    # invalidates all of them, including interfaces of dependent crates.
++    digest = hashlib.sha256(Path(__file__).read_bytes())
++    digest.update(hashlib.sha256(compiler.read_bytes()).digest())
++    for name in CRATES:
++        for source in sorted((LIB / name / "src").rglob("*")):
++            if source.is_file():
++                digest.update(os.fsencode(source.relative_to(LIB)) + b"\0")
++                digest.update(hashlib.sha256(source.read_bytes()).digest())
++    return digest.hexdigest()
++
++
++def compile_library(compiler, directory):
++    for name, deps in CRATES.items():
++        flags = ["--crate-name", name, "--library-crates", ",".join(CRATES)]
++        for dep in deps:
++            flags += ["--interface", directory / f"{dep}.rti",
++                      "--codegen-interface", directory / f"{dep}.rtc"]
++        for step, suffix in (("interface", "rti"), ("bodies", "rtb")):
++            args = [compiler, step, *flags, "--output", directory / f"{name}.{suffix}"]
++            if step == "interface":
++                args += ["--codegen-output", directory / f"{name}.rtc"]
++            subprocess.run([*args, LIB / name / "src/lib.rt"], check=True,
++                           cwd=ROOT / "rattle", stdout=sys.stderr)
++
++
++def complete(path):
++    return all((path / f"{name}.{suffix}").is_file()
++               for name in CRATES for suffix in ("rti", "rtc", "rtb"))
++
++
++def prepare(compiler, cache):
++    ident = key_for(compiler)
++    target = cache / ident
++    if not complete(target):
++        cache.mkdir(exist_ok=True, parents=True)
++        with TemporaryDirectory(dir=cache) as tmp:
++            work = Path(tmp) / "library"
++            work.mkdir()
++            compile_library(compiler, work)
++            if not complete(work) or key_for(compiler) != ident:
++                raise RuntimeError("Rattle or its library changed during compilation")
++            try:
++                work.rename(target)
++            except OSError:
++                if not complete(target):
++                    raise
++    return target
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("compiler", nargs="?", type=Path, default=ROOT / "build/rattle")
++    args = parser.parse_args()
++    print(prepare(args.compiler.resolve(), ROOT / "build/arm64-library"))
+diff --git a/rattle/bootstrap/macos/rebuild_local.py b/rattle/bootstrap/macos/rebuild_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..73454678c216f345bcfa19206cef339e72a8ee6c
+--- /dev/null
++++ b/rattle/bootstrap/macos/rebuild_local.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++"""Rebuild the local Apple Silicon compiler from the saved release. No downloads."""
++from pathlib import Path
++from tempfile import TemporaryDirectory
++import argparse
++import filecmp
++import os
++import platform
++import shutil
++import subprocess as sp
++import sys
++
++import build_rattle
++import prepare_std
++
++HERE = Path(__file__).resolve().parent
++BUILD = HERE.parents[2] / "build"
++RELEASE = BUILD / "release"
++
++
++def run(script, *args):
++    sp.run([sys.executable, "-B", HERE / script, *args], check=True)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("-j", "--jobs", type=int, default=4)
++    jobs = parser.parse_args().jobs
++    if jobs <= 0 or platform.system() != "Darwin" or platform.machine() != "arm64":
++        sys.exit("Use a positive job count and a native Apple Silicon shell.")
++    sp.run(["shasum", "-a", "256", "-c", "SHA256SUMS.txt"], cwd=RELEASE, check=True)
++    compiler = RELEASE / "rattle"
++    library = RELEASE / "libantt_facade.dylib"
++    installed = BUILD / library.name
++    if installed.exists() and not filecmp.cmp(installed, library, shallow=False):
++        sys.exit("The installed AnTT library differs from the local bootstrap release.")
++    run("generate_mounts.py")
++    run("generate_sources.py")
++    with TemporaryDirectory(dir=BUILD, prefix="bootstrap-") as tmp:
++        for stage in (1, 2, 3):
++            print(f"Building stage {stage} with {compiler}", flush=True)
++            prev = compiler
++            compiler, _ = build_rattle.build_rattle_stage(
++                prev, Path(tmp) / str(stage), jobs=jobs, dylib_source=library)
++            sp.run(["codesign", "--verify", compiler], check=True)
++            run("check_native.py", compiler)
++        if not filecmp.cmp(prev, compiler, shallow=False):
++            sys.exit("The two self-hosted builds differ. Keeping the current compiler.")
++        print("Self-hosted builds match", build_rattle.sha256_file(compiler), flush=True)
++        prepare_std.prepare(compiler, BUILD / "arm64-library")
++        if not installed.exists():
++            pending = Path(tmp) / library.name
++            shutil.copy2(library, pending)
++            os.replace(pending, installed)
++        os.replace(compiler, BUILD / "rattle")
++    print(BUILD / "rattle")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/rattle/bootstrap/macos/tests/registers/main.rt b/rattle/bootstrap/macos/tests/registers/main.rt
+new file mode 100644
+index 0000000000000000000000000000000000000000..40c9bd421cebd690af4ff6bbacb89a6c862c1e54
+--- /dev/null
++++ b/rattle/bootstrap/macos/tests/registers/main.rt
+@@ -0,0 +1,158 @@
++// Exercise mixed-width homes, indirect reads, small wrappers, loops and stack arguments.
++#[derive(Drop)]
++struct Small {
++    x: u8,
++    y: u8,
++}
++
++#[derive(Drop)]
++struct Wide {
++    a: u64,
++    b: u64,
++    c: u64,
++    d: u64,
++}
++
++#[inline(never)]
++fn rotate(s: Small, n: u8) -> Small {
++    Small { x: s.y + n, y: s.x }
++}
++
++#[inline(never)]
++fn update(value: &mut u64, extra: u64) {
++    *value = *value + extra;
++}
++
++#[inline(never)]
++fn multi(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> Wide {
++    Wide { a: a * h, b: b * g, c: c * f, d: d * e }
++}
++
++#[inline(never)]
++fn check(n: u64) -> u8 {
++    let mut total = 0u64;
++    let mut i = 0u64;
++    let mut p = Small { x: 250, y: 17 };
++    while i < n {
++        let w = multi(i, i + 1, i + 2, i + 3, 4, 5, 6, 7);
++        let mut j = 0u64;
++        let mut k = w.a + w.c;
++        while j < i {
++            if j % 2 == 0 {
++                update(&mut k, w.b);
++            } else {
++                update(&mut k, w.d);
++            }
++            j = j + 1;
++        }
++        p = rotate(p, 0);
++        update(&mut total, k);
++        i = i + 1;
++    }
++    if p.x != 17 || p.y != 250 { return 1; }
++    if total != 1870 { return 2; }
++    0
++}
++
++// The pair begins four bytes into the record. Its second member overlaps
++// the next eight-byte slot. The record is consumed in two different widths.
++#[derive(Drop)]
++struct Pair {
++    a: u32,
++    b: u32,
++}
++
++#[derive(Drop)]
++enum Record {
++    End,
++    Value(Pair),
++}
++
++#[derive(Drop)]
++struct WithTail {
++    record: Record,
++    after: Wide,
++}
++
++#[inline(never)]
++fn carry(pair: Pair) -> WithTail {
++    WithTail {
++        record: Record::Value(pair),
++        after: multi(1, 2, 3, 4, 5, 6, 7, 8),
++    }
++}
++
++#[derive(Drop)]
++struct Three {
++    x: f64,
++    y: f64,
++    z: f64,
++}
++
++#[inline(never)]
++fn poly(p: &Three, q: &Three) -> f64 {
++    let a = p.y * q.z - p.z * q.y;
++    let b = p.z * q.x - p.x * q.z;
++    let c = p.x * q.y - p.y * q.x;
++    let s = a * a + b * b + c * c;
++    let t = p.x * q.x + p.y * q.y + p.z * q.z;
++    (s + t * t) / (p.x * p.x + p.y * p.y + p.z * p.z)
++}
++
++#[inline(never)]
++fn vector_test(points: &[Three; 3], i: usize) -> u8 {
++    let p = &points[i];
++    let q = &points[2];
++    let x = poly(p, q);
++    if x != 194.0 || poly(q, p) != 50.0 { return 5; }
++    let z = -0.0f64 / x;
++    if unsafe { core::retype::<f64, u64>(z) } != 0x8000_0000_0000_0000 { return 6; }
++    0
++}
++
++// Both loop-carried and newly defined values straddle conditional jumps.
++// The final sum also depends on each iteration that skips its first store.
++#[inline(never)]
++fn nested(n: u64, stop: f64) -> u64 {
++    let mut saved = 5u64;
++    let mut total = 0u64;
++    let mut i = 0u64;
++    while i < n {
++        i = i + 1;
++        let y = (i + 3) * (i + 7);
++        if i % 4 == 0 { continue; }
++        if i % 5 == 0 { saved = saved + i; }
++        let mut here = 0u64;
++        let mut j = 0u64;
++        while j < i {
++            j = j + 1;
++            if j % 3 == 0 { continue; }
++            let value = j * saved + y;
++            if (value as f64) > stop { break; }
++            here = here + value;
++        }
++        total = total + here + i;
++    }
++    total
++}
++
++#[unconfined]
++fn main() -> u8 {
++    let v = carry(Pair { a: 19, b: 0xfeed_2468 });
++    match v.record {
++        Record::End => return 3,
++        Record::Value(k) => {
++            if k.a != 19 || k.b != 0xfeed_2468 { return 3; }
++        }
++    }
++    if v.after.d != 20 { return 4; }
++    let points = [
++        Three { x: 1.0, y: 2.0, z: 3.0 },
++        Three { x: -3.0, y: 4.0, z: 5.0 },
++        Three { x: 7.0, y: -8.0, z: 9.0 },
++    ];
++    let result = vector_test(&points, 1);
++    if result != 0 { return result; }
++    if nested(39, 2100.0) != 235184 { return 7; }
++    check(9)
++}
+diff --git a/rattle/compiler/backend/arm64/src/buf.rt b/rattle/compiler/backend/arm64/src/buf.rt
+index 28774bd3f9f955980df50f3b5c262697b159b913..05f65e0722e61380b8b41edabb982efa835dd93f 100644
+--- a/rattle/compiler/backend/arm64/src/buf.rt
++++ b/rattle/compiler/backend/arm64/src/buf.rt
+@@ -5,6 +5,9 @@
+
+ use crate::arm64::*;
+
++mod copies;
++mod promote;
++
+ /// A symbolic item in the linked Mach-O image.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+ pub struct ItemKey {
+@@ -46,6 +49,8 @@ pub const MARKER_START_OFF: u64 = 105;
+
+ #[derive(Clone, Copy)]
+ pub enum FixupKind {
++    /// Signed PC-relative B or BL to another text item.
++    Branch { link: bool },
+     /// Patch `movz rd, #lo; movk rd, #hi, lsl #16` at `word_idx`..`word_idx+2` with `item_offset + addend`.
+     U32Offset { rd: u32, addend: u64 },
+ }
+@@ -63,6 +68,9 @@ enum BranchKind {
+     Cond(Cond),
+     Cbz(u32),
+     Cbnz(u32),
++    /// A MIR conditional consumes X0. Neither successor relies on this scratch value.
++    Test(bool),
++    Flags(u32),
+     Adr(u32),
+ }
+
+@@ -80,6 +88,14 @@ pub struct CodeBuf {
+     pub fixups: Vec<Fixup>,
+     labels: Vec<Option<usize>>,
+     patches: Vec<BranchPatch>,
++    pub short_branches: bool,
++    /// FP - SP inside an ordinary function. Zero in hand-written runtime code.
++    pub frame: u64,
++    /// A label can have other incoming edges. Never forward across one.
++    after_label: usize,
++    // Frame addresses materialized by the emitter may be used indirectly.
++    escaped: Vec<u64>,
++    variable_sp: bool,
+ }
+
+ impl CodeBuf {
+@@ -89,6 +105,11 @@ impl CodeBuf {
+             fixups: Vec::new(),
+             labels: Vec::new(),
+             patches: Vec::new(),
++            short_branches: false,
++            frame: 0,
++            after_label: 0,
++            escaped: Vec::new(),
++            variable_sp: false,
+         }
+     }
+
+@@ -107,6 +128,7 @@ impl CodeBuf {
+     }
+
+     pub fn bind(&mut self, label: usize) {
++        self.after_label = self.words.len();
+         if let Some(slot) = self.labels.get_mut(label) {
+             *slot = Some(self.words.len());
+         }
+@@ -142,6 +164,12 @@ impl CodeBuf {
+         });
+     }
+
++    pub fn test(&mut self, nonzero: bool, label: usize) {
++        let word_idx = self.words.len();
++        self.words.push(NOP);
++        self.patches.push(BranchPatch { word_idx, label, kind: BranchKind::Test(nonzero) });
++    }
++
+     pub fn cbnz(&mut self, rt: u32, label: usize) {
+         let word_idx = self.words.len();
+         self.words.push(NOP);
+@@ -175,6 +203,9 @@ impl CodeBuf {
+                         BranchKind::Cond(c) => b_cond(c, delta_words),
+                         BranchKind::Cbz(rt) => cbz(rt, delta_words),
+                         BranchKind::Cbnz(rt) => cbnz(rt, delta_words),
++                        BranchKind::Test(true) => cbnz(X0, delta_words),
++                        BranchKind::Test(false) => cbz(X0, delta_words),
++                        BranchKind::Flags(bits) => b_cond(Cond::Eq, delta_words) | bits,
+                         BranchKind::Adr(rd) => adr(rd, delta_words.wrapping_mul(4)),
+                     };
+                     if let Some(slot) = self.words.get_mut(patch.word_idx) {
+@@ -196,16 +227,22 @@ impl CodeBuf {
+             self.emit(movn(rd, 0, 0));
+             return;
+         }
+-        self.emit(movz(rd, c0, 0));
+-        if c1 != 0 {
+-            self.emit(movk(rd, c1, 1));
+-        }
+-        if c2 != 0 {
+-            self.emit(movk(rd, c2, 2));
+-        }
+-        if c3 != 0 {
+-            self.emit(movk(rd, c3, 3));
++        // Start with the first nonzero halfword. Values like 1.0 use one MOVZ.
++        if c0 != 0 || val == 0 {
++            self.emit(movz(rd, c0, 0));
++            if c1 != 0 { self.emit(movk(rd, c1, 1)); }
++        } else if c1 != 0 {
++            self.emit(movz(rd, c1, 1));
++        } else if c2 != 0 {
++            self.emit(movz(rd, c2, 2));
++            if c3 != 0 { self.emit(movk(rd, c3, 3)); }
++            return;
++        } else {
++            self.emit(movz(rd, c3, 3));
++            return;
+         }
++        if c2 != 0 { self.emit(movk(rd, c2, 2)); }
++        if c3 != 0 { self.emit(movk(rd, c3, 3)); }
+     }
+
+     /// Fixed 8-byte load of a 32-bit link-time offset (`item_offset + addend`) into `rd`.
+@@ -226,16 +263,23 @@ impl CodeBuf {
+         self.emit(add_reg(rd, BASE_REG, rd));
+     }
+
+-    /// Jump directly to a symbolic item via X16.
++    fn branch_to(&mut self, target: ItemKey, link: bool) {
++        if self.short_branches {
++            let word_idx = self.words.len();
++            self.fixups.push(Fixup { word_idx, target, kind: FixupKind::Branch { link } });
++            self.emit(0);
++        } else {
++            self.load_item_addr(X16, target, 0);
++            self.emit(if link { blr(X16) } else { br(X16) });
++        }
++    }
++
+     pub fn jump_item(&mut self, target: ItemKey) {
+-        self.load_item_addr(X16, target, 0);
+-        self.emit(br(X16));
++        self.branch_to(target, false);
+     }
+
+-    /// Call a symbolic item via X16.
+     pub fn call_item(&mut self, target: ItemKey) {
+-        self.load_item_addr(X16, target, 0);
+-        self.emit(blr(X16));
++        self.branch_to(target, true);
+     }
+
+     /// Call Mach-O GOT import slot `slot` via `BaseReg + imports_start + 8 * slot`.
+@@ -275,6 +319,13 @@ impl CodeBuf {
+
+     /// `rd = rn - n` (safe when `rd` or `rn` is SP; uses X15 as scratch if `n >= 4096`).
+     pub fn sub_const(&mut self, rd: u32, rn: u32, n: u64) {
++        if self.frame != 0 {
++            if rn == FP {
++                self.escaped.push(n);
++            } else if rd == SP && rn == SP {
++                self.variable_sp = true;
++            }
++        }
+         if n == 0 {
+             if rd != rn {
+                 self.emit(mov_sp(rd, rn));
+@@ -294,8 +345,60 @@ impl CodeBuf {
+         }
+     }
+
++    /// Indexing arrays and slices often needs only an ADD with a shifted operand.
++    pub fn add_index(&mut self, base: u32, index: u32, stride: u64) {
++        if stride.is_power_of_two() {
++            self.emit(add_reg(base, base, index) | (stride.trailing_zeros() << 10));
++        } else {
++            self.load_imm(X12, stride);
++            // MADD base, index, X12, base.
++            self.emit(0x9b00_0000 | (X12 << 16) | (base << 10) | (index << 5) | base);
++        }
++    }
++
++    /// Most deep homes fit the unsigned scaled displacement from SP.
++    /// Keep small FP-relative and unaligned accesses on the existing path.
++    fn stack_offset(&self, w: Width, base: u32, off: i64) -> Option<u32> {
++        if base != FP || off >= -256 || self.frame == 0 {
++            return None;
++        }
++        let from_sp = self.frame.wrapping_add(off as u64);
++        if (from_sp & w.bytes().wrapping_sub(1)) == 0 && (from_sp >> w.bits()) < 4096 {
++            Some((from_sp >> w.bits()) as u32)
++        } else {
++            None
++        }
++    }
++
++    /// A stack store followed immediately by a load of exactly that slot.
++    /// A narrow reload must still clear the high bits of the destination.
++    fn forwarded(&mut self, store: u32, w: Width, rt: u32) -> bool {
++        if self.words.len() <= self.after_label {
++            return false;
++        }
++        let Some(&last) = self.words.last() else { return false; };
++        if (last & !31u32) != store {
++            return false;
++        }
++        let src = last & 31;
++        if src != rt || w != Width::B64 {
++            self.emit(uxt(w, rt, src));
++        }
++        true
++    }
++
+     /// Load `w` bytes from `[base + off]` into `rt` (uses X15 as scratch for large/unaligned offsets).
+     pub fn load_at(&mut self, w: Width, rt: u32, base: u32, off: i64) {
++        if let Some(offset) = self.stack_offset(w, base, off) {
++            if !self.forwarded(str_uoff(w, 0, SP, offset), w, rt) {
++                self.emit(ldr_uoff(w, rt, SP, offset));
++            }
++            return;
++        }
++        if self.frame != 0 && base == FP && off >= -256 && off < 0
++            && self.forwarded(stur(w, 0, FP, off), w, rt) {
++            return;
++        }
+         let mask = w.bytes().wrapping_sub(1);
+         let shift = w.bits();
+         if off >= 0 && ((off as u64) & mask) == 0 && ((off as u64) >> shift) < 4096 {
+@@ -313,6 +416,10 @@ impl CodeBuf {
+
+     /// Store `w` bytes from `rt` into `[base + off]` (uses X15 as scratch for large/unaligned offsets).
+     pub fn store_at(&mut self, w: Width, rt: u32, base: u32, off: i64) {
++        if let Some(offset) = self.stack_offset(w, base, off) {
++            self.emit(str_uoff(w, rt, SP, offset));
++            return;
++        }
+         let mask = w.bytes().wrapping_sub(1);
+         let shift = w.bits();
+         if off >= 0 && ((off as u64) & mask) == 0 && ((off as u64) >> shift) < 4096 {
+diff --git a/rattle/compiler/backend/arm64/src/buf/copies.rt b/rattle/compiler/backend/arm64/src/buf/copies.rt
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb8ce36899ba76a3ea3221575615a27ace51c2d1
+--- /dev/null
++++ b/rattle/compiler/backend/arm64/src/buf/copies.rt
+@@ -0,0 +1,247 @@
++// SPDX-License-Identifier: Apache-2.0
++
++// Copy propagation inside straight-line stretches. Unknown encodings and
++// branch targets end a stretch. Only a register-to-register MOV can be erased.
++mod doubles;
++
++use super::{BranchKind, BranchPatch, CodeBuf};
++use crate::arm64::*;
++
++const DEST: u32 = 1;
++const LEFT: u32 = 2;
++const RIGHT: u32 = 4;
++const DATA: u32 = 8;
++const COPY: u32 = 16;
++const NO_GPR: u32 = 32;
++
++fn fields(w: u32) -> u32 {
++    if w & 0xffe0_ffe0 == mov_reg(0, 0) { return DEST | RIGHT | COPY; }
++    // The first source of an add/sub immediate can be SP. Never redirect SP or XZR.
++    if w & 0x1f80_0000 == 0x1100_0000 || w & 0x7f80_0000 == 0x5300_0000
++        || w & 0x7f80_0000 == 0x1300_0000 {
++        return DEST | LEFT;
++    }
++    if w & 0x7f80_0000 == 0x5280_0000 || w & 0x7f80_0000 == 0x1280_0000 {
++        return DEST;
++    }
++    if w & 0x3fa0_0c00 == 0x3800_0000 || w & 0x3f80_0000 == 0x3900_0000 {
++        return if w & 0x0040_0000 != 0 { LEFT | DEST } else { LEFT | DATA };
++    }
++    if w & 0x1f00_0000 == 0x0b00_0000 || w & 0x1f00_0000 == 0x0a00_0000
++        || w & 0xffe0_0c00 == 0x9a80_0000 || w & 0xffff_0fe0 == 0x9a9f_07e0 {
++        return DEST | LEFT | RIGHT;
++    }
++    match w & 0xffff_fc00 {
++        0x9e67_0000 | 0x1e27_0000 => return LEFT,
++        0x9e66_0000 | 0x1e26_0000 => return DEST,
++        _ => {}
++    }
++    match w & 0xffe0_fc00 {
++        0x9b00_7c00 | 0x9bc0_7c00 | 0x9b40_7c00 | 0x9ac0_0800 | 0x9ac0_0c00
++        | 0x9ac0_2000 | 0x9ac0_2400 | 0x9ac0_2800 | 0x9ac0_2c00 => DEST | LEFT | RIGHT,
++        0x1e60_2800 | 0x1e60_3800 | 0x1e60_0800 | 0x1e60_1800 | 0x1e60_2000
++        | 0x1e20_2800 | 0x1e20_3800 | 0x1e20_0800 | 0x1e20_1800 | 0x1e20_2000 => NO_GPR,
++        _ => 0,
++    }
++}
++
++#[derive(Clone, Copy)]
++struct Value {
++    set: usize,
++    source: u32,
++    discardable: bool,
++    bits: u32,
++}
++
++/// A narrow reload, CSET or extraction already clears higher bits.
++fn known_bits(regs: &[Value], reg: u32, start: usize) -> u32 {
++    if reg == XZR { return 0; }
++    match regs.get(reg as usize) {
++        Some(v) if v.set >= start => v.bits,
++        _ => 64,
++    }
++}
++
++fn result_bits(w: u32, regs: &[Value], start: usize) -> u32 {
++    if w & 0xffe0_ffe0 == mov_reg(0, 0) {
++        return known_bits(regs, (w >> 16) & 31, start);
++    }
++    if w & 0xffff_0fe0 == 0x9a9f_07e0 { return 1; }
++    if w & 0xffff_0000 == 0xd340_0000 { return ((w >> 10) & 63).wrapping_add(1); }
++    if w & 0x3fe0_0c00 == 0x3840_0000 || w & 0x3fc0_0000 == 0x3940_0000 {
++        return 8 << (w >> 30);
++    }
++    if w & 0xffe0_0000 == 0xd280_0000 {
++        return 32u32.wrapping_sub(((w >> 5) & 65535).leading_zeros());
++    }
++    64
++}
++
++fn original(regs: &[Value], reg: u32, start: usize) -> u32 {
++    if reg == XZR { return reg; }
++    if let Some(v) = regs.get(reg as usize) {
++        if v.source != XZR && v.set >= start {
++            if let Some(source) = regs.get(v.source as usize) {
++                if source.set < v.set { return v.source; }
++            }
++        }
++    }
++    reg
++}
++
++fn operand(w: u32, shift: u32, regs: &mut [Value], start: usize) -> u32 {
++    let from = (w >> shift) & 31;
++    let r = original(regs, from, start);
++    if let Some(value) = regs.get_mut(r as usize) {
++        value.discardable = false;
++    }
++    (w & !(31u32 << shift)) | (r << shift)
++}
++
++impl CodeBuf {
++    #[partial]
++    pub fn simplify_copies(&mut self) {
++        let mut regs = [Value { set: 0, source: XZR, discardable: false, bits: 64 }; 32];
++        let mut targets = vec![false; self.words.len()];
++        for label in &self.labels {
++            if let Some(pos) = label {
++                if let Some(flag) = targets.get_mut(*pos) { *flag = true; }
++            }
++        }
++        let mut start = 1usize;
++        let mut doubles = 0usize;
++        let mut remove = vec![false; self.words.len()];
++        for (pc, word) in self.words.iter_mut().enumerate() {
++            let stamp = pc.wrapping_add(1);
++            if *targets.get(pc).unwrap_or(&false) { start = stamp; }
++            if *word & 0xffff_0000 == 0xd340_0000 {
++                let width = ((*word >> 10) & 63).wrapping_add(1);
++                let src = (*word >> 5) & 31;
++                if known_bits(&regs, src, start) <= width {
++                    *word = mov_reg(*word & 31, src);
++                }
++            }
++            if *word == fmov_to_gpr(true, X0, 0) || *word == fcmp(true, 0, 1) {
++                doubles = doubles.wrapping_add(1);
++            }
++            let use_of = fields(*word);
++            if use_of == 0 {
++                start = stamp.wrapping_add(1);
++                continue;
++            }
++            let rd = *word & 31;
++            let copy = use_of & COPY != 0;
++            if copy && rd != XZR
++                && original(&regs, rd, start) == original(&regs, (*word >> 16) & 31, start) {
++                if let Some(flag) = remove.get_mut(pc) { *flag = true; }
++                continue;
++            }
++            if use_of & LEFT != 0 { *word = operand(*word, 5, &mut regs, start); }
++            if use_of & RIGHT != 0 { *word = operand(*word, 16, &mut regs, start); }
++            if use_of & DATA != 0 { *word = operand(*word, 0, &mut regs, start); }
++            if rd != XZR && use_of & DEST != 0 {
++                let bits = result_bits(*word, &regs, start);
++                if let Some(value) = regs.get_mut(rd as usize) {
++                    value.bits = bits;
++                    if value.set >= start && value.discardable {
++                        if let Some(kill) = remove.get_mut(value.set.wrapping_sub(1)) {
++                            *kill = true;
++                        }
++                    }
++                    value.set = stamp;
++                    value.source = if copy { (*word >> 16) & 31 } else { XZR };
++                    value.discardable = copy;
++                }
++            }
++        }
++        self.fold_tests(&targets, &mut remove);
++        self.fold_branches(&targets, &mut remove);
++        let mut now = Vec::with_capacity(self.words.len().wrapping_add(1));
++        let mut out = Vec::with_capacity(self.words.len());
++        for (pc, &word) in self.words.iter().enumerate() {
++            now.push(out.len());
++            if !*remove.get(pc).unwrap_or(&false) { out.push(word); }
++        }
++        now.push(out.len());
++        self.reindex(&now);
++        self.words = out;
++        if doubles >= 2 { self.keep_doubles(); }
++    }
++
++    /// CSET encodes the inverse condition. When the next instruction consumes
++    /// the result in X0, branch on the flags without materializing a boolean.
++    #[partial]
++    fn fold_tests(&mut self, targets: &[bool], remove: &mut [bool]) {
++        for patch in &mut self.patches {
++            let BranchKind::Test(nonzero) = patch.kind else { continue; };
++            let mut pc = patch.word_idx;
++            while pc != 0 && !targets.get(pc).copied().unwrap_or(true) {
++                pc = pc.wrapping_sub(1);
++                if remove.get(pc).copied().unwrap_or(false) { continue; }
++                let Some(&word) = self.words.get(pc) else { break; };
++                if word & 0xffff_0fff == 0x9a9f_07e0 {
++                    let code = (word >> 12) & 15;
++                    patch.kind = BranchKind::Flags(if nonzero { code ^ 1 } else { code });
++                    if let Some(flag) = remove.get_mut(pc) { *flag = true; }
++                }
++                break;
++            }
++        }
++    }
++
++    /// If the two successors are "skip the next jump" and "jump elsewhere",
++    /// reverse the conditional to avoid the second branch. Keep any jump
++    /// with its own label and respect the signed 19-bit branch displacement.
++    fn single_branch(&self, branch: BranchPatch, index: usize, targets: &[bool]) -> Option<BranchPatch> {
++        let kind = match branch.kind {
++            BranchKind::Test(nz) => BranchKind::Test(!nz),
++            BranchKind::Flags(code) => BranchKind::Flags(code ^ 1),
++            _ => return None,
++        };
++        let pc = branch.word_idx;
++        let next = *self.patches.get(index)?;
++        let BranchKind::B = next.kind else { return None; };
++        if next.word_idx != pc.wrapping_add(1) || *targets.get(next.word_idx)? { return None; }
++        if *self.labels.get(branch.label)? != Some(pc.wrapping_add(2)) { return None; }
++        let target = (*self.labels.get(next.label)?)?;
++        if pc.abs_diff(target) >= 262144 { return None; }
++        Some(BranchPatch { word_idx: pc, label: next.label, kind })
++    }
++
++    #[partial]
++    fn fold_branches(&mut self, targets: &[bool], remove: &mut [bool]) {
++        let mut out = Vec::with_capacity(self.patches.len());
++        let mut index = 0usize;
++        while let Some(branch) = self.patches.get(index).copied() {
++            index = index.wrapping_add(1);
++            let pc = branch.word_idx;
++            if let Some(shorter) = self.single_branch(branch, index, targets) {
++                if let Some(flag) = remove.get_mut(pc.wrapping_add(1)) { *flag = true; }
++                index = index.wrapping_add(1);
++                out.push(shorter);
++                continue;
++            }
++            if let BranchKind::B = branch.kind {
++                if self.labels.get(branch.label).copied().flatten() == Some(pc.wrapping_add(1)) {
++                    if let Some(flag) = remove.get_mut(pc) { *flag = true; }
++                    continue;
++                }
++            }
++            out.push(branch);
++        }
++        self.patches = out;
++    }
++
++    #[partial]
++    pub(super) fn reindex(&mut self, now: &[usize]) {
++        for label in &mut self.labels {
++            if let Some(pos) = label { *pos = *now.get(*pos).unwrap_or(pos); }
++        }
++        for br in &mut self.patches {
++            br.word_idx = *now.get(br.word_idx).unwrap_or(&br.word_idx);
++        }
++        for fix in &mut self.fixups {
++            fix.word_idx = *now.get(fix.word_idx).unwrap_or(&fix.word_idx);
++        }
++    }
++}
+diff --git a/rattle/compiler/backend/arm64/src/buf/copies/doubles.rt b/rattle/compiler/backend/arm64/src/buf/copies/doubles.rt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b1dc748b4e85b7c1b037e32fe932bc61321e081
+--- /dev/null
++++ b/rattle/compiler/backend/arm64/src/buf/copies/doubles.rt
+@@ -0,0 +1,162 @@
++// SPDX-License-Identifier: Apache-2.0
++
++use super::{BranchKind, COPY, DATA, DEST, LEFT, RIGHT, CodeBuf, fields};
++use crate::arm64::*;
++
++/// The scalar emitter uses D0 and D1 as scratch, returning a value in X0.
++/// Within a basic block, D16..D31 can retain results across such operations.
++/// Calls and unknown words end the lifetime of all cached values.
++fn double_op(words: &[u32], targets: &[bool], i: usize) -> Option<(u32, u32, u32)> {
++    let a = *words.get(i)?;
++    if (a & !0x3e0) != fmov_from_gpr(true, 0, 0) { return None; }
++    let b = *words.get(i.wrapping_add(1))?;
++    if (b & !0x3e0) != fmov_from_gpr(true, 1, 0) { return None; }
++    let op = *words.get(i.wrapping_add(2))?;
++    let compare = op == fcmp(true, 0, 1);
++    if !compare && op != fmul(true, 0, 0, 1) && op != fsub(true, 0, 0, 1)
++        && op != fadd(true, 0, 0, 1) && op != fdiv(true, 0, 0, 1) { return None; }
++    if !compare && *words.get(i.wrapping_add(3))? != fmov_to_gpr(true, X0, 0) { return None; }
++    let len = if compare { 3 } else { 4 };
++    for d in 1..len {
++        if *targets.get(i.wrapping_add(d))? { return None; }
++    }
++    Some(((a >> 5) & 31, (b >> 5) & 31, op))
++}
++
++#[partial]
++fn remove_dead(
++    words: &mut [u32],
++    targets: &[bool],
++    remove: &mut [bool],
++    transfers: &mut [u32],
++    tests: &[u8],
++) {
++    let mut live = u32::MAX;
++    for (i, instruction) in words.iter_mut().enumerate().rev() {
++        let w = *instruction;
++        let usage = fields(w);
++        if usage == 0 {
++            // MIR conditional successors only receive stack slots and
++            // preserved registers. X0 is needed for a register test only.
++            let preserved = u32::MAX << 18;
++            live = match tests.get(i).copied() {
++                Some(1) => preserved | (1 << X0),
++                Some(2) => preserved,
++                _ => u32::MAX,
++            };
++        }
++        let rd = w & 31;
++        let bit = 1u32 << rd;
++        if let Some(dest) = transfers.get_mut(i) {
++            if *dest != 0 && live & bit == 0 {
++                // LDR/LDUR of an eight-byte value directly into a D register.
++                *instruction = (w & !31u32) | 0x0400_0000 | *dest;
++                *dest = 0;
++            }
++        }
++        let erasable = usage & COPY != 0 || w & 0xffff_fc00 == 0x9e66_0000;
++        if !remove.get(i).copied().unwrap_or(true) {
++            if erasable && rd != XZR && live & bit == 0 {
++                if let Some(flag) = remove.get_mut(i) { *flag = true; }
++            } else {
++                if rd != XZR && usage & DEST != 0 { live &= !bit; }
++                if usage & LEFT != 0 { live |= 1u32 << ((w >> 5) & 31); }
++                if usage & RIGHT != 0 { live |= 1u32 << ((w >> 16) & 31); }
++                if usage & DATA != 0 { live |= bit; }
++            }
++        }
++        if targets.get(i).copied().unwrap_or(true) { live = u32::MAX; }
++    }
++}
++
++impl CodeBuf {
++    #[partial]
++    pub(super) fn keep_doubles(&mut self) {
++        let mut targets = vec![false; self.words.len()];
++        for label in &self.labels {
++            if let Some(pos) = label {
++                if let Some(flag) = targets.get_mut(*pos) { *flag = true; }
++            }
++        }
++        let mut remove = vec![false; self.words.len()];
++        let mut regs = [0usize; 32];
++        let mut loaded = [usize::MAX; 16];
++        let mut transfers = vec![0u32; self.words.len()];
++        // A register remembers the last result or load it still represents.
++        // Reuse a D register only while its stamp is in the last 16 assignments
++        // and no earlier than the last label, call or unknown instruction.
++        let mut sequence = 1usize;
++        let mut first = 1usize;
++        let mut i = 0usize;
++        while let Some(&w) = self.words.get(i) {
++            if targets.get(i).copied().unwrap_or(true) { first = sequence; }
++            if let Some((a, b, mut op)) = double_op(&self.words, &targets, i) {
++                let compare = op == fcmp(true, 0, 1);
++                for (source, shift, pc) in [(a, 5, i), (b, 16, i.wrapping_add(1))] {
++                    let stamp = regs.get(source as usize).copied().unwrap_or(0);
++                    if stamp >= first && sequence.wrapping_sub(stamp) <= 16 {
++                        let fp = 16 | ((stamp & 15) as u32);
++                        op = (op & !(31u32 << shift)) | (fp << shift);
++                        if let Some(&site) = loaded.get(stamp & 15) {
++                            if let Some(dest) = transfers.get_mut(site) { *dest = fp; }
++                        }
++                        if let Some(flag) = remove.get_mut(pc) { *flag = true; }
++                    }
++                }
++                if compare {
++                    if let Some(word) = self.words.get_mut(i.wrapping_add(2)) { *word = op; }
++                    i = i.wrapping_add(3);
++                    continue;
++                }
++                let result = 16 | ((sequence & 15) as u32);
++                if let Some(word) = self.words.get_mut(i.wrapping_add(2)) { *word = op | result; }
++                if let Some(word) = self.words.get_mut(i.wrapping_add(3)) {
++                    *word = fmov_to_gpr(true, X0, result);
++                }
++                if let Some(loc) = loaded.get_mut(sequence & 15) { *loc = usize::MAX; }
++                regs[0] = sequence;
++                sequence = sequence.wrapping_add(1);
++                i = i.wrapping_add(4);
++                continue;
++            }
++            let usage = fields(w);
++            if usage == 0 { first = sequence; }
++            if usage & DEST != 0 && (w & 31) != XZR {
++                let stamp = if w & 0xffc0_0000 == 0xf940_0000 || w & 0xffe0_0c00 == 0xf840_0000 {
++                    let id = sequence;
++                    if let Some(loc) = loaded.get_mut(sequence & 15) { *loc = i; }
++                    sequence = sequence.wrapping_add(1);
++                    id
++                } else if usage & COPY != 0 {
++                    *regs.get(((w >> 16) & 31) as usize).unwrap_or(&0)
++                } else { 0 };
++                if let Some(reg) = regs.get_mut((w & 31) as usize) { *reg = stamp; }
++            }
++            i = i.wrapping_add(1);
++        }
++        // Loads whose integer value is dead become floating-point loads.
++        // If the integer value is still live, preserve it and copy the bits.
++        let mut tests = vec![0u8; self.words.len()];
++        for patch in &self.patches {
++            if let Some(kind) = tests.get_mut(patch.word_idx) {
++                *kind = match patch.kind {
++                    BranchKind::Test(_) => 1,
++                    BranchKind::Flags(_) => 2,
++                    _ => 0,
++                };
++            }
++        }
++        remove_dead(&mut self.words, &targets, &mut remove, &mut transfers, &tests);
++        let mut now = Vec::with_capacity(self.words.len().wrapping_add(1));
++        let mut out = Vec::with_capacity(self.words.len());
++        for (pc, &word) in self.words.iter().enumerate() {
++            now.push(out.len());
++            if !*remove.get(pc).unwrap_or(&false) { out.push(word); }
++            let dest = *transfers.get(pc).unwrap_or(&0);
++            if dest != 0 { out.push(fmov_from_gpr(true, dest, word & 31)); }
++        }
++        now.push(out.len());
++        self.reindex(&now);
++        self.words = out;
++    }
++}
+diff --git a/rattle/compiler/backend/arm64/src/buf/promote.rt b/rattle/compiler/backend/arm64/src/buf/promote.rt
+new file mode 100644
+index 0000000000000000000000000000000000000000..62c205cfbbf6e220ee0f66eb78a00bcb4fd9b1da
+--- /dev/null
++++ b/rattle/compiler/backend/arm64/src/buf/promote.rt
+@@ -0,0 +1,282 @@
++// SPDX-License-Identifier: Apache-2.0
++
++// Keep frequently used, non-addressed frame locations in registers. This works
++// on the emitter's own instructions before local and image relocations are set.
++use crate::arm64::*;
++use super::CodeBuf;
++
++#[derive(Clone, Copy)]
++struct Slot {
++    owner: usize,
++    escapes: bool,
++    ineligible: bool,
++    width: u32,
++    first: usize,
++    last: usize,
++    reads: usize,
++    local: bool,
++    reg: u32,
++}
++
++fn empty() -> Slot {
++    Slot { owner: 0, escapes: false, ineligible: false, width: 0,
++           first: usize::MAX, last: 0, reads: 0, local: true, reg: 0 }
++}
++
++/// Only decode the two addressing modes emitted directly by load_at/store_at.
++fn access(word: u32, frame: u64) -> Option<(u64, bool, u32)> {
++    let base = (word >> 5) & 31;
++    let width = word >> 30;
++    let depth = if base == FP && (word & 0x3fA0_0c00) == 0x3800_0000 {
++        let raw = ((word >> 12) & 511) as u64;
++        if raw < 256 { return None; }
++        512u64.wrapping_sub(raw)
++    } else if base == SP && (word & 0x3f80_0000) == 0x3900_0000 {
++        frame.wrapping_sub((((word >> 10) & 4095) as u64) << width)
++    } else {
++        return None;
++    };
++    Some((depth, (word & 0x0040_0000) != 0, width))
++}
++
++fn index(depth: u64) -> usize {
++    (depth.wrapping_add(7) >> 3) as usize
++}
++
++#[partial]
++fn slots_of(frame: u64, ranges: &[(u64, u64)], escaped: &[u64]) -> Vec<Slot> {
++    let mut slots = vec![empty(); index(frame).wrapping_add(1)];
++    for &(depth, size) in ranges {
++        // A home may consist of multiple eight-byte lanes. Exclude larger
++        // copies because the emitter addresses them indirectly via X10/X11.
++        if size > 0 && size <= 64 {
++            let mut i = 0;
++            while i < size {
++                if let Some(slot) = slots.get_mut(index(depth.wrapping_sub(i))) {
++                    slot.owner = index(depth);
++                }
++                i = i.wrapping_add(8);
++            }
++        }
++    }
++    for &depth in escaped {
++        if let Some(owner) = slots.get(index(depth)).map(|s| s.owner) {
++            if let Some(slot) = slots.get_mut(owner) {
++                slot.escapes = true;
++            }
++        }
++    }
++    slots
++}
++
++/// A fresh value defined in a loop need not occupy a register on the
++/// back edge. Only allow this if no jump can enter the interval after
++/// its defining store without passing through that store.
++fn reenters(s: Slot, incoming: &[(usize, usize)]) -> bool {
++    let first = incoming.partition_point(|edge| edge.0 <= s.first);
++    for &(dest, source) in incoming.iter().skip(first) {
++        if dest > s.last { break; }
++        if source < s.first || source > s.last { return true; }
++    }
++    false
++}
++
++#[partial]
++fn assign(
++    slots: &mut [Slot],
++    loops: &[(usize, usize)],
++    incoming: &[(usize, usize)],
++    wide: bool,
++) -> u32 {
++    let mut order: Vec<(usize, usize)> = Vec::new();
++    for i in 0..slots.len() {
++        let Some(mut s) = slots.get(i).copied() else { continue; };
++        if s.first == usize::MAX || s.ineligible || s.owner == 0
++            || slots.get(s.owner).map(|v| v.escapes).unwrap_or(true) {
++            continue;
++        }
++        if s.reads == 0 {
++            if let Some(slot) = slots.get_mut(i) {
++                slot.reg = XZR;
++            }
++            continue;
++        }
++        // A jump that bypasses the first store might need a value left by
++        // an earlier iteration. Keep that register through the entire loop.
++        if !s.local && !loops.is_empty() && reenters(s, incoming) {
++            for &(a, b) in loops {
++                if a <= s.last && s.first <= b {
++                    s.first = s.first.min(a);
++                    s.last = s.last.max(b);
++                }
++            }
++        }
++        order.push((s.first, i));
++        if let Some(slot) = slots.get_mut(i) { *slot = s; }
++    }
++    order.sort_unstable_by_key(|v| v.0);
++    let mut live = [0usize; 11];
++    let mut occupied = [0usize; 11];
++    let mut quality = [0usize; 11];
++    let mut used = 0;
++    for &(start, i) in &order {
++        let Some(slot) = slots.get(i).copied() else { continue; };
++        let span = slot.last.wrapping_sub(start).max(6);
++        let value = slot.reads.wrapping_add(1).wrapping_mul(4096).checked_div(span).unwrap_or(0);
++        let mut low = value;
++        let mut best = None;
++        for n in 0usize..11 {
++            // X17 and X8 are free within a straight-line section. X6 and X7
++            // are also free if the function never generates a wide operation.
++            if n < 4 && (!slot.local || (wide && n >= 2)) { continue; }
++            if let Some(&until) = live.get(n) {
++                if until <= start {
++                    best = Some(n);
++                    break;
++                }
++                let benefit = *quality.get(n).unwrap_or(&usize::MAX);
++                if benefit < low {
++                    low = benefit;
++                    best = Some(n);
++                }
++            }
++        }
++        if let Some(n) = best {
++            if let (Some(until), Some(owner), Some(score)) =
++                (live.get_mut(n), occupied.get_mut(n), quality.get_mut(n)) {
++                if *until > start {
++                    if let Some(prior) = slots.get_mut(*owner) { prior.reg = 0; }
++                }
++                *until = slot.last.wrapping_add(1);
++                *owner = i;
++                *score = value;
++                if let Some(here) = slots.get_mut(i) {
++                    here.reg = match n {
++                        0 => X17,
++                        1 => X8,
++                        2 => X6,
++                        3 => X7,
++                        _ => X19.wrapping_add((n as u32).wrapping_sub(4)),
++                    };
++                }
++                used = used.max((n as u32).saturating_sub(3));
++            }
++        }
++    }
++    used
++}
++
++fn preserve(words: &mut Vec<u32>, count: u32, restore: bool) {
++    // The 56 bytes below the return buffer pointer are free after assigning
++    // arguments directly from X0..X5. The last single register lives at -64.
++    for i in 0u32..3 {
++        let delta = i.wrapping_mul(2);
++        if delta < count {
++            let r = X19.wrapping_add(delta);
++            let off = (-3i64).wrapping_sub(delta as i64);
++            words.push(if restore {
++                ldp_off(r, r.wrapping_add(1), FP, off)
++            } else {
++                stp_off(r, r.wrapping_add(1), FP, off)
++            });
++        }
++    }
++    if count == 7 {
++        words.push(if restore { ldur(Width::B64, X25, FP, -64) } else { stur(Width::B64, X25, FP, -64) });
++    }
++}
++
++impl CodeBuf {
++    #[partial]
++    pub fn promote(&mut self, entry: usize, ranges: &[(u64, u64)]) {
++        if self.variable_sp || self.frame > 32768 || ranges.is_empty() { return; }
++        let mut slots = slots_of(self.frame, ranges, &self.escaped);
++        let mut split = vec![false; self.words.len().wrapping_add(1)];
++        let mut loops: Vec<(usize, usize)> = Vec::new();
++        for label in &self.labels {
++            if let Some(pos) = label {
++                if let Some(flag) = split.get_mut(*pos) { *flag = true; }
++            }
++        }
++        let mut incoming = Vec::new();
++        for edge in &self.patches {
++            if let Some(flag) = split.get_mut(edge.word_idx.wrapping_add(1)) { *flag = true; }
++            if let Some(Some(dest)) = self.labels.get(edge.label) {
++                incoming.push((*dest, edge.word_idx));
++                if *dest < edge.word_idx {
++                    loops.push((*dest, edge.word_idx));
++                }
++            }
++        }
++        for fix in &self.fixups {
++            if let Some(flag) = split.get_mut(fix.word_idx.wrapping_add(1)) { *flag = true; }
++        }
++        let mut wide = false;
++        let mut block = entry;
++        for (pc, &word) in self.words.iter().enumerate() {
++            if *split.get(pc).unwrap_or(&false) { block = pc; }
++            if word == blr(X16) || word == RET || (word & 31) == RES_REG {
++                block = pc.wrapping_add(1);
++            }
++            if (word & 31) == X6 || (word & 31) == X7 { wide = true; }
++            if let Some((depth, load, width)) = access(word, self.frame) {
++                if depth & 7 != 0 {
++                    // An unaligned store can overlap two adjacent lanes.
++                    if let Some(owner) = slots.get(index(depth)).map(|s| s.owner) {
++                        if let Some(home) = slots.get_mut(owner) { home.escapes = true; }
++                    }
++                }
++                if let Some(slot) = slots.get_mut(index(depth)) {
++                    if slot.first == usize::MAX {
++                        slot.first = pc;
++                        slot.width = width;
++                        // Never substitute an uninitialized register for memory.
++                        if load { slot.ineligible = true; }
++                    }
++                    if depth & 7 != 0 || width != slot.width { slot.ineligible = true; }
++                    if slot.first < block { slot.local = false; }
++                    if load { slot.reads = slot.reads.wrapping_add(1); }
++                    slot.last = pc;
++                }
++            }
++        }
++        // Back edges are emitted in increasing order of their end. Merge nested
++        // and intersecting loops before extending intervals.
++        let mut joined: Vec<(usize, usize)> = Vec::new();
++        for &(a, b) in &loops {
++            let mut left = a;
++            while let Some(&(start, end)) = joined.last() {
++                if end < left { break; }
++                left = left.min(start);
++                let _ = joined.pop();
++            }
++            joined.push((left, b));
++        }
++        if !joined.is_empty() { incoming.sort_unstable_by_key(|edge| edge.0); }
++        let used = assign(&mut slots, &joined, &incoming, wide);
++        let mut now = Vec::with_capacity(self.words.len().wrapping_add(1));
++        let mut out = Vec::with_capacity(self.words.len());
++        for (pc, &word) in self.words.iter().enumerate() {
++            if pc == entry { preserve(&mut out, used, false); }
++            now.push(out.len());
++            if word == mov_sp(SP, FP) { preserve(&mut out, used, true); }
++            if let Some((depth, load, width)) = access(word, self.frame) {
++                let reg = slots.get(index(depth)).map(|s| s.reg).unwrap_or(0);
++                if reg == XZR { continue; }
++                let rt = word & 31;
++                if reg != 0 {
++                    if load {
++                        out.push(mov_reg(rt, reg));
++                    } else {
++                        out.push(uxt(Width::from_bytes(1u64 << width), reg, rt));
++                    }
++                    continue;
++                }
++            }
++            out.push(word);
++        }
++        now.push(out.len());
++        self.reindex(&now);
++        self.words = out;
++    }
++}
+diff --git a/rattle/compiler/backend/arm64/src/emit.rt b/rattle/compiler/backend/arm64/src/emit.rt
+index 89c87393cbae0de70ce5c8e4dda64fdf3c6fb25e..ed345fe7b97ac8ca1d92c93ee9e3a6f92c0f443e 100644
+--- a/rattle/compiler/backend/arm64/src/emit.rt
++++ b/rattle/compiler/backend/arm64/src/emit.rt
+@@ -344,9 +344,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                         .size();
+                     if elem_sz > 0 {
+                         self.load_word(idx_op, X11);
+-                        self.b.load_imm(X12, elem_sz);
+-                        self.b.emit(mul(X11, X11, X12));
+-                        self.b.emit(add_reg(dst_reg, dst_reg, X11));
++                        self.b.add_index(dst_reg, X11, elem_sz);
+                     }
+                     cur_ty = elem_ty;
+                 }
+@@ -358,9 +356,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                         .size();
+                     if cur_sz > 0 {
+                         self.load_word(idx_op, X11);
+-                        self.b.load_imm(X12, cur_sz);
+-                        self.b.emit(mul(X11, X11, X12));
+-                        self.b.emit(add_reg(dst_reg, dst_reg, X11));
++                        self.b.add_index(dst_reg, X11, cur_sz);
+                     }
+                 }
+                 Projection::Unaligned => {}
+@@ -450,7 +446,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+
+     /// Resolve a `FunctionRef` into either a direct `ItemKey` or code address loaded into `X16`.
+     #[partial]
+-    fn resolve_callee_into_x16(&mut self, fref: &FunctionRef<'_>) -> Result<(), String> {
++    fn resolve_callee(&mut self, fref: &FunctionRef<'_>) -> Result<Option<ItemKey>, String> {
+         match fref {
+             FunctionRef::Function(id, gargs) => {
+                 // Check if this is an extern foreign adapter call (`foreign_id(...)`)!
+@@ -461,8 +457,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                         id: fid,
+                         extra: 0,
+                     };
+-                    self.b.load_item_addr(X16, key, 0);
+-                    return Ok(());
++                    return Ok(Some(key));
+                 }
+                 let mut concrete_args = Vec::new();
+                 for ga in gargs.clone() {
+@@ -485,8 +480,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     id: cid,
+                     extra: 0,
+                 };
+-                self.b.load_item_addr(X16, key, 0);
+-                Ok(())
++                Ok(Some(key))
+             }
+             FunctionRef::Method(witness_arg, trait_id, method_idx, extra_args) => {
+                 match *witness_arg {
+@@ -514,8 +508,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                             id: cid,
+                             extra: 0,
+                         };
+-                        self.b.load_item_addr(X16, key, 0);
+-                        Ok(())
++                        Ok(Some(key))
+                     }
+                     GenericArg::FromTable(tab_op) => {
+                         // Load descriptor ptr from `[table + 16 * method_idx]`, then code ptr from `[desc - 8]`!
+@@ -523,7 +516,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                         let off = (*method_idx as i64).wrapping_mul(16);
+                         self.b.load_at(Width::B64, X16, X16, off);
+                         self.b.emit(ldur(Width::B64, X16, X16, -8));
+-                        Ok(())
++                        Ok(None)
+                     }
+                     GenericArg::TablePart(tab_op, part_idx) => {
+                         self.load_word(tab_op, X16);
+@@ -532,7 +525,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                         let moff = (*method_idx as i64).wrapping_mul(16);
+                         self.b.load_at(Width::B64, X16, X16, moff);
+                         self.b.emit(ldur(Width::B64, X16, X16, -8));
+-                        Ok(())
++                        Ok(None)
+                     }
+                 }
+             }
+@@ -540,11 +533,11 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                 // Function pointer points to `descriptor + 8`; code pointer is at `[desc - 8]`!
+                 self.load_word(*op, X16);
+                 self.b.emit(ldur(Width::B64, X16, X16, -8));
+-                Ok(())
++                Ok(None)
+             }
+             FunctionRef::IndirectC(op) => {
+                 self.load_word(*op, X16);
+-                Ok(())
++                Ok(None)
+             }
+         }
+     }
+@@ -956,14 +949,11 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     self.store_word(to, X0);
+                 }
+             }
+-            Rvalue::BitCast(_, _, a) => {
++            // ChooseBits permits any NaN encoding. Like Rattle's baseline
++            // generator, preserve the actual bits. Canonical is a distinct op.
++            Rvalue::BitCast(_, _, a) | Rvalue::ChooseBits(_, a) => {
+                 self.write_operand_to(*a, FP, neg_off(h.depth))?;
+             }
+-            Rvalue::ChooseBits(fmt, a) => {
+-                self.load_word(*a, X0);
+-                emit_unary_scalar(&mut self.b, UnaryOp::Canonical, Ty::Float(*fmt));
+-                self.store_word(to, X0);
+-            }
+             Rvalue::Construct(ty, variant, fields) => {
+                 let c = self.resolve_ty(*ty)?;
+                 let _ = self
+@@ -1922,12 +1912,8 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                                     matches!(inner, Rvalue::SaturatingCast(..)),
+                                 );
+                             }
+-                            Rvalue::BitCast(_, _, a) => {
+-                                self.load_lane(*a, i, X0)?;
+-                            }
+-                            Rvalue::ChooseBits(fmt, a) => {
++                            Rvalue::BitCast(_, _, a) | Rvalue::ChooseBits(_, a) => {
+                                 self.load_lane(*a, i, X0)?;
+-                                emit_unary_scalar(&mut self.b, UnaryOp::Canonical, Ty::Float(*fmt));
+                             }
+                             Rvalue::Intrinsic(name, args) => {
+                                 let mut ops = Vec::new();
+@@ -2036,6 +2022,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     let tmp_bytes = h.size.wrapping_add(15) & !15u64;
+                     if tmp_bytes > 0 {
+                         self.b.sub_const(SP, SP, tmp_bytes);
++                        self.b.frame = self.b.frame.wrapping_add(tmp_bytes);
+                     }
+                     let mut i: u64 = 0;
+                     for raw_idx in indices.clone() {
+@@ -2056,6 +2043,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     }
+                     if tmp_bytes > 0 {
+                         self.b.add_const(SP, SP, tmp_bytes);
++                        self.b.frame = self.b.frame.wrapping_sub(tmp_bytes);
+                     }
+                 }
+             }
+@@ -2075,6 +2063,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     let tmp_bytes = h.size.wrapping_add(15) & !15u64;
+                     if tmp_bytes > 0 {
+                         self.b.sub_const(SP, SP, tmp_bytes);
++                        self.b.frame = self.b.frame.wrapping_add(tmp_bytes);
+                     }
+                     let mut i: u64 = 0;
+                     while i < count {
+@@ -2108,6 +2097,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     }
+                     if tmp_bytes > 0 {
+                         self.b.add_const(SP, SP, tmp_bytes);
++                        self.b.frame = self.b.frame.wrapping_sub(tmp_bytes);
+                     }
+                 }
+             }
+@@ -2122,6 +2112,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     let tmp_bytes = h.size.wrapping_add(15) & !15u64;
+                     if tmp_bytes > 0 {
+                         self.b.sub_const(SP, SP, tmp_bytes);
++                        self.b.frame = self.b.frame.wrapping_add(tmp_bytes);
+                     }
+                     let mut i: u64 = 0;
+                     while i < count {
+@@ -2160,6 +2151,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     }
+                     if tmp_bytes > 0 {
+                         self.b.add_const(SP, SP, tmp_bytes);
++                        self.b.frame = self.b.frame.wrapping_sub(tmp_bytes);
+                     }
+                 }
+             }
+@@ -2415,8 +2407,8 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                         ai = ai.wrapping_add(1);
+                     }
+
+-                    // Resolve target code address into X16 FIRST (clobbers X0..X15 only before loading args)
+-                    self.resolve_callee_into_x16(&fref)?;
++                    // Dynamic calls need X16 before argument setup. Direct calls need no scratch.
++                    let direct = self.resolve_callee(&fref)?;
+
+                     // Load stack args (index >= 6) into [SP + 8*(i - 6)]
+                     ai = 6;
+@@ -2454,8 +2446,14 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+
+                     // Hidden indirect-return pointer in X8 (RES_REG)
+                     let rh = self.home(to);
+-                    self.b.sub_const(RES_REG, FP, rh.depth);
+-                    self.b.emit(blr(X16));
++                    if !rh.is_word && rh.size > 0 {
++                        self.b.sub_const(RES_REG, FP, rh.depth);
++                    }
++                    if let Some(key) = direct {
++                        self.b.call_item(key);
++                    } else {
++                        self.b.emit(blr(X16));
++                    }
+                     if rh.is_word && rh.size > 0 {
+                         self.store_word(to, X0);
+                     }
+@@ -2493,15 +2491,23 @@ impl<'a, 'b> FnCtx<'a, 'b> {
+                     self.b.jump_item(rt_key(RT_OVERFLOW));
+                 }
+                 Statement::Cond(test, t_body, f_body) => {
+-                    let l_else = self.b.new_label();
+-                    let l_end = self.b.new_label();
++                    let end = self.b.new_label();
+                     self.load_word(test, X0);
+-                    self.b.cbz(X0, l_else);
+-                    self.emit_body(&t_body, cur_depth)?;
+-                    self.b.b(l_end);
+-                    self.b.bind(l_else);
+-                    self.emit_body(&f_body, cur_depth)?;
+-                    self.b.bind(l_end);
++                    if f_body.is_empty() {
++                        self.b.test(false, end);
++                        self.emit_body(&t_body, cur_depth)?;
++                    } else if t_body.is_empty() {
++                        self.b.test(true, end);
++                        self.emit_body(&f_body, cur_depth)?;
++                    } else {
++                        let other = self.b.new_label();
++                        self.b.test(false, other);
++                        self.emit_body(&t_body, cur_depth)?;
++                        self.b.b(end);
++                        self.b.bind(other);
++                        self.emit_body(&f_body, cur_depth)?;
++                    }
++                    self.b.bind(end);
+                 }
+                 Statement::Switch(scrut, arms, otherwise) => {
+                     let sty = self.operand_ty(scrut)?;
+@@ -2620,6 +2626,7 @@ pub fn compile_function(
+     generic_args: &[Concrete],
+     interner: &mut Interner,
+     foreign_adapters: &HashMap<u64, Crossing>,
++    short_branches: bool,
+ ) -> Result<CodeBuf, String> {
+     let env = types
+         .instantiate(&func.generics, generic_args)
+@@ -2703,7 +2710,8 @@ pub fn compile_function(
+         scratch_depth,
+     };
+
+-    // ---- Prologue: stack limit check + frame setup + save RES_REG & X0..X5 + copy params to homes
++    // ---- Prologue: stack limit check, frame setup, then arguments directly to homes.
++    ctx.b.short_branches = short_branches;
+     let ok_stack = ctx.b.new_label();
+     ctx.b.sub_const(X9, SP, frame_total.wrapping_add(16));
+     ctx.b.emit(cmp_reg(X9, LIMIT_REG));
+@@ -2714,35 +2722,28 @@ pub fn compile_function(
+     ctx.b.emit(stp_pre(FP, LR, SP, -2));
+     ctx.b.emit(mov_sp(FP, SP));
+     ctx.b.sub_const(SP, SP, frame_total);
+-    ctx.b.store_at(Width::B64, RES_REG, FP, -8);
+-
+-    let reg_params = param_count.min(6);
+-    let mut pi: usize = 0;
+-    while pi < reg_params {
+-        ctx.b.store_at(
+-            Width::B64,
+-            arg_reg(pi),
+-            FP,
+-            (-16i64).wrapping_sub((pi as i64).wrapping_mul(8)),
+-        );
+-        pi = pi.wrapping_add(1);
++    ctx.b.frame = frame_total;
++    let entry = ctx.b.words.len();
++    if !result_is_word && result_size > 0 {
++        ctx.b.store_at(Width::B64, RES_REG, FP, -8);
+     }
+
+-    pi = 0;
++    // copy_fixed uses only scratch registers, leaving later X0..X5 inputs intact.
++    let mut pi: usize = 0;
+     while pi < param_count {
+         let h = ctx.home(pi as Local);
+-        let in_off: i64 = if pi < 6 {
+-            (-16i64).wrapping_sub((pi as i64).wrapping_mul(8))
+-        } else {
+-            16i64.wrapping_add(((pi.wrapping_sub(6)) as i64).wrapping_mul(8))
+-        };
+         if h.size > 0 {
++            let source = if pi < 6 {
++                arg_reg(pi)
++            } else {
++                let off = 16i64.wrapping_add(((pi.wrapping_sub(6)) as i64).wrapping_mul(8));
++                ctx.b.load_at(Width::B64, X11, FP, off);
++                X11
++            };
+             if h.is_word {
+-                ctx.b.load_at(Width::B64, X9, FP, in_off);
+-                ctx.b.store_at(Width::from_bytes(h.size), X9, FP, neg_off(h.depth));
++                ctx.b.store_at(Width::from_bytes(h.size), source, FP, neg_off(h.depth));
+             } else {
+-                ctx.b.load_at(Width::B64, X11, FP, in_off);
+-                ctx.b.copy_fixed(FP, neg_off(h.depth), X11, 0, h.size);
++                ctx.b.copy_fixed(FP, neg_off(h.depth), source, 0, h.size);
+             }
+         }
+         pi = pi.wrapping_add(1);
+@@ -2777,6 +2778,9 @@ pub fn compile_function(
+     }
+
+     ctx.emit_body(&func.body, cursor)?;
++    let ranges: Vec<(u64, u64)> = ctx.homes.iter().map(|h| (h.depth, h.size)).collect();
++    ctx.b.promote(entry, &ranges);
++    ctx.b.simplify_copies();
+     ctx.b.resolve_labels();
+     Ok(ctx.b)
+ }
+diff --git a/rattle/compiler/backend/arm64/src/lib.rt b/rattle/compiler/backend/arm64/src/lib.rt
+index 96f059cc8ad0e52cf4560e373e97058f3c16d2ff..16789c25ecaead840fde78dff4f2aacd29748ce4 100644
+--- a/rattle/compiler/backend/arm64/src/lib.rt
++++ b/rattle/compiler/backend/arm64/src/lib.rt
+@@ -21,7 +21,7 @@ mod ops;
+ mod runtime;
+ mod sha256;
+
+-use crate::arm64::{movk, movz};
++use crate::arm64::{b_rel, bl_rel, movk, movz};
+ use crate::buf::*;
+ use crate::darwin::{DylibImport, LIBSYSTEM_IMPORTS};
+ use crate::data::{EncodedData, Interner};
+@@ -94,6 +94,17 @@ pub fn compile_program(
+     main_crate: &str,
+     foreign_dylib: Option<&str>,
+     limits: CompilationConfig,
++) -> Result<Vec<u8>, String> {
++    emit_program(crates, main_crate, foreign_dylib, limits, true)
++}
++
++#[partial]
++fn emit_program(
++    crates: &[Unit],
++    main_crate: &str,
++    foreign_dylib: Option<&str>,
++    limits: CompilationConfig,
++    short_branches: bool,
+ ) -> Result<Vec<u8>, String> {
+     // 1. Index all MIR declarations, functions, statics, thread-locals, and foreign crossings
+     let mut item_map = ItemMap::new(limits);
+@@ -202,6 +213,7 @@ pub fn compile_program(
+                 &callee.args,
+                 &mut interner,
+                 &foreign_adapters,
++                short_branches,
+             )?;
+             code_items.push((key, buf));
+         } else if key.kind == KIND_DESCRIPTOR {
+@@ -360,6 +372,11 @@ pub fn compile_program(
+         i = i.wrapping_add(1);
+     }
+
++    // B and BL span +/-128 MiB. For larger images select full-width calls instead.
++    if short_branches && text_size > 0x0800_0000 {
++        return emit_program(crates, main_crate, foreign_dylib, limits, false);
++    }
++
+     let mut data_rel: Vec<u64> = Vec::with_capacity(data_items.len());
+     let mut data_size: u64 = 0;
+     let mut total_relocs: u64 = 0;
+@@ -471,6 +488,17 @@ pub fn compile_program(
+                         ));
+                     };
+                     match fix.kind {
++                        FixupKind::Branch { link } => {
++                            let pc = layout.text_start.wrapping_add(text_bytes.len() as u64)
++                                .wrapping_add((fix.word_idx as u64).wrapping_mul(4));
++                            let delta = target_off.wrapping_sub(pc) as i64;
++                            if delta < -0x0800_0000 || delta >= 0x0800_0000 || (delta & 3) != 0 {
++                                return Err(String::from("arm64: text branch out of range"));
++                            }
++                            if let Some(word) = buf.words.get_mut(fix.word_idx) {
++                                *word = if link { bl_rel(delta >> 2) } else { b_rel(delta >> 2) };
++                            }
++                        }
+                         FixupKind::U32Offset { rd, addend } => {
+                             let val = target_off.wrapping_add(addend);
+                             if val > 0xFFFF_FFFF {
+diff --git a/rattle/compiler/backend/arm64/src/ops.rt b/rattle/compiler/backend/arm64/src/ops.rt
+index cec8c0aa95b9abadbd6d1bad1870b88f9d1b9025..02f2992eb26b66c0e26f79215665f6a79bab3ba7 100644
+--- a/rattle/compiler/backend/arm64/src/ops.rt
++++ b/rattle/compiler/backend/arm64/src/ops.rt
+@@ -206,15 +206,11 @@ fn emit_unary_float(b: &mut CodeBuf, op: UnaryOp, fmt: Format) {
+             b.emit(cset(X0, Cond::Vs));
+         }
+         UnaryOp::Canonical => {
+-            let ok = b.new_label();
++            // Keep the original bits (including signed zero) unless unordered.
++            // A conditional select avoids a branch at every MaybeNan::to_bits.
+             b.emit(fcmp(d, 0, 0));
+-            b.b_cond(Cond::Vc, ok);
+-            if d {
+-                b.load_imm(X0, 0x7FF8_0000_0000_0000);
+-            } else {
+-                b.load_imm(X0, 0x7FC0_0000);
+-            }
+-            b.bind(ok);
++            b.emit(if d { movz(X9, 0x7ff8, 3) } else { movz(X9, 0x7fc0, 1) });
++            b.emit(csel(X0, X0, X9, Cond::Vc));
+         }
+         UnaryOp::ToWhole(_, rounding) => {
+             match rounding {
+diff --git a/rattle/compiler/backend/arm64/src/runtime.rt b/rattle/compiler/backend/arm64/src/runtime.rt
+index 1a51967eca1cee2a625f8a27bb920840a97f421b..6e864de9d99c37153604ffc986c9c48f38adff87 100644
+--- a/rattle/compiler/backend/arm64/src/runtime.rt
++++ b/rattle/compiler/backend/arm64/src/runtime.rt
+@@ -19,11 +19,16 @@ pub fn rt_key(id: u64) -> ItemKey {
+     }
+ }
+
+-pub fn is_word_type(types: &Types<'_>, c: Concrete) -> bool {
++pub fn is_word_type(types: &mut Types<'_>, c: Concrete) -> bool {
+     match types.view(c) {
+         View::Scalar(Ty::Int(IntTy::U128 | IntTy::I128)) => false,
+         View::Scalar(_) => true,
+-        _ => false,
++        // The internal ABI can carry a one-word wrapper in the same register
++        // as its contents. Do not read past a packed or zero-sized object.
++        _ => match types.layout(c) {
++            Ok(layout) => matches!(layout.size(), 1 | 2 | 4 | 8),
++            Err(_) => false,
++        },
+     }
+ }
+
+@@ -1016,9 +1021,6 @@ pub fn emit_foreign_adapter(
+                 },
+                 sz,
+             ));
+-        } else if sz == 8 {
+-            // Opaque Rust Box<T> struct (passed by address in Rattle, by 8-byte value in C shim!)
+-            c_args.push((CArgSrc::RattleDeref64 { r_idx, offset: 0 }, 8));
+         } else {
+             return Err(String::from("arm64: unsupported foreign parameter size"));
+         }
+@@ -1090,9 +1092,7 @@ pub fn emit_foreign_adapter(
+     // 4. Write C return value into Rattle's return location
+     if ret_sz > 0 && !ret_is_word {
+         b.load_at(Width::B64, X9, FP, -8);
+-        if ret_sz == 8 {
+-            b.emit(str_uoff(Width::B64, X0, X9, 0));
+-        } else if ret_sz == 16 {
++        if ret_sz == 16 {
+             b.emit(str_uoff(Width::B64, X0, X9, 0));
+             b.emit(str_uoff(Width::B64, X1, X9, 1));
+         }
+diff --git a/rattle/compiler/backend/build/src/lib.rt b/rattle/compiler/backend/build/src/lib.rt
+index 7182a09bf17c691e0356a5efd5e45f06ebbf8e28..9380efc6a027c63e0e74a2aa3896cccb6af9931d 100644
+--- a/rattle/compiler/backend/build/src/lib.rt
++++ b/rattle/compiler/backend/build/src/lib.rt
+@@ -123,6 +123,32 @@ where
+     }
+ }
+
++/// Run the target-independent part of O3 for a generator which consumes MIR.
++/// Keep indirect calls on the generic ABI: the ARM64 generator does its own
++/// monomorphization and does not use the x86 runtime's descriptor copies.
++pub fn optimized_mir<level l>(
++    program: Program<'_>,
++    mut config: Config,
++    pool: &Pool,
++) -> Result<Option<Vec<Unit>>, BuildError>
++where
++    l >= 1,
++    logic l
++{
++    let units = passes::run(config.passes(), program, pool)?;
++    let Some(optimizer) = config.optimizer_mut() else {
++        return Ok(None);
++    };
++    optimizer.budget.specializes_pointers = false;
++    let optimized = optimize::run(
++        units, Some(optimizer), program, &profile::Profile::none(), &Outgrown::none(), pool,
++    )?;
++    match optimized.units {
++        Units::Changed(kept) => Ok(Some(kept)),
++        Units::Given(_) => Ok(None),
++    }
++}
++
+ fn run_stages<level l>(
+     program: Program<'_>,
+     config: &mut Config,
+diff --git a/rattle/compiler/cli/rattle/src/build.rt b/rattle/compiler/cli/rattle/src/build.rt
+index 962c4b303db0bb00b46d919e43f23ab0c8a58c70..3b68ac683c6d7de468bdff7b11c207901a2cee4e 100644
+--- a/rattle/compiler/cli/rattle/src/build.rt
++++ b/rattle/compiler/cli/rattle/src/build.rt
+@@ -88,6 +88,10 @@ fn build_listed<'a>(
+     steps::check_versions(&build.versions)?;
+
+     if is_arm64 {
++        if matches!(arguments.level(), Level::O3) {
++            pool.grow(most_threads, started);
++            pool.set_brief(false);
++        }
+         whole::write_executable(arguments, &build.bodies, pool)?;
+         return note_unproved();
+     }
+diff --git a/rattle/compiler/cli/rattle/src/build/whole.rt b/rattle/compiler/cli/rattle/src/build/whole.rt
+index aa769bf1084313f231275a7df5183e12f9e5fcd4..4d45931d918d52983491447ae6c831c94f9a6b1a 100644
+--- a/rattle/compiler/cli/rattle/src/build/whole.rt
++++ b/rattle/compiler/cli/rattle/src/build/whole.rt
+@@ -32,16 +32,6 @@ pub fn write_executable(
+     }
+     steps::check_ids(&crates, arguments.crate_name)?;
+
+-    if matches!(arguments.target, Target::Arm64Macos) {
+-        let image = arm64_macos::compile_program(
+-            &crates,
+-            arguments.crate_name,
+-            arguments.image,
+-            arguments.limits,
+-        )?;
+-        return disk::write_executable_bytes(arguments.output, &image);
+-    }
+-
+     let main = ItemId::root(arguments.crate_name).child("main");
+     let program = Program {
+         crates: &crates,
+@@ -51,6 +41,11 @@ pub fn write_executable(
+         limits: arguments.limits,
+         runtime: arguments.runtime(),
+     };
++    if matches!(arguments.target, Target::Arm64Macos) {
++        let image = proved::apple_image(arguments, program, arguments.image, pool)?;
++        return disk::write_executable_bytes(arguments.output, &image);
++    }
++
+     let message = match proved::build(arguments, program, config::of(arguments), pool) {
+         Ok(built) => return disk::write_executable(arguments.output, &built.bytes),
+         Err(message) => message,
+diff --git a/rattle/compiler/cli/rattle/src/hosted.rt b/rattle/compiler/cli/rattle/src/hosted.rt
+index e228118ba670f6e5d7124d590f00ada114266e34..3120246dfc5d6b4fa8418eef959324482eefae7b 100644
+--- a/rattle/compiler/cli/rattle/src/hosted.rt
++++ b/rattle/compiler/cli/rattle/src/hosted.rt
+@@ -29,12 +29,16 @@ pub fn write_executable(
+ ) -> Result<(), String> {
+     if matches!(arguments.target, Target::Arm64Macos) {
+         axioms::check(&arguments.axioms, verdict.imports())?;
+-        let image = arm64_macos::compile_program(
+-            verdict.crates(),
+-            arguments.crate_name,
+-            arguments.image,
+-            verdict.limits(),
+-        )?;
++        let hints = bodies::read_all(&arguments.bodies, verdict.limits())?;
++        let program = Program {
++            crates: verdict.crates(),
++            hints: &hints,
++            assembly: &[],
++            main: verdict.main(),
++            limits: verdict.limits(),
++            runtime: arguments.runtime(),
++        };
++        let image = proved::apple_image(arguments, program, arguments.image, pool)?;
+         ids.with_own()?;
+
+         let list = axioms::list(verdict.imports(), logic_axioms);
+diff --git a/rattle/compiler/cli/rattle/src/proved.rt b/rattle/compiler/cli/rattle/src/proved.rt
+index 6774985a4f282d29158494393416bf02f1175ef3..0df22fc0a92a873d338e8d9f70ff27d028faa80c 100644
+--- a/rattle/compiler/cli/rattle/src/proved.rt
++++ b/rattle/compiler/cli/rattle/src/proved.rt
+@@ -37,12 +37,16 @@ pub fn write_executable(
+ ) -> Result<(), String> {
+     if matches!(arguments.target, Target::Arm64Macos) {
+         ids.with_own()?;
+-        let image = arm64_macos::compile_program(
+-            verdict.crates(),
+-            arguments.crate_name,
+-            None,
+-            verdict.limits(),
+-        )?;
++        let hints = bodies::read_all(&arguments.bodies, verdict.limits())?;
++        let program = Program {
++            crates: verdict.crates(),
++            hints: &hints,
++            assembly: &[],
++            main: verdict.main(),
++            limits: verdict.limits(),
++            runtime: config,
++        };
++        let image = apple_image(arguments, program, None, pool)?;
+         return disk::write_executable_bytes(arguments.output, &image);
+     }
+     let bytes = executable(arguments, verdict, config, pool)?;
+@@ -57,6 +61,36 @@ pub fn write_executable(
+     disk::end_executable(arguments.output, file, &partial, outcome)
+ }
+
++/// Both builds and verdicts lower the same MIR on Apple Silicon. The verdict
++/// is about the source MIR. This native code generator is outside that proof.
++#[never_panics]
++#[unconfined]
++pub fn apple_image(
++    arguments: &Arguments<'_>,
++    program: Program<'_>,
++    dylib: Option<&str>,
++    pool: &Pool,
++) -> Result<Vec<u8>, String> {
++    let optimized = if matches!(arguments.level(), cli::arguments::Level::O3) {
++        let settings = config::of(arguments).keeping_atomics();
++        match worded(arguments, backend::optimized_mir(program, settings, pool)) {
++            Ok(changed) => changed,
++            Err(message) if arguments.refuses_fallback => return Err(message),
++            Err(message) => {
++                disk::note(&format!("note: using original MIR after O3 failed: {message}"))?;
++                None
++            }
++        }
++    } else {
++        None
++    };
++    let units = match &optimized {
++        Some(changed) => changed.as_slice(),
++        None => program.crates,
++    };
++    arm64_macos::compile_program(units, arguments.crate_name, dylib, program.limits)
++}
++
+ /// The last `requires` is for a verdict with an `asm fn`.
+ #[never_panics]
+ fn write_built<level l>(
