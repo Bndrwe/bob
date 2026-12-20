@@ -876,7 +876,7 @@ pub struct RenderSettings {
 
 /// Only collected for scene GLBs. Each placement follows the same slot in parts,
 /// including replacement and deletion. Other exporters keep the world-space meshes.
-#[derive(Drop)]
+#[derive(Drop, Clone)]
 pub struct GlbInstances {
     pub groups: usize,
     pub placements: Vec<Option<GlbPlacement>>,
@@ -884,14 +884,14 @@ pub struct GlbInstances {
 
 /// Only live parts retain the source mesh. Reassigning a name or calling del
 /// releases its reference, even if many inst calls reuse the same names.
-#[derive(Drop)]
+#[derive(Drop, Clone)]
 pub struct GlbPlacement {
     pub group: usize,
     pub source: std::sync::Arc<Mesh>,
     pub transform: Mat,
 }
 
-#[derive(Drop)]
+#[derive(Drop, Clone)]
 pub struct Scene {
     pub parts: Vec<(String, Mesh)>,
     pub glb_instances: Option<GlbInstances>,
@@ -1693,6 +1693,18 @@ impl Interp {
         self.assets = assets;
     }
 
+    /// Fork only opt-in sessions. The one-shot evaluator does not snapshot anything.
+    pub fn fork_session(&self) -> Interp {
+        let mut it = Interp::new();
+        it.scene = self.scene.clone();
+        it.scene.log.clear();
+        it.scene.warn.clear();
+        it.vars = self.vars.clone();
+        it.funcs = self.funcs.clone();
+        it.time = self.time;
+        it
+    }
+
     fn lookup(&self, name: &str) -> Option<Value> {
         let mut i = self.vars.len();
         while i > 0 {
@@ -1751,14 +1763,33 @@ impl Interp {
     }
 
     /// Runs a parsed script (see `parse`).
-    pub fn run(&mut self, mut prog: Vec<Stmt>) -> Result<(), String> {
+    pub fn run(&mut self, prog: Vec<Stmt>) -> Result<(), String> {
+        self.run_script(prog, false)
+    }
+
+    pub fn run_session(&mut self, src: &str) -> Result<(), String> {
+        self.run_script(parse(src)?, true)
+    }
+
+    fn run_script(&mut self, mut prog: Vec<Stmt>, replace_defs: bool) -> Result<(), String> {
         // Taken from the end of a reversed list, which keeps the code for a partly used
         // iterator of statements out.
         prog.reverse();
         while let Some(st) = prog.pop() {
             match st {
                 Stmt::Def(name, params, body) => {
-                    self.funcs.push(std::rc::Rc::new(Func { name, params, body }));
+                    let func = std::rc::Rc::new(Func { name, params, body });
+                    if replace_defs {
+                        let mut i = 0;
+                        while i < self.funcs.len() && !is(&self.funcs[i].name, &func.name) {
+                            i += 1;
+                        }
+                        if i < self.funcs.len() {
+                            *self.funcs.at_mut(i) = func;
+                            continue;
+                        }
+                    }
+                    self.funcs.push(func);
                 }
                 Stmt::Assign(name, e, line) => {
                     self.line = line;
@@ -3863,6 +3894,7 @@ Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix te
 @cli
 bob eval [--json|--full] [--strict|--no-strict] [--out f.glb|.stl|.obj]... [--render f.png|.gif|.y4m] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
 bob eval [options] [--out-dir DIR] [--ext glb|stl|obj|png]... [--variant "a=1;b=2"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect f.stl|f.obj   bob spec [topic]   bob version
+bob session [--unit UNIT] [--out FILE.glb|.obj|.stl]...  (JSON Lines; see docs/SESSION.md)
  --json: {"ok","elapsed_ms","parts":{name:{faces,watertight,volume,bbox_min,bbox_max}}} to 4 digits; a part adds components if not 1, genus if not 0,
   material if set, boundary_edges, non_manifold_edges, open_at if leaky; then lights, warnings, log, written, render if any. Error: {"ok":false,"error":"line L col C: ..."}
  volume(p) and bbox(p) return numbers; section(part,z), clearance(a,b), print(...) write to "log"

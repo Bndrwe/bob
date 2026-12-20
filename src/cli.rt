@@ -893,6 +893,272 @@ fn cmd_run(mut o: Opts) -> Result<(), String> {
     if ok { Ok(()) } else { Err(String::new()) }
 }
 
+// A session never activates render-time image loading or accepts input file paths.
+const SESSION_LINE_BYTES: usize = 4 * 1024 * 1024;
+const SESSION_HISTORY: usize = 16;
+
+#[derive(Drop)]
+struct Session {
+    live: Interp,
+    revision: usize,
+    unit: String,
+    undo: Vec<Interp>,
+    redo: Vec<Interp>,
+    saves: Vec<(String, Interp)>,
+    exported: Option<usize>,
+    outputs: Vec<(String, String)>,
+}
+
+fn known_unit(unit: &str) -> bool {
+    matches!(unit, "m" | "cm" | "mm" | "um" | "in" | "ft")
+}
+
+fn session_report(it: &Interp, revision: usize, exported: bool, messages: &Vec<String>) -> String {
+    let mut parts = String::new();
+    let mut log = String::new();
+    let mut used = String::new();
+    for name in &it.scene.used {
+        put!(used, Sep, Quoted(name, true));
+    }
+    for (name, m) in &it.scene.parts {
+        put!(parts, Sep, part_json(name, m, true).0);
+    }
+    for line in messages {
+        put!(log, Sep, Quoted(line, true));
+    }
+    cat!("{\"ok\":true,\"revision\":", revision, ",\"unit\":", Quoted(&it.scene.units, true),
+        ",\"export_current\":", exported, ",\"preview_current\":false,\"instances\":0,\"parts\":{",
+        parts, "},\"used\":[", used, "],\"log\":[", log, "]}")
+}
+
+#[unconfined]
+fn publish_session_output(path: &str, data: &Vec<u8>) -> Result<(), String> {
+    use std::io::Write;
+    // A sibling file keeps rename on one filesystem. Never truncate the old output
+    // if writing or closing the new file fails, or follow an existing temp symlink.
+    let tmp = cat!(path, ".bob-", std::process::id(), ".part");
+    let mut file = std::fs::File::create_new(tmp.as_str()).map_err(|e| io_failed("creating ", &tmp, &e))?;
+    let wrote = file.write_all(data);
+    let closed = file.close();
+    let result = wrote.and_then(|_| closed).and_then(|_| std::fs::rename(tmp.as_str(), path));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(tmp.as_str());
+        return Err(io_failed("publishing ", path, &e));
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn session_output(sc: &Scene, request: &crate::json::Json, outputs: &Vec<(String, String)>) -> Result<(), String> {
+    let requested = request.field("out")?.text()?;
+    let (_, path) = outputs.iter().find(|(name, _)| is(name, requested))
+        .ok_or_else(|| st("session output must be declared with --out at launch"))?;
+    let selection = request.name("part", "")?;
+    let mut refs = Vec::new();
+    for (name, m) in &sc.parts {
+        if selection.is_empty() || is(name, &selection) {
+            refs.push((name.as_str(), m));
+        }
+    }
+    if refs.is_empty() {
+        return Err(st("no matching part to export"));
+    }
+    let data = if is_stl(path) {
+        export::stl(&refs.iter().map(|p| p.1).collect())
+    } else if is_obj(path) {
+        export::obj(&refs)
+    } else {
+        export::glb(&refs, Some(sc))
+    };
+    publish_session_output(path, &data)
+}
+
+fn push_history(stack: &mut Vec<Interp>, item: Interp) {
+    if stack.len() >= SESSION_HISTORY {
+        stack.remove(0);
+    }
+    stack.push(item);
+}
+
+#[unconfined]
+fn request_line(s: &mut Session, line: &[u8]) -> Result<String, String> {
+    let request = crate::json::parse(line)?;
+    let op = request.field("op")?.text()?;
+    if let Some(want) = request.find("revision") {
+        if want.index()? != s.revision {
+            return Err(st("stale revision"));
+        }
+    }
+    let has_out = request.find("out").is_some();
+    if has_out && !matches!(op, "eval" | "export") {
+        return Err(st("out requires eval or export"));
+    }
+    if request.find("params").is_some() || request.find("view").is_some() {
+        return Err(st("parameter overrides and views are not supported"));
+    }
+    let mut log = Vec::new();
+    let mut exported = false;
+    let edits = matches!(op, "eval" | "rollback" | "undo" | "redo" | "reset");
+    if edits && s.revision >= 4294967295 {
+        return Err(st("session revision limit reached; start a new session"));
+    }
+    match op {
+        "eval" | "query" => {
+            let mut trial = s.live.fork_session();
+            trial.run_session(request.field("script")?.text()?)?;
+            if !trial.missing_assets.is_empty() {
+                return Err(st("session scripts cannot load mesh assets"));
+            }
+            trial.scene.log.append(&mut trial.scene.warn);
+            if op == "query" {
+                return Ok(session_report(&trial, s.revision, false, &trial.scene.log));
+            }
+            if has_out {
+                session_output(&trial.scene, &request, &s.outputs)?;
+                exported = true;
+            }
+            std::mem::swap(&mut log, &mut trial.scene.log);
+            push_history(&mut s.undo, std::mem::replace(&mut s.live, trial));
+            s.redo.clear();
+        }
+        "inspect" => {}
+        "lint" => {
+            for (name, mesh) in &s.live.scene.parts {
+                if !report(mesh).watertight {
+                    log.push(cat!(name, ": solid is not watertight"));
+                }
+            }
+        }
+        "export" => {
+            session_output(&s.live.scene, &request, &s.outputs)?;
+            exported = true;
+        }
+        "checkpoint" => {
+            let label = request.field("name")?.text()?;
+            if label.is_empty() || label.len() > 128 {
+                return Err(st("checkpoint name must be 1 to 128 bytes"));
+            }
+            s.saves.retain(|(name, _)| !is(name, label));
+            if s.saves.len() >= SESSION_HISTORY {
+                return Err(st("checkpoint limit reached"));
+            }
+            s.saves.push((st(label), s.live.fork_session()));
+        }
+        "rollback" => {
+            let label = request.name("name", "")?;
+            let index = s.saves.iter().rposition(|(n, _)| label.is_empty() || is(n, &label))
+                .ok_or_else(|| st("unknown checkpoint"))?;
+            s.live = s.saves[index].1.fork_session();
+            s.saves.truncate(index + 1);
+            s.undo.clear();
+            s.redo.clear();
+        }
+        "undo" => {
+            let previous = s.undo.pop().ok_or_else(|| st("no earlier edit"))?;
+            push_history(&mut s.redo, std::mem::replace(&mut s.live, previous));
+        }
+        "redo" => {
+            let next = s.redo.pop().ok_or_else(|| st("no later edit"))?;
+            push_history(&mut s.undo, std::mem::replace(&mut s.live, next));
+        }
+        "reset" => {
+            s.live = Interp::new();
+            s.live.scene.units = st(&s.unit);
+            s.saves.clear();
+            s.undo.clear();
+            s.redo.clear();
+        }
+        _ => return Err(st("unknown session operation")),
+    }
+    if edits {
+        s.revision += 1;
+    }
+    if exported {
+        s.exported = Some(s.revision);
+    }
+    Ok(session_report(&s.live, s.revision, s.exported == Some(s.revision), &log))
+}
+
+#[unconfined]
+fn session_output_path(path: &str) -> Result<String, String> {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().ok_or_else(|| st("session output must name a file"))?;
+    let parent = p.parent().and_then(|p| p.to_str()).ok_or_else(|| st("invalid session output path"))?;
+    let parent = if parent.is_empty() { "." } else { parent };
+    let dir = std::fs::canonicalize(parent).map_err(|e| io_failed("resolving ", parent, &e))?;
+    let resolved = dir.as_path().join(name);
+    resolved.as_path().to_str().map(st).ok_or_else(|| st("session output path is not UTF-8"))
+}
+
+#[unconfined]
+fn session(args: &Vec<String>) -> Result<(), String> {
+    let mut state = Session {
+        live: Interp::new(), revision: 0, unit: st("m"),
+        undo: Vec::new(), redo: Vec::new(), saves: Vec::new(), exported: None, outputs: Vec::new(),
+    };
+    let mut opts = args.iter().skip(2);
+    while let Some(flag) = opts.next() {
+        match flag.as_str() {
+            "--out" => {
+                let path = opts.next().ok_or_else(|| st("--out needs a path"))?;
+                if !(is_stl(path) || is_obj(path) || ends_with_ci(path, ".glb")) {
+                    return Err(st("session outputs must be GLB, OBJ or STL"));
+                }
+                let target = session_output_path(path)?;
+                if state.outputs.len() >= 16 || state.outputs.iter().any(|(_, p)| is(p, &target)) {
+                    return Err(st("duplicate output path or output limit reached"));
+                }
+                state.outputs.push((st(path), target));
+            }
+            "--unit" => {
+                let unit = opts.next().ok_or_else(|| st("--unit needs a value"))?;
+                if !known_unit(unit) {
+                    return Err(st("expected unit m, cm, mm, um, in or ft"));
+                }
+                state.unit = st(unit);
+            }
+            "--no-fs" => {} // No session operation loads input files.
+            _ => return Err(cat!("unknown session option: ", flag)),
+        }
+    }
+    state.live.scene.units = st(&state.unit);
+    let mut stdin = std::io::stdin();
+    let mut buffer = [0u8; 8192];
+    let mut line = Vec::new();
+    loop {
+        let n = stdin.read(&mut buffer).map_err(|e| cat!("session input: ", e))?;
+        if n == 0 && line.is_empty() {
+            break;
+        }
+        for i in 0..n.max(1) {
+            if n > 0 && buffer[i] != b'\n' {
+                if line.len() <= SESSION_LINE_BYTES {
+                    line.push(buffer[i]);
+                }
+                continue;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            let result = if line.len() > SESSION_LINE_BYTES {
+                Err(st("request exceeds 4 MiB"))
+            } else {
+                request_line(&mut state, &line)
+            };
+            match result {
+                Ok(data) => say(&cat!(data, "\n")),
+                Err(e) => say(&cat!("{\"ok\":false,\"revision\":", state.revision,
+                    ",\"error\":", Quoted(&e, true), "}\n")),
+            }
+            line.clear();
+        }
+        if n == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
 #[unconfined]
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
@@ -901,6 +1167,7 @@ fn real_main() -> Result<(), String> {
         return Ok(());
     }
     match args[1].as_str() {
+        "session" => session(&args),
         "eval" | "render" => {
             let o = parse_opts(&args, 2)?;
             if is(&args[1], "render") && o.renders.is_empty() && o.exts.is_empty() {

@@ -1,0 +1,263 @@
+// Small bounded JSON reader for the command interface.
+use crate::math::*;
+use crate::text::st;
+
+#[derive(Drop)]
+pub enum Json {
+    Null,
+    Bool,
+    Number(Real),
+    Text(String),
+    List,
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    pub fn find(&self, k: &str) -> Option<&Json> {
+        if let Json::Object(entries) = self {
+            for (key, value) in entries {
+                if key == k {
+                    return Some(value);
+                }
+            }
+        }
+        None
+    }
+    pub fn field(&self, k: &str) -> Result<&Json, String> {
+        self.find(k).ok_or_else(|| cat!("missing field ", k))
+    }
+    pub fn number(&self) -> Result<Real, String> {
+        match self {
+            Json::Number(n) => Ok(*n),
+            _ => Err(st("expected a finite number")),
+        }
+    }
+    pub fn index(&self) -> Result<usize, String> {
+        let n = self.number()?;
+        if n < rl(0.0) || n.floor() != n || n > rl(4294967295.0) {
+            return Err(st("invalid unsigned index"));
+        }
+        Ok(n.to_usize())
+    }
+    pub fn text(&self) -> Result<&str, String> {
+        match self {
+            Json::Text(s) => Ok(s),
+            _ => Err(st("expected text")),
+        }
+    }
+    pub fn name(&self, k: &str, default: &str) -> Result<String, String> {
+        match self.find(k) {
+            Some(v) => Ok(st(v.text()?)),
+            None => Ok(st(default)),
+        }
+    }
+
+}
+
+#[derive(Drop)]
+struct Reader<'a> {
+    src: &'a [u8],
+    at: usize,
+    remaining: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn peek(&self) -> u8 {
+        if self.at < self.src.len() {
+            self.src[self.at]
+        } else {
+            0
+        }
+    }
+    fn advance(&mut self) {
+        // Keep the cursor within the input, including at end-of-input.
+        if self.at < self.src.len() {
+            self.at += 1;
+        }
+    }
+    fn space(&mut self) {
+        while matches!(self.peek(), b' ' | b'\r' | b'\t' | b'\n') {
+            self.advance();
+        }
+    }
+    fn take(&mut self, c: u8) -> bool {
+        if self.peek() == c {
+            self.advance();
+            true
+        } else {
+            false
+        }
+    }
+    fn hex(&mut self) -> Result<u32, String> {
+        let mut n = 0;
+        for _ in 0..4 {
+            let c = self.peek();
+            let digit = match c {
+                b'0'..=b'9' => c - b'0',
+                b'a'..=b'f' => 10 + c - b'a',
+                b'A'..=b'F' => 10 + c - b'A',
+                _ => return Err(st("invalid unicode escape")),
+            };
+            n = (n << 4) | digit as u32;
+            self.advance();
+        }
+        Ok(n)
+    }
+    fn string(&mut self) -> Result<String, String> {
+        if !self.take(b'"') {
+            return Err(st("expected quoted text"));
+        }
+        let mut data = Vec::new();
+        while !self.take(b'"') {
+            let c = self.peek();
+            if c < 32 {
+                return Err(st("invalid JSON string"));
+            }
+            self.advance();
+            if c != b'\\' {
+                data.push(c);
+                continue;
+            }
+            let esc = self.peek();
+            self.advance();
+            match esc {
+                b'"' | b'\\' | b'/' => data.push(esc),
+                b'n' => data.push(10),
+                b'r' => data.push(13),
+                b't' => data.push(9),
+                b'b' => data.push(8),
+                b'f' => data.push(12),
+                b'u' => {
+                    let mut cp = self.hex()?;
+                    if cp >= 0xd800 && cp <= 0xdbff {
+                        if !self.take(b'\\') || !self.take(b'u') {
+                            return Err(st("missing low surrogate"));
+                        }
+                        let low = self.hex()?;
+                        if low < 0xdc00 || low > 0xdfff {
+                            return Err(st("invalid low surrogate"));
+                        }
+                        cp = 65536 + (cp - 0xd800) * 1024 + low - 0xdc00;
+                    }
+                    let ch = char::from_u32(cp).ok_or_else(|| st("invalid unicode codepoint"))?;
+                    let mut buf = [0u8; 4];
+                    data.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+                _ => return Err(st("invalid JSON escape")),
+            }
+        }
+        String::from_utf8(data).map_err(|_| st("JSON must be UTF-8"))
+    }
+    fn digits(&mut self) -> Result<(), String> {
+        let start = self.at;
+        while matches!(self.peek(), b'0'..=b'9') {
+            self.advance();
+        }
+        if self.at == start { Err(st("expected JSON digits")) } else { Ok(()) }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Json, String> {
+        if depth >= 64 || self.remaining == 0 {
+            return Err(st("JSON exceeds nesting or value budget"));
+        }
+        self.remaining -= 1;
+        self.space();
+        if self.take(b'{') {
+            let mut items: Vec<(String, Json)> = Vec::new();
+            self.space();
+            if !self.take(b'}') {
+                loop {
+                    self.space();
+                    let k = self.string()?;
+                    // A request needs few fields; keep duplicate checks bounded.
+                    if items.len() >= 32 || items.iter().any(|(key, _)| key == &k) {
+                        return Err(st("too many or duplicate JSON keys"));
+                    }
+                    self.space();
+                    if !self.take(b':') {
+                        return Err(st("expected a colon after object key"));
+                    }
+                    let v = self.value(depth + 1)?;
+                    items.push((k, v));
+                    self.space();
+                    if self.take(b'}') {
+                        break;
+                    }
+                    if !self.take(b',') {
+                        return Err(st("expected object delimiter"));
+                    }
+                }
+            }
+            return Ok(Json::Object(items));
+        }
+        if self.take(b'[') {
+            self.space();
+            if !self.take(b']') {
+                loop {
+                    let _ = self.value(depth + 1)?;
+                    self.space();
+                    if self.take(b']') {
+                        break;
+                    }
+                    if !self.take(b',') {
+                        return Err(st("expected array delimiter"));
+                    }
+                }
+            }
+            return Ok(Json::List);
+        }
+        if self.peek() == b'"' {
+            return Ok(Json::Text(self.string()?));
+        }
+        let start = self.at;
+        if matches!(self.peek(), b'a'..=b'z') {
+            while matches!(self.peek(), b'a'..=b'z') {
+                self.advance();
+            }
+            let word = std::str::from_utf8(self.src.get(start..self.at).ok_or_else(|| st("invalid JSON token"))?)
+                .map_err(|_| st("invalid JSON"))?;
+            return match word {
+                "null" => Ok(Json::Null),
+                "false" | "true" => Ok(Json::Bool),
+                _ => Err(st("invalid JSON literal")),
+            };
+        }
+        self.take(b'-');
+        if self.take(b'0') {
+            if matches!(self.peek(), b'0'..=b'9') {
+                return Err(st("leading zero in JSON number"));
+            }
+        } else {
+            self.digits()?;
+        }
+        if self.take(b'.') {
+            self.digits()?;
+        }
+        if self.take(b'e') || self.take(b'E') {
+            if !self.take(b'+') {
+                self.take(b'-');
+            }
+            self.digits()?;
+        }
+        let word = std::str::from_utf8(self.src.get(start..self.at).ok_or_else(|| st("invalid JSON token"))?)
+            .map_err(|_| st("invalid JSON"))?;
+        match parse_f64(word) {
+            Some(n) if n.is_finite() => Ok(Json::Number(rl(n))),
+            _ => Err(cat!("invalid JSON at byte ", start)),
+        }
+    }
+}
+
+pub fn parse(data: &[u8]) -> Result<Json, String> {
+    let mut reader = Reader {
+        src: data,
+        at: 0,
+        remaining: 500000,
+    };
+    let root = reader.value(0)?;
+    reader.space();
+    if reader.at != data.len() {
+        return Err(st("unexpected trailing JSON"));
+    }
+    Ok(root)
+}
