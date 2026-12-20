@@ -786,6 +786,60 @@ fn pose_value(q: (V3,V3)) -> Value {
     Value::List(vec![v3val(q.0),v3val(q.1)])
 }
 
+fn plan6(a: &Args) -> Result<Value,String> {
+    let targets = match a.get(0,"target") {
+        Some(Value::List(xs)) if !xs.is_empty() && xs.len() <= 256 => xs,
+        _=>return Err(st("plan6: expected 1 to 256 goals")),
+    };
+    let mut arm = arm_options(a)?;
+    arm.low = arm.low.max(V3::splat(rl(-180.0)));
+    arm.high = arm.high.min(V3::splat(rl(180.0)));
+    let start = match a.kw("previous") {
+        Some(v)=>pose_pair(v)?, None=>return Err(st("plan6: previous pose required")),
+    };
+    let tool = match a.kw("tool") { Some(v)=>spatial_point(v)?, None=>V3::zero() };
+    let roll = arm_limits(a,"wrist_roll")?;
+    let tilt = arm_limits(a,"wrist_pitch")?;
+    let twist = arm_limits(a,"wrist_yaw")?;
+    let radius = match a.kw("radius") {
+        Some(Value::Num(r)) if *r >= rl(0.0) => *r,
+        None=>rl(0.1),
+        _=>return Err(st("plan6: radius must be nonnegative")),
+    };
+    let mut spheres = Vec::new();
+    if let Some(v) = a.kw("obstacles") {
+        match v {
+            Value::List(xs) if xs.len() <= 64 => {
+                for obj in xs {
+                    if let Value::List(pair) = obj {
+                        if pair.len() == 2 {
+                            if let Value::Num(r) = pair.at(1) {
+                                if *r > rl(0.0) {
+                                    spheres.push((spatial_point(pair.at(0))?,*r));
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    return Err(st("plan6: expected sphere (center,positive radius)"));
+                }
+            }
+            _=>return Err(st("plan6: expected up to 64 spheres")),
+        }
+    }
+    let scene = crate::collision::Scene { spheres,radius,tool };
+    let planner = crate::planner::Planner { arm,scene,
+        low:v3(roll.0,tilt.0,twist.0), high:v3(roll.1,tilt.1,twist.1) };
+    let mut goals = Vec::new();
+    for t in targets { goals.push(pose_pair(t)?); }
+    let mut out = Vec::new();
+    match planner.plan(start,&goals) {
+        Ok(path)=>{ for q in path { out.push(pose_value(q)); } }
+        Err(msg)=>return Err(cat!("plan6: ",msg)),
+    }
+    Ok(Value::List(out))
+}
+
 fn wrist_ik(a: &Args, path: bool) -> Result<Value,String> {
     let target = match a.get(0,"target") { Some(v)=>v, None=>return Err(st("ik6: missing target")) };
     let arm = arm_options(a)?;
@@ -2158,6 +2212,7 @@ impl Interp {
             return Ok(mesh_val(m));
         }
         match name {
+            "plan6" => plan6(a),
             "ik6" => wrist_ik(a, false),
             "ik6_path" => wrist_ik(a, true),
             "ik3" => spatial_ik(a, false),
@@ -3781,6 +3836,7 @@ Args go by position or name. Shapes are centred on the origin; all take at=(x,y,
  polygon(n,r,h) plane(sx,sy) extrude2d([(x,y),...],z0,z1,holes=) revolve([(r,z),...],segs=32) (about z; last=first: a ring)
  tube([(x,y,z),...],r=0.08|[r,...]) arc_tube(center,rx,rz=rx,start=-90,end=90,r=0.08) sweep(profile2d,path3d)
 Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) array(n,step) radial(n,r=,axis=)
+ plan6(goals,l1,l2,previous=,wrist_roll=,wrist_pitch=,wrist_yaw=,radius=,obstacles=) returns start and joint knots.
  ik6(((x,y,z),(rx,ry,rz)),l1,l2,tool=,previous=,max_step=) returns (arm,wrist) triples. ik6_path accepts a list.
  ik3((x,y,z),l1,l2,previous=,yaw=,pitch=,elbow=,max_step=) returns yaw,pitch,elbow degrees. ik3_path takes a list of targets.
  ik2(x,y,l1,l2,shoulder=(min,max),elbow=(min,max),bend=0) gives local angles in degrees.

@@ -1,3 +1,6 @@
+# BOB-MP-06
+Branch aya/motion-planning based on 92842d2. Fork maintainer owns integration. Unproved build passed all six generators. 732 training and 332 evaluation records. 34056 sampled configurations, 13 negative controls. Zero-length tool reference fixed using point distance. Next evaluate more varied obstacle layouts and time parametrization. No weights trained or formal proofs run. See PROJECT.md.
+
 # BOB-IK-05
 Branch aya/wrist-6dof based on 8702cf8. Fork maintainer owns integration. Unproved build passed five generators, 636 train and 296 evaluation examples. Wrist verification covered 1664 vertices, 158 path samples and seven invalid requests. Graphify now resolves the inferred solve_pose path. No weights trained. Next test wrist stops and paths where greedy selection encounters a later stop. See PROJECT.md.
 

@@ -8,3 +8,5 @@ For IK run bench/dust_arm.cjs as documented in PROJECT.md.
 For spatial IK keep the solver independent from scene types and run bench/dust_spatial.cjs as documented in PROJECT.md.
 
 Keep wrist math in src/wrist.rt. Run bench/dust_wrist.cjs and all prior generators after changing shared IK code.
+
+Keep planning and collision geometry separate. Run bench/dust_plan.cjs with the earlier generators.

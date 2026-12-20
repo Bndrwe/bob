@@ -12,7 +12,7 @@ fn near(q: V3, seed: V3) -> V3 {
     seed.add(v3(wrap(d.x),wrap(d.y),wrap(d.z)))
 }
 
-fn orientations(local: &Mat, seed: V3) -> [V3; 2] {
+pub fn orientations(local: &Mat, seed: V3) -> [V3; 2] {
     let r = &local.m;
     let k = rl(180.0)/PI;
     let c = (r[0]*r[0]+r[4]*r[4]).sqrt();

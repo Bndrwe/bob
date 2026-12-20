@@ -64,3 +64,17 @@ A goal contains tool position and XYZ Euler degrees in the arm base frame (Rz Ry
     bazel-bin/bob_with_symbols eval --render .dust-out/wrist.y4m --size 720x480 --spp 8 examples/wrist.pipe
 
 Training has 144 poses and 12 paths. Evaluation has 64 poses with off-axis offsets and 12 paths crossing wrist singularities. The reference compares exported vertices and all three rotated basis vectors using Three.js r180. Maximum basis vector distance is dimensionless. Keep evaluation files out of training.
+
+## BOB-MP-06 constrained planning for animation
+Use plan6 with the goal pairs from ik6_path. Supply previous as the initial pair of joint triples. See examples/avoid.pipe for a complete animation.
+
+    p = plan6([((7,0,0),(15,0,0))],4,3,previous=((0,0,0),(0,0,0)),wrist_roll=(-30,30),obstacles=[((3,2,0),0.5)],radius=0.2)
+
+The planner returns the start, each goal solution and possibly an extra detour knot per segment. Interpolate linearly in joint space. The six inclusive degree stops yaw, pitch, elbow, wrist_roll, wrist_pitch and wrist_yaw default to [-180,180]. max_step bounds each axis per segment. The search minimizes squared joint changes across retained candidates. A blocked edge tries a midpoint with a shoulder elevation offset of 0, ±15, ±35 or ±65 degrees. A failure means this limited search found no route.
+
+Up to 256 goals and 64 static spheres are supported. Model each sphere as (center,radius) in the shoulder frame. The shared capsule radius defaults to 0.1 for both links and the wrist-to-tip segment. Include geometry thickness and desired clearance. Geometry in the renderer does not create obstacles automatically. Animated examples are simulations. There is no mesh or self collision, dynamics, velocity planning, moving obstacle support or hardware safety guarantee.
+
+    NODE_PATH="$HOME/.cache/aya-work/bob-reference/node_modules" node bench/dust_plan.cjs bazel-bin/bob_with_symbols
+    bazel-bin/bob_with_symbols eval --render .dust-out/avoid.y4m --size 720x480 --spp 8 examples/avoid.pipe
+
+The plan-train and plan-eval sets use different sweep angles and sphere positions. Evaluation includes vertical obstacle offsets. Both use the same template. Additional tests cover a blocked sweep, tool-only intersection, gimbal lock, exact stops, tangency and a branch choice across two targets.

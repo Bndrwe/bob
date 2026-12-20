@@ -15,3 +15,6 @@ Keep geometry-independent solving in src/ik.rt. The language adapter in src/lang
 
 ## BOB-IK-05
 Share candidate enumeration in src/ik.rt. Isolate spherical wrist mathematics in src/wrist.rt. Use the rotated offset to find the wrist center, then remove forearm rotation from target orientation. Compare equivalent Euler branches by six-axis displacement. With aligned axes split the observable correction equally across roll and yaw. This is a local choice. Degenerate arm poses retain the spatial solver's representative yaw or elevation. No path lookahead, physical wrist stops or collision model. The script adapter owns argument handling and path iteration.
+
+## BOB-MP-06
+Keep plan6 separate from greedy ik6_path. src/planner.rt performs layered search with predecessor tracking. Sample feasible singular wrist splits at the ends and midpoint of the hard-stop interval. src/collision.rt inflates the capsule radius by a midpoint motion bound and recursively subdivides uncertain edges. At depth ten, reject unresolved edges. This can reject valid motion. Detours receive twice the sum of the two squared changes so splitting a straight edge cannot lower its cost.
