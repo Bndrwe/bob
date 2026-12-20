@@ -745,6 +745,81 @@ fn node_vector(a: &Args, key: &str, fallback: V3) -> Result<V3, String> {
     }
 }
 
+fn arm_limits(a: &Args, name: &str) -> Result<(Real, Real), String> {
+    match a.kw(name) {
+        None => Ok((rl(-180.0), rl(180.0))),
+        Some(v) => {
+            if let Value::List(xs) = v {
+                if xs.len() == 2 {
+                    if let Some(p) = to_v3(v) {
+                        if p.x >= rl(-180.0) && p.x <= p.y && p.y <= rl(180.0) {
+                            return Ok((p.x, p.y));
+                        }
+                    }
+                }
+            }
+            Err(bad_arg("ik2", name, "ordered degree limits in [-180,180]", ""))
+        }
+    }
+}
+
+fn arm_angle(q: Real, limits: (Real, Real)) -> Option<Real> {
+    for shift in [rl(0.0), rl(-360.0), rl(360.0)] {
+        let v = q + shift;
+        if v >= limits.0 - rl(1e-8) && v <= limits.1 + rl(1e-8) {
+            return Some(clamp(v, limits.0, limits.1));
+        }
+    }
+    None
+}
+
+/// Exact planar two-link IK. Reject infeasible poses rather than projecting the goal.
+fn arm_ik(a: &Args) -> Result<Value, String> {
+    let x = a.req(0, "x")?;
+    let y = a.req(1, "y")?;
+    let l = a.req(2, "l1")?;
+    let m = a.req(3, "l2")?;
+    let shoulder = arm_limits(a, "shoulder")?;
+    let elbow = arm_limits(a, "elbow")?;
+    let bend = a.num(4, "bend", rl(0.0))?;
+    if bend != rl(0.0) && bend != rl(1.0) && bend != rl(-1.0) {
+        return Err(st("ik2: bend must be -1, 0 or 1"));
+    }
+    if l < rl(0.0001) || m < rl(0.0001) || l > rl(10000.0) || m > rl(10000.0) {
+        return Err(st("ik2: lengths must be in [0.0001,10000]"));
+    }
+    if x.abs() > l + m || y.abs() > l + m {
+        return Err(st("ik2: unreachable target"));
+    }
+    let d = (x*x + y*y).sqrt();
+    let inner = (l-m).abs();
+    let outer = l+m;
+    let eps = outer * rl(1e-12);
+    if d > outer + eps || d < inner - eps {
+        return Err(st("ik2: unreachable target"));
+    }
+    let k = rl(180.0) / PI;
+    let diff = d*d - l*l - m*m;
+    let cross = ((outer-d).max(rl(0.0)) * (outer+d) * (d-inner).max(rl(0.0)) * (d+inner)).sqrt();
+    for sign in [rl(1.0), rl(-1.0)] {
+        if bend != rl(0.0) && bend != sign {
+            continue;
+        }
+        let q2 = sign * cross.atan2(diff) * k;
+        let q1 = if d == rl(0.0) {
+            clamp(rl(0.0), shoulder.0, shoulder.1)
+        } else {
+            (y.atan2(x) - sign * cross.atan2(d*d + (l-m)*(l+m))) * k
+        };
+        if let Some(s) = arm_angle(q1, shoulder) {
+            if let Some(e) = arm_angle(q2, elbow) {
+                return Ok(Value::List(vec![Value::Num(s), Value::Num(e)]));
+            }
+        }
+    }
+    Err(st("ik2: no pose within joint limits"))
+}
+
 fn scene_node(a: &Args) -> Result<Value, String> {
     if a.pos.is_empty() {
         return Err(st("node: expected children"));
@@ -1993,6 +2068,7 @@ impl Interp {
             return Ok(mesh_val(m));
         }
         match name {
+            "ik2" => arm_ik(a),
             "node" => scene_node(a),
             "bake" => {
                 match a.get(0, "root") {
@@ -3611,6 +3687,7 @@ Args go by position or name. Shapes are centred on the origin; all take at=(x,y,
  polygon(n,r,h) plane(sx,sy) extrude2d([(x,y),...],z0,z1,holes=) revolve([(r,z),...],segs=32) (about z; last=first: a ring)
  tube([(x,y,z),...],r=0.08|[r,...]) arc_tube(center,rx,rz=rx,start=-90,end=90,r=0.08) sweep(profile2d,path3d)
 Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) array(n,step) radial(n,r=,axis=)
+ ik2(x,y,l1,l2,shoulder=(min,max),elbow=(min,max),bend=0) gives local angles in degrees.
  node(children...,position=,rotation=,scale=,pivot=) stores local transforms. bake(root) emits a mesh.
  group(a,b,...) keeps shells separate. Use pivot=(x,y,z) instead of origin= in rot for an explicit center.
  move(x,y,z) rot(rx,ry,rz,origin=) scale(s|sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)

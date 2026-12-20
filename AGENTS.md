@@ -2,3 +2,5 @@
 Read PROJECT.md, STATUS.md and DECISIONS.md first. Confirm the branch and working tree. Keep upstream and release binaries unchanged. Evaluator dispatch and argument checks live in src/lang.rt. Mesh concatenation lives in src/mesh.rt. Rebuild and run bench/dust_groups.py before accepting examples. Check graph inferences against source. Record failed controls, verification scope and next steps in STATUS.md. Never add generated datasets, local caches or credentials.
 
 For scene graph changes also run bench/dust_scene.cjs as documented in PROJECT.md. Keep both eval splits separate.
+
+For IK run bench/dust_arm.cjs as documented in PROJECT.md.

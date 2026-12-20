@@ -1,0 +1,5 @@
+q = ik2(3,3,4,3,shoulder=(-90,110),elbow=(0,145))
+wrist = node(cyl(0.22,0.54,segs=16),box(0.56,0.1,0.2,at=(0.23,0.24,0)),box(0.56,0.1,0.2,at=(0.23,-0.24,0)),position=(3,0,0))
+forearm = node(box(3,0.32,0.24,at=(1.5,0,0.17)),cyl(0.3,0.7,segs=16),wrist,position=(4,0,0),rotation=(0,0,q[1]))
+shoulder = node(box(4,0.45,0.28,at=(2,0,-0.17)),cyl(0.42,0.8,segs=24),forearm,rotation=(0,0,q[0]))
+arm = bake(shoulder)

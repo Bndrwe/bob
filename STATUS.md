@@ -1,3 +1,6 @@
+# BOB-IK-03
+Branch aya/arm-ik on e56df5f. Unproved Rattle build passed all three generators. Arm tests cover 120 training and 48 held-out poses, 6720 vertices, seven limit and singularity checks and nine rejected inputs. All six files total 420 examples. The 48-frame demo targets a circle. No model training or formal proof. Next test continuity across targets near angle wrap and multi-axis rigs. Fork maintainer owns integration.
+
 # BOB-SG-02
 Branch aya/scene-graph extends BOB-GP-01 d4f00e0. Fork maintainer owns integration. See PROJECT.md for build and reproduction steps.
 

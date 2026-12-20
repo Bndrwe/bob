@@ -27,3 +27,14 @@ Use Node 26 and Three.js r180 as a test dependency only.
     NODE_PATH="$HOME/.cache/aya-work/bob-reference/node_modules" node bench/dust_scene.cjs bazel-bin/bob_with_symbols
 
 The scene-train and scene-eval JSONL files in .dust-out supplement the original splits. Held-out cases use different angles and a shared subtree under a second parent. These synthetic box prompts test a narrow skill. No model performance is implied.
+
+## BOB-IK-03 planar arm
+Run the reference tests with Three.js installed as above.
+
+    NODE_PATH="$HOME/.cache/aya-work/bob-reference/node_modules" node bench/dust_arm.cjs bazel-bin/bob_with_symbols
+    bazel-bin/bob_with_symbols eval --json examples/arm_ik.pipe
+    bazel-bin/bob_with_symbols eval --render .dust-out/arm.gif --size 640x480 --spp 8 examples/arm_motion.pipe
+
+ik2(x,y,l1,l2,shoulder=(-180,180),elbow=(-180,180),bend=0) returns [shoulder,relative elbow] in degrees about +Z. Links extend along local +X. The target is the wrist center in shoulder space. Lengths range from 0.0001 through 10000. Specify ordered inclusive limits within [-180,180]. Bend 1 selects positive elbow, -1 negative, 0 tries positive then negative. At equal-length origin the solver chooses the feasible shoulder closest to zero. Unreachable or disallowed goals raise errors. No continuity optimization, obstacle checks, dynamics or hardware control.
+
+Synthetic arm-train and arm-eval supplement the other four JSONL files. Held-out cases reserve new lengths, angles and automatic branch selection. This is a narrow code benchmark. Three.js Bone forward transforms independently supply targets and reference vertices.
