@@ -38,6 +38,8 @@ shell):
 ```
 Install Bob from github.com/bndrwe/bob by running its installer: tools/install.sh on Linux or
 macOS, tools/install.ps1 in PowerShell on Windows. Then run `bob spec` to learn the language.
+For trusted local scripts, an optional [JSON Lines editing wrapper](docs/LOCAL_SESSION.md)
+keeps a document and revision around the standard CLI.
 ```
 
 It runs natively on Linux and in cloud agents, and on macOS and Windows through Docker or WSL. Using Claude Desktop, Cursor
