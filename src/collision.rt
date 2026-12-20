@@ -1,0 +1,61 @@
+// Static spheres against a three-capsule proxy for a simulated arm.
+use crate::math::*;
+use crate::ik::Arm;
+
+pub type Pose = (V3,V3);
+
+#[derive(Drop)]
+pub struct Scene {
+    pub spheres: Vec<(V3,Real)>,
+    pub radius: Real,
+    pub tool: V3,
+}
+
+fn distance2(p: V3, a: V3, b: V3) -> Real {
+    let v = b.sub(a);
+    let d = v.len2();
+    if d == rl(0.0) { return p.sub(a).len2(); }
+    let u = clamp(p.sub(a).dot(v)/d,rl(0.0),rl(1.0));
+    p.sub(a.add(v.mul(u))).len2()
+}
+
+pub fn midpoint(a: Pose, b: Pose) -> Pose {
+    (a.0.lerp(b.0,rl(0.5)),a.1.lerp(b.1,rl(0.5)))
+}
+
+impl Scene {
+    pub fn clear(&self, arm: &Arm, pose: Pose, padding: Real) -> bool {
+        let (q,w) = pose;
+        let base = V3::zero();
+        let upper = Mat::euler_deg(v3(rl(0.0),-q.y,q.x));
+        let fore = upper.mul(&Mat::rot_y(deg(-q.z)));
+        let elbow = upper.vector(v3(arm.upper,rl(0.0),rl(0.0)));
+        let wrist = elbow.add(fore.vector(v3(arm.lower,rl(0.0),rl(0.0))));
+        let tip = wrist.add(fore.mul(&Mat::euler_deg(w)).vector(self.tool));
+        for object in &self.spheres {
+            let r = self.radius + object.1 + padding + rl(1e-9);
+            if distance2(object.0,base,elbow) <= r*r ||
+               distance2(object.0,elbow,wrist) <= r*r ||
+               distance2(object.0,wrist,tip) <= r*r {
+                return false;
+            }
+        }
+        true
+    }
+
+    // A point moves at most its lever arm times the absolute joint travel
+    // in radians. Inflate the midpoint by a half-interval travel bound.
+    // Subdivide uncertain intervals and reject when the budget runs out.
+    pub fn swept(&self, arm: &Arm, a: Pose, b: Pose, depth: usize) -> bool {
+        if self.spheres.is_empty() { return true; }
+        let mid = midpoint(a,b);
+        let d = a.0.sub(b.0);
+        let w = a.1.sub(b.1);
+        let t = self.tool.len();
+        let travel = (d.x.abs()+d.y.abs())*(arm.upper+arm.lower+t)
+            +d.z.abs()*(arm.lower+t)+(w.x.abs()+w.y.abs()+w.z.abs())*t;
+        if self.clear(arm,mid,deg(travel)*rl(0.5)) { return true; }
+        if depth == 0 || !self.clear(arm,mid,rl(0.0)) { return false; }
+        self.swept(arm,a,mid,depth-1) && self.swept(arm,mid,b,depth-1)
+    }
+}

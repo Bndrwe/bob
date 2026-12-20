@@ -1,0 +1,83 @@
+// Analytic spatial wrist placement. Units are degrees and scene lengths.
+// Independent of Bob values, mesh operations, rendering and frame order.
+use crate::math::*;
+
+#[derive(Drop)]
+pub struct Arm {
+    pub upper: Real,
+    pub lower: Real,
+    pub low: V3,
+    pub high: V3,
+    pub step: Real,
+}
+
+// Choose the nearest equivalent turn inside the joint's physical stops.
+fn nearest(a: Real, prev: Real, lo: Real, hi: Real) -> Option<Real> {
+    let center = clamp(prev, lo, hi);
+    let turn = ((center-a)/rl(360.0) + rl(0.5)).floor();
+    for offset in [rl(0.0), rl(-1.0), rl(1.0)] {
+        let v = a + (turn + offset)*rl(360.0);
+        if v >= lo-rl(1e-8) && v <= hi+rl(1e-8) {
+            return Some(clamp(v,lo,hi));
+        }
+    }
+    None
+}
+
+impl Arm {
+    pub fn candidates(&self, t: V3, previous: Option<V3>) -> Result<Vec<V3>, &'static str> {
+        let (l,m) = (self.upper,self.lower);
+        let (lo,hi) = (self.low,self.high);
+        let prev = previous.unwrap_or(V3::zero());
+        let outer = l+m;
+        if t.x.abs() > outer || t.y.abs() > outer || t.z.abs() > outer {
+            return Err("unreachable target");
+        }
+        let r = (t.x*t.x+t.y*t.y).sqrt();
+        let d = t.len();
+        let inner = (l-m).abs();
+        if d > outer+rl(1e-12)*outer || d < inner-rl(1e-12)*outer {
+            return Err("unreachable target");
+        }
+        let k = rl(180.0)/PI;
+        let area = ((outer-d).max(rl(0.0))*(outer+d)*(d-inner).max(rl(0.0))*(d+inner)).sqrt();
+        let elbow = area.atan2(d*d-l*l-m*m)*k;
+        let correction = if d == rl(0.0) { rl(0.0) } else {
+            area.atan2(d*d+(l-m)*(l+m))*k
+        };
+        let mut out = Vec::new();
+        // The arm can point forward or reach back over the shoulder.
+        for side in [rl(1.0),rl(-1.0)] {
+            let yaw = if r == rl(0.0) { clamp(prev.x,lo.x,hi.x) }
+                else { (side*t.y).atan2(side*t.x)*k };
+            let elevation = if d == rl(0.0) { clamp(prev.y,lo.y,hi.y) }
+                else { t.z.atan2(side*r)*k };
+            for sign in [rl(1.0),rl(-1.0)] {
+                let x = match nearest(yaw,prev.x,lo.x,hi.x) { Some(v)=>v, None=>continue };
+                let y = match nearest(elevation-sign*correction,prev.y,lo.y,hi.y) { Some(v)=>v, None=>continue };
+                let z = match nearest(sign*elbow,prev.z,lo.z,hi.z) { Some(v)=>v, None=>continue };
+                let pose = v3(x,y,z);
+                let delta = pose.sub(prev);
+                if previous.is_some() && (delta.x.abs() > self.step || delta.y.abs() > self.step || delta.z.abs() > self.step) {
+                    continue;
+                }
+                out.push(pose);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn solve(&self, t: V3, previous: Option<V3>) -> Result<V3, &'static str> {
+        let prev = previous.unwrap_or(V3::zero());
+        let mut best = None;
+        let mut cost = rl(1e30);
+        for pose in self.candidates(t,previous)? {
+            let score = pose.sub(prev).len2();
+            if score < cost {
+                best = Some(pose);
+                cost = score;
+            }
+        }
+        match best { Some(q)=>Ok(q), None=>Err("no pose within joint or step limits") }
+    }
+}

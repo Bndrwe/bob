@@ -1,0 +1,22 @@
+p=plan6([((5.6,4.2,0),(0,0,36.86989764584402))],4,3,previous=((-36.86989764584402,0,0),(0,0,0)),yaw=(-90,90),pitch=(0,85),elbow=(-20,20),wrist_roll=(-60,60),wrist_pitch=(-60,60),wrist_yaw=(-60,60),max_step=85,radius=0.32,obstacles=[((4,0,0),1)])
+u = 1-cos(2*pi*frame/120)
+i = min(1,int(u))
+f = u-i
+q = [p[i][0][j]*(1-f)+p[i+1][0][j]*f for j in range(3)]
+w = [p[i][1][j]*(1-f)+p[i+1][1][j]*f for j in range(3)]
+r = (0,-q[1],q[0])
+base = cyl(0.8,0.6,at=(0,0,-0.52)) | mat("steel",color=(0.11,0.15,0.23))
+pillar = cyl(0.28,1.8,at=(0,0,-1.62)) | mat("steel")
+upper = bake(node(box(4,0.4,0.38,at=(2,0,0)),rotation=r)) | mat("paint",color=(1,0.28,0.02))
+joint = bake(node(sphere(0.32),sphere(0.32,at=(4,0,0)),rotation=r)) | mat("steel",color=(0.13,0.22,0.3))
+lower = bake(node(node(box(3,0.32,0.3,at=(1.5,0,0)),position=(4,0,0),rotation=(0,-q[2],0)),rotation=r)) | mat("ceramic",color=(0.94,0.97,1))
+tip = node(box(0.44,0.3,0.22),position=(3,0,0),rotation=w)
+hand = bake(node(node(tip,position=(4,0,0),rotation=(0,-q[2],0)),rotation=r)) | mat("signal",emissive=(0.05,0.75,1),emission=2)
+obstacle = sphere(1,at=(4,0,0)) | mat("paint",color=(0.91,0.025,0.018),roughness=0.25)
+ring = torus(1.01,0.017,at=(4,0,0)) | mat("signal",emissive=(1,0.16,0.03),emission=2)
+stand = cyl(0.07,1.55,at=(4,0,-1.77)) | mat("steel")
+floor = box(400,400,0.1,at=(0,0,-2.6)) | color(0.027,0.04,0.07)
+camera((16,-10,10),(3.6,0,1.6),fov=34)
+world(color=(0.8,0.85,1),strength=0.7)
+sun((0.3,0.4,-1),strength=3)
+render(frames=120,fps=24)

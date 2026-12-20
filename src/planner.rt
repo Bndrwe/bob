@@ -1,0 +1,172 @@
+// Layered joint-space search. One state per sampled configuration.
+use crate::math::*;
+use crate::at::At;
+use crate::conv::Strict;
+use crate::collision::{Pose,Scene,midpoint};
+use crate::ik::Arm;
+use crate::wrist::orientations;
+
+#[derive(Drop)]
+pub struct Planner {
+    pub arm: Arm,
+    pub scene: Scene,
+    pub low: V3,
+    pub high: V3,
+}
+
+#[derive(Drop,Clone,Copy)]
+struct State {
+    pose: Pose,
+    cost: Real,
+    parent: usize,
+    via: Option<Pose>,
+}
+
+fn inside(q: V3, lo: V3, hi: V3) -> bool {
+    q.x >= lo.x && q.x <= hi.x && q.y >= lo.y && q.y <= hi.y && q.z >= lo.z && q.z <= hi.z
+}
+
+fn delta(a: Pose,b: Pose) -> Real {
+    a.0.sub(b.0).len2()+a.1.sub(b.1).len2()
+}
+
+fn small(d: V3, limit: Real) -> bool {
+    d.x.abs() <= limit && d.y.abs() <= limit && d.z.abs() <= limit
+}
+
+impl Planner {
+    fn valid(&self, q: Pose) -> bool {
+        inside(q.0,self.arm.low,self.arm.high) && inside(q.1,self.low,self.high)
+            && self.scene.clear(&self.arm,q,rl(0.0))
+    }
+
+    fn edge(&self, a: Pose, b: Pose) -> bool {
+        let step = self.arm.step + rl(1e-8);
+        small(a.0.sub(b.0),step) && small(a.1.sub(b.1),step)
+            && self.scene.swept(&self.arm,a,b,10)
+    }
+
+    fn route(&self, a: Pose, b: Pose) -> Option<(Real,Option<Pose>)> {
+        if self.edge(a,b) { return Some((delta(a,b),None)); }
+        let mid = midpoint(a,b);
+        let mut best = None;
+        let mut cost = rl(1e30);
+        for angle in [rl(0.0),rl(15.0),rl(-15.0),rl(35.0),rl(-35.0),rl(65.0),rl(-65.0)] {
+            let via = (mid.0.add(v3(rl(0.0),angle,rl(0.0))),mid.1);
+            let score = rl(2.0)*(delta(a,via)+delta(via,b));
+            if score < cost && self.valid(via) && self.edge(a,via) && self.edge(via,b) {
+                best = Some((score,Some(via)));
+                cost = score;
+            }
+        }
+        best
+    }
+
+    // At lock, roll - sign(pitch)*yaw is fixed. Intersect this line
+    // with the rectangular stops and sample both ends and its center.
+    fn wrists(&self, local: &Mat) -> Vec<V3> {
+        let mut out = Vec::new();
+        let lo = self.low;
+        let hi = self.high;
+        for w in orientations(local,V3::zero()) {
+            let y = if w.y < lo.y-rl(1e-8) { w.y+rl(360.0) } else { w.y };
+            if y < lo.y-rl(1e-8) || y > hi.y+rl(1e-8) { continue; }
+            if (y.abs()-rl(90.0)).abs() < rl(1e-9) {
+                let s = if y > rl(0.0) { rl(1.0) } else { rl(-1.0) };
+                for turn in [rl(0.0),rl(360.0),rl(-360.0)] {
+                    let d = w.x-s*w.z+turn;
+                    let left = s*(lo.x-d);
+                    let right = s*(hi.x-d);
+                    let a = lo.z.max(left.min(right));
+                    let b = hi.z.min(left.max(right));
+                    if a <= b {
+                        for z in [a,b,(a+b)*rl(0.5)] {
+                            out.push(v3(clamp(d+s*z,lo.x,hi.x),clamp(y,lo.y,hi.y),z));
+                        }
+                    }
+                }
+                break;
+            }
+            for x in [w.x,w.x+rl(360.0)] {
+                for z in [w.z,w.z+rl(360.0)] {
+                    let q = v3(x,y,z);
+                    let fit = q.max(lo).min(hi);
+                    if small(q.sub(fit),rl(1e-8)) { out.push(fit); }
+                }
+            }
+        }
+        out
+    }
+
+    // +180 and -180 are distinct positions at physical stops.
+    fn branches(&self, center: V3) -> Result<Vec<V3>, &'static str> {
+        let mut out = Vec::new();
+        for q in self.arm.candidates(center,None)? {
+            for x in [q.x,-q.x] {
+                if x != q.x && q.x.abs() != rl(180.0) { continue; }
+                for y in [q.y,-q.y] {
+                    if y != q.y && q.y.abs() != rl(180.0) { continue; }
+                    for z in [q.z,-q.z] {
+                        if z != q.z && q.z.abs() != rl(180.0) { continue; }
+                        let pose = v3(x,y,z);
+                        if inside(pose,self.arm.low,self.arm.high) && !out.iter().any(|v| *v == pose) {
+                            out.push(pose);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn plan(&self, start: Pose, goals: &Vec<Pose>) -> Result<Vec<Pose>, &'static str> {
+        if !self.valid(start) { return Err("invalid or obstructed start"); }
+        let mut layers = vec![vec![State { pose:start,cost:rl(0.0),parent:0,via:None }]];
+        for goal in goals {
+            let rotation = Mat::euler_deg(goal.1);
+            let center = goal.0.sub(rotation.vector(self.scene.tool));
+            let previous = layers.at(layers.len().minus(1));
+            let mut next = Vec::new();
+            for q in self.branches(center)? {
+                let inv = Mat::rot_y(deg(q.y+q.z)).mul(&Mat::rot_z(deg(-q.x)));
+                for wrist in self.wrists(&inv.mul(&rotation)) {
+                    let pose = (q,wrist);
+                    if !self.valid(pose) { continue; }
+                    let mut best = None;
+                    let mut min_cost = rl(1e30);
+                    let mut i = 0;
+                    for state in previous {
+                        if state.cost < min_cost {
+                            if let Some((cost,via)) = self.route(state.pose,pose) {
+                                if state.cost+cost < min_cost {
+                                    min_cost = state.cost+cost;
+                                    best = Some(State { pose,cost:min_cost,parent:i,via });
+                                }
+                            }
+                        }
+                        i = i.plus(1);
+                    }
+                    if let Some(s) = best { next.push(s); }
+                }
+            }
+            if next.is_empty() { return Err("no sampled route within stops, step and clearance"); }
+            layers.push(next);
+        }
+        let last = layers.at(layers.len().minus(1));
+        let mut index = 0;
+        let mut i = 0;
+        for state in last {
+            if state.cost < last.at(index).cost { index = i; }
+            i = i.plus(1);
+        }
+        let mut path = Vec::new();
+        while let Some(layer) = layers.pop() {
+            let s = layer.at(index);
+            path.push(s.pose);
+            if let Some(via) = s.via { path.push(via); }
+            index = s.parent;
+        }
+        path.reverse();
+        Ok(path)
+    }
+}
