@@ -1,0 +1,24 @@
+angles = [2*pi*i/120 for i in range(120)]
+goals = [((5.4+0.5*cos(u),1.6*sin(u),2.3+0.85*sin(2*u)),(180*u/pi,15+20*sin(u),-20+15*cos(u))) for u in angles]
+poses = ik6_path(goals,4,3,tool=(1,0,0),pitch=(10,120),elbow=(-150,-5),max_step=24)
+q = poses[frame][0]
+w = poses[frame][1]
+g = goals[frame][0]
+r = (0,-q[1],q[0])
+base = cyl(1.25,0.3,segs=64,at=(0,0,-0.95)) | mat("steel",color=(0.08,0.12,0.18))
+hub = cyl(0.78,0.8,at=(0,0,-0.4)) | mat("steel",color=(0.42,0.47,0.56))
+rim = torus(0.8,0.04,at=(0,0,-0.55)) | mat("lit",emissive=(0.01,0.7,1),emission=2)
+upper = bake(node(box(4,0.56,0.57,at=(2,0,0)),rotation=r)) | mat("paint",color=(1,0.26,0.025),roughness=0.32)
+joint = bake(node(cyl(0.52,0.8,axis=y),cyl(0.47,0.8,axis=y,at=(4,0,0)),rotation=r)) | mat("steel",color=(0.16,0.21,0.28))
+lower = bake(node(node(box(3,0.42,0.39,at=(1.5,0,0)),position=(4,0,0),rotation=(0,-q[2],0)),rotation=r)) | mat("ceramic",color=(0.92,0.94,1))
+claw = node(cyl(0.36,0.44,axis=x),box(0.25,1.0,0.36,at=(0.28,0,0)),box(0.8,0.14,0.3,at=(0.76,-0.43,0)),position=(3,0,0),rotation=w)
+thumb = node(box(0.8,0.14,0.3,at=(0.76,0.43,0)),position=(3,0,0),rotation=w)
+gripper = bake(node(node(claw,position=(4,0,0),rotation=(0,-q[2],0)),rotation=r)) | mat("steel",color=(0.09,0.19,0.3))
+finger = bake(node(node(thumb,position=(4,0,0),rotation=(0,-q[2],0)),rotation=r)) | mat("paint",color=(1,0.28,0.02))
+goal = sphere(0.21,at=g) | mat("light",emissive=(0.01,0.85,1),emission=3)
+track = torus(0.65,0.018,at=(g[0],g[1],-1.08)) | mat("light",emissive=(0.02,0.35,0.62),emission=1)
+floor = box(400,400,0.1,at=(0,0,-1.16)) | color(0.025,0.04,0.07)
+camera((11,-12,7),(2.8,0,1.75),fov=28)
+world(color=(0.75,0.83,1),strength=0.65)
+sun((0.3,0.4,-1),strength=3)
+render(frames=120,fps=24)

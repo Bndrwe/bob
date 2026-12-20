@@ -12,3 +12,6 @@ Solve the two-link XY problem analytically using atan2 and the factored triangle
 
 ## BOB-IK-04
 Keep geometry-independent solving in src/ik.rt. The language adapter in src/lang.rt owns argument parsing and path traversal. Three.js stays a test-only dependency. Enumerate signed radius and elbow branches, pick valid equivalent turns nearest the seed, filter joint steps and minimize squared angular change. At a vertical target keep the previous feasible yaw. At a folded origin retain feasible yaw and elevation. Greedy selection has no lookahead, velocity planning, independent tool orientation or collision model. A discontinuity can still occur without a suitable step cap.
+
+## BOB-IK-05
+Share candidate enumeration in src/ik.rt. Isolate spherical wrist mathematics in src/wrist.rt. Use the rotated offset to find the wrist center, then remove forearm rotation from target orientation. Compare equivalent Euler branches by six-axis displacement. With aligned axes split the observable correction equally across roll and yaw. This is a local choice. Degenerate arm poses retain the spatial solver's representative yaw or elevation. No path lookahead, physical wrist stops or collision model. The script adapter owns argument handling and path iteration.

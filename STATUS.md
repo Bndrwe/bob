@@ -1,3 +1,6 @@
+# BOB-IK-05
+Branch aya/wrist-6dof based on 8702cf8. Fork maintainer owns integration. Unproved build passed five generators, 636 train and 296 evaluation examples. Wrist verification covered 1664 vertices, 158 path samples and seven invalid requests. Graphify now resolves the inferred solve_pose path. No weights trained. Next test wrist stops and paths where greedy selection encounters a later stop. See PROJECT.md.
+
 # BOB-IK-04
 Branch aya/spatial-ik based on dc39577. Owner is the fork maintainer. Unproved build passed four generators and 700 examples total. Spatial tests checked 3328 vertices, 513 trajectory samples and 10 invalid requests. Largest position error below 1.5e-11. No weights trained. Next test continuity when a locally feasible branch leads to a later joint stop. See PROJECT.md for reproduction.
 

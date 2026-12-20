@@ -1,0 +1,58 @@
+// Spherical wrist. Each pose consists of arm angles and wrist-local XYZ
+// Euler angles in degrees. The tool offset is in the end-effector frame.
+use crate::math::*;
+use crate::ik::Arm;
+
+fn wrap(a: Real) -> Real {
+    a - rl(360.0)*((a+rl(180.0))/rl(360.0)).floor()
+}
+
+fn near(q: V3, seed: V3) -> V3 {
+    let d = q.sub(seed);
+    seed.add(v3(wrap(d.x),wrap(d.y),wrap(d.z)))
+}
+
+fn orientations(local: &Mat, seed: V3) -> [V3; 2] {
+    let r = &local.m;
+    let k = rl(180.0)/PI;
+    let c = (r[0]*r[0]+r[4]*r[4]).sqrt();
+    let y = (-r[8]).atan2(c)*k;
+    if c < rl(1e-10) {
+        // At +/-90 degrees only roll - sign(pitch)*yaw is observable.
+        // Split the smallest correction evenly across the two free axes.
+        let s = if y < rl(0.0) { rl(-1.0) } else { rl(1.0) };
+        let diff = (-r[6]).atan2(r[5])*k;
+        let h = wrap(diff-seed.x+s*seed.z)*rl(0.5);
+        let q = near(v3(seed.x+h,y,seed.z-s*h),seed);
+        return [q,q];
+    }
+    let x = r[9].atan2(r[10])*k;
+    let z = r[4].atan2(r[0])*k;
+    [near(v3(x,y,z),seed),near(v3(x+rl(180.0),rl(180.0)-y,z+rl(180.0)),seed)]
+}
+
+pub fn solve_pose(arm: &Arm, goal: (V3,V3), offset: V3, previous: Option<(V3,V3)>)
+    -> Result<(V3,V3), &'static str> {
+    let rotation = Mat::euler_deg(goal.1);
+    let center = goal.0.sub(rotation.vector(offset));
+    let (p,w) = previous.unwrap_or((V3::zero(),V3::zero()));
+    let seed = if previous.is_some() { Some(p) } else { None };
+    let mut best = None;
+    let mut cost = rl(1e30);
+    for q in arm.candidates(center,seed)? {
+        // Invert Rz(yaw) Ry(-elevation-elbow) before applying world rotation.
+        let inverse = Mat::rot_y(deg(q.y+q.z)).mul(&Mat::rot_z(deg(-q.x)));
+        for angles in orientations(&inverse.mul(&rotation),w) {
+            let d = angles.sub(w);
+            if previous.is_some() && (d.x.abs()>arm.step || d.y.abs()>arm.step || d.z.abs()>arm.step) {
+                continue;
+            }
+            let score = q.sub(p).len2()+d.len2();
+            if score < cost {
+                best = Some((q,angles));
+                cost = score;
+            }
+        }
+    }
+    match best { Some(q)=>Ok(q), None=>Err("no six-axis pose within joint or step limits") }
+}

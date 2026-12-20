@@ -25,7 +25,7 @@ fn nearest(a: Real, prev: Real, lo: Real, hi: Real) -> Option<Real> {
 }
 
 impl Arm {
-    pub fn solve(&self, t: V3, previous: Option<V3>) -> Result<V3, &'static str> {
+    pub fn candidates(&self, t: V3, previous: Option<V3>) -> Result<Vec<V3>, &'static str> {
         let (l,m) = (self.upper,self.lower);
         let (lo,hi) = (self.low,self.high);
         let prev = previous.unwrap_or(V3::zero());
@@ -45,8 +45,7 @@ impl Arm {
         let correction = if d == rl(0.0) { rl(0.0) } else {
             area.atan2(d*d+(l-m)*(l+m))*k
         };
-        let mut best = None;
-        let mut cost = rl(1e30);
+        let mut out = Vec::new();
         // The arm can point forward or reach back over the shoulder.
         for side in [rl(1.0),rl(-1.0)] {
             let yaw = if r == rl(0.0) { clamp(prev.x,lo.x,hi.x) }
@@ -62,10 +61,21 @@ impl Arm {
                 if previous.is_some() && (delta.x.abs() > self.step || delta.y.abs() > self.step || delta.z.abs() > self.step) {
                     continue;
                 }
-                if delta.len2() < cost {
-                    best = Some(pose);
-                    cost = delta.len2();
-                }
+                out.push(pose);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn solve(&self, t: V3, previous: Option<V3>) -> Result<V3, &'static str> {
+        let prev = previous.unwrap_or(V3::zero());
+        let mut best = None;
+        let mut cost = rl(1e30);
+        for pose in self.candidates(t,previous)? {
+            let score = pose.sub(prev).len2();
+            if score < cost {
+                best = Some(pose);
+                cost = score;
             }
         }
         match best { Some(q)=>Ok(q), None=>Err("no pose within joint or step limits") }

@@ -52,3 +52,15 @@ The optional yaw, pitch and elbow bounds are ordered pairs within [-180,180]. Om
     bazel-bin/bob_with_symbols eval --render .dust-out/spatial.y4m --size 720x480 --spp 8 examples/spatial.pipe
 
 Three.js r180 Bone reference tests compare independent forward transforms and exported vertices. The spatial-train and spatial-eval JSONL splits contain single poses plus short trajectories. Held-out data changes lengths, yaw ranges and sequence lengths. Keep all eval splits separate.
+
+## BOB-IK-05 six-axis tool poses
+
+    s = ik6(((4,1,2),(30,20,10)),4,3,tool=(1,0,0))
+    qs = ik6_path([((4,1,2),(32,20,10))],4,3,previous=s,max_step=10,tool=(1,0,0))
+
+A goal contains tool position and XYZ Euler degrees in the arm base frame (Rz Ry Rx). The optional tool triple points from wrist center to tool tip in local tool coordinates. Default is zero. The result is a pair of triples. Use the first for the arm as in ik3. Use the second as the local rotation of a node at the end of the lower link. See examples/wrist.pipe. Pass the whole pair as previous. max_step caps each of six axes between consecutive samples. Only the first three axes have optional hard stops. Wrist rotation is unrestricted.
+
+    NODE_PATH="$HOME/.cache/aya-work/bob-reference/node_modules" node bench/dust_wrist.cjs bazel-bin/bob_with_symbols
+    bazel-bin/bob_with_symbols eval --render .dust-out/wrist.y4m --size 720x480 --spp 8 examples/wrist.pipe
+
+Training has 144 poses and 12 paths. Evaluation has 64 poses with off-axis offsets and 12 paths crossing wrist singularities. The reference compares exported vertices and all three rotated basis vectors using Three.js r180. Maximum basis vector distance is dimensionless. Keep evaluation files out of training.
