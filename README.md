@@ -189,7 +189,8 @@ looping GIF, `clip.y4m` a video (`ffmpeg -i clip.y4m clip.mp4`) and `f.png` numb
 
 - **Blender, three.js, Unity, Unreal, Godot:** use GLB. It carries meshes, PBR materials, lights
   and the camera. In Blender: File > Import > glTF.
-- **3D printing and slicers:** use STL.
+- **3D printing and slicers:** use STL, or use the [optional GLB-to-3MF tool](docs/GLB_TO_3MF.md)
+  for named parts and display colours.
 - **Everything else:** OBJ.
 
 `--out` saves only the last part of a script, since earlier parts are usually build steps. Add
