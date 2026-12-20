@@ -1919,6 +1919,21 @@ impl Interp {
             return Ok(mesh_val(m));
         }
         match name {
+            "group" => {
+                if a.pos.is_empty() || !a.kw.is_empty() {
+                    return Err(st("group: expected one or more positional meshes"));
+                }
+                // List conversion would perform a Boolean union. Keep each shell intact.
+                let mut out = Mesh::new();
+                a.npos.set(a.pos.len());
+                for item in &a.pos {
+                    match item {
+                        Value::Mesh(piece) => out.append(&**piece),
+                        _ => return Err(st("group: pass meshes separately, not lists or numbers")),
+                    }
+                }
+                Ok(mesh_val(out))
+            }
             "add" | "union" => {
                 if a.pos.len() == 1 && a.kw("at").is_none() {
                     return Ok(mesh_val(a.mesh(0, "parts")?));
@@ -2227,8 +2242,26 @@ impl Interp {
                     Some(Value::List(_)) => a.vec3(1, "rx", V3::zero())?,
                     _ => v3(a.num(1, "rx", rl(0.0))?, a.num(2, "ry", rl(0.0))?, a.num(3, "rz", rl(0.0))?),
                 };
-                if let Some(c) = a.kw("origin") {
-                    let o = to_v3(c).unwrap_or(V3::zero());
+                let center = match a.kw("pivot") {
+                    Some(c) => {
+                        match c {
+                            Value::List(xs) if xs.len() == 3 => {}
+                            _ => return Err(st("rot: pivot needs three numbers")),
+                        }
+                        if a.kw("origin").is_some() {
+                            return Err(st("rot: choose pivot or origin"));
+                        }
+                        match to_v3(c) {
+                            Some(p) => Some(p),
+                            None => return Err(st("rot: pivot needs three numbers")),
+                        }
+                    }
+                    None => match a.kw("origin") {
+                        Some(c) => Some(to_v3(c).unwrap_or(V3::zero())),
+                        None => None,
+                    },
+                };
+                if let Some(o) = center {
                     let t = Mat::translate(o).mul(&Mat::euler_deg(r)).mul(&Mat::translate(o.neg()));
                     m.transform(&t);
                 } else {
@@ -3492,6 +3525,7 @@ Args go by position or name. Shapes are centred on the origin; all take at=(x,y,
  polygon(n,r,h) plane(sx,sy) extrude2d([(x,y),...],z0,z1,holes=) revolve([(r,z),...],segs=32) (about z; last=first: a ring)
  tube([(x,y,z),...],r=0.08|[r,...]) arc_tube(center,rx,rz=rx,start=-90,end=90,r=0.08) sweep(profile2d,path3d)
 Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) array(n,step) radial(n,r=,axis=)
+ group(a,b,...) keeps shells separate. Use pivot=(x,y,z) instead of origin= in rot for an explicit center.
  move(x,y,z) rot(rx,ry,rz,origin=) scale(s|sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
  bevel(vertical|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) solidify(t) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")

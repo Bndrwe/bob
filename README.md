@@ -1,3 +1,5 @@
+> Fork feature branch — see [PROJECT.md](PROJECT.md) for group and rotation pivot support. The limitations and binaries below describe upstream.
+
 # Bob
 
 **A 3D modeling, lighting and rendering engine for AI agents.** One 1.11 MB file, no dependencies.
