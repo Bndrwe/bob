@@ -715,8 +715,81 @@ pub enum Value {
     Str(String),
     List(Vec<Value>),
     Mesh(Box<Mesh>),
+    Node(std::rc::Rc<SceneNode>),
     Sym(String),
     None,
+}
+
+/// Immutable shared subtrees. Each occurrence gets its own world transform.
+#[derive(Drop, Clone, Debug)]
+pub struct SceneNode {
+    local: Mat,
+    children: Vec<Value>,
+    depth: usize,
+    leaves: usize,
+}
+
+fn node_vector(a: &Args, key: &str, fallback: V3) -> Result<V3, String> {
+    match a.kw(key) {
+        None => Ok(fallback),
+        Some(v) => {
+            if let Value::List(xs) = v {
+                if xs.len() == 3 {
+                    if let Some(x) = to_v3(v) {
+                        return Ok(x);
+                    }
+                }
+            }
+            Err(bad_arg("node", key, "three numbers", ""))
+        }
+    }
+}
+
+fn scene_node(a: &Args) -> Result<Value, String> {
+    if a.pos.is_empty() {
+        return Err(st("node: expected children"));
+    }
+    let mut depth = 1;
+    let mut leaves = 0;
+    for child in &a.pos {
+        match child {
+            Value::Mesh(_) => leaves = leaves.plus(1),
+            Value::Node(n) => {
+                leaves = leaves.plus(n.leaves);
+                if n.depth >= depth {
+                    depth = n.depth.plus(1);
+                }
+            }
+            _ => return Err(st("node: expected mesh or node children")),
+        }
+        if depth > 64 || leaves > 65536 {
+            return Err(st("node: hierarchy exceeds 64 levels or 65536 mesh instances"));
+        }
+    }
+    a.npos.set(a.pos.len());
+    let pos = node_vector(a, "position", V3::zero())?;
+    let rot = node_vector(a, "rotation", V3::zero())?;
+    let scale = node_vector(a, "scale", vf(1.0, 1.0, 1.0))?;
+    if scale.x <= rl(0.0) || scale.y <= rl(0.0) || scale.z <= rl(0.0) {
+        return Err(st("node: scale must be positive"));
+    }
+    let pivot = node_vector(a, "pivot", V3::zero())?;
+    let local = Mat::translate(pos).mul(&Mat::translate(pivot))
+        .mul(&Mat::euler_deg(rot)).mul(&Mat::scale(scale)).mul(&Mat::translate(pivot.neg()));
+    Ok(Value::Node(std::rc::Rc::new(SceneNode {
+        local, children: a.pos.clone(), depth, leaves,
+    })))
+}
+
+fn bake_node(n: &SceneNode, parent: &Mat, out: &mut Mesh) {
+    let world = parent.mul(&n.local);
+    for child in &n.children {
+        match child {
+            Value::Mesh(m) => out.append(&m.transformed(&world)),
+            Value::Node(sub) => bake_node(sub, &world, out),
+            _ => {}
+        }
+    }
 }
 
 impl Value {
@@ -727,6 +800,7 @@ impl Value {
             Value::Str(_) => "string",
             Value::List(_) => "list",
             Value::Mesh(_) => "mesh",
+            Value::Node(_) => "node",
             Value::Sym(_) => "name",
             Value::None => "none",
         }
@@ -1451,7 +1525,7 @@ fn truthy(v: &Value) -> bool {
         Value::Num(n) => *n != rl(0.0),
         Value::Str(s) => !s.is_empty(),
         Value::List(l) => !l.is_empty(),
-        Value::Mesh(_) => true,
+        Value::Mesh(_) | Value::Node(_) => true,
         Value::Sym(s) => !is_false(s),
         Value::None => false,
     }
@@ -1919,6 +1993,17 @@ impl Interp {
             return Ok(mesh_val(m));
         }
         match name {
+            "node" => scene_node(a),
+            "bake" => {
+                match a.get(0, "root") {
+                    Some(Value::Node(root)) => {
+                        let mut out = Mesh::new();
+                        bake_node(root, &Mat::translate(V3::zero()), &mut out);
+                        Ok(mesh_val(out))
+                    }
+                    _ => Err(st("bake: expected a node")),
+                }
+            }
             "group" => {
                 if a.pos.is_empty() || !a.kw.is_empty() {
                     return Err(st("group: expected one or more positional meshes"));
@@ -2455,6 +2540,7 @@ pub fn show(v: &Value) -> String {
         Value::Str(s) => st(s),
         Value::Sym(s) => st(s),
         Value::None => st("none"),
+        Value::Node(_) => st("<node>"),
         Value::Mesh(m) => cat!("<mesh V=", m.verts.len(), " F=", m.faces.len(), '>'),
         Value::List(xs) => {
             let mut s = st("[");
@@ -3525,6 +3611,7 @@ Args go by position or name. Shapes are centred on the origin; all take at=(x,y,
  polygon(n,r,h) plane(sx,sy) extrude2d([(x,y),...],z0,z1,holes=) revolve([(r,z),...],segs=32) (about z; last=first: a ring)
  tube([(x,y,z),...],r=0.08|[r,...]) arc_tube(center,rx,rz=rx,start=-90,end=90,r=0.08) sweep(profile2d,path3d)
 Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) array(n,step) radial(n,r=,axis=)
+ node(children...,position=,rotation=,scale=,pivot=) stores local transforms. bake(root) emits a mesh.
  group(a,b,...) keeps shells separate. Use pivot=(x,y,z) instead of origin= in rot for an explicit center.
  move(x,y,z) rot(rx,ry,rz,origin=) scale(s|sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
  bevel(vertical|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)

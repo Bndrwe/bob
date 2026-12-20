@@ -1,4 +1,4 @@
-> Fork feature branch — see [PROJECT.md](PROJECT.md) for group and rotation pivot support. The limitations and binaries below describe upstream.
+> Fork feature branch — see [PROJECT.md](PROJECT.md) for group, pivot and scene graph support. The limitations and binaries below describe upstream.
 
 # Bob
 

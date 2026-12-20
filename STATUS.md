@@ -1,6 +1,6 @@
-# BOB-GP-01
-Branch aya/groups-pivots based on Bndrwe/bob 38c5000. Fork maintainer owns integration.
+# BOB-SG-02
+Branch aya/scene-graph extends BOB-GP-01 d4f00e0. Fork maintainer owns integration. See PROJECT.md for build and reproduction steps.
 
-The unproved build passed 72 train and 48 held-out geometry cases, 120 shifted controls, seven invalid calls and one nested overlap test. The initial variadic call failed argument counting. Explicit positional consumption fixed it. CLI rounding of 10.81218 to 10.81 required scale-aware comparisons.
+Unproved Rattle build passed both generators. Three.js r180 agreed on 1,728 OBJ vertices across 96 training and 36 held-out scenes within 1.07e-14 scene units. All 132 reversed-order centroid controls differed and 10 invalid inputs were rejected. Original 72 train and 48 eval hashes remained unchanged. No weights trained.
 
-Sculta comparisons and formal proofs remain outstanding. Next check transformed vertices for asymmetric mixed shapes, then compare nested group behavior with Sculta. No model weights trained.
+Remaining work includes mixed primitives, per-child appearance, Sculta comparisons and formal verification. Next add a multi-part joint fixture with a non-box mesh and compare vertex positions before considering animation.
