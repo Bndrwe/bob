@@ -131,8 +131,12 @@ def mesh(doc, data, primitive, t, scale, budget):
             and "extensions" not in primitive and set(attrs) <= {"POSITION", "NORMAL"},
             "expected Bob's single indexed triangle primitive")
     positions = list(read(doc, data, attrs["POSITION"], ("VEC3", 5126, "<fff")))
-    triangles = read(doc, data, primitive["indices"], ("SCALAR", 5125, "<I"))
-    count = doc["accessors"][primitive["indices"]]["count"]
+    index = number(primitive["indices"])
+    accessor = doc["accessors"][index]
+    kind = number(accessor["componentType"])
+    require(kind in (5123, 5125), "unsupported Bob GLB index component type")
+    triangles = read(doc, data, index, ("SCALAR", kind, "<H" if kind == 5123 else "<I"))
+    count = accessor["count"]
     require(count % 3 == 0, "Bob triangle index count must be divisible by three")
     require(count // 3 <= budget, "mesh exceeds the triangle budget")
     unique, vertices, faces = {}, [], []
