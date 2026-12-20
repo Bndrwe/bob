@@ -48,6 +48,18 @@ class BedFit(unittest.TestCase):
         self.assertEqual(out.returncode, 2)
         self.assertIn("eval --full", out.stderr)
 
+    def test_exact_fit_is_translation_invariant(self):
+        for x in (0, 90.8, -90.8):
+            with self.subTest(x=x):
+                report = bob(f'units("mm"); piece=box(75,35,20,at=({x},0,0))')
+                result = self.result(report, (75,35,20))
+                self.assertTrue(result["fits"])
+                self.assertAlmostEqual(result["orientations"][0]["size_mm"][0], 75)
+
+    def test_translated_part_with_real_overhang_still_does_not_fit(self):
+        report = bob('units("mm"); piece=box(75.00001,35,20,at=(90.8,0,0))')
+        self.assertFalse(self.result(report, (75,35,20))["fits"])
+
     def test_model_units_use_millimetres_for_bounds_and_bed(self):
         for unit, size in (("cm", [20,30,40]), ("in", [50.8,76.2,101.6])):
             with self.subTest(unit=unit):
