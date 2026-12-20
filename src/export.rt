@@ -227,6 +227,29 @@ impl Piece for Jf {
 }
 
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
+// Attributes refer to the original point and triangle order. After an edit
+// that changed either, let the ordinary crease-aware path shade the new mesh.
+pub(crate) fn authored_surface(m: &Mesh) -> Option<&crate::growth::Surface> {
+    let data = m.authored.as_ref()?;
+    if data.positions.len() != m.verts.len() || data.indices.len() != m.faces.len().times(3) {
+        return None;
+    }
+    let mut i = 0usize;
+    for p in &m.verts {
+        if yup(*p) != *data.positions.at(i) { return None; }
+        i = i.plus(1);
+    }
+    i = 0;
+    for face in &m.faces {
+        if face.len() != 3 { return None; }
+        for k in face {
+            if *k as usize != *data.indices.at(i) { return None; }
+            i = i.plus(1);
+        }
+    }
+    Some(data)
+}
+
 pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let mut meshes = String::new();
@@ -240,7 +263,16 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
     let mut pi = 0;
     let mut ext_used: Vec<&str> = Vec::new();
     for (name, m) in parts {
-        let sh = shade(m);
+        let authored = authored_surface(m);
+        let sh = if let Some(data) = authored {
+            let mut normals = Vec::with_capacity(data.normals.len());
+            let mut indices = Vec::with_capacity(data.indices.len());
+            for n in &data.normals { normals.push(v3(n.x, -n.z, n.y)); }
+            for k in &data.indices { indices.push(k.u32()); }
+            Shaded { pos: m.verts.clone(), nrm: normals, idx: indices }
+        } else {
+            shade(m)
+        };
         let (lo, hi) = (
             sh.pos.iter().fold(V3::splat(rl(1e300)), |a, p| a.min(yup(*p))),
             sh.pos.iter().fold(V3::splat(rl(-1e300)), |a, p| a.max(yup(*p))),
@@ -271,6 +303,30 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
         put!(views, "{\"buffer\":0,\"byteOffset\":", off_p, ",\"byteLength\":", len_p, ",\"target\":34962},{\"buffer\":0,\"byteOffset\":", off_n, ",\"byteLength\":", len_n, ",\"target\":34962},{\"buffer\":0,\"byteOffset\":", off_i, ",\"byteLength\":", len_i, ",\"target\":34963}");
         put!(accessors, Sep);
         put!(accessors, "{\"bufferView\":", n_view, ",\"componentType\":5126,\"count\":", sh.pos.len(), ",\"type\":\"VEC3\",\"min\":[", Jf(lo.x), ',', Jf(lo.y), ',', Jf(lo.z), "],\"max\":[", Jf(hi.x), ',', Jf(hi.y), ',', Jf(hi.z), "]},{\"bufferView\":", n_view.plus(1), ",\"componentType\":5126,\"count\":", sh.nrm.len(), ",\"type\":\"VEC3\"},{\"bufferView\":", n_view.plus(2), ",\"componentType\":5125,\"count\":", sh.idx.len(), ",\"type\":\"SCALAR\"}");
+        let mut extra = String::new();
+        let mut streams = 3usize;
+        if let Some(data) = authored {
+            // Pigment is linear and may exceed 1, outside glTF COLOR_0's range.
+            for (semantic, kind) in [("TEXCOORD_0", "VEC2"), ("_PIGMENT", "VEC3")] {
+                let offset = bin.len();
+                if is(kind, "VEC2") {
+                    for uv in &data.uvs {
+                        push_f32(&mut bin, uv[0]);
+                        push_f32(&mut bin, uv[1]);
+                    }
+                } else {
+                    for c in &data.colours {
+                        push_f32(&mut bin, c.x);
+                        push_f32(&mut bin, c.y);
+                        push_f32(&mut bin, c.z);
+                    }
+                }
+                put!(views, ",{\"buffer\":0,\"byteOffset\":", offset, ",\"byteLength\":", bin.len().minus(offset), ",\"target\":34962}");
+                put!(accessors, ",{\"bufferView\":", n_view.plus(streams), ",\"componentType\":5126,\"count\":", sh.pos.len(), ",\"type\":\"", kind, "\"}");
+                put!(extra, ",\"", semantic, "\":", n_acc.plus(streams));
+                streams = streams.plus(1);
+            }
+        }
         let mt = &m.mat;
         let mut ext = String::new();
         if mt.emission_strength != rl(1.0) && mt.emissive.max_comp() > rl(0.0) {
@@ -313,13 +369,13 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
         }
         put!(materials, '}');
         put!(meshes, Sep);
-        put!(meshes, "{\"name\":", Quoted(name, false), ",\"primitives\":[{\"attributes\":{\"POSITION\":", n_acc, ",\"NORMAL\":", n_acc.plus(1), "},\"indices\":", n_acc.plus(2), ",\"material\":", pi, "}]}");
+        put!(meshes, "{\"name\":", Quoted(name, false), ",\"primitives\":[{\"attributes\":{\"POSITION\":", n_acc, ",\"NORMAL\":", n_acc.plus(1), extra, "},\"indices\":", n_acc.plus(2), ",\"material\":", pi, "}]}");
         put!(nodes, Sep);
         put!(nodes, "{\"name\":", Quoted(name, false), ",\"mesh\":", pi, '}');
         put!(node_ids, Sep);
         put!(node_ids, pi);
-        n_acc = n_acc.plus(3);
-        n_view = n_view.plus(3);
+        n_acc = n_acc.plus(streams);
+        n_view = n_view.plus(streams);
         pi = pi.plus(1);
     }
     // Lights and camera.
@@ -439,7 +495,7 @@ fn quat_look(d: V3) -> [Real; 4] {
 
 // ------------------------------------------------------------------ PNG
 
-fn crc_table() -> Vec<u32> {
+pub fn crc_table() -> Vec<u32> {
     let mut t = Vec::with_capacity(256);
     let mut n = 0u32;
     while n < 256 {
@@ -456,7 +512,7 @@ fn crc_table() -> Vec<u32> {
 }
 
 #[inline(never)]
-fn crc(t: &Vec<u32>, data: &[u8]) -> u32 {
+pub fn crc(t: &Vec<u32>, data: &[u8]) -> u32 {
     let mut c = 0xFFFFFFFFu32;
     for b in data {
         c = (*t.at(((c ^ (*b as u32)) & 255) as usize)) ^ (c >> 8);
@@ -470,15 +526,15 @@ fn push_be(b: &mut Vec<u8>, v: u32) {
 
 /// Minimal DEFLATE: fixed Huffman codes with greedy LZ77 over a hash chain.
 #[derive(Drop)]
-struct BitWriter {
-    out: Vec<u8>,
-    acc: u64,
-    n: u32,
+pub(crate) struct BitWriter {
+    pub(crate) out: Vec<u8>,
+    pub(crate) acc: u64,
+    pub(crate) n: u32,
 }
 
 impl BitWriter {
     #[inline(never)]
-    fn put(&mut self, bits: u32, count: u32) {
+    pub(crate) fn put(&mut self, bits: u32, count: u32) {
         self.acc |= (bits as u64).lsh(self.n);
         self.n = self.n.plus(count);
         while self.n >= 8 {
@@ -487,7 +543,7 @@ impl BitWriter {
             self.n -= 8;
         }
     }
-    fn put_rev(&mut self, code: u32, len: u32) {
+    pub(crate) fn put_rev(&mut self, code: u32, len: u32) {
         let mut r = 0u32;
         let mut i = 0;
         while i < len {
@@ -496,7 +552,7 @@ impl BitWriter {
         }
         self.put(r, len);
     }
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         if self.n > 0 {
             self.out.push((self.acc & 255) as u8);
         }
@@ -505,7 +561,7 @@ impl BitWriter {
     }
 }
 
-fn lit(w: &mut BitWriter, v: u32) {
+pub(crate) fn lit(w: &mut BitWriter, v: u32) {
     if v < 144 {
         w.put_rev(0x30 + v, 8);
     } else if v < 256 {
@@ -517,10 +573,10 @@ fn lit(w: &mut BitWriter, v: u32) {
     }
 }
 
-const LBASE: [u32; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
-const LEXT: [u32; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-const DBASE: [u32; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-const DEXT: [u32; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+pub(crate) const LBASE: [u32; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+pub(crate) const LEXT: [u32; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+pub(crate) const DBASE: [u32; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+pub(crate) const DEXT: [u32; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 
 pub fn deflate(data: &[u8]) -> Vec<u8> {
     let mut w = BitWriter { out: Vec::with_capacity(data.len() / 4 + 64), acc: 0, n: 0 };
@@ -595,7 +651,7 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
     w.out
 }
 
-fn adler(data: &[u8]) -> u32 {
+pub fn adler(data: &[u8]) -> u32 {
     let mut a = 1u32;
     let mut b = 0u32;
     for x in data {

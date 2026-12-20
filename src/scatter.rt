@@ -1,0 +1,197 @@
+// Weighted triangle sampling for surface colonies. The density budget is
+// shared between surfaces and uses their actual displaced triangle areas.
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64};
+use crate::growth::Surface;
+use crate::math::{rl, Real};
+use crate::rings::{
+    cos, cross, difference, dot, empty, f, fade, grain, max, norm, sin, sum, value, Point, Scalar,
+};
+use crate::sampling::Sampler;
+use crate::shoots::{add, draws, mul, narrow, vector, wide};
+
+pub(crate) fn basis(n: Point) -> Point {
+    let mut i = 0usize;
+    for j in [1usize, 2] {
+        if value(*n.at(j)).abs() < value(*n.at(i)).abs() {
+            i = j;
+        }
+    }
+    let mut e = [f(0.0); 3];
+    *e.at_mut(i) = f(1.0);
+    norm(cross(n, e))
+}
+
+pub(crate) fn cumulative(weights: &[Scalar], total: Scalar) -> Vec<Real> {
+    let mut cdf = Vec::with_capacity(weights.len());
+    let mut end = rl(0.0);
+    for w in weights {
+        end += wide(*w / total);
+        cdf.push(end);
+    }
+    for x in &mut cdf {
+        *x = *x / end;
+    }
+    cdf
+}
+
+pub(crate) fn select(cdf: &[Real], u: Real) -> usize {
+    let mut lo = 0usize;
+    let mut hi = cdf.len();
+    while lo < hi {
+        let mid = lo.plus(hi.minus(lo) / 2);
+        if *cdf.at(mid) <= u {
+            lo = mid.plus(1);
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+fn patches(mesh: &Surface) -> (Vec<[usize; 3]>, Vec<Scalar>, Scalar) {
+    let mut ids = Vec::new();
+    let mut weights = Vec::new();
+    for tri in mesh.indices.chunks_exact(3) {
+        let a = narrow(*mesh.positions.at(tri[0]));
+        let n = narrow(*mesh.normals.at(tri[0]));
+        let [x, y, z] = a;
+        if value(y) >= 1.76 || value(y) <= 0.01 || value(n[1]) <= -0.27 {
+            continue;
+        }
+        let b = narrow(*mesh.positions.at(tri[1]));
+        let d = narrow(*mesh.positions.at(tri[2]));
+        let face = cross(difference(b, a), difference(d, a));
+        let c = narrow(*mesh.colours.at(tri[0]));
+        let area = f(0.5) * dot(face, face).sqrt();
+        let spread = grain(x * f(5.0), y * f(6.0), z * f(5.0)) * f(0.29)
+            + grain(x * f(23.0), y * f(25.0), z * f(22.0)) * f(0.15);
+        let green = f(1.0) - c[2] / max(c[1], f(0.05));
+        let w = fade(0.22, 0.61, green + spread) * fade(0.20, 0.57, green);
+        let weight = w * (f(0.33) + f(0.67) * fade(-0.1, 0.7, n[1]));
+        weights.push(if value(dot(norm(face), n)) > 0.25 {
+            weight * area
+        } else {
+            f(0.0)
+        });
+        ids.push([tri[0], tri[1], tri[2]]);
+    }
+    let mut total = f(0.0);
+    for chunk in weights.chunks(8192) {
+        total = total + sum(chunk);
+    }
+    (ids, weights, total)
+}
+
+pub fn moss(parts: &[Surface], seed: u32) -> Surface {
+    let mut r = Sampler::new(seed.wrapping_add(241));
+    let mut mesh = empty();
+    let mut patches_by_part = Vec::new();
+    let mut total = rl(0.0);
+    for i in 0..3usize {
+        let (ids, w, s) = patches(parts.at(i));
+        if value(s) > 0.0 {
+            total += wide(s);
+            patches_by_part.push((i, ids, w, s));
+        }
+    }
+    if total <= rl(0.0) {
+        return mesh;
+    }
+    let density = if total < rl(8.0) {
+        rl(4500.0)
+    } else {
+        rl(36000.0) / total
+    };
+    let mut anchors = Vec::new();
+    for (i, ids, w, s) in patches_by_part {
+        let part = parts.at(i);
+        let count = (density * wide(s)).to_usize();
+        let cdf = cumulative(&w, s);
+        let mut samples = Vec::new();
+        for _ in 0..count {
+            samples.push(*ids.at(select(&cdf, r.uniform())));
+        }
+        for tri in samples {
+            let x = r.exponential();
+            let y = r.exponential();
+            let z = r.exponential();
+            let inv = rl(1.0) / (x + y + z);
+            let bary = [
+                f((x * inv).to_f32()),
+                f((y * inv).to_f32()),
+                f((z * inv).to_f32()),
+            ];
+            let p = |k: usize| narrow(*part.positions.at(*tri.at(k)));
+            let n = |k: usize| narrow(*part.normals.at(*tri.at(k)));
+            let blend = |a, b, c| add(add(mul(a, bary[0]), mul(b, bary[1])), mul(c, bary[2]));
+            let face = norm(cross(difference(p(1), p(0)), difference(p(2), p(0))));
+            let normal = norm(add(
+                mul(face, f(0.77)),
+                mul(norm(blend(n(0), n(1), n(2))), f(0.23)),
+            ));
+            anchors.push((blend(p(0), p(1), p(2)), normal));
+        }
+    }
+    let m = anchors.len();
+    let count = m.times(6);
+    let angle = draws(&mut r, m, 0.0, 6.283185307179586);
+    let turn = draws(&mut r, count, -0.26, 0.26);
+    let height = draws(&mut r, m, 0.0028, 0.0066);
+    let scale = draws(&mut r, count, 0.57, 1.17);
+    let lean = draws(&mut r, count, 0.17, 0.77);
+    let curl = draws(&mut r, count, 0.15, 0.63);
+    let width = draws(&mut r, count, 0.066, 0.118);
+    let asymmetry = draws(&mut r, count, -0.42, 0.42);
+    let cut = draws(&mut r, count, 0.025, 0.087);
+    let light = draws(&mut r, m, 0.57, 1.06);
+    let red = draws(&mut r, m, 0.81, 1.18);
+    let shade = draws(&mut r, count, 0.69, 1.21);
+    for i in 0..m {
+        let (base, n) = *anchors.at(i);
+        let a = basis(n);
+        let b = norm(cross(n, a));
+        let factor = f(1.0) - f(0.46) * fade(0.52, 1.46, base[1]);
+        let mut tint = mul([f(0.113), f(0.145), f(0.029)], *light.at(i));
+        tint[0] = tint[0] * *red.at(i);
+        for j in 0..6usize {
+            let k = i.times(6).plus(j);
+            let theta = *angle.at(i) + f(2.4) * f(rl(j.f64()).to_f32()) + *turn.at(k);
+            let side = add(mul(a, cos(theta)), mul(b, sin(theta)));
+            let w = cross(side, n);
+            let size = *height.at(i) * *scale.at(k) * factor;
+            let dir = |t| add(mul(n, cos(t)), mul(side, sin(t)));
+            let stalk = dir(*lean.at(k));
+            let blade = dir(*lean.at(k) + *curl.at(k));
+            let shoulder = add(base, mul(stalk, f(0.43) * size));
+            let wing = mul(mul(w, size), *width.at(k));
+            let tip = add(
+                add(shoulder, mul(blade, f(0.57) * size)),
+                mul(wing, *asymmetry.at(k)),
+            );
+            let edge = mul(wing, f(0.14));
+            let left = difference(difference(tip, edge), mul(mul(blade, size), *cut.at(k)));
+            let low = cross(w, stalk);
+            let high = cross(w, blade);
+            let mid = norm(add(low, high));
+            let color = mul(tint, *shade.at(k));
+            let offset = mesh.positions.len();
+            for (p, v, u, t, c) in [
+                (base, low, 0.5, 0.0, 0.22),
+                (difference(shoulder, wing), mid, 0.0, 0.43, 0.63),
+                (add(shoulder, wing), mid, 1.0, 0.43, 0.69),
+                (left, high, 0.43, 0.95, 1.04),
+                (add(tip, edge), high, 0.57, 1.0, 1.11),
+            ] {
+                mesh.positions.push(vector(p));
+                mesh.normals.push(vector(v));
+                mesh.uvs.push([rl(u), rl(t)]);
+                mesh.colours.push(vector(mul(color, f(c))));
+            }
+            for id in [0usize, 2, 1, 1, 2, 4, 1, 4, 3] {
+                mesh.indices.push(offset.plus(id));
+            }
+        }
+    }
+    mesh
+}

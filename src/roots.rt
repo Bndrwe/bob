@@ -1,0 +1,314 @@
+// Ground-hugging roots with independent streams for the main ridges and forks.
+use crate::at::At;
+use crate::conv::{Strict, ToF64};
+use crate::growth::{Form, GrowthStream, Surface};
+use crate::math::{clamp, rl, v3, vf, Real, V3};
+
+fn ease(x: Real, a: Real, b: Real) -> Real {
+    let t = clamp((x - a) / (b - a), rl(0.0), rl(1.0));
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn stored(p: V3) -> V3 {
+    vf(p.x.to_f32() as f64, p.y.to_f32() as f64, p.z.to_f32() as f64)
+}
+
+#[derive(Clone, Copy)]
+struct Ridge {
+    center: V3,
+    width: Real,
+    height: Real,
+}
+
+#[derive(Clone, Copy)]
+struct Base<'a> {
+    path: &'a [V3],
+    sides: usize,
+    radius: Real,
+    tile: Real,
+}
+
+impl Base<'_> {
+    fn collar(&self, mesh: &Surface, direction: &mut V3) -> Real {
+        let mut best = rl(-1e300);
+        let mut radius = self.radius;
+        let mut i = 0usize;
+        let requested = *direction;
+        while i < self.sides {
+            let rim = stored(*mesh.positions.at(i));
+            let r = rim.len();
+            let align = requested.dot(rim) / r;
+            let score = r + self.radius * 5.0 * (align - 1.0);
+            if align >= rl(0.97) && score > best {
+                best = score;
+                radius = r;
+                *direction = rim.norm();
+            }
+            i = i.plus(1);
+        }
+        radius
+    }
+
+    fn blend(&self, mesh: &Surface, pos: V3, start: Real, normal: &mut V3, color: &mut V3) {
+        let mut i = 0usize;
+        while i < self.path.len().minus(2) && self.path.at(i.plus(1)).y < pos.y {
+            i = i.plus(1);
+        }
+        let lo = *self.path.at(i);
+        let hi = *self.path.at(i.plus(1));
+        let t = clamp((pos.y - lo.y) / (hi.y - lo.y).max(rl(0.0001)), rl(0.0), rl(0.999));
+        let center = lo.lerp(hi, t);
+        let off = (center.z - pos.z).atan2(pos.x - center.x) - start;
+        let angle = start + off.sin().atan2(off.cos());
+        let width = rl(self.sides.f64());
+        let col = angle * width / (2.0 * std::f64::consts::PI);
+        let (position, bark_normal, tint) = sample(mesh, self.sides, rl(i.f64()) + t, col);
+        let weight = 1.0 - ease(pos.sub(position).len() / self.radius, rl(0.08), rl(0.94));
+        if weight > rl(0.0) {
+            *color = color.lerp(tint, weight);
+            *normal = normal.lerp(bark_normal, weight).norm();
+        }
+    }
+
+    fn trace(
+        &self,
+        mesh: &mut Surface,
+        rng: &mut GrowthStream,
+        base: V3,
+        dir: V3,
+        length: Real,
+        width: Real,
+        low: bool,
+        foot: Real,
+        fork: bool,
+    ) -> Vec<Ridge> {
+        let up = vf(0.0, 1.0, 0.0);
+        let side = dir.cross(up);
+        let phase = rng.next() * 2.0 * std::f64::consts::PI;
+        let start = (-dir.z).atan2(dir.x);
+        let curve = (rng.next() - 0.5) * 0.24;
+        let drift = (rng.next() - 0.5) * 0.43;
+        let segments = if fork { 8usize } else { 16usize };
+        let sides = if fork { 8usize } else { 12usize };
+        let mut rows = Vec::with_capacity(segments.plus(1));
+        let mut i = 0usize;
+        while i <= segments {
+            let t = rl(i.f64()) / segments.f64();
+            let d = length * t;
+            let bend = t * (curve * (7.0 * t + phase).sin() + drift * t + 0.018 * (14.0 * t - phase).sin());
+            let taper = 0.008 + 0.992 * (1.0 - 0.49 * t) * (1.0 - t.powf(rl(5.0))).sqrt();
+            let swell = 1.0 + 0.136 * (11.0 * t + phase).sin() + 0.064 * (19.0 * t - phase).sin();
+            let shoulder = if fork {
+                rl(0.0)
+            } else {
+                1.0 - ease(d, rl(0.0), foot + self.radius * 1.2)
+            };
+            let inlet = if i > 0 {
+                1.0
+            } else if fork {
+                0.38
+            } else {
+                0.51
+            };
+            let w = width * taper * swell * (1.0 + 0.59 * shoulder) * inlet;
+            let crest = if low {
+                0.25 + 0.065 * (13.0 * t + phase).sin()
+            } else {
+                0.94 + 0.16 * (8.0 * t + phase).sin()
+            };
+            let h = w
+                * (crest + (if low { 0.13 } else { 1.38 }) * shoulder)
+                * (1.0 - 0.99 * ease(t, rl(0.54), rl(1.0)));
+            rows.push(Ridge {
+                center: base.add(dir.mul(d)).add(side.mul(length * bend)),
+                width: w,
+                height: h,
+            });
+            i = i.plus(1);
+        }
+        let mut distance = rl(0.0);
+        i = 0;
+        for row in &rows {
+            let t = rl(i.f64()) / segments.f64();
+            let before = rows.at(if i > 0 { i - 1 } else { 0 });
+            let after = rows.at(i.plus(1).min(segments));
+            distance += row.center.sub(before.center).len();
+            let chord = after.center.sub(before.center);
+            let slope = (before.height - after.height) / chord.len();
+            let tangent = chord.norm();
+            let across = tangent.cross(up);
+            let earth = if fork {
+                rl(1.0)
+            } else {
+                ease((distance - foot) / self.radius, rl(-0.3), rl(1.9))
+            } * 0.23;
+            let mut j = 0usize;
+            while j <= sides {
+                let a = rl(2.0) * std::f64::consts::PI * j.f64() / sides.f64();
+                let rise = (-a.cos()).max(rl(0.0));
+                let ridge =
+                    1.0 + 0.046 * (5.0 * a + t * 5.0 + phase).sin() + 0.034 * (3.0 * a - t * 8.0).cos();
+                let mut pos = row.center.add(across.mul(-a.sin() * row.width * ridge));
+                pos.y = row.height * rise * ridge;
+                let mut normal = across.mul(-a.sin() * row.height);
+                normal.y = -a.cos() * row.width;
+                normal = normal.add(tangent.mul(slope * rise * normal.y)).norm();
+                let shade = (0.24 + 0.65 * rise) * (1.0 - 0.36 * t);
+                let mut color = v3(1.0 - 0.88 * earth, 1.0 - earth, 1.0 - 1.065 * earth).mul(shade);
+                if !fork && distance < foot + self.radius {
+                    self.blend(mesh, pos, start, &mut normal, &mut color);
+                }
+                let b = mesh.positions.len();
+                mesh.positions.push(pos);
+                mesh.normals.push(normal);
+                mesh.colours.push(color);
+                mesh.uvs
+                    .push([rl(j.f64()) / sides.f64() + phase, distance / self.tile + phase]);
+                if i > 0 && j > 0 {
+                    let a = b.minus(sides).minus(2);
+                    mesh.indices
+                        .extend_from_slice(&[a, a.plus(1), b, a, b, b.minus(1)]);
+                }
+                j = j.plus(1);
+            }
+            i = i.plus(1);
+        }
+        rows
+    }
+}
+
+impl Form {
+    pub fn roots(
+        &self,
+        mesh: &mut Surface,
+        anchors: &[V3],
+        path: &[V3],
+        sides: usize,
+        seed: u32,
+        rng: &mut GrowthStream,
+        amount: Real,
+        tile: Real,
+        height: Real,
+    ) {
+        let mut main = GrowthStream(seed ^ 0x4f1bbcdd);
+        let mut relief = GrowthStream(seed ^ 0x221b1097);
+        let mut fork = GrowthStream(seed ^ 0x2c359b1);
+        let mut shallow = 0usize;
+        let mut i = 0usize;
+        let radius = self.radius;
+        let base = Base {
+            path,
+            sides,
+            radius,
+            tile,
+        };
+        let pi = rl(std::f64::consts::PI);
+        while i < 9 {
+            let angle = (rl(i.f64()) + 0.16 * rng.signed()) * pi * 2.0 / 9.0;
+            let x = (0.015 + 0.026 * rng.next()) * anchors.len().minus(1).f64();
+            let j = x.to_usize();
+            let origin = anchors.at(j).lerp(*anchors.at(j.plus(1)), x - j.f64());
+            let mut step =
+                v3(angle.cos(), rl(0.0), angle.sin()).mul(radius * (1.72 + self.flare + rng.signed() * 0.48));
+            step.y = -radius * (height / 10.0) * 0.63;
+            let length = step.len();
+            let rough = self.twist * 0.075;
+            let phase = rng.signed() * pi;
+            let lateral = step.cross(vf(0.0, 1.0, 0.0)).norm();
+            let mut end = origin
+                .add(step)
+                .add(lateral.mul(length * rough * ((5.0 + phase).sin() - phase.sin()) * 0.65));
+            // Only the last of the eight course samples is used by the ridge.
+            let mut skip = 21usize;
+            while skip > 0 {
+                rng.next();
+                skip -= 1;
+            }
+            end = end.add(v3(rng.signed(), rng.signed() * 0.6, rng.signed()).mul(length * rough * 0.32));
+            let mut run = end.sub(origin);
+            run.y = rl(0.0);
+            let load = clamp(run.len() / radius, rl(1.0), rl(4.8));
+            let mut dir = run.norm();
+            let collar = base.collar(mesh, &mut dir);
+            let start = (radius * 0.38).min(collar * 0.35);
+            let foot = collar - start;
+            if i % 3 == 0 {
+                shallow = i.plus((relief.next() * 3.0).to_usize());
+            }
+            let major = i % 2 == 0;
+            let reach = if major {
+                0.86 + main.next() * 1.09
+            } else {
+                0.07 + main.next() * 0.71
+            };
+            let span = foot
+                + radius * load * ((0.05 + main.next() * 0.17) * self.flare.min(rl(1.0)) + amount * reach);
+            let width = radius
+                * (if major { 0.51 } else { 0.37 })
+                * (0.86 + main.next() * 0.28)
+                * (0.89 + 0.17 * self.flare);
+            let rows = base.trace(
+                mesh,
+                &mut main,
+                dir.mul(start),
+                dir,
+                span,
+                width,
+                i == shallow,
+                foot,
+                false,
+            );
+            if major {
+                let mid = rows.len() / 2;
+                let sign = if fork.next() < rl(0.5) { 1.0 } else { -1.0 };
+                let half = sign * (0.43 + fork.next() * 0.58) / 2.0;
+                let v = rows
+                    .at(mid.plus(1))
+                    .center
+                    .sub(rows.at(mid.minus(1)).center)
+                    .norm();
+                let y = half.sin();
+                let w = half.cos();
+                let tx = 2.0 * (y * v.z);
+                let tz = 2.0 * (-y * v.x);
+                let branch = v3(v.x + w * tx + y * tz, v.y, v.z + w * tz - y * tx);
+                let len = span * (0.23 + 0.245 * fork.next()) * (0.15 + 0.85 * amount);
+                let row = rows.at(mid);
+                base.trace(
+                    mesh,
+                    &mut fork,
+                    row.center,
+                    branch,
+                    len,
+                    row.width * 0.73 * amount.sqrt(),
+                    i == shallow,
+                    rl(0.0),
+                    true,
+                );
+            }
+            i += 1;
+        }
+    }
+}
+
+pub fn sample(mesh: &Surface, sides: usize, row: Real, mut col: Real) -> (V3, V3, V3) {
+    let width = rl(sides.f64());
+    col -= width * (col / width).floor();
+    let u = col - col.floor();
+    let v = row - row.floor();
+    let stride = sides.plus(1);
+    let a = row.to_usize().times(stride).plus(col.to_usize());
+    let b = a.plus(if u > v { 1 } else { stride });
+    let c = a.plus(stride).plus(1);
+    let read = |data: &[V3]| {
+        stored(*data.at(a))
+            .mul(1.0 - u.max(v))
+            .add(stored(*data.at(b)).mul((u - v).abs()))
+            .add(stored(*data.at(c)).mul(u.min(v)))
+    };
+    (
+        read(&mesh.positions),
+        read(&mesh.normals).norm(),
+        read(&mesh.colours),
+    )
+}

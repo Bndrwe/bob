@@ -1,0 +1,345 @@
+// glTF material profile for the eight procedural tree surfaces. Textures
+// arrive as ready-to-embed PNGs, with the same exposure as the paint gain.
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToU32};
+use crate::growth::Surface;
+use crate::math::{rl, Real};
+use crate::mesh::Mesh;
+use crate::rings::{cross, difference, dot, f, value, Point, Scalar};
+use crate::scatter::basis;
+use crate::shoots::{add, mul, narrow, wide};
+use crate::text::Quoted;
+
+fn unit(a: Point) -> Point {
+    let d = crate::rings::max(dot(a, a).sqrt(), f(1e-15));
+    [a[0] / d, a[1] / d, a[2] / d]
+}
+
+fn tangent_frame(mesh: &Surface, normals: &[Point], bin: &mut Vec<u8>) {
+    let mut u = vec![[f(0.0); 3]; normals.len()];
+    let mut v = vec![[f(0.0); 3]; normals.len()];
+    let p = |i: usize| narrow(*mesh.positions.at(i));
+    let uv = |i: usize, j: usize| f(mesh.uvs.at(i).at(j).to_f32());
+    for batch in mesh.indices.chunks(450000) {
+        let mut dirs = Vec::with_capacity(batch.len() / 3);
+        for tri in batch.chunks_exact(3) {
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            let e = difference(p(b), p(a));
+            let g = difference(p(c), p(a));
+            let s = [uv(b, 0) - uv(a, 0), uv(b, 1) - uv(a, 1)];
+            let t = [uv(c, 0) - uv(a, 0), uv(c, 1) - uv(a, 1)];
+            let det = value(s[0] * t[1] - t[0] * s[1]);
+            let sign = if det < 0.0 {
+                f(-1.0)
+            } else if det > 0.0 {
+                f(1.0)
+            } else {
+                f(0.0)
+            };
+            let du = mul(unit(difference(mul(e, t[1]), mul(g, s[1]))), sign);
+            let dv = mul(unit(difference(mul(g, s[0]), mul(e, t[0]))), sign);
+            dirs.push((du, dv));
+        }
+        for corner in [0usize, 1, 2] {
+            for k in 0..dirs.len() {
+                let id = *batch.at(k.times(3).plus(corner));
+                *u.at_mut(id) = add(*u.at(id), dirs.at(k).0);
+                *v.at_mut(id) = add(*v.at(id), dirs.at(k).1);
+            }
+        }
+    }
+    for i in 0..normals.len() {
+        let n = *normals.at(i);
+        let t = cross(cross(n, *u.at(i)), n);
+        let axis = if value(dot(t, t).sqrt()) < 1e-5 {
+            basis(n)
+        } else {
+            unit(t)
+        };
+        let sign = if value(dot(cross(n, axis), *v.at(i))) < 0.0 {
+            -1.0f32
+        } else {
+            1.0f32
+        };
+        for x in axis {
+            bin.extend_from_slice(&value(x).to_le_bytes());
+        }
+        bin.extend_from_slice(&sign.to_le_bytes());
+    }
+}
+
+#[derive(Drop)]
+struct Buffer {
+    bytes: Vec<u8>,
+    views: String,
+    accessors: String,
+    count: usize,
+}
+impl Buffer {
+    fn view(&mut self, start: usize, target: usize) {
+        if self.count > 0 {
+            self.views.push(',');
+        }
+        put!(
+            self.views,
+            "{\"buffer\":0,\"byteOffset\":",
+            start,
+            ",\"byteLength\":",
+            self.bytes.len().minus(start)
+        );
+        if target > 0 {
+            put!(self.views, ",\"target\":", target);
+        }
+        self.views.push('}');
+        self.count = self.count.plus(1);
+        while self.bytes.len() % 4 != 0 {
+            self.bytes.push(0);
+        }
+    }
+    fn record(&mut self, start: usize, kind: &str, component: usize, len: usize, extra: &str) {
+        if !self.accessors.is_empty() {
+            self.accessors.push(',');
+        }
+        put!(
+            self.accessors,
+            "{\"bufferView\":",
+            self.count,
+            ",\"type\":\"",
+            kind,
+            "\",\"componentType\":",
+            component,
+            ",\"count\":",
+            len,
+            extra,
+            "}"
+        );
+        self.view(
+            start,
+            if component == 5125 || component == 5123 {
+                34963
+            } else {
+                34962
+            },
+        );
+    }
+    fn surface(&mut self, m: &Surface, gain: Scalar) {
+        let size = m.positions.len();
+        let mut lo = [rl(1e30); 3];
+        let mut hi = [rl(-1e30); 3];
+        let start = self.bytes.len();
+        for p in &m.positions {
+            let point = narrow(*p);
+            for j in [0usize, 1, 2] {
+                let x = *point.at(j);
+                *lo.at_mut(j) = lo.at(j).min(wide(x));
+                *hi.at_mut(j) = hi.at(j).max(wide(x));
+                self.bytes.extend_from_slice(&value(x).to_le_bytes());
+            }
+        }
+        let bounds = cat!(
+            ",\"min\":[",
+            lo[0],
+            ",",
+            lo[1],
+            ",",
+            lo[2],
+            "],\"max\":[",
+            hi[0],
+            ",",
+            hi[1],
+            ",",
+            hi[2],
+            "]"
+        );
+        self.record(start, "VEC3", 5126, size, &bounds);
+        let start = self.bytes.len();
+        let mut normals = Vec::with_capacity(size);
+        for n in &m.normals {
+            let normal = unit(narrow(*n));
+            normals.push(normal);
+            for x in normal {
+                self.bytes.extend_from_slice(&value(x).to_le_bytes());
+            }
+        }
+        self.record(start, "VEC3", 5126, size, "");
+        let start = self.bytes.len();
+        tangent_frame(m, &normals, &mut self.bytes);
+        self.record(start, "VEC4", 5126, size, "");
+        let start = self.bytes.len();
+        for uv in &m.uvs {
+            self.bytes.extend_from_slice(&uv[0].to_f32().to_le_bytes());
+            self.bytes
+                .extend_from_slice(&value(f(1.0) - f(uv[1].to_f32())).to_le_bytes());
+        }
+        self.record(start, "VEC2", 5126, size, "");
+        let start = self.bytes.len();
+        for c in &m.colours {
+            for x in narrow(*c) {
+                let v = crate::rings::min(f(1.0), crate::rings::max(f(0.0), x / gain)) * f(255.0);
+                let rounded = (v + f(12582912.0)) - f(12582912.0);
+                self.bytes.push(wide(rounded).to_usize() as u8);
+            }
+            self.bytes.push(255);
+        }
+        self.record(start, "VEC4", 5121, size, ",\"normalized\":true");
+        let start = self.bytes.len();
+        for i in &m.indices {
+            if size > 65535 {
+                self.bytes.extend_from_slice(&i.u32().to_le_bytes());
+            } else {
+                self.bytes.extend_from_slice(&(*i as u16).to_le_bytes());
+            }
+        }
+        self.record(
+            start,
+            "SCALAR",
+            if size > 65535 { 5125 } else { 5123 },
+            m.indices.len(),
+            "",
+        );
+    }
+}
+
+pub fn package(
+    parts: &[(&str, &Mesh)],
+    maps: &[Vec<u8>],
+    title: &str,
+    author: &str,
+    prefix: &str,
+) -> Option<Vec<u8>> {
+    if parts.len() != 8 || maps.len() != 6 {
+        return None;
+    }
+    let mut buf = Buffer {
+        bytes: Vec::new(),
+        views: String::new(),
+        accessors: String::new(),
+        count: 0,
+    };
+    let mut images = String::new();
+    let mut textures = String::new();
+    for i in 0..6usize {
+        if i > 0 {
+            images.push(',');
+            textures.push(',');
+        }
+        let start = buf.bytes.len();
+        let png = maps.at(i);
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        buf.bytes.extend_from_slice(png);
+        buf.view(start, 0);
+        let role = *["basecolor", "normal", "roughness"].at(i % 3);
+        let name = cat!(prefix, if i < 3 { "bark_" } else { "leaf_" }, role);
+        put!(
+            images,
+            "{\"name\":",
+            Quoted(&name, false),
+            ",\"mimeType\":\"image/png\",\"bufferView\":",
+            i,
+            "}"
+        );
+        put!(textures, "{\"source\":", i, ",\"sampler\":0}");
+    }
+    let mut materials = String::new();
+    for id in 0..5usize {
+        if id > 0 {
+            materials.push(',');
+        }
+        let name = cat!(title, " ", *["bark", "twig", "leaf", "moss", "acorn"].at(id));
+        put!(materials, "{\"name\":", Quoted(&name, false));
+        if id < 3 {
+            let first = if id == 2 { 3usize } else { 0 };
+            let scale = *[0.72, 0.38, 0.85].at(id);
+            put!(
+                materials,
+                ",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":",
+                first,
+                "},\"metallicFactor\":0.0,\"metallicRoughnessTexture\":{\"index\":",
+                first.plus(2),
+                "}},\"normalTexture\":{\"index\":",
+                first.plus(1),
+                ",\"scale\":",
+                scale,
+                "}"
+            );
+            if id == 2 {
+                materials.push_str(",\"doubleSided\":true,\"alphaMode\":\"MASK\",\"alphaCutoff\":0.5");
+            }
+        } else {
+            put!(
+                materials,
+                ",\"doubleSided\":",
+                if id == 3 { "true" } else { "false" },
+                ",\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":",
+                if id == 3 { 0.83 } else { 0.44 },
+                "}"
+            );
+        }
+        materials.push('}');
+    }
+    let mut nodes = String::new();
+    let mut meshes = String::new();
+    let mut ids = String::new();
+    for i in 0..parts.len() {
+        let (label, mesh) = *parts.at(i);
+        let surface = mesh.authored.as_ref()?;
+        let id = *[0usize, 0, 0, 1, 1, 2, 3, 4].at(i);
+        buf.surface(surface, if id < 3 { f(1.6) } else { f(1.0) });
+        if i > 0 {
+            nodes.push(',');
+            meshes.push(',');
+            ids.push(',');
+        }
+        put!(ids, i);
+        put!(nodes, "{\"name\":", Quoted(label, false), ",\"mesh\":", i, "}");
+        let base = i.times(6);
+        put!(
+            meshes,
+            "{\"name\":",
+            Quoted(label, false),
+            ",\"primitives\":[{\"attributes\":{\"POSITION\":",
+            base,
+            ",\"NORMAL\":",
+            base.plus(1),
+            ",\"TANGENT\":",
+            base.plus(2),
+            ",\"TEXCOORD_0\":",
+            base.plus(3),
+            ",\"COLOR_0\":",
+            base.plus(4),
+            "},\"indices\":",
+            base.plus(5),
+            ",\"material\":",
+            id,
+            "}]}"
+        );
+    }
+    let header = cat!(
+        "{\"asset\":{\"version\":\"2.0\",\"generator\":",
+        Quoted(author, false),
+        "},\"scene\":0,\"scenes\":[{\"name\":",
+        Quoted(title, false),
+        ",\"nodes\":[",
+        &ids,
+        "]}],\"nodes\":[",
+        &nodes,
+        "],\"meshes\":[",
+        &meshes,
+        "],\"materials\":[",
+        &materials,
+        "],\"textures\":[",
+        &textures,
+        "],\"images\":[",
+        &images,
+        "],\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987}],\"buffers\":[{\"byteLength\":",
+        buf.bytes.len(),
+        "}],\"bufferViews\":[",
+        &buf.views,
+        "],\"accessors\":[",
+        &buf.accessors,
+        "]}"
+    );
+    kernel::glb(header.into_bytes(), buf.bytes)
+}

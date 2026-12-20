@@ -198,6 +198,10 @@ impl Material {
 
 #[derive(Drop, Debug)]
 pub struct Mesh {
+    pub joint_anchor: Option<V3>,
+    pub fruit_sites: Vec<(V3,f64,f64)>,
+    pub growth_seed: Option<(u32,bool)>,
+    pub authored: Option<crate::growth::Surface>,
     pub verts: Vec<V3>,
     pub faces: Vec<Vec<u32>>,
     pub mat: Material,
@@ -209,14 +213,14 @@ impl Clone for Mesh {
     /// Field by field and out of line: a derived clone is inlined at every use.
     #[inline(never)]
     fn clone(&self) -> Mesh {
-        Mesh { verts: self.verts.clone(), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth }
+        Mesh { joint_anchor: self.joint_anchor, fruit_sites: self.fruit_sites.clone(), growth_seed: self.growth_seed, authored: self.authored.clone(), verts: self.verts.clone(), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth }
     }
 }
 
 impl Mesh {
     #[inline(never)]
     pub fn new() -> Mesh {
-        Mesh { verts: Vec::new(), faces: Vec::new(), mat: Material::default_mat(), smooth: rl(0.0) }
+        Mesh { joint_anchor: None, fruit_sites: Vec::new(), growth_seed: None, authored: None, verts: Vec::new(), faces: Vec::new(), mat: Material::default_mat(), smooth: rl(0.0) }
     }
 
     /// Turns every face over if the solid is inside out (negative volume).
@@ -1409,6 +1413,66 @@ pub fn spline(p: &Vec<V3>, n: usize, closed: bool) -> Vec<V3> {
         out.push(*p.at(m - 1));
     }
     out
+}
+
+/// Apply one smoothing pass with fixed endpoints, reading the original neighbours.
+pub fn smooth_path(path: &[V3], amount: Real) -> Vec<V3> {
+    let mut out = Vec::with_capacity(path.len());
+    let mut i = 0usize;
+    for p in path {
+        if i == 0 || i.plus(1) == path.len() {
+            out.push(*p);
+        } else {
+            let q = p.mul(rl(0.48)).add(path.at(i.minus(1)).mul(rl(0.26))).add(path.at(i.plus(1)).mul(rl(0.26)));
+            out.push(if amount >= rl(1.0) { q } else { p.lerp(q, amount) });
+        }
+        i = i.plus(1);
+    }
+    out
+}
+
+/// Open path with a fixed total number of intervals. Cubic coefficients use
+/// centripetal knot spacing. Evaluate the polynomial even at the last knot.
+pub fn sample_path(path: &[V3], intervals: usize, cubic: bool) -> Vec<V3> {
+    let mut out = Vec::with_capacity(intervals.plus(1));
+    if path.len() < 2 || intervals == 0 {
+        return out;
+    }
+    let last = path.len() - 1;
+    let mut j = 0usize;
+    while j <= intervals {
+        let u = (rl(j.f64()) / intervals.f64()) * last.f64();
+        let i = u.floor().to_usize().min(last.minus(1));
+        let s = u - i.f64();
+        let a = *path.at(i);
+        let b = *path.at(i.plus(1));
+        if cubic {
+            let before = if i == 0 { a.sub(b).add(a) } else { *path.at(i.minus(1)) };
+            let after = if i.plus(1) == last { b.sub(a).add(b) } else { *path.at(i.plus(2)) };
+            out.push(hermite(before, a, b, after, s));
+        } else {
+            out.push(a.lerp(b, s));
+        }
+        j = j.plus(1);
+    }
+    out
+}
+
+fn hermite(p: V3, a: V3, b: V3, q: V3, s: Real) -> V3 {
+    let mut left = p.sub(a).len2().powf(rl(0.25));
+    let mut span = a.sub(b).len2().powf(rl(0.25));
+    let mut right = b.sub(q).len2().powf(rl(0.25));
+    if span < rl(1e-4) { span = rl(1.0); }
+    if left < rl(1e-4) { left = span; }
+    if right < rl(1e-4) { right = span; }
+    let component = |w: Real, x: Real, y: Real, z: Real| {
+        let m = ((x - w) / left - (y - w) / (left + span) + (y - x) / span) * span;
+        let n = ((y - x) / span - (z - x) / (span + right) + (z - y) / right) * span;
+        let c = -3.0 * x + 3.0 * y - 2.0 * m - n;
+        let d = 2.0 * x - 2.0 * y + m + n;
+        x + m * s + c * (s * s) + d * (s * s * s)
+    };
+    v3(component(p.x, a.x, b.x, q.x), component(p.y, a.y, b.y, q.y), component(p.z, a.z, b.z, q.z))
 }
 
 // ------------------------------------------------------------- diagnostics

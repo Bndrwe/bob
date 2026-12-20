@@ -1,0 +1,468 @@
+// Layer numeric and textual growth settings before geometry generation.
+// Source tables supply the limits, so a preset can share rules with other plants.
+use crate::math::{clamp, rl, Real};
+use crate::text::is;
+
+#[derive(Clone, Copy)]
+pub enum Value<'a> {
+    Number(Real),
+    Text(&'a str),
+}
+
+#[derive(Clone, Copy)]
+pub enum Rule {
+    Scalar,
+    Count,
+    MapSize,
+}
+
+#[derive(Clone, Copy)]
+pub struct Setting<'a> {
+    pub key: &'a str,
+    pub value: Value<'a>,
+    pub rule: Rule,
+    pub range: Option<(Real, Real)>,
+}
+
+#[derive(Drop)]
+pub struct Recipe<'a> {
+    fields: Vec<Setting<'a>>,
+}
+
+impl<'a> Recipe<'a> {
+    pub fn new() -> Self {
+        Recipe { fields: Vec::new() }
+    }
+
+    pub fn layer(&mut self, settings: &[Setting<'a>]) {
+        for entry in settings {
+            let mut replaced = false;
+            for field in &mut self.fields {
+                if is(entry.key, field.key) {
+                    *field = *entry;
+                    replaced = true;
+                    break;
+                }
+            }
+            if !replaced {
+                self.fields.push(*entry);
+            }
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<Value<'a>> {
+        for entry in &self.fields {
+            if is(key, entry.key) {
+                return Some(entry.value);
+            }
+        }
+        None
+    }
+
+    pub fn set(&mut self, key: &str, value: Value<'a>) -> Result<(), &'static str> {
+        for field in &mut self.fields {
+            if !is(key, field.key) {
+                continue;
+            }
+            field.value = match (field.value, value) {
+                (Value::Number(_), Value::Number(mut x)) => {
+                    if !x.is_finite() {
+                        return Err("non-finite growth setting");
+                    }
+                    match field.rule {
+                        Rule::Count => x = (x + 0.5).floor(),
+                        Rule::MapSize => {
+                            let mut size = rl(128.0);
+                            while size < x && size < rl(4096.0) {
+                                size *= 2.0;
+                            }
+                            if x != rl(0.0) && x != size {
+                                return Err("invalid map resolution");
+                            }
+                        }
+                        Rule::Scalar => {}
+                    }
+                    if let Some((lo, hi)) = field.range {
+                        x = clamp(x, lo, hi);
+                    }
+                    Value::Number(x)
+                }
+                (Value::Text(_), Value::Text(text)) => {
+                    if is(key, "species") || is(key, "asset") {
+                        return Err("immutable growth setting");
+                    }
+                    Value::Text(text)
+                }
+                _ => return Err("wrong growth setting type"),
+            };
+            return Ok(());
+        }
+        Err("unknown growth setting")
+    }
+}
+
+use crate::conv::{Strict, ToF64};
+use crate::math::{v3, vf, V3};
+
+#[derive(Clone, Copy)]
+pub struct GrowthStream(pub u32);
+
+impl GrowthStream {
+    pub fn next(&mut self) -> Real {
+        self.0 = self.0.wrapping_add(0x6d2b79f5);
+        let mut x = self.0;
+        x = (x ^ (x >> 15)).wrapping_mul(x | 1);
+        x ^= x.wrapping_add((x ^ (x >> 7)).wrapping_mul(x | 61));
+        rl((x ^ (x >> 14)).f64()) / 4294967296.0
+    }
+
+    pub fn signed(&mut self) -> Real {
+        self.next() * 2.0 - 1.0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Form {
+    pub radius: Real,
+    pub spread: Real,
+    pub bend: Real,
+    pub twist: Real,
+    pub flare: Real,
+    pub density: Real,
+    pub irregularity: Real,
+}
+
+impl Recipe<'_> {
+    pub fn number(&self, key: &str) -> Result<Real, &'static str> {
+        match self.get(key) {
+            Some(Value::Number(x)) => Ok(x),
+            _ => Err("missing numeric growth setting"),
+        }
+    }
+
+    pub fn form(&self) -> Result<Form, &'static str> {
+        let mut f = Form {
+            radius: self.number("radius")?,
+            spread: self.number("spread")?,
+            bend: self.number("bend")?,
+            twist: self.number("twist")?,
+            flare: self.number("flare")?,
+            density: self.number("density")?,
+            irregularity: self.number("irregularity")?,
+        };
+        match self.get("habit") {
+            Some(Value::Text("old")) => {
+                f.radius *= 1.43;
+                f.spread *= 1.14;
+                f.bend *= 1.36;
+                f.twist *= 1.22;
+                f.flare *= 1.35;
+                f.density *= 0.78;
+                f.irregularity = f.irregularity.max(rl(0.82));
+            }
+            Some(Value::Text("natural")) => {}
+            _ => return Err("unsupported growth habit"),
+        }
+        Ok(f)
+    }
+
+    pub fn response(&self, base_height: Real, shoots: Real) -> Result<[Real; 4], &'static str> {
+        let height = self.number("height")?;
+        let count = self.number("branches")? * self.number("forks")? * shoots;
+        if base_height <= rl(0.0) || height <= rl(0.0) || count <= rl(0.0) {
+            return Err("invalid growth dimensions");
+        }
+        let ratio = height / base_height;
+        let capacity = clamp(3600.0 / count, rl(1.0), rl(3.4));
+        let spacing = clamp(ratio.powf(rl(0.78)), rl(0.18), capacity.sqrt().min(rl(1.8)));
+        let buds = clamp(
+            (capacity / spacing - 1.0).min(ratio.powf(rl(0.6)) - 1.0),
+            rl(0.0),
+            rl(1.0),
+        );
+        Ok([
+            ratio.powf(rl(-0.49)).min(rl(1.65)),
+            (1.0 / ratio).min(rl(5.0)),
+            spacing,
+            buds,
+        ])
+    }
+
+    pub fn leader(&self, fraction: Real) -> Result<V3, &'static str> {
+        let h = self.number("height")?;
+        Ok(v3(h * self.number("lean")?, h * fraction, rl(0.0)))
+    }
+}
+
+impl Form {
+    pub fn trunk(&self, delta: V3, segments: usize, stream: &mut GrowthStream) -> Vec<V3> {
+        let mut points = Vec::with_capacity(segments.plus(1));
+        points.push(vf(0.0, 0.0, 0.0));
+        let rough = self.twist * 0.017;
+        let length = delta.len();
+        let phase = stream.signed() * std::f64::consts::PI;
+        let side = delta.cross(vf(0.0, 1.0, 0.0));
+        let axis = if side.len() > rl(0.0) { side.norm() } else { side };
+        let mut i = 1usize;
+        while i <= segments {
+            let t = rl(i.f64()) / segments.f64();
+            let sway = (5.0 * t + phase).sin() - phase.sin();
+            let mut p = delta.mul(t).add(axis.mul(length * rough * sway * 0.65));
+            let angle = phase + 6.0 * t;
+            p = p.add(v3(angle.cos(), rl(0.0), angle.sin()).mul(length * self.bend * 0.098 * t));
+            let jitter = v3(stream.signed(), stream.signed() * 0.6, stream.signed());
+            p = p.add(jitter.mul(self.bend * length * rough * 0.32));
+            p.x += length * ((8.0 * t + phase).sin() - phase.sin()) * 0.022 * self.bend;
+            points.push(p);
+            i = i.plus(1);
+        }
+        points
+    }
+}
+
+use crate::at::At;
+
+#[derive(Clone, Copy)]
+pub struct Section {
+    pub center: V3,
+    pub tangent: V3,
+    pub side: V3,
+    pub across: V3,
+    pub radius: Real,
+    pub flare: Real,
+    pub distance: Real,
+}
+
+fn direction(v: V3, fallback: V3) -> V3 {
+    if v.len2() < rl(1e-12) {
+        fallback
+    } else {
+        v.norm()
+    }
+}
+
+impl Form {
+    /// Parallel transport along the centerline keeps consecutive rings aligned.
+    pub fn sections(&self, points: &[V3], taper: Real) -> Vec<Section> {
+        let mut out = Vec::with_capacity(points.len());
+        if points.len() < 2 {
+            return out;
+        }
+        let last = points.len() - 1;
+        let up = vf(0.0, 1.0, 0.0);
+        let mut side = vf(1.0, 0.0, 0.0);
+        let mut distance = rl(0.0);
+        let mut i = 0usize;
+        for center in points {
+            let t = rl(i.f64()) / last.f64();
+            let prev = points.at(if i == 0 { 0 } else { i - 1 });
+            let next = points.at(i.plus(1).min(last));
+            let tangent = direction(next.sub(*prev), up);
+            distance += center.sub(*prev).len();
+            if side.dot(tangent).abs() > rl(0.98) {
+                side = up;
+            }
+            side = direction(side.add(tangent.mul(-side.dot(tangent))), vf(1.0, 0.0, 0.0));
+            let across = direction(tangent.cross(side), vf(0.0, 0.0, 1.0));
+            let radius = self.radius * (0.027 + 0.973 * (1.0 - t).powf(taper));
+            let flare = self.flare * (-t * 20.0).exp();
+            out.push(Section {
+                center: *center,
+                tangent,
+                side,
+                across,
+                radius,
+                flare,
+                distance,
+            });
+            i = i.plus(1);
+        }
+        out
+    }
+}
+
+#[derive(Drop, Clone, Debug)]
+pub struct Surface {
+    pub positions: Vec<V3>,
+    pub normals: Vec<V3>,
+    pub colours: Vec<V3>,
+    pub uvs: Vec<[Real; 2]>,
+    pub indices: Vec<usize>,
+}
+
+pub fn channel(value: Real) -> Real {
+    let c = value / 255.0;
+    if c < rl(0.04045) {
+        c * 0.0773993808
+    } else {
+        (c * 0.9478672986 + 0.0521327014).powf(rl(2.4))
+    }
+}
+
+pub fn tint_ratio(young: Real, old: Real) -> Real {
+    (channel(young) / channel(old).max(rl(0.025))).min(rl(5.0))
+}
+
+impl Recipe<'_> {
+    pub fn stem_surface(
+        &self,
+        sections: &[Section],
+        sides: usize,
+        phase: Real,
+        bark: &crate::bark::Field,
+        old: V3,
+        young: V3,
+    ) -> Result<Surface, &'static str> {
+        if sides < 3 || sections.len() < 2 {
+            return Err("incomplete stem");
+        }
+        let cols = sides.plus(1);
+        let count = cols.times(sections.len());
+        let mut mesh = Surface {
+            positions: Vec::with_capacity(count),
+            normals: Vec::with_capacity(count),
+            colours: Vec::with_capacity(count),
+            uvs: Vec::with_capacity(count),
+            indices: Vec::with_capacity(sides.times(sections.len().minus(1)).times(6)),
+        };
+        let scale = self.number("barkScale")?;
+        let height = self.number("height")?;
+        let weather = self.number("weathering")?;
+        let smooth = self.number("twigSmooth")?;
+        let circumference = rl(2.0) * std::f64::consts::PI * self.form()?.radius;
+        let loops = (circumference / (0.91 * scale) + 0.5).floor().max(rl(1.0));
+        let tile = (1.14 * scale).min((circumference * 1.6).max(rl(0.15)));
+        let ratio = v3(
+            tint_ratio(young.x, old.x),
+            tint_ratio(young.y, old.y),
+            tint_ratio(young.z, old.z),
+        );
+        let mut i = 0usize;
+        for frame in sections {
+            let t = rl(i.f64()) / sections.len().minus(1).f64();
+            let youth = t * 0.44 * smooth;
+            let gain = V3::splat(rl(1.0)).add(ratio.sub(V3::splat(rl(1.0))).mul(youth).mul(rl(0.38)));
+            let mut s = 0usize;
+            while s <= sides {
+                let fraction = rl(s.f64()) / sides.f64();
+                let a = rl(s.f64()) * 2.0 * std::f64::consts::PI / sides.f64();
+                let mut n = frame.side.mul(a.cos()).add(frame.across.mul(a.sin()));
+                let grain = 13.0 * a + 5.0 * t + phase;
+                let fluting = 0.029 * grain.sin() + 0.019 * (9.0 * a - 6.0 * t + phase).sin();
+                let ripple = 0.012 * (23.0 * a + (9.0 * t + phase).sin() * 2.0 + (41.0 * t).sin()).sin()
+                    + 0.007 * (29.0 * a + t * 25.0 + phase).sin()
+                    + 0.003 * (a * 44.0 + 12.0 * t).cos();
+                let k = ripple
+                    + fluting
+                    + 1.0
+                    + 0.056 * (5.0 * a + 3.0 * t).sin()
+                    + 0.035 * (3.0 * a - 2.0 * t).cos()
+                    + frame.flare * (1.0 + 0.35 * (9.0 * a + 2.0 * t).cos());
+                let drift = bark.noise(fraction, t, 5, 11) - 0.5;
+                let u = fraction * loops + phase + (0.12 * drift + 0.14 * (9.0 * t + phase).sin());
+                let v =
+                    frame.distance / tile + phase + 0.78 * (0.16 * drift + 0.073 * (3.0 * a + 4.0 * t).cos());
+                let relief = (0.019 * scale).min(frame.radius * 0.065) * bark.relief(u, v) * (1.0 - youth);
+                let stain = bark.noise(fraction, t, 8, 6) - 0.5;
+                let mut p = frame.center.add(n.mul(k * frame.radius + relief));
+                p.y = if i == 0 { rl(0.0) } else { p.y.max(rl(0.0)) };
+                let moss = weather
+                    * (1.0 - p.y / (height * 0.21)).max(rl(0.0))
+                    * (0.6 + 0.4 * (a * 4.0 + phase + t * 15.0).sin());
+                let open = (0.6 + 0.4 * (t * 7.0).min(rl(1.0)))
+                    * (0.68 + 0.32 * (p.y / (0.06 * height)).min(rl(1.0)));
+                let tint = open * (1.0 + stain * 0.49);
+                let color = v3(
+                    tint * (1.0 - 0.52 * moss),
+                    tint * (1.0 + 0.09 * moss),
+                    tint * (1.0 - 0.45 * moss),
+                );
+                let slope = 0.12 * (5.0 * a + 3.0 * t).sin()
+                    + 0.1 * grain.cos()
+                    + frame.flare * 0.39 * (9.0 * a + 2.0 * t).sin();
+                n = n
+                    .add(frame.side.mul(-slope * a.sin()))
+                    .add(frame.across.mul(slope * a.cos()))
+                    .add(frame.tangent.mul(0.065 + frame.flare * 0.38));
+                let b = mesh.positions.len();
+                mesh.positions.push(p);
+                mesh.normals.push(n.norm());
+                mesh.colours.push(color.hadamard(gain));
+                mesh.uvs.push([u, v]);
+                if i > 0 && s > 0 {
+                    let a = b.minus(cols).minus(1);
+                    mesh.indices
+                        .extend_from_slice(&[a, a.plus(1), b, a, b, b.minus(1)]);
+                }
+                s = s.plus(1);
+            }
+            i = i.plus(1);
+        }
+        Ok(mesh)
+    }
+}
+
+impl Recipe<'_> {
+    pub fn stem(
+        &self,
+        seed: u32,
+        sides: usize,
+        intervals: usize,
+        old: V3,
+        young: V3,
+        part: &str,
+    ) -> Result<Surface, &'static str> {
+        let form = self.form()?;
+        let mut rng = GrowthStream(seed);
+        let mut phase_rng = rng;
+        let phase = phase_rng.signed() * std::f64::consts::PI;
+        let leader = self.leader(self.number("stem")?)?;
+        let course = form.trunk(leader, 36, &mut rng);
+        let smoothed = crate::mesh::smooth_path(&course, self.number("trunkSmooth")?);
+        let anchors = crate::mesh::sample_path(&smoothed, 72, true);
+        let path = if intervals == 72 {
+            anchors.clone()
+        } else {
+            crate::mesh::sample_path(&anchors, intervals, false)
+        };
+        let frames = form.sections(&path, self.number("taper")?);
+        let field = crate::bark::Field::new(
+            seed.wrapping_add(13),
+            self.number("scars")?,
+            self.number("grooveScale")?,
+            self.number("grooveDepth")?,
+        );
+        let mut mesh = self.stem_surface(&frames, sides, phase, &field, old, young)?;
+        if let Some(Value::Number(amount)) = self.get("surfaceRoots") {
+            if amount > rl(0.0) {
+                form.roots(
+                    &mut mesh,
+                    &anchors,
+                    &path,
+                    sides,
+                    seed,
+                    &mut rng,
+                    amount,
+                    self.number("barkScale")?,
+                    self.number("height")?,
+                );
+            }
+        }
+        if let Some(Value::Number(count)) = self.get("branches") {
+            if count > rl(0.0) {
+                let limbs = self.crown(&anchors, &mut rng)?;
+                self.wood(&mut mesh, &limbs, &path, sides, old, young)?;
+                if !is(part, "raw") {
+                    let mut leaves = self.foliage(&limbs, vf(78.0, 117.0, 45.0), vf(189.0, 218.0, 88.0))?;
+                    let height = self.number("height")?;
+                    let size = self.number("leafSize")? * (1.0 / (height / 10.0)).min(rl(5.0));
+                    crate::foliage::shade(&mut mesh, &mut leaves, height, size);
+                    if is(part, "leaves") {
+                        return Ok(leaves);
+                    }
+                }
+            }
+        }
+        Ok(mesh)
+    }
+}

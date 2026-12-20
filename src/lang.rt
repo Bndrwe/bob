@@ -2973,6 +2973,23 @@ fn math_fn(name: &str, a: &Args) -> Result<Option<Value>, String> {
             }
             return Ok(Some(Value::List(out)));
         }
+        "resample" => {
+            let p = match a.get(0, "pts").and_then(to_pts3) {
+                Some(points) if points.len() >= 2 => points,
+                _ => return Err(st("resample needs at least two points")),
+            };
+            let n = count_of(a, 1, "segs", rl(24.0), 1.0, 65536.0)?;
+            let smooth = a.num(99, "smooth", rl(0.0))?;
+            if !smooth.is_finite() || smooth < rl(0.0) || smooth > rl(1.0) {
+                return Err(st("resample smooth must be between 0 and 1"));
+            }
+            let path = if smooth > rl(0.0) { smooth_path(&p, smooth) } else { p };
+            let mut out = Vec::with_capacity(n.plus(1));
+            for q in sample_path(&path, n, a.boolean(99, "cubic", true)) {
+                out.push(v3val(q));
+            }
+            return Ok(Some(Value::List(out)));
+        }
         "spline" => {
             let v = a.get(0, "pts");
             let p = match v.and_then(to_pts3) { Some(x) => x, None => return Err(st("spline: points must be [(x,y), ...] or [(x,y,z), ...]")) };
@@ -3056,6 +3073,86 @@ fn default_rings(segs: usize) -> Real {
 #[inline(never)]
 fn segs_of(a: &Args, i: usize, dflt: Real) -> Result<usize, String> {
     count_of(a, i, "segs", dflt, 3.0, 4096.0)
+}
+
+fn stem_mesh(a: &Args) -> Result<Mesh, String> {
+    use crate::growth::{Recipe, Rule, Setting, Value as Field};
+    let habit = a.word(99, "habit", "natural");
+    let mut recipe = Recipe::new();
+    recipe.layer(&[Setting { key: "habit", value: Field::Text(&habit), rule: Rule::Scalar, range: None }]);
+    for (key, default) in [
+        ("leafSize", 0.182), ("leafSpacing", 1.0), ("leafCurl", 0.06), ("leafFold", 0.07), ("variation", 0.6),
+        ("branches", 0.0), ("forks", 10.0), ("start", 0.235), ("lift", 0.52),
+        ("droop", 0.12), ("tipRadius", 0.027), ("surfaceRoots", 0.0), ("height", 10.0), ("radius", 0.39), ("stem", 0.82), ("taper", 0.89),
+        ("lean", 0.0), ("bend", 0.75), ("twist", 0.77), ("flare", 0.65),
+        ("spread", 0.615), ("density", 1.33), ("irregularity", 0.5),
+        ("trunkSmooth", 1.0), ("barkScale", 1.0), ("scars", 0.38),
+        ("grooveScale", 1.21), ("grooveDepth", 1.19), ("weathering", 0.62), ("twigSmooth", 0.39),
+    ] {
+        let x = a.num(99, key, rl(default))?;
+        if !x.is_finite() || x.abs() > rl(1000000.0) {
+            return Err(cat!("invalid stem setting ", key));
+        }
+        recipe.layer(&[Setting { key, value: Field::Number(x), rule: Rule::Scalar, range: None }]);
+    }
+    for key in ["height", "radius", "stem", "taper", "grooveScale", "barkScale"] {
+        if recipe.number(key).map_err(st)? <= rl(0.0) {
+            return Err(cat!("stem requires positive ", key));
+        }
+    }
+    let seed = count_of(a, 99, "seed", rl(334.0), 0.0, 4294967295.0)?.u32();
+    let sides = count_of(a, 99, "sides", rl(64.0), 3.0, 1024.0)?;
+    let intervals = count_of(a, 99, "intervals", rl(72.0), 2.0, 1024.0)?;
+    recipe.layer(&[Setting { key: "seed", value: Field::Number(rl(seed.f64())), rule: Rule::Count, range: None }]);
+    let branches = recipe.number("branches").map_err(st)?;
+    let forks = recipe.number("forks").map_err(st)?;
+    if branches > rl(0.0) && (branches > rl(64.0) || forks < rl(1.0) || forks > rl(24.0)
+        || recipe.number("start").map_err(st)? < rl(0.0) || recipe.number("start").map_err(st)? > rl(1.0)) {
+        return Err(st("invalid branch count, fork count or branch start"));
+    }
+    let part = a.word(99, "part", "raw");
+    if !is(&part, "raw") && !is(&part, "leaves") && !is(&part, "wood") {
+        return Err(st("stem part must be raw, leaves or wood"));
+    }
+    if !is(&part, "raw") {
+        let rate = recipe.number("leafSpacing").map_err(st)?;
+        let density = recipe.number("density").map_err(st)?;
+        if branches < rl(1.0) || rate <= rl(0.0) || density < rl(0.0) || density / rate > rl(6.0)
+            || branches * forks * density / rate > rl(1200.0) {
+            return Err(st("invalid canopy density or branch count"));
+        }
+    }
+    let surface = recipe.stem(seed, sides, intervals, vf(119.0, 104.0, 84.0), vf(185.0, 170.0, 140.0), &part).map_err(st)?;
+    let mut mesh = surface_mesh(surface);
+    if a.get(99,"jointAnchor").is_some() {
+        mesh.joint_anchor = Some(a.vec3(99,"jointAnchor",V3::zero())?);
+    }
+    if let Some(sites) = a.get(99, "fruitSites") {
+        let points = to_pts3(sites).ok_or_else(|| st("fruitSites must be a list of points"))?;
+        let settings = a.get(99,"fruitOffsets").and_then(to_pts2).ok_or_else(|| st("expected fruitOffsets pairs"))?;
+        if settings.len() != points.len() || points.len()>58 {return Err(st("expected a pair for each fruit site, up to 58"));}
+        for i in 0..points.len() {
+            let (t,az) = *settings.at(i);
+            if t < rl(0.0) || t > rl(1.0) {return Err(st("fruit offset outside the twig segment"));}
+            mesh.fruit_sites.push((*points.at(i),t.0,az.0));
+        }
+    }
+    if !is(&part, "raw") { mesh.growth_seed = Some((seed, is(&part, "leaves"))); }
+    Ok(mesh)
+}
+
+pub fn surface_mesh(surface: crate::growth::Surface) -> Mesh {
+    let mut mesh = Mesh::new();
+    for p in &surface.positions {
+        mesh.verts.push(v3(p.x, -p.z, p.y));
+    }
+    let mut i = 0usize;
+    while i < surface.indices.len() {
+        mesh.tri(surface.indices.at(i).u32(), surface.indices.at(i.plus(1)).u32(), surface.indices.at(i.plus(2)).u32());
+        i = i.plus(3);
+    }
+    mesh.authored = Some(surface);
+    mesh
 }
 
 fn primitive(name: &str, a: &Args) -> Result<Option<Mesh>, String> {
@@ -3161,6 +3258,7 @@ fn primitive(name: &str, a: &Args) -> Result<Option<Mesh>, String> {
             }
             extrude2d(&pts, -h * 0.5, h * 0.5)
         }
+        "stem" => stem_mesh(a)?,
         "tube" => {
             let path = match a.get(0, "path").and_then(to_pts3) { Some(x) => x, None => return Err(st("tube: path must be [(x,y,z), ...]")) };
             let rs = match nums(a.get(1, "r"), rl(0.08)) { Some(x) => x, None => return Err(st("tube: r must be a radius or a list of radii")) };
@@ -3546,6 +3644,7 @@ sweep(profile2d,path3d,scale_end=1|scale=[...],twist=deg,closed=false): profile 
 gear(teeth,module=1,h=1,pressure_angle=20,bore=0): involute spur gear on z=0, tooth 0 on +x; two mesh at module*(z1+z2)/2
 thread(r_minor,r_major=1.15*r_minor,pitch=0.3*r_minor,turns=4,segs=28): screw thread from z=0 to pitch*turns
 text3d("TEXT",size=0.5,depth=0.1): block letters A-Z 0-9 - . _ : on z=0
+resample(pts,segs=24,cubic=true,smooth=0) samples an open path in segs total intervals. smooth is in [0,1].
 bezier(pts,segs=24) spline(pts,n=8,closed=false): smooth 2D/3D curves for paths and profiles
 inst(part,at=[...],rot=,scale=,name=): copies as parts name_0 name_1 ... (name: the part's)
 tube(...,segs=12) arc_tube(...,segs=24): ring segments

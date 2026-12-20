@@ -1,0 +1,321 @@
+// Fit UVs along a root contact line. Parent and child are independent
+// contiguous, uncapped ring grids in the same surface.
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64};
+use crate::growth::Surface;
+use crate::math::{clamp, rl, Real};
+use crate::rings::{difference, dot, f, norm, value, Point, Scalar};
+use crate::shoots::{add, mul, narrow, vector, wide};
+
+type UV = [Scalar; 2];
+type Row = [Real; 8];
+type Matrix = [Row; 8];
+type Pair = (UV, UV);
+
+fn solve(mut a: Matrix, mut b: Row, n: usize) -> Option<Row> {
+    for i in 0..n {
+        let p = *a.at(i);
+        let q = *b.at(i);
+        let d = *p.at(i);
+        if d.abs() < rl(1e-18) {
+            return None;
+        }
+        for j in 0..n {
+            if j == i {
+                continue;
+            }
+            let ratio = *a.at(j).at(i) / d;
+            for k in i..n {
+                *a.at_mut(j).at_mut(k) = *a.at(j).at(k) - ratio * *p.at(k);
+            }
+            *b.at_mut(j) = *b.at(j) - ratio * q;
+        }
+    }
+    for j in 0..n {
+        *b.at_mut(j) = *b.at(j) / *a.at(j).at(j);
+    }
+    Some(b)
+}
+
+fn fit(samples: &[Pair], coords: &[[Real; 2]]) -> Option<Vec<[Real; 2]>> {
+    let mut center = [f(0.0); 2];
+    for &(src, _) in samples {
+        center[0] = center[0] + src[0];
+        center[1] = center[1] + src[1];
+    }
+    for v in &mut center {
+        *v = *v / f(rl(samples.len().f64()).to_f32());
+    }
+    let zero = [rl(0.0); 8];
+    let mut a = [zero; 8];
+    let mut b = zero;
+    a[0][0] = rl(0.0005);
+    a[1][1] = rl(0.0005);
+    b[1] = rl(0.00044);
+    let mut design = Vec::new();
+    for &(src, dst) in samples {
+        let row = [wide(src[0] - center[0]), wide(src[1] - center[1]), rl(1.0)];
+        if row[0].abs() > rl(0.29) {
+            return None;
+        }
+        for i in 0..3usize {
+            for j in 0..3usize {
+                *a.at_mut(i).at_mut(j) += *row.at(i) * *row.at(j);
+            }
+            *b.at_mut(i) += *row.at(i) * wide(dst[1]);
+        }
+        design.push((row, wide(dst[0]) - row[0] * 0.53));
+    }
+    let coeff = solve(a, b, 3)?;
+    if coeff[1] <= rl(0.45) || coeff[1] >= rl(1.6) {
+        return None;
+    }
+    let mut lo = rl(1e30);
+    let mut hi = rl(-1e30);
+    let mut line = Vec::new();
+    for (row, target) in design {
+        let v = row[0] * coeff[0] + row[1] * coeff[1] + coeff[2];
+        lo = lo.min(v);
+        hi = hi.max(v);
+        line.push((v, target));
+    }
+    if hi - lo < rl(0.06) {
+        return None;
+    }
+    let step = (hi - lo) / 7.0;
+    let mut matrix = [zero; 8];
+    let mut rhs = zero;
+    for (v, target) in line {
+        let mut basis = zero;
+        for i in 0..8usize {
+            *basis.at_mut(i) = (rl(1.0) - (v - (lo + step * i.f64())).abs() / step).max(rl(0.0));
+        }
+        for i in 0..8usize {
+            for j in 0..8usize {
+                *matrix.at_mut(i).at_mut(j) += *basis.at(i) * *basis.at(j);
+            }
+            *rhs.at_mut(i) += *basis.at(i) * target;
+        }
+    }
+    for k in 0..6usize {
+        let bend = [rl(1.0), rl(-2.0), rl(1.0)];
+        for i in 0..3usize {
+            for j in 0..3usize {
+                *matrix.at_mut(k.plus(i)).at_mut(k.plus(j)) += *bend.at(i) * *bend.at(j) * 0.1;
+            }
+        }
+    }
+    let shift = solve(matrix, rhs, 8)?;
+    let slope = |i: usize| {
+        let a = i.max(1).minus(1);
+        let b = i.plus(1).min(7);
+        (*shift.at(b) - *shift.at(a)) / b.minus(a).f64()
+    };
+    let mut result = Vec::new();
+    for uv in coords {
+        let x = wide(f(uv[0].to_f32()) - center[0]);
+        let y = wide(f(uv[1].to_f32()) - center[1]);
+        let span = f((x - x.round()).to_f32());
+        let mag = f(value(span).abs());
+        let limit = (f(0.5) - mag) * f(0.29) / f(0.21);
+        let wrap = if value(mag) <= value(limit) {
+            wide(span)
+        } else if value(span) < 0.0 {
+            -wide(limit)
+        } else {
+            wide(limit)
+        };
+        let v = coeff[0] * wrap + coeff[1] * y + coeff[2];
+        let section = (v - lo) / step;
+        let h = clamp(section, rl(0.0), rl(7.0));
+        let i = h.to_usize().min(6);
+        let j = i.plus(1);
+        let t = h - i.f64();
+        let s = rl(1.0) - t;
+        let tail = clamp(section - h, rl(-2.0), rl(2.0));
+        let delta = *shift.at(i)
+            + (*shift.at(j) - *shift.at(i)) * t * t * (rl(3.0) - t * 2.0)
+            + t * s * (s * slope(i) - t * slope(j));
+        let end = slope(if tail < rl(0.0) { 0 } else { 7 }) * tail * (rl(1.0) - tail.abs() * 0.25);
+        result.push([wide(f(x.to_f32()) - f(0.47) * f(wrap.to_f32())) + delta + end, v]);
+    }
+    Some(result)
+}
+
+#[derive(Clone, Copy)]
+struct Grid {
+    start: usize,
+    end: usize,
+    width: usize,
+    first: usize,
+    last: usize,
+}
+
+fn uv(mesh: &Surface, i: usize) -> UV {
+    let u = mesh.uvs.at(i);
+    [f(u[0].to_f32()), f(u[1].to_f32())]
+}
+fn project(mesh: &Surface, parent: Grid, id: usize, delta: Point) -> UV {
+    let row = (id.minus(parent.start)) / parent.width;
+    let col = id.minus(parent.start) % parent.width;
+    let gradient = |i: usize, size: usize, step: usize| {
+        let a = if i > 0 { id.minus(step) } else { id };
+        let b = if i.plus(1) < size { id.plus(step) } else { id };
+        let scale = if a == id || b == id { f(1.0) } else { f(0.5) };
+        let u = uv(mesh, b);
+        let v = uv(mesh, a);
+        (
+            mul(
+                difference(narrow(*mesh.positions.at(b)), narrow(*mesh.positions.at(a))),
+                scale,
+            ),
+            [(u[0] - v[0]) * scale, (u[1] - v[1]) * scale],
+        )
+    };
+    let (a, u) = gradient(row, parent.end.minus(parent.start) / parent.width, parent.width);
+    let (b, v) = gradient(col, parent.width, 1);
+    let x = vector(a);
+    let y = vector(b);
+    let aa = x.dot(x);
+    let ab = x.dot(y);
+    let bb = y.dot(y);
+    let det = aa * bb - ab * ab;
+    if det.abs() < rl(1e-30) {
+        return uv(mesh, id);
+    }
+    let first = narrow(x.mul(bb / det).sub(y.mul(ab / det)));
+    let second = narrow(y.mul(aa / det).sub(x.mul(ab / det)));
+    let base = uv(mesh, id);
+    let map = |k: usize| *base.at(k) + dot(add(mul(first, *u.at(k)), mul(second, *v.at(k))), delta);
+    [map(0), map(1)]
+}
+
+fn contact(mesh: &mut Surface, parent: Grid, child: Grid) {
+    use crate::at::Span;
+    let n = child.end.minus(child.start);
+    let p = |i: usize| narrow(*mesh.positions.at(i));
+    let mut visible = vec![false; n];
+    let mut edges = Vec::new();
+    for t in mesh.indices.span(child.first, child.last).chunks_exact(3) {
+        if value(p(t[0])[1]) <= -0.025 && value(p(t[1])[1]) <= -0.025 && value(p(t[2])[1]) <= -0.025 {
+            continue;
+        }
+        for (i, j) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *visible.at_mut(i.minus(child.start)) = true;
+            edges.push((i.min(j), i.max(j)));
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let mut near = vec![(0usize, f(0.0), f(0.0)); n];
+    for i in child.start..child.end {
+        if !*visible.at(i.minus(child.start)) {
+            continue;
+        }
+        let q = p(i);
+        let mut best = f(1e20);
+        let mut id = parent.start;
+        for j in parent.start..parent.end {
+            let d = difference(q, p(j));
+            let dist = dot(d, d);
+            if value(dist) < value(best) {
+                best = dist;
+                id = j;
+            }
+        }
+        let signed = dot(difference(q, p(id)), narrow(*mesh.normals.at(id)));
+        *near.at_mut(i.minus(child.start)) = (id, signed, best.sqrt());
+    }
+    let mut samples = Vec::new();
+    for (a, b) in edges {
+        let (i, u, d) = *near.at(a.minus(child.start));
+        let (j, v, e) = *near.at(b.minus(child.start));
+        if value(u * v) >= 0.0 || value(d + e) >= 0.092 {
+            continue;
+        }
+        let t = u / (u - v);
+        if value(p(a)[1] + t * (p(b)[1] - p(a)[1])) <= 0.005 {
+            continue;
+        }
+        let lerp = |x: UV, y: UV| [x[0] + t * (y[0] - x[0]), x[1] + t * (y[1] - x[1])];
+        let x = project(mesh, parent, i, difference(p(a), p(i)));
+        let y = project(mesh, parent, j, difference(p(b), p(j)));
+        samples.push((lerp(uv(mesh, a), uv(mesh, b)), lerp(x, y)));
+    }
+    if samples.len() < 12 {
+        return;
+    }
+    let mapped = match fit(&samples, mesh.uvs.span(child.start, child.end)) {
+        Some(v) => v,
+        None => return,
+    };
+    for t in mesh.indices.span(child.first, child.last).chunks_exact(3) {
+        let get = |i: usize| *mapped.at(i.minus(child.start));
+        let a = get(t[0]);
+        let b = get(t[1]);
+        let c = get(t[2]);
+        if (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]) <= rl(1e-8) {
+            return;
+        }
+    }
+    for i in 0..n {
+        let k = child.start.plus(i);
+        *mesh.uvs.at_mut(k) = *mapped.at(i);
+        if !*visible.at(i) {
+            continue;
+        }
+        let (id, _, d) = *near.at(i);
+        let t = crate::rings::min(f(1.0), crate::rings::max(f(0.0), (f(0.067) - d) / f(0.056)));
+        let w = t * t * (f(3.0) - f(2.0) * t);
+        let blend = |a, b, c| add(a, mul(difference(b, a), f(c) * w));
+        *mesh.colours.at_mut(k) = vector(blend(
+            narrow(*mesh.colours.at(k)),
+            narrow(*mesh.colours.at(id)),
+            0.57,
+        ));
+        *mesh.normals.at_mut(k) = vector(norm(blend(
+            narrow(*mesh.normals.at(k)),
+            narrow(*mesh.normals.at(id)),
+            0.37,
+        )));
+    }
+}
+
+pub fn roots(mesh: &mut Surface) {
+    let mut first = 0usize;
+    let mut parent = None;
+    while first < mesh.indices.len() {
+        let start = *mesh.indices.at(first);
+        let width = mesh.indices.at(first.plus(2)).minus(start).minus(1);
+        let mut end = start;
+        let mut last = first;
+        while last < mesh.indices.len() {
+            let a = *mesh.indices.at(last);
+            let b = *mesh.indices.at(last.plus(1));
+            let c = *mesh.indices.at(last.plus(2));
+            if a.min(b).min(c) > end {
+                break;
+            }
+            end = end.max(a.max(b).max(c));
+            last = last.plus(3);
+        }
+        let grid = Grid {
+            start,
+            end: end.plus(1),
+            width,
+            first,
+            last,
+        };
+        if let Some(main) = parent {
+            let main: Grid = main;
+            if width < main.width {
+                contact(mesh, main, grid);
+            } else {
+                parent = Some(grid);
+            }
+        } else {
+            parent = Some(grid);
+        }
+        first = last;
+    }
+}

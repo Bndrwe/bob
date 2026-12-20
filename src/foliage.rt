@@ -1,0 +1,165 @@
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64, ToU32};
+use crate::crown::Limb;
+use crate::growth::{channel, GrowthStream, Recipe, Surface};
+use crate::math::{clamp, rl, v3, vf, Real, V3};
+use crate::roots::stored;
+
+fn turn(p: V3, axis: V3, angle: Real) -> V3 {
+    let q = axis.mul((angle / 2.0).sin());
+    let w = (angle / 2.0).cos();
+    let t = q.cross(p).mul(rl(2.0));
+    v3(
+        p.x + w * t.x + q.y * t.z - q.z * t.y,
+        p.y + w * t.y + q.z * t.x - q.x * t.z,
+        p.z + w * t.z + q.x * t.y - q.y * t.x,
+    )
+}
+
+impl Recipe<'_> {
+    pub fn foliage(&self, limbs: &[Limb], leaf: V3, tips: V3) -> Result<Surface, &'static str> {
+        let linear = |p: V3| v3(channel(p.x), channel(p.y), channel(p.z));
+        let leaf = linear(leaf);
+        let tips = linear(tips);
+        let mut stream = GrowthStream(self.number("seed")?.to_usize().u32().wrapping_add(893));
+        let mut mesh = Surface {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            colours: Vec::new(),
+            uvs: Vec::new(),
+            indices: Vec::new(),
+        };
+        let spacing = self.response(rl(10.0), rl(9.0))?[2];
+        let rate = self.form()?.density / self.number("leafSpacing")? * spacing * 19.0;
+        let scale = self.number("height")? / 10.0;
+        let size = self.number("leafSize")? * (1.0 / scale).min(rl(5.0)) * scale;
+        let droop = self.number("droop")?;
+        let fold = self.number("leafFold")?;
+        let curl = self.number("leafCurl")?;
+        let variation = self.number("variation")?;
+        let width = rl(0.35);
+        let mut variant = 0usize;
+        for limb in limbs {
+            if limb.level != 3 {
+                continue;
+            }
+            let mut extra = GrowthStream(0);
+            let rng = if let Some(seed) = limb.leaf_seed {
+                extra = GrowthStream(seed);
+                &mut extra
+            } else {
+                &mut stream
+            };
+            let count = (rate * (1.0 + rng.signed() * 0.25) + 0.5).floor().to_usize();
+            let phase = rng.next() * 6.28;
+            let line = &limb.anchors;
+            let last = line.len().minus(1);
+            let tangent = line.at(last).sub(*line.at(0)).norm();
+            let tint = limb.light * (1.0 + rng.signed() * 0.21);
+            let mut i = 0usize;
+            while i < count {
+                let t = 0.045 + 0.955 * (rl(i.f64()) + rng.next()) / count.f64();
+                let s = t * last.f64();
+                let j = s.to_usize().min(last.minus(1));
+                let base = line.at(j).lerp(*line.at(j.plus(1)), s - j.f64());
+                let a = rl(i.f64()) * 2.39996 + phase + rng.signed() * 0.45;
+                let dir = v3(a.cos(), rng.signed() * 0.74 + 0.39 - droop, a.sin())
+                    .add(tangent.mul(rl(0.47)))
+                    .norm();
+                let side = turn(v3(-a.sin(), rl(0.0), a.cos()), dir, rng.signed() * 0.97);
+                let length = size * (1.0 + rng.signed() * 0.31);
+                let end = base.add(dir.mul(length * 0.58));
+                let n = end
+                    .sub(limb.cluster)
+                    .norm()
+                    .add(vf(0.0, 0.65, 0.0))
+                    .add(dir.mul(rl(0.32)))
+                    .norm();
+                let shade = (0.945 + rng.signed() * 0.22) * tint;
+                let ratio = (rng.next() * 0.63 + 0.06) * variation;
+                let color = |x: Real, y: Real| {
+                    ((x + (y - x) * ratio) / (x * 0.7 + y * 0.3).max(rl(0.012))).min(rl(4.2)) * shade
+                };
+                let rgb = v3(
+                    color(leaf.x, tips.x),
+                    color(leaf.y, tips.y),
+                    color(leaf.z, tips.z),
+                );
+                let bend = rng.signed() * 0.12 + 0.085;
+                let first = mesh.positions.len();
+                for y in [rl(0.0), rl(1.0)] {
+                    for x in [rl(-1.0), rl(0.0), rl(1.0)] {
+                        let mut p = base.add(dir.mul(length * y)).add(side.mul(length * width * x));
+                        let lift = width * (fold * x.abs()) - curl * y * y;
+                        p = p.add(n.mul(lift * length));
+                        p.y += length
+                            * (x.abs() * width * (0.21 + 0.1 * y) - y * bend
+                                + (std::f64::consts::PI * y).sin() * (0.087 + bend * 0.22));
+                        let normal = n.add(side.mul(x * (0.41 + fold))).add(dir.mul((y - 0.5) * 0.38));
+                        mesh.positions.push(p);
+                        mesh.normals.push(normal.norm());
+                        mesh.colours.push(rgb);
+                        mesh.uvs.push([
+                            (rl((variant % 2).f64()) + 0.5 + x * 0.495) * 0.5,
+                            (rl((variant / 2).f64()) + 0.005 + y * 0.99) * 0.5,
+                        ]);
+                    }
+                }
+                for a in [first, first.plus(1)] {
+                    mesh.indices
+                        .extend_from_slice(&[a, a.plus(1), a.plus(4), a, a.plus(4), a.plus(3)]);
+                }
+                variant = variant.plus(1) % 4;
+                i = i.plus(1);
+            }
+        }
+        Ok(mesh)
+    }
+}
+
+pub fn shade(wood: &mut Surface, leaves: &mut Surface, height: Real, size: Real) {
+    let cell = |v: Real, offset: Real| {
+        clamp(((v / height + offset) * 48.0 / 1.7).floor(), rl(0.0), rl(47.0)).to_usize()
+    };
+    let index = |p: V3| {
+        cell(p.x, rl(0.85))
+            .plus(cell(p.z, rl(0.85)).times(48))
+            .plus(cell(p.y, rl(0.08)).times(2304))
+    };
+    let mut grid = vec![rl(0.0); 110592];
+    let mut i = 0usize;
+    while i < leaves.positions.len() {
+        let density = grid.at_mut(index(stored(*leaves.positions.at(i))));
+        *density = rl((*density + size * size * 0.48).to_f32() as f64);
+        i = i.plus(6);
+    }
+    let mut y = 47usize;
+    while y > 0 {
+        y -= 1;
+        let mut z = 1usize;
+        while z < 47 {
+            let mut x = 1usize;
+            while x < 47 {
+                let id = y.times(2304).plus(z.times(48)).plus(x);
+                let top = id.plus(2304);
+                let neighbors = *grid.at(top.minus(1))
+                    + *grid.at(top.plus(1))
+                    + *grid.at(top.minus(48))
+                    + *grid.at(top.plus(48));
+                let density = *grid.at(id) + 0.86 * (*grid.at(top) * 0.4 + 0.15 * neighbors);
+                *grid.at_mut(id) = rl(density.to_f32() as f64);
+                x += 1;
+            }
+            z += 1;
+        }
+    }
+    for surface in [wood, leaves] {
+        let mut j = 0usize;
+        for p in &surface.positions {
+            let open = 0.18 + 0.82 * (-*grid.at(index(stored(*p))) * 1.28).exp();
+            let c = surface.colours.at_mut(j);
+            *c = stored(*c).mul(open);
+            j = j.plus(1);
+        }
+    }
+}

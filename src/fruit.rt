@@ -1,0 +1,373 @@
+// Closed rotational surfaces for fruit and peduncles. Coordinates on
+// the profile are millimetres. The supplied twig axes are in metres.
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64};
+use crate::growth::Surface;
+use crate::math::{clamp, rl, v3, vf, Real, V3};
+use crate::rings::{empty, f, fade, sum, vec_at};
+use crate::sampling::Sampler;
+use crate::scatter::{cumulative, select};
+use crate::shoots::{unit, vector, wide};
+
+const PI: f64 = 3.141592653589793;
+fn rand(r: &mut Sampler, a: f64, b: f64) -> Real {
+    rl(a) + (rl(b) - a) * r.uniform()
+}
+fn smooth(a: f64, b: f64, x: Real) -> Real {
+    let t = clamp((x - a) / (rl(b) - a), rl(0.0), rl(1.0));
+    t * t * (rl(3.0) - t * 2.0)
+}
+fn basis(axis: V3, count: usize) -> Vec<(Real, V3)> {
+    let mut i = 0usize;
+    for j in [1usize, 2] {
+        if axis.axis(j).abs() < axis.axis(i).abs() {
+            i = j;
+        }
+    }
+    let e = [vf(1.0, 0.0, 0.0), vf(0.0, 1.0, 0.0), vf(0.0, 0.0, 1.0)];
+    let side = unit(axis.cross(*e.at(i)));
+    let mut ring = Vec::with_capacity(count);
+    for k in 0..count {
+        let a = rl(k.f64()) * 2.0 * PI / count.f64();
+        ring.push((a, side.mul(a.cos()).add(axis.cross(side).mul(a.sin()))));
+    }
+    ring
+}
+
+fn shell(mesh: &mut Surface, grid: &[(V3, V3)], cols: usize) {
+    let rows = grid.len() / cols;
+    let last = rows.minus(1);
+    let stride = cols.plus(1);
+    let offset = mesh.positions.len();
+    let lo = offset.plus(rows.times(stride));
+    let mut centers = [V3::zero(); 2];
+    let mut colors = centers;
+    let mut caps = centers;
+    let point = |i: usize, j: usize| grid.at(i.times(cols).plus(j % cols)).0;
+    for k in [0usize, 1] {
+        let i = k.times(last);
+        let mut p = V3::zero();
+        let mut c = V3::zero();
+        for j in 0..cols {
+            p = p.add(point(i, j));
+            c = c.add(grid.at(i.times(cols).plus(j)).1);
+        }
+        let mean = |v: V3| v3(v.x / cols.f64(), v.y / cols.f64(), v.z / cols.f64());
+        let center = mean(p);
+        *centers.at_mut(k) = center;
+        *colors.at_mut(k) = mean(c);
+        let mut n = V3::zero();
+        for j in 0..cols {
+            n = n.add(point(i, j).sub(center).cross(point(i, j.plus(1)).sub(center)));
+        }
+        *caps.at_mut(k) = if k == 0 { unit(n).neg() } else { unit(n) };
+    }
+    for i in 0..rows {
+        for j in 0..stride {
+            let axis = point(i.plus(1).min(last), j).sub(point(i.max(1).minus(1), j));
+            let around = point(i, j.plus(1)).sub(point(i, j.plus(cols).minus(1)));
+            let mut n = unit(around.cross(axis));
+            if i == 0 || i == last {
+                n = unit(n.add(caps.at(if i == 0 { 0 } else { 1 }).mul(rl(0.55))));
+            }
+            mesh.positions.push(point(i, j));
+            mesh.normals.push(n);
+            mesh.colours.push(grid.at(i.times(cols).plus(j % cols)).1);
+            mesh.uvs.push([
+                rl(j.f64()) / cols.f64(),
+                rl(0.01) + rl(0.98) / last.f64() * i.f64(),
+            ]);
+            if i < last && j < cols {
+                let a = offset.plus(i.times(stride)).plus(j);
+                let b = a.plus(stride);
+                for id in [a, a.plus(1), b.plus(1), a, b.plus(1), b] {
+                    mesh.indices.push(id);
+                }
+            }
+        }
+    }
+    for k in [0usize, 1] {
+        mesh.positions.push(*centers.at(k));
+        mesh.normals.push(*caps.at(k));
+        mesh.colours.push(*colors.at(k));
+        mesh.uvs.push([rl(0.5), rl(k.f64())]);
+        for j in 0..cols {
+            let a = offset.plus(last.times(k).times(stride)).plus(j);
+            let tri = if k == 0 {
+                [a.plus(1), a, lo]
+            } else {
+                [a, a.plus(1), lo.plus(1)]
+            };
+            for id in tri {
+                mesh.indices.push(id);
+            }
+        }
+    }
+}
+
+fn stalk(mesh: &mut Surface, a: V3, b: V3, bend: V3, width: f64, r: &mut Sampler, fine: bool) {
+    let rows = if fine { 10usize } else { 6 };
+    let ring = basis(unit(b.sub(a)), if fine { 14 } else { 7 });
+    let mut grid = Vec::new();
+    for i in 0..rows {
+        let t = rl(1.0) / rows.minus(1).f64() * i.f64();
+        let path = a
+            .add(b.sub(a).mul(t))
+            .add(bend.mul(rl(4.0)).mul(t).mul(rl(1.0) - t));
+        for &(angle, radial) in &ring {
+            let radius = rl(width)
+                * (rl(0.72) + (t * 2.0 - 1.0).powi(4) * 0.46)
+                * (rl(1.0) + (angle * 4.0).sin() * 0.055);
+            let rgb = vf(0.122, 0.133, 0.028)
+                .mul(rand(r, 0.71, 1.29))
+                .mul(rl(0.67) + (t * PI).sin() * 0.33);
+            grid.push((path.add(radial.mul(radius)), rgb));
+        }
+    }
+    shell(mesh, &grid, ring.len());
+}
+
+fn profile(fine: bool) -> Vec<(Real, Real)> {
+    let data = [
+        (8.69, 8.47),
+        (8.85, 8.12),
+        (8.62, 7.71),
+        (9.17, 7.86),
+        (11.0, 8.15),
+        (14.0, 8.31),
+        (17.0, 8.16),
+        (20.0, 7.71),
+        (23.0, 6.94),
+        (25.0, 6.02),
+        (26.9, 4.44),
+        (28.0, 2.48),
+        (28.33, 1.14),
+        (28.4, 0.61),
+        (29.15, 0.36),
+        (29.44, 0.2),
+    ];
+    let mut out = Vec::new();
+    for j in 0..data.len() {
+        let (y, w) = *data.at(j);
+        out.push((rl(y), rl(w)));
+        if fine && j >= 3 && j < 12 {
+            for k in 1..4usize {
+                let t = rl(k.f64()) * 0.25;
+                let cubic = |x: usize| {
+                    let read = |i: usize| {
+                        let p = *data.at(i);
+                        rl(if x == 0 { p.0 } else { p.1 })
+                    };
+                    let b = read(j.minus(1));
+                    let c = read(j);
+                    let d = read(j.plus(1));
+                    let e = read(j.plus(2));
+                    c + t
+                        * 0.5
+                        * (d - b + t * (b * 2.0 - c * 5.0 + d * 4.0 - e + t * ((c - d) * 3.0 + e - b)))
+                };
+                out.push((cubic(0), cubic(1)));
+            }
+        }
+    }
+    out
+}
+
+fn fruit(mesh: &mut Surface, root: V3, axis: V3, size: Real, ripeness: Real, r: &mut Sampler, fine: bool) {
+    let (count, steps) = if fine { (144usize, 8usize) } else { (44, 3) };
+    let ring = basis(axis, count);
+    let phase = rand(r, 0.0, 6.283185307179586);
+    let rim = |a: Real| (a * 4.0 + phase).cos() * 0.14 + (a * 13.0 - phase).sin() * 0.088;
+    let cup = vf(0.156, 0.118, 0.044).add(vf(-0.055, 0.031, 0.019).mul(rl(0.15) - ripeness));
+    let mut samples = Vec::new();
+    for i in 0..steps.times(5).plus(1) {
+        let rank = rl(i.f64()) / steps.f64();
+        let u = rank / 5.0;
+        for &(a, radial) in &ring {
+            let drift = (a * 3.0 + phase + u * 1.4).sin() * 0.095
+                + (a * 6.0 - phase * 2.0 + rank * 0.65).sin() * 0.061;
+            let mut scales = rl(0.0);
+            let mut tip = rl(0.0);
+            for (row, number) in [(0.0, 7.0), (1.0, 10.0), (2.0, 13.0), (3.0, 15.0), (4.0, 16.0)] {
+                let wa = a * number + rl(row) * 2.81 + phase + (a * 3.0 + phase * 2.0 + row).sin() * 0.54;
+                let wa = wa + (a * 5.0 - row - phase * 1.4).cos() * 0.31 + (rank - row) * 0.43;
+                let across = (wa * 0.5).sin().abs();
+                let end = rank - row - 0.97 + drift + across.powf(rl(1.55)) * 0.41;
+                let lift = smooth(-1.09, -0.13, end) * (rl(1.0) - smooth(-0.085, 0.10, end));
+                let strength = (rl(1.0) - across.powf(rl(1.67)) * 0.83)
+                    * (rl(0.91) + (a * 5.0 + phase + rl(row) * 1.6).sin() * 0.18);
+                scales = scales.max(lift * strength);
+                tip += (-((end + 0.09) / 0.095).powi(2)).exp() * strength;
+            }
+            let h = u * 1.54 + drift * 0.065;
+            let relief = (scales * 0.52 + (a * 19.0 + rank * 1.6 + phase).sin() * 0.052)
+                * smooth(0.0, 0.57, rank)
+                * (rl(1.0) - smooth(4.77, 5.0, rank));
+            let radius = rl(1.1) + h.sin() * 7.45 + relief * h.sin();
+            let z = (rl(1.0) - h.cos()) * 8.65 + rim(a) * u - relief * h.cos();
+            let shade = (rl(0.38) + scales * 0.82 + tip * 0.18) * rand(r, 0.75, 1.25);
+            samples.push((
+                radius,
+                z,
+                radial,
+                cup.mul(shade).add(vf(0.064, 0.047, 0.028).mul(tip)),
+            ));
+        }
+    }
+    let rows = profile(fine);
+    for i in 0..rows.len() {
+        let (y, w) = *rows.at(i);
+        let h = clamp((y - 8.62) / 20.0, rl(0.0), rl(1.0));
+        let swell = (h * PI).sin();
+        for &(a, radial) in &ring {
+            let ribs = (a * 16.0 + phase + (a * 5.0).sin() * 0.93 + h * 0.56).cos();
+            let stripe = (rl(0.5) + ribs * 0.5).powi(6);
+            let radius = w
+                * (rl(1.0)
+                    + ribs * 0.004
+                    + (a * 3.0 - h * 0.8 + phase).cos() * 0.011
+                    + swell * 0.03 * (a * 2.0 + phase).cos()
+                    + swell * 0.03 * (phase + h * 3.0).sin());
+            let z = y + rim(a) * (rl(1.0) - h).powi(6);
+            let color = vf(0.089, 0.166, 0.021).add(vf(0.133, -0.048, 0.007).mul(ripeness));
+            let bloom =
+                (a * 4.0 + phase + h * 3.0).sin() * 0.6 + (a * 9.0 - phase * 2.0 - h * 5.0).sin() * 0.4;
+            let mut skin = color.add(vf(0.091, 0.019, 0.014).mul(smooth(0.17, 0.94, h + bloom * 0.175)));
+            skin = skin.mul(rl(0.92) + stripe * 0.21 + bloom * 0.075 + (a * 29.0 + phase + h).cos() * 0.038);
+            let grain = r.uniform();
+            skin = skin
+                .mul(rl(0.91) + grain * 0.18)
+                .hadamard(V3::splat(rl(1.0)).sub(vf(0.41, 0.59, 0.48).mul(smooth(0.965, 1.0, grain))));
+            skin = skin.mul(rl(0.64) + smooth(0.0, 0.13, h) * 0.36);
+            if i < 3 {
+                skin = cup.mul(rl(*[1.27, 0.92, 0.44].at(i)));
+            }
+            if i == 3 {
+                skin = skin.mul(rl(0.82));
+            }
+            if i.plus(3) >= rows.len() {
+                skin = skin.mul(rl(*[0.48, 0.26, 0.15].at(i.plus(3).minus(rows.len()))));
+            }
+            samples.push((radius, z, radial, skin));
+        }
+    }
+    let scale = rl(1.0) + rand(r, -0.085, 0.065);
+    let tilt = rand(r, -0.76, 0.76);
+    let mut grid = Vec::new();
+    for (radius, z, radial, color) in samples {
+        let length = z * scale;
+        let bend = ring.at(0).1.mul((length / 30.0).powi(2)).mul(tilt);
+        let p = root.add(
+            axis.mul(length)
+                .add(radial.mul(radius))
+                .add(bend)
+                .mul(size * 0.001),
+        );
+        grid.push((p, color));
+    }
+    shell(mesh, &grid, count);
+}
+
+// Optional accent sites are supplied by the recipe in world space.
+pub fn acorns(axes: &[f32], seed: u32, accents: &[(V3, f64, f64)]) -> Surface {
+    let mut r = Sampler::new(seed.wrapping_add(18456));
+    let mut mesh = empty();
+    let up = vf(0.0, 1.0, 0.0);
+    let count = axes.len() / 21;
+    let tip = |i: usize| vector(vec_at(axes, i.times(21).plus(18)));
+    let mut weights = Vec::new();
+    for i in 0..count {
+        let [x, _, z] = vec_at(axes, i.times(21).plus(18));
+        let w = f(0.16) + fade(2.5, 6.0, (x * x + z * z).sqrt());
+        weights.push(w * w);
+    }
+    let mut sites = Vec::new();
+    for &(point, t, az) in accents {
+        let mut best = rl(0.01);
+        let mut id = None;
+        for i in 0..count {
+            let d = tip(i).sub(point).len();
+            if d < best && wide(*weights.at(i)) > rl(0.0) {
+                best = d;
+                id = Some(i);
+            }
+        }
+        if let Some(i) = id {
+            sites.push((i, rl(t), unit(vf(az, -0.53, 0.93)).mul(rl(0.075)), true));
+            *weights.at_mut(i) = f(0.0);
+        }
+    }
+    let target = count.min(58).minus(sites.len().min(58));
+    let mut picks = Vec::new();
+    let total = sum(&weights);
+    while picks.len() < target {
+        let cdf = cumulative(&weights, total);
+        for _ in 0..target.minus(picks.len()) {
+            let i = select(&cdf, r.uniform());
+            if wide(*weights.at(i)) > rl(0.0) {
+                picks.push(i);
+                *weights.at_mut(i) = f(0.0);
+            }
+        }
+    }
+    for i in picks {
+        let out = unit(tip(i).hadamard(vf(1.0, 0.0, 1.0)));
+        let way = unit(
+            out.add(up.cross(out).mul(rand(&mut r, -1.5, 1.5)))
+                .sub(up.mul(rand(&mut r, 0.32, 1.56))),
+        );
+        sites.push((
+            i,
+            rand(&mut r, 0.08, 0.91),
+            way.mul(rand(&mut r, 0.042, 0.078)),
+            false,
+        ));
+    }
+    for k in 0..sites.len() {
+        let (i, t, delta, fine) = *sites.at(k);
+        let a = vector(vec_at(axes, i.times(21).plus(15)));
+        let root = a.add(tip(i).sub(a).mul(t));
+        let side = unit(up.cross(delta));
+        let fork = root.add(delta.mul(rl(0.67))).add(up.mul(rl(0.007)));
+        stalk(
+            &mut mesh,
+            root,
+            fork,
+            up.mul(rl(0.004)).add(side.mul(rl(0.002))),
+            0.00126,
+            &mut r,
+            fine,
+        );
+        let colors = rand(&mut r, 0.1, 0.7);
+        for s in [-1.0, 1.0, 0.0] {
+            if (k < 30) == (s == 0.0) {
+                continue;
+            }
+            let sign = rl(s);
+            let base = root
+                .add(delta)
+                .add(side.mul(rl(0.010)).add(up.mul(rl(0.0055))).mul(sign));
+            let axis = unit(up.neg().add(side.mul(sign * 0.30)).add(unit(delta).mul(rl(0.19))));
+            stalk(
+                &mut mesh,
+                fork,
+                base.add(axis.mul(rl(0.0008))),
+                up.mul(rl(0.002)),
+                0.00093,
+                &mut r,
+                fine,
+            );
+            let size = if fine {
+                if s < 0.0 {
+                    rl(1.03)
+                } else {
+                    rl(0.88)
+                }
+            } else {
+                rand(&mut r, 0.72, 1.02)
+            };
+            fruit(&mut mesh, base, axis, size, colors - sign * 0.1, &mut r, fine);
+        }
+    }
+    mesh
+}
