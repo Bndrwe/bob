@@ -4,3 +4,5 @@ Read PROJECT.md, STATUS.md and DECISIONS.md first. Confirm the branch and workin
 For scene graph changes also run bench/dust_scene.cjs as documented in PROJECT.md. Keep both eval splits separate.
 
 For IK run bench/dust_arm.cjs as documented in PROJECT.md.
+
+For spatial IK keep the solver independent from scene types and run bench/dust_spatial.cjs as documented in PROJECT.md.

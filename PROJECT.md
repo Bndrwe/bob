@@ -38,3 +38,17 @@ Run the reference tests with Three.js installed as above.
 ik2(x,y,l1,l2,shoulder=(-180,180),elbow=(-180,180),bend=0) returns [shoulder,relative elbow] in degrees about +Z. Links extend along local +X. The target is the wrist center in shoulder space. Lengths range from 0.0001 through 10000. Specify ordered inclusive limits within [-180,180]. Bend 1 selects positive elbow, -1 negative, 0 tries positive then negative. At equal-length origin the solver chooses the feasible shoulder closest to zero. Unreachable or disallowed goals raise errors. No continuity optimization, obstacle checks, dynamics or hardware control.
 
 Synthetic arm-train and arm-eval supplement the other four JSONL files. Held-out cases reserve new lengths, angles and automatic branch selection. This is a narrow code benchmark. Three.js Bone forward transforms independently supply targets and reference vertices.
+
+## BOB-IK-04 spatial wrist placement
+
+    q = ik3((3,2,4),4,3,previous=(30,65,-80),elbow=(-150,0))
+    qs = ik3_path([(3,2,4),(3,2,4.1)],4,3,previous=q,max_step=8)
+
+The result is [yaw, elevation, relative elbow] in degrees. Use rotation=(0,-q[1],q[0]) on the root, then position=(l1,0,0) and rotation=(0,-q[2],0) on the child. Links point along local +X. Targets are in the shoulder frame. See examples/spatial.pipe for a deterministic 96-frame loop.
+
+The optional yaw, pitch and elbow bounds are ordered pairs within [-180,180]. Omitted bounds allow continuous turns up to one million degrees either way. Lengths are in [0.0001,10000]. Supply previous to choose the starting branch. Without a seed the solver favors the pose closest to zero and starts enforcing max_step after the first solution. max_step is a positive per-axis degree cap between samples, not a speed. Densify a path when the cap prevents a solution. Path errors for infeasible poses identify the zero-based sample. Each path call starts fresh.
+
+    NODE_PATH="$HOME/.cache/aya-work/bob-reference/node_modules" node bench/dust_spatial.cjs bazel-bin/bob_with_symbols
+    bazel-bin/bob_with_symbols eval --render .dust-out/spatial.y4m --size 720x480 --spp 8 examples/spatial.pipe
+
+Three.js r180 Bone reference tests compare independent forward transforms and exported vertices. The spatial-train and spatial-eval JSONL splits contain single poses plus short trajectories. Held-out data changes lengths, yaw ranges and sequence lengths. Keep all eval splits separate.

@@ -9,3 +9,6 @@ Use immutable reference-counted nodes to share branches. Compute world = parent_
 
 ## BOB-IK-03
 Solve the two-link XY problem analytically using atan2 and the factored triangle area, then filter both elbow signs against local limits. Never clip a requested pose to a different target. Use Three.js r180 Bone forward kinematics to verify the independent solution. Keep the solver separate from mesh creation. Geometry examples are illustrative overlapping shells.
+
+## BOB-IK-04
+Keep geometry-independent solving in src/ik.rt. The language adapter in src/lang.rt owns argument parsing and path traversal. Three.js stays a test-only dependency. Enumerate signed radius and elbow branches, pick valid equivalent turns nearest the seed, filter joint steps and minimize squared angular change. At a vertical target keep the previous feasible yaw. At a folded origin retain feasible yaw and elevation. Greedy selection has no lookahead, velocity planning, independent tool orientation or collision model. A discontinuity can still occur without a suitable step cap.

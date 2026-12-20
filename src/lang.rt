@@ -745,6 +745,53 @@ fn node_vector(a: &Args, key: &str, fallback: V3) -> Result<V3, String> {
     }
 }
 
+fn spatial_point(v: &Value) -> Result<V3, String> {
+    if let Value::List(xs) = v {
+        if xs.len() == 3 {
+            if let Some(p) = to_v3(v) {
+                return Ok(p);
+            }
+        }
+    }
+    Err(st("ik3: expected a numeric triple"))
+}
+
+fn spatial_ik(a: &Args, path: bool) -> Result<Value, String> {
+    let target = match a.get(0, "target") { Some(v)=>v, None=>return Err(st("ik3: missing target")) };
+    let l = a.req(1, "l1")?;
+    let m = a.req(2, "l2")?;
+    if l < rl(0.0001) || m < rl(0.0001) || l > rl(10000.0) || m > rl(10000.0) {
+        return Err(st("ik3: lengths must be in [0.0001,10000]"));
+    }
+    let mut previous = match a.kw("previous") { Some(v)=>Some(spatial_point(v)?), None=>None };
+    let step = a.num(3,"max_step",rl(2000000.0))?;
+    if step <= rl(0.0) { return Err(st("ik3: max_step must be positive")); }
+    let free = (rl(-1000000.0),rl(1000000.0));
+    let yaw = if a.kw("yaw").is_some() { arm_limits(a,"yaw")? } else { free };
+    let pitch = if a.kw("pitch").is_some() { arm_limits(a,"pitch")? } else { free };
+    let elbow = if a.kw("elbow").is_some() { arm_limits(a,"elbow")? } else { free };
+    let arm = crate::ik::Arm { upper:l, lower:m, low:v3(yaw.0,pitch.0,elbow.0),
+        high:v3(yaw.1,pitch.1,elbow.1), step };
+    if !path {
+        return match arm.solve(spatial_point(target)?,previous) {
+            Ok(q)=>Ok(v3val(q)), Err(msg)=>Err(cat!("ik3: ",msg)),
+        };
+    }
+    let mut out = Vec::new();
+    match target {
+        Value::List(xs) if !xs.is_empty() => {
+            for point in xs {
+                match arm.solve(spatial_point(point)?,previous) {
+                    Ok(q)=>{ previous=Some(q); out.push(v3val(q)); }
+                    Err(msg)=>return Err(cat!("ik3_path sample ",out.len(),": ",msg)),
+                }
+            }
+            Ok(Value::List(out))
+        }
+        _=>Err(st("ik3_path: expected a nonempty list of targets")),
+    }
+}
+
 fn arm_limits(a: &Args, name: &str) -> Result<(Real, Real), String> {
     match a.kw(name) {
         None => Ok((rl(-180.0), rl(180.0))),
@@ -758,7 +805,7 @@ fn arm_limits(a: &Args, name: &str) -> Result<(Real, Real), String> {
                     }
                 }
             }
-            Err(bad_arg("ik2", name, "ordered degree limits in [-180,180]", ""))
+            Err(bad_arg(&a.fname, name, "ordered degree limits in [-180,180]", ""))
         }
     }
 }
@@ -2068,6 +2115,8 @@ impl Interp {
             return Ok(mesh_val(m));
         }
         match name {
+            "ik3" => spatial_ik(a, false),
+            "ik3_path" => spatial_ik(a, true),
             "ik2" => arm_ik(a),
             "node" => scene_node(a),
             "bake" => {
@@ -3687,6 +3736,7 @@ Args go by position or name. Shapes are centred on the origin; all take at=(x,y,
  polygon(n,r,h) plane(sx,sy) extrude2d([(x,y),...],z0,z1,holes=) revolve([(r,z),...],segs=32) (about z; last=first: a ring)
  tube([(x,y,z),...],r=0.08|[r,...]) arc_tube(center,rx,rz=rx,start=-90,end=90,r=0.08) sweep(profile2d,path3d)
 Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) array(n,step) radial(n,r=,axis=)
+ ik3((x,y,z),l1,l2,previous=,yaw=,pitch=,elbow=,max_step=) returns yaw,pitch,elbow degrees. ik3_path takes a list of targets.
  ik2(x,y,l1,l2,shoulder=(min,max),elbow=(min,max),bend=0) gives local angles in degrees.
  node(children...,position=,rotation=,scale=,pivot=) stores local transforms. bake(root) emits a mesh.
  group(a,b,...) keeps shells separate. Use pivot=(x,y,z) instead of origin= in rot for an explicit center.

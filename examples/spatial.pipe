@@ -1,0 +1,21 @@
+angles = [2*pi*i/96 for i in range(96)]
+goals = [(4.45*cos(u),4.45*sin(u),2.0+1.3*sin(2*u)) for u in angles]
+poses = ik3_path(goals,4,3,previous=(0,64,-95),pitch=(0,110),elbow=(-145,-5),max_step=15)
+q = poses[frame]
+g = goals[frame]
+r = (0,-q[1],q[0])
+base = cyl(1.25,0.3,segs=64,at=(0,0,-0.95)) | mat("steel",color=(0.08,0.12,0.18))
+hub = cyl(0.78,0.8,at=(0,0,-0.4)) | mat("steel",color=(0.42,0.47,0.56))
+rim = torus(0.8,0.04,at=(0,0,-0.55)) | mat("lit",emissive=(0.01,0.7,1),emission=2)
+upper = bake(node(box(4,0.56,0.57,at=(2,0,0)),rotation=r)) | mat("paint",color=(1,0.26,0.025),roughness=0.32)
+joint = bake(node(cyl(0.52,0.8,axis=y),cyl(0.47,0.8,axis=y,at=(4,0,0)),rotation=r)) | mat("steel",color=(0.16,0.21,0.28))
+lower = bake(node(node(box(3,0.42,0.39,at=(1.5,0,0)),position=(4,0,0),rotation=(0,-q[2],0)),rotation=r)) | mat("ceramic",color=(0.92,0.94,1))
+tool = node(cyl(0.3,0.54,axis=y),box(0.72,0.09,0.16,at=(0.25,0.25,0)),box(0.72,0.09,0.16,at=(0.25,-0.25,0)),position=(3,0,0))
+gripper = bake(node(node(tool,position=(4,0,0),rotation=(0,-q[2],0)),rotation=r)) | mat("steel",color=(0.12,0.16,0.21))
+goal = torus(0.58,0.045,at=g) | mat("light",emissive=(0.01,0.85,1),emission=3)
+track = torus(4.45,0.018,at=(0,0,-1.09),segs=96) | mat("light",emissive=(0.02,0.35,0.62),emission=1)
+floor = box(400,400,0.1,at=(0,0,-1.16)) | color(0.025,0.04,0.07)
+camera((10,-15,11),(0,0,1.7),fov=32)
+world(color=(0.75,0.83,1),strength=0.65)
+sun((0.3,0.4,-1),strength=3)
+render(frames=96,fps=24)

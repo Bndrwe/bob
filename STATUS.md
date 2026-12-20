@@ -1,3 +1,6 @@
+# BOB-IK-04
+Branch aya/spatial-ik based on dc39577. Owner is the fork maintainer. Unproved build passed four generators and 700 examples total. Spatial tests checked 3328 vertices, 513 trajectory samples and 10 invalid requests. Largest position error below 1.5e-11. No weights trained. Next test continuity when a locally feasible branch leads to a later joint stop. See PROJECT.md for reproduction.
+
 # BOB-IK-03
 Branch aya/arm-ik on e56df5f. Unproved Rattle build passed all three generators. Arm tests cover 120 training and 48 held-out poses, 6720 vertices, seven limit and singularity checks and nine rejected inputs. All six files total 420 examples. The 48-frame demo targets a circle. No model training or formal proof. Next test continuity across targets near angle wrap and multi-axis rigs. Fork maintainer owns integration.
 
