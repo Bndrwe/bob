@@ -1,5 +1,6 @@
 """Exercise the tools-only converter on native Bob GLB and independent STL geometry."""
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import struct
@@ -109,6 +110,58 @@ class Bob3mf(unittest.TestCase):
         before = self.output.read_bytes()
         self.assertNotEqual(self.convert().returncode, 0)
         self.assertEqual(before, self.output.read_bytes())
+
+    def test_mixed_packed_index_widths_preserve_stock_3mf(self):
+        self.export('units("mm"); left=box(2); right=box(3,at=(5,0,0))')
+        result = self.convert()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        raw = self.glb.read_bytes()
+        length, = struct.unpack_from("<I", raw, 12)
+        end = 20 + length
+        doc = json.loads(raw[20:end])
+        data = raw[end+8:]
+        index = doc["meshes"][0]["primitives"][0]["indices"]
+        acc = doc["accessors"][index]
+        if acc["componentType"] == 5123:
+            # A compact input binary already uses u16 for the first box.
+            index = doc["meshes"][1]["primitives"][0]["indices"]
+            acc = doc["accessors"][index]
+            old, new, kind = "<H", "<I", 5125
+        else:
+            old, new, kind = "<I", "<H", 5123
+        view = doc["bufferViews"][acc["bufferView"]]
+        start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        stop = start + acc["count"] * struct.calcsize(old)
+        packed = b"".join(struct.pack(new, i) for i, in struct.iter_unpack(old, data[start:stop]))
+        acc.update(componentType=kind, bufferView=len(doc["bufferViews"]))
+        acc.pop("byteOffset", None)
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": len(data), "byteLength": len(packed)})
+        data += packed
+        doc["buffers"][0]["byteLength"] = len(data)
+
+        def write():
+            meta = json.dumps(doc).encode()
+            meta += b" " * (-len(meta) % 4)
+            binary = data + b"\0" * (-len(data) % 4)
+            self.glb.write_bytes(struct.pack("<4sIII4s", b"glTF", 2, 28+len(meta)+len(binary),
+                                            len(meta), b"JSON")
+                                 + meta + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+
+        write()
+        mixed = self.root / "mixed.3mf"
+        result = self.convert(target=mixed)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(mixed.read_bytes(), self.output.read_bytes())
+
+        for wrong in (5121, 5122, 5126):
+            with self.subTest(component=wrong):
+                acc["componentType"] = wrong
+                write()
+                target = self.root / "invalid.3mf"
+                result = self.convert(target=target)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("index component type", result.stderr)
+                self.assertFalse(target.exists())
 
     def test_nested_pivots_and_shared_mesh_placements_with_units(self):
         script = ('units("cm"); _crate=box(.5,.25,.5,at=(0,0,.25)); '
