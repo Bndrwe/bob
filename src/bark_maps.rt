@@ -1,0 +1,350 @@
+// Periodic bark fields. A slit wraps independently on both axes.
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64, ToU32};
+use crate::math::{rl, Real};
+use crate::rings::{f, max, min, value, Scalar};
+use crate::sampling::Sampler;
+use crate::shoots::wide;
+
+#[derive(Drop)]
+pub struct Tile {
+    pub w: usize,
+    pub h: usize,
+    pub data: Vec<Scalar>,
+}
+pub(crate) fn smooth(x: Scalar) -> Scalar {
+    let t = clip(x);
+    t * t * (f(3.0) - f(2.0) * t)
+}
+pub(crate) fn clip(x: Scalar) -> Scalar {
+    min(f(1.0), max(f(0.0), x))
+}
+pub(crate) fn abs(x: Scalar) -> Scalar {
+    f(value(x).abs())
+}
+pub(crate) fn rand(r: &mut Sampler, a: f64, b: f64) -> Real {
+    rl(a) + (rl(b) - a) * r.uniform()
+}
+fn ease(x: Real) -> Real {
+    let t = x.max(rl(0.0)).min(rl(1.0));
+    t * t * (rl(3.0) - t * 2.0)
+}
+impl Tile {
+    pub fn noise(w: usize, h: usize, seed: u32) -> Self {
+        let mut r = Sampler::new(seed);
+        let mut data = Vec::with_capacity(w.times(h));
+        for _ in 0..w.times(h) {
+            data.push(r.normal32());
+        }
+        Self { w, h, data }
+    }
+    fn sample(&self, u: Scalar, v: Scalar, soft: bool) -> Scalar {
+        let coord = |x: Scalar, n: usize| {
+            let a = x * f(rl(n.f64()).to_f32()) - f(0.5);
+            let b = wide(a).floor();
+            let i = b.to_i64().rem_euclid(n as i64) as usize;
+            let t = a - f(b.to_f32());
+            (i, i.plus(1) % n, if soft { smooth(t) } else { t })
+        };
+        let (i, k, s) = coord(u, self.w);
+        let (j, l, t) = coord(v, self.h);
+        let get = |a: usize, b: usize| *self.data.at(b.times(self.w).plus(a));
+        let row = |y: usize| (f(1.0) - s) * get(i, y) + s * get(k, y);
+        (f(1.0) - t) * row(j) + t * row(l)
+    }
+}
+
+fn interp(data: &[Real], t: Real) -> Real {
+    let last = data.len().minus(1);
+    let step = rl(1.0) / last.f64();
+    let lo = (t * last.f64()).to_usize().min(last.minus(1));
+    let hi = lo.plus(1);
+    let x = step * lo.f64();
+    let y = if hi == last { rl(1.0) } else { step * hi.f64() };
+    (*data.at(hi) - *data.at(lo)) / (y - x) * (t - x) + *data.at(lo)
+}
+
+fn slit(
+    tile: &mut Tile,
+    r: &mut Sampler,
+    step: Real,
+    x0: Real,
+    y0: Real,
+    length: Real,
+    width: Real,
+    strength: Real,
+    slope: Real,
+    fork: bool,
+) {
+    let start = y0.to_i64();
+    let end = (y0 + length).to_i64();
+    if end < start.plus(2) {
+        return;
+    }
+    let count = end.minus(start) as usize;
+    let exponent = rand(r, 0.34, 0.97);
+    let mut bend = [rl(0.0); 7];
+    for a in &mut bend {
+        *a = r.normal() * 0.35;
+    }
+    let curve = rand(r, -1.0, 1.0);
+    let mut widths = [rl(0.0); 10];
+    for a in &mut widths {
+        *a = rand(r, 0.54, 1.35);
+    }
+    let mut depths = [rl(0.0); 6];
+    for a in &mut depths {
+        *a = rand(r, 0.72, 1.22);
+    }
+    let mut path = Vec::with_capacity(count);
+    let w = (width * 2.0 + 2.0).to_i64();
+    for i in 0..count {
+        let t = if i.plus(1) == count {
+            rl(1.0)
+        } else {
+            rl(1.0) / count.minus(1).f64() * i.f64()
+        };
+        let u = (t * 3.141592653589793).sin().powf(exponent);
+        let x = x0 + slope * t + width * (curve * u + interp(&bend, t) * 1.22);
+        path.push(x);
+        let radius = width * (rl(0.28) + u * 0.72) * interp(&widths, t);
+        let amount = strength * u * interp(&depths, t);
+        let row = start.plus(i as i64).rem_euclid(tile.h as i64) as usize;
+        let offset = row.times(tile.w);
+        let center = x.to_i64();
+        for col in center.minus(w)..center.plus(w).plus(1) {
+            let d = (rl(col.f64()) - x).abs() / radius;
+            let profile = ease(rl(1.0) - d * 2.05) * 0.38 + ease(rl(1.0) - d * 0.68) * 0.62
+                - ease(rl(1.0) - (d - 1.26).abs() * 2.0) * 0.079;
+            let cut = profile * amount;
+            let pixel = tile
+                .data
+                .at_mut(offset.plus(col.rem_euclid(tile.w as i64) as usize));
+            let here = wide(*pixel);
+            *pixel = f((if cut == here {
+                cut
+            } else if cut < rl(0.0) && here <= rl(0.0) {
+                here.min(cut)
+            } else {
+                here.max(cut)
+            })
+            .to_f32());
+        }
+    }
+    if fork {
+        for _ in 0..1usize.plus(r.below(3) as usize) {
+            let low = count / 6;
+            let at = low.plus(r.below((count.times(5) / 6).minus(low).u32()) as usize);
+            let drift = step * rand(r, 0.13, 0.62) * if r.below(2) == 0 { -1.0 } else { 1.0 };
+            let len = length * rand(r, 0.19, 0.66);
+            let w = width * rand(r, 0.22, 0.67);
+            let amp = strength * rand(r, 0.39, 0.88);
+            slit(
+                tile,
+                r,
+                step,
+                *path.at(at),
+                rl(start.plus(at as i64).f64()),
+                len,
+                w,
+                amp,
+                drift,
+                false,
+            );
+        }
+    }
+}
+
+pub fn cracks(size: usize, cols: usize, rows: usize, seed: u32) -> Tile {
+    let mut r = Sampler::new(seed);
+    let mut tile = Tile {
+        w: size,
+        h: size,
+        data: vec![f(0.0); size.times(size)],
+    };
+    let step = rl(size.f64()) / cols.f64();
+    let span = rl(size.f64()) / rows.f64();
+    for j in 0..rows {
+        let offset = r.uniform();
+        for i in 0..cols {
+            let x = step * (rl(i.f64()) + offset + rand(&mut r, -0.36, 0.36));
+            let y = span * (rl(j.f64()) + rand(&mut r, -0.45, 0.45));
+            let length = span * rand(&mut r, 0.53, 1.74);
+            let width = step * rand(&mut r, 0.071, 0.29);
+            let strength = rand(&mut r, 0.59, 1.26);
+            let slope = step * rand(&mut r, -0.69, 0.69);
+            let fork = r.uniform() < rl(0.74);
+            slit(
+                &mut tile, &mut r, step, x, y, length, width, strength, slope, fork,
+            );
+        }
+    }
+    tile
+}
+
+fn bark(u: Scalar, v: Scalar, fields: &[Tile], splits_map: &[Tile]) -> ([Scalar; 3], Scalar, Scalar) {
+    let s =
+        (u + (f(0.006) * fields.at(0).sample(u, v, true))) + (f(0.0026) * fields.at(1).sample(u, v, true));
+    let t = v + (f(0.009) * fields.at(2).sample(u, v, true));
+    let s =
+        (s + (f(0.00122) * fields.at(3).sample(s, t, true))) + (f(0.00057) * fields.at(4).sample(s, t, true));
+    let t =
+        (t + (f(0.0027) * fields.at(5).sample(s, t, true))) + (f(0.0011) * fields.at(6).sample(s, t, true));
+    let salt = fields.at(7).sample(u, v, true);
+    let dust = fields.at(8).sample(u, v, true);
+    let grit = fields.at(9).sample(u, v, true);
+    let s = ((s + (f(0.00033) * fields.at(10).sample(s, t, true))) + (f(0.00018) * grit)) + (f(9e-05) * salt);
+    let t = (t + (f(0.00041) * fields.at(11).sample(s, t, true))) + (f(0.00016) * salt);
+    let torn = fields.at(12).sample(s, t, true);
+    let flake = smooth(((((torn + (f(0.33) * grit)) + (f(0.18) * salt)) - f(0.24)) * f(4.0)));
+    let s = s + (f(0.00095) * flake);
+    let t = t + (f(0.0018) * flake);
+    let wood = splits_map.at(0).sample(s, t, false);
+    let splits = splits_map.at(1).sample(s, t, false);
+    let fibres = splits_map.at(2).sample(s, t, false);
+    let checks = splits_map.at(3).sample(t, s, false);
+    let ring = fields.at(13).sample(s, t, true);
+    let chisel = fields.at(14).sample(s, t, true);
+    let grain = fields.at(15).sample(s, t, true);
+    let thread = fields.at(16).sample(s, t, true);
+    let fleck = fields.at(17).sample(s, t, true);
+    let chips = fields.at(18).sample(s, t, true);
+    let rip = smooth(((f(0.19) - abs((thread + (f(0.21) * grain)))) * f(5.5))) * smooth((grain + f(0.5)));
+    let weather = fields.at(19).sample(u, v, true);
+    let age = fields.at(20).sample(s, t, true);
+    let rot = smooth(
+        ((((f(0.48) + (f(0.49) * weather)) + (f(0.29) * age)) + (f(0.19) * chips)) + (f(0.14) * fleck)),
+    );
+    let pores = smooth((((grit + (f(0.68) * salt)) - f(1.42)) * f(1.96)));
+    let broken = smooth(((((abs(grain) + (f(0.41) * fleck)) + (f(0.22) * grit)) - f(1.32)) * f(2.0)));
+    let seams = ((f(0.41) * splits) + (f(0.16) * fibres)) + (f(0.27) * checks);
+    let fracture = wood + (seams * clip((f(1.0) - (f(0.65) * wood))));
+    let cavity = clip((((f(1.29) * fracture) + (f(0.18) * broken)) + (f(0.1) * rip)));
+    let colonies = fields.at(21).sample(u, v, true) + (f(0.51) * fields.at(22).sample(u, v, true));
+    let colonies = colonies
+        + (((((f(0.38) * fleck) + (f(0.31) * grit)) + (f(0.27) * salt)) + (f(0.32) * age))
+            - (f(1.27) * cavity));
+    let crust = smooth(((colonies - f(1.48)) * f(4.9)));
+    let rim = crust * smooth(((f(1.93) - colonies) * f(5.1)));
+    let clean =
+        smooth(((((f(0.1) + (f(0.36) * age)) + (f(0.54) * rot)) + (f(0.13) * chips)) + (f(0.11) * salt)));
+    let h = ((((((((f(3.8) + (f(1.72) * ring)) + (f(1.01) * chisel)) + (f(0.46) * grain))
+        + (f(0.2) * thread))
+        + (f(0.65) * chips))
+        + (f(0.31) * fleck))
+        + (f(0.16) * grit))
+        + (f(0.069) * salt))
+        + (f(0.047) * dust);
+    let h = h
+        + ((((((-f(0.28) * rip) - (f(0.49) * pores)) - (f(0.65) * broken)) + (f(0.45) * crust))
+            + (f(0.16) * rim))
+            + (f(0.75) * flake));
+    let h = h - ((f(16.3) * fracture) * (f(1.0) + (f(0.097) * chips)));
+    let h = max(-f(16.0), h);
+    let value = ((((((((f(91.0) + (f(5.0) * ring)) + (f(5.2) * chisel)) + (f(3.6) * grain))
+        + (f(5.1) * thread))
+        + (f(4.0) * chips))
+        + (f(4.5) * fleck))
+        + (f(5.0) * grit))
+        + (f(6.6) * salt))
+        + (f(6.8) * dust);
+    let value = value
+        + ((((((f(20.0) * clean) - (f(57.0) * cavity)) - (f(16.0) * pores)) - (f(6.0) * rip))
+            - (f(7.0) * broken))
+            + (f(10.0) * flake));
+    let russet = smooth((((f(0.32) + (f(0.42) * age)) + (f(0.22) * grain)) - (f(0.17) * weather)));
+    let red = ((value + f(7.0)) + (f(8.0) * russet)) - (f(5.0) * rot);
+    let green = ((value - f(1.0)) - (f(2.0) * russet)) + (f(3.0) * rot);
+    let blue = ((value - f(10.0)) - (f(9.0) * russet)) - (f(2.0) * rot);
+    let grey = ((((f(142.0) + (f(15.0) * grit)) + (f(11.0) * salt)) + (f(12.0) * dust)) + (f(22.0) * rim))
+        + (f(13.0) * age);
+    let lichen = (f(0.83) - (f(0.3) * rot)) * crust;
+    let tone = |channel: Scalar, tint: Scalar| (f(1.0) - lichen) * channel + lichen * (grey + tint);
+    let rgb = [tone(red, f(0.0)), tone(green, f(6.0)), tone(blue, f(-13.0))];
+    let roughness = (((((f(0.74) + (f(0.07) * rot)) + (f(0.13) * cavity)) + (f(0.028) * grain))
+        + (f(0.043) * grit))
+        + (f(0.046) * dust))
+        + (f(0.07) * lichen);
+    (rgb, roughness, h)
+}
+
+pub(crate) fn byte(x: Scalar) -> u8 {
+    wide(min(f(255.0), max(f(0.0), x + f(0.5)))).to_usize() as u8
+}
+
+#[derive(Drop)]
+pub struct Maps {
+    pub color: Vec<u8>,
+    pub roughness: Vec<u8>,
+    pub normal: Vec<u8>,
+    pub height: Vec<u8>,
+}
+
+pub fn generate(n: usize) -> Maps {
+    let mut fields = Vec::new();
+    for (w, h, seed) in [
+        (6, 5, 1),
+        (19, 14, 2),
+        (10, 6, 3),
+        (39, 32, 4),
+        (107, 89, 5),
+        (49, 29, 6),
+        (159, 99, 7),
+        (1531, 1292, 8),
+        (3440, 3520, 9),
+        (657, 542, 10),
+        (291, 273, 11),
+        (412, 211, 12),
+        (173, 113, 27),
+        (26, 7, 13),
+        (85, 22, 14),
+        (234, 41, 15),
+        (732, 130, 16),
+        (247, 199, 17),
+        (103, 95, 18),
+        (11, 9, 19),
+        (32, 27, 20),
+        (37, 35, 21),
+        (101, 121, 22),
+    ] {
+        fields.push(Tile::noise(w, h, seed));
+    }
+    let mut fractures = Vec::new();
+    for (cols, rows, seed) in [(29, 6, 23), (64, 18, 24), (159, 45, 25), (117, 44, 26)] {
+        fractures.push(cracks(n, cols, rows, seed));
+    }
+    let size = n.times(n);
+    let mut height = Vec::with_capacity(size);
+    let mut out = Maps {
+        color: Vec::with_capacity(size.times(3)),
+        normal: Vec::with_capacity(size.times(3)),
+        roughness: Vec::with_capacity(size),
+        height: Vec::with_capacity(size.times(2)),
+    };
+    let coord = |k: usize| (f(rl(k.f64()).to_f32()) + f(0.5)) / f(rl(n.f64()).to_f32());
+    for row in 0..n {
+        for col in 0..n {
+            let (rgb, r, h) = bark(coord(col), coord(row), &fields, &fractures);
+            for x in rgb {
+                out.color.push(byte(x));
+            }
+            out.roughness.push(byte(r * f(255.0)));
+            height.push(h);
+            let code = wide(clip(f(0.5) + h / f(32.0)) * f(65535.0) + f(0.5)).to_usize() as u16;
+            out.height.extend_from_slice(&code.to_be_bytes());
+        }
+    }
+    let scale = f((rl(n.f64()) / 2800.0).to_f32());
+    for row in 0..n {
+        for col in 0..n {
+            let h = |i: usize, j: usize| *height.at((i % n).times(n).plus(j % n));
+            let dx = (h(row, col.plus(n).minus(1)) - h(row, col.plus(1))) * scale;
+            let dy = (h(row.plus(1), col) - h(row.plus(n).minus(1), col)) * scale;
+            let inv = f(1.0) / (f(1.0) + dx * dx + dy * dy).sqrt();
+            for x in [dx * inv, dy * inv, inv] {
+                out.normal.push(byte(f(127.5) * (f(1.0) + x)));
+            }
+        }
+    }
+    out
+}

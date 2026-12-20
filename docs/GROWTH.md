@@ -26,8 +26,19 @@ Height input is an unfiltered, single-channel, 4096-square, 16-bit PNG. Detail u
 
 Optional fruitSites points pair with fruitOffsets values (fraction along the last segment, lateral direction). Each point selects a shoot tip within 1 cm. Optional jointAnchor limits the local collar correction to the first fork within 25 mm of that point. Both are in growth coordinates.
 
-The painted profile expects all eight parts. Supply bark_basecolor.png, bark_normal.png, bark_roughness.png and the corresponding leaf files in maps. Base colour is pre-exposed by 1.6 in linear light, with foliage opacity stored in alpha. Roughness maps use green for roughness and zero blue for metallic. The three lines of profile.txt set scene title, generator metadata and image name prefix. Use Bob for the generator unless reproducing an existing profile. No texture generator or scene authoring tool is bundled.
+The painted profile expects all eight parts. Supply bark_basecolor.png, bark_normal.png, bark_roughness.png and the corresponding leaf files in maps. Base colour is pre-exposed by 1.6 in linear light, with foliage opacity stored in alpha. Roughness maps use green for roughness and zero blue for metallic. The three lines of profile.txt set scene title, generator metadata and image name prefix. Use Bob for the generator unless reproducing an existing profile. The exported GLB contains mesh and material data. Studio scenes, cameras and .blend serialization are separate.
+
+## Procedural textures
+
+The optional tree-maps command creates a 4096-square bark surface with displacement and a 2048-square leaf atlas with four different silhouettes. It also writes six PNGs for the painted material profile. Use a fresh directory since the command overwrites its named outputs. The generator takes no mesh or texture inputs.
+
+```sh
+mkdir maps
+bob tree-maps maps
+printf 'Tree\nBob\ntree_\n' > maps/profile.txt
+bob eval --full --scene --height-map maps/source_bark_height.png --plant-maps maps --out tree.glb tree.pipe
+```
 
 ## Tests
 
-Run python tools/test_growth.py /path/to/bob for input validation, ring counts, repeatability and exported attributes. The full example requires separately supplied textures. Native Rattle compilation and proofs remain unverified. The development comparison used a temporary Rust compatibility build with proof annotations removed.
+Run python tools/test_growth.py /path/to/bob for input validation, ring counts, repeatability and exported attributes. Run python tools/test_tree_maps.py /path/to/bob for the full texture test. Native Rattle compilation and proofs remain unverified. The development comparison used a temporary Rust compatibility build with proof annotations removed.

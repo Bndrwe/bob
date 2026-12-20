@@ -1,0 +1,457 @@
+// Dynamic Huffman blocks for reproducible PNG output. Use a bounded window,
+// a 15-bit three-byte hash and a separate alphabet for code-length runs.
+use crate::at::{At, AtMut, Span};
+use crate::conv::{Strict, ToU32};
+use crate::export::{adler, lit, BitWriter, DBASE, DEXT, LBASE, LEXT};
+
+#[derive(Clone, Copy)]
+struct Node {
+    weight: usize,
+    depth: usize,
+    parent: usize,
+    bits: usize,
+}
+fn smaller(nodes: &[Node], a: usize, b: usize) -> bool {
+    let x = nodes.at(a);
+    let y = nodes.at(b);
+    x.weight < y.weight || (x.weight == y.weight && x.depth <= y.depth)
+}
+fn sink(nodes: &[Node], heap: &mut Vec<usize>, mut k: usize) {
+    let v = *heap.at(k);
+    let mut j = k.times(2);
+    while j < heap.len() {
+        if j.plus(1) < heap.len() && smaller(nodes, *heap.at(j.plus(1)), *heap.at(j)) {
+            j = j.plus(1);
+        }
+        if smaller(nodes, v, *heap.at(j)) {
+            break;
+        }
+        *heap.at_mut(k) = *heap.at(j);
+        k = j;
+        j = k.times(2);
+    }
+    *heap.at_mut(k) = v;
+}
+#[derive(Drop)]
+struct Tree {
+    length: Vec<usize>,
+    codes: Vec<u32>,
+}
+impl Tree {
+    fn send(&self, w: &mut BitWriter, s: usize) {
+        w.put_rev(*self.codes.at(s), self.length.at(s).u32());
+    }
+    fn new(freq: &[usize], limit: usize) -> Self {
+        let n = freq.len();
+        let mut nodes = Vec::new();
+        let mut heap = vec![0usize];
+        let mut used = 0usize;
+        for i in 0..n {
+            let weight = *freq.at(i);
+            nodes.push(Node {
+                weight,
+                depth: 0,
+                parent: 0,
+                bits: 0,
+            });
+            if weight > 0 {
+                heap.push(i);
+                used = i.plus(1);
+            }
+        }
+        while heap.len() < 3 {
+            let i = if used < 3 { used } else { 0 };
+            used = used.max(i.plus(1));
+            nodes.at_mut(i).weight = 1;
+            heap.push(i);
+        }
+        let mut k = heap.len().minus(1) / 2;
+        while k > 0 {
+            sink(&nodes, &mut heap, k);
+            k = k.minus(1);
+        }
+        let mut order = Vec::new();
+        while heap.len() > 2 {
+            let a = *heap.at(1);
+            let last = heap.pop().unwrap();
+            *heap.at_mut(1) = last;
+            sink(&nodes, &mut heap, 1);
+            let b = *heap.at(1);
+            let p = nodes.len();
+            nodes.at_mut(a).parent = p;
+            nodes.at_mut(b).parent = p;
+            order.push(a);
+            order.push(b);
+            nodes.push(Node {
+                weight: nodes.at(a).weight.plus(nodes.at(b).weight),
+                depth: nodes.at(a).depth.max(nodes.at(b).depth).plus(1),
+                parent: 0,
+                bits: 0,
+            });
+            *heap.at_mut(1) = p;
+            sink(&nodes, &mut heap, 1);
+        }
+        let mut counts = [0usize; 16];
+        let mut overflow = 0usize;
+        let mut i = order.len();
+        while i > 0 {
+            i = i.minus(1);
+            let id = *order.at(i);
+            let mut b = nodes.at(nodes.at(id).parent).bits.plus(1);
+            if b > limit {
+                b = limit;
+                overflow = overflow.plus(1);
+            }
+            nodes.at_mut(id).bits = b;
+            if id < n {
+                *counts.at_mut(b) = counts.at(b).plus(1);
+            }
+        }
+        if overflow > 0 {
+            while overflow > 0 {
+                let mut b = limit.minus(1);
+                while *counts.at(b) == 0 {
+                    b = b.minus(1);
+                }
+                *counts.at_mut(b) = counts.at(b).minus(1);
+                *counts.at_mut(b.plus(1)) = counts.at(b.plus(1)).plus(2);
+                *counts.at_mut(limit) = counts.at(limit).minus(1);
+                overflow = overflow.minus(2);
+            }
+            let mut b = limit;
+            for id in order {
+                if id >= n {
+                    continue;
+                }
+                while *counts.at(b) == 0 {
+                    b = b.minus(1);
+                }
+                nodes.at_mut(id).bits = b;
+                *counts.at_mut(b) = counts.at(b).minus(1);
+            }
+            for id in 0..used {
+                let b = nodes.at(id).bits;
+                if b > 0 {
+                    *counts.at_mut(b) = counts.at(b).plus(1);
+                }
+            }
+        }
+        let mut next = [0u32; 16];
+        for j in 1..limit.plus(1) {
+            *next.at_mut(j) = next.at(j.minus(1)).plus(counts.at(j.minus(1)).u32()) << 1;
+        }
+        let mut length = Vec::new();
+        let mut codes = Vec::new();
+        for j in 0..used {
+            let b = nodes.at(j).bits;
+            length.push(b);
+            codes.push(*next.at(b));
+            *next.at_mut(b) = next.at(b).plus(1);
+        }
+        Self { length, codes }
+    }
+    fn runs(&self, out: &mut Vec<(usize, u32, u32)>) {
+        let mut i = 0usize;
+        let mut prev = usize::MAX;
+        while i < self.length.len() {
+            let b = *self.length.at(i);
+            let cap = if b == 0 {
+                138
+            } else if b == prev {
+                6
+            } else {
+                7
+            };
+            let mut n = 1usize;
+            while n < cap && i.plus(n) < self.length.len() && *self.length.at(i.plus(n)) == b {
+                n = n.plus(1);
+            }
+            if b == 0 && n >= 11 {
+                out.push((18, n.minus(11).u32(), 7));
+            } else if b == 0 && n >= 3 {
+                out.push((17, n.minus(3).u32(), 3));
+            } else if b != 0 && n >= if b == prev { 3 } else { 4 } {
+                let repeat = if b == prev {
+                    n
+                } else {
+                    out.push((b, 0, 0));
+                    n.minus(1)
+                };
+                out.push((16, repeat.minus(3).u32(), 2));
+            } else {
+                for _ in 0..n {
+                    out.push((b, 0, 0));
+                }
+            }
+            prev = b;
+            i = i.plus(n);
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct Token {
+    symbol: usize,
+    dist: usize,
+    len_extra: u32,
+    dist_extra: u32,
+}
+fn code(table: &[u32], x: u32) -> usize {
+    let mut i = table.len().minus(1);
+    while *table.at(i) > x {
+        i = i.minus(1);
+    }
+    i
+}
+fn block(w: &mut BitWriter, tokens: &[Token], raw: &[u8], last: bool, stored: bool) {
+    let mut lf = [0usize; 286];
+    let mut df = [0usize; 30];
+    lf[256] = 1;
+    let mut extra = 0usize;
+    for t in tokens {
+        *lf.at_mut(t.symbol) = lf.at(t.symbol).plus(1);
+        if t.symbol > 256 {
+            *df.at_mut(t.dist) = df.at(t.dist).plus(1);
+            extra = extra
+                .plus(*LEXT.at(t.symbol.minus(257)) as usize)
+                .plus(*DEXT.at(t.dist) as usize);
+        }
+    }
+    let lt = Tree::new(&lf, 15);
+    let dt = Tree::new(&df, 15);
+    let mut runs = Vec::new();
+    lt.runs(&mut runs);
+    dt.runs(&mut runs);
+    let mut cf = [0usize; 19];
+    for &(s, _, _) in &runs {
+        *cf.at_mut(s) = cf.at(s).plus(1);
+    }
+    let ct = Tree::new(&cf, 7);
+    let permutation = [
+        16usize, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+    let bits = |i: usize| {
+        let k = *permutation.at(i);
+        if k >= ct.length.len() {
+            0
+        } else {
+            *ct.length.at(k)
+        }
+    };
+    let mut h = 19usize;
+    while h > 4 && bits(h.minus(1)) == 0 {
+        h = h.minus(1);
+    }
+    let mut dynamic = extra.plus(17).plus(h.times(3));
+    let mut fixed = extra.plus(3);
+    for &(sym, _, e) in &runs {
+        dynamic = dynamic.plus(*ct.length.at(sym)).plus(e as usize);
+    }
+    for i in 0..lt.length.len() {
+        dynamic = dynamic.plus(lf.at(i).times(*lt.length.at(i)));
+        fixed = fixed.plus(lf.at(i).times(if i < 144 {
+            8
+        } else if i < 256 {
+            9
+        } else if i < 280 {
+            7
+        } else {
+            8
+        }));
+    }
+    for i in 0..dt.length.len() {
+        dynamic = dynamic.plus(df.at(i).times(*dt.length.at(i)));
+        fixed = fixed.plus(df.at(i).times(5));
+    }
+    let size = dynamic.plus(7) / 8;
+    let simple = fixed.plus(7) / 8;
+    w.put(if last { 1 } else { 0 }, 1);
+    if stored && raw.len().plus(4) <= size.min(simple) && raw.len() <= 65535 {
+        w.put(0, 2);
+        w.flush();
+        let len = raw.len() as u16;
+        w.out.extend_from_slice(&len.to_le_bytes());
+        w.out.extend_from_slice(&(!len).to_le_bytes());
+        w.out.extend_from_slice(raw);
+        return;
+    }
+    let use_fixed = simple <= size;
+    if use_fixed {
+        w.put(1, 2);
+    } else {
+        w.put(2, 2);
+        w.put(lt.length.len().minus(257).u32(), 5);
+        w.put(dt.length.len().minus(1).u32(), 5);
+        w.put(h.minus(4).u32(), 4);
+        for i in 0..h {
+            w.put(bits(i).u32(), 3);
+        }
+        for (s, x, n) in runs {
+            ct.send(w, s);
+            w.put(x, n);
+        }
+    }
+    for t in tokens {
+        if use_fixed {
+            lit(w, t.symbol.u32());
+        } else {
+            lt.send(w, t.symbol);
+        }
+        if t.symbol > 256 {
+            w.put(t.len_extra, *LEXT.at(t.symbol.minus(257)));
+            if use_fixed {
+                w.put_rev(t.dist.u32(), 5);
+            } else {
+                dt.send(w, t.dist);
+            }
+            w.put(t.dist_extra, *DEXT.at(t.dist));
+        }
+    }
+    if use_fixed {
+        lit(w, 256);
+    } else {
+        lt.send(w, 256);
+    }
+}
+
+#[derive(Drop)]
+struct Window {
+    head: Vec<usize>,
+    prev: Vec<usize>,
+    base: usize,
+}
+impl Window {
+    fn insert(&mut self, data: &[u8], i: usize) -> usize {
+        if i.plus(2) >= data.len() {
+            return 0;
+        }
+        let key = (((*data.at(i) as usize) << 10)
+            ^ ((*data.at(i.plus(1)) as usize) << 5)
+            ^ (*data.at(i.plus(2)) as usize))
+            & 32767;
+        let last = *self.head.at(key);
+        *self.prev.at_mut(i % 32768) = last;
+        *self.head.at_mut(key) = i;
+        last
+    }
+    fn search(
+        &self,
+        data: &[u8],
+        i: usize,
+        mut cand: usize,
+        level: usize,
+        previous: usize,
+    ) -> (usize, usize) {
+        if cand <= self.base || i.minus(cand) > 32506 || (level == 4 && previous >= 4) {
+            return (0, 0);
+        }
+        let (mut chain, nice) = match level {
+            2 => (8usize, 16usize),
+            3 => (32, 32),
+            _ => (16, 16),
+        };
+        let limit = i.max(32506).minus(32506).max(self.base);
+        let end = data.len().minus(i).min(258);
+        let mut best = previous.max(2);
+        let mut distance = 0usize;
+        if best >= end {
+            return (0, 0);
+        }
+        loop {
+            if data.at(cand.plus(best)) == data.at(i.plus(best)) {
+                let mut n = 0usize;
+                while n < end && data.at(cand.plus(n)) == data.at(i.plus(n)) {
+                    n = n.plus(1);
+                }
+                if n > best {
+                    best = n;
+                    distance = i.minus(cand);
+                    if best >= nice || best == end {
+                        break;
+                    }
+                }
+            }
+            cand = *self.prev.at(cand % 32768);
+            chain = chain.minus(1);
+            if cand <= limit || chain == 0 {
+                break;
+            }
+        }
+        if distance == 0 || (level == 4 && best == 3 && distance > 4096) {
+            (0, 0)
+        } else {
+            (best, distance)
+        }
+    }
+}
+
+pub fn compress(data: &[u8], level: usize) -> Vec<u8> {
+    let mut w = BitWriter {
+        out: vec![0x78, 0x5e],
+        acc: 0,
+        n: 0,
+    };
+    let mut win = Window {
+        head: vec![0usize; 32768],
+        prev: vec![0usize; 32768],
+        base: 0,
+    };
+    let mut tokens = Vec::with_capacity(16383);
+    let mut i = 0usize;
+    let mut start = 0usize;
+    let mut pending = None;
+    while i < data.len() {
+        if i.minus(win.base) >= 65274 {
+            win.base = win.base.plus(32768);
+        }
+        let (mut n, d) = if let Some(pair) = pending.take() {
+            pair
+        } else {
+            let candidate = win.insert(data, i);
+            win.search(data, i, candidate, level, 2)
+        };
+        if level == 4 && n >= 3 && n < 4 && i.plus(1) < data.len() {
+            let next = i.plus(1);
+            let candidate = win.insert(data, next);
+            let pair = win.search(data, next, candidate, level, n);
+            if pair.0 > n {
+                n = 0;
+                pending = Some(pair);
+            }
+        }
+        if n < 3 {
+            tokens.push(Token {
+                symbol: *data.at(i) as usize,
+                dist: 0,
+                len_extra: 0,
+                dist_extra: 0,
+            });
+            i = i.plus(1);
+        } else {
+            let len = code(&LBASE, n.u32());
+            let dist = code(&DBASE, d.u32());
+            tokens.push(Token {
+                symbol: len.plus(257),
+                dist,
+                len_extra: n.u32().minus(*LBASE.at(len)),
+                dist_extra: d.u32().minus(*DBASE.at(dist)),
+            });
+            let end = i.plus(n);
+            if level == 4 || (n <= if level == 2 { 5 } else { 6 } && end.plus(3) <= data.len()) {
+                let begin = i.plus(if level == 4 && n == 3 { 2 } else { 1 });
+                for pos in begin..end {
+                    win.insert(data, pos);
+                }
+            }
+            i = end;
+        }
+        if tokens.len() == 16383 {
+            block(&mut w, &tokens, data.span(start, i), false, start >= win.base);
+            tokens.clear();
+            start = i;
+        }
+    }
+    block(&mut w, &tokens, data.span(start, i), true, start >= win.base);
+    w.flush();
+    w.out.extend_from_slice(&adler(data).to_be_bytes());
+    w.out
+}

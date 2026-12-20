@@ -826,6 +826,23 @@ fn real_main() -> Result<(), String> {
             say(&cat!("bob ", VERSION, '\n'));
             Ok(())
         }
+        "tree-maps" => {
+            if args.len() != 3 { return Err(st("usage: bob tree-maps DIRECTORY")); }
+            let folder=&args[2];
+            for kind in ["bark","leaf"] {
+                let maps=if is(kind,"bark") {crate::plant_maps::bark()} else {crate::plant_maps::leaves()};
+                for (name,data) in maps {
+                    let file=match name {
+                        "color" => cat!(folder,"/",kind,"_basecolor.png"),
+                        "orm" => cat!(folder,"/",kind,"_roughness.png"),
+                        _ => cat!(folder,"/source_",kind,"_",name,".png"),
+                    };
+                    write_file(&file,&data)?;
+                    if is(name,"normal") {write_file(&cat!(folder,"/",kind,"_normal.png"),&data)?;}
+                }
+            }
+            Ok(())
+        }
         "height-maps" => {
             if args.len() != 4 { return Err(st("usage: bob height-maps INPUT OUTPUT")); }
             let data = std::fs::read(&args[2]).map_err(|e| read_failed(&args[2], &e))?;

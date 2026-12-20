@@ -111,7 +111,7 @@ fn seat(parent: &mut Surface, rows: usize, cols: usize) {
         let center = mean(&parent.positions, i.times(cols), sides);
         for j in 0..cols {
             let angle = f((rl(6.283185307179586) / sides.f64() * j.f64()).to_f32());
-            let weight = seat_weight((cos(angle - f(0.35)) - f(1.0)) / f(0.084));
+            let weight = crate::rings::decay((cos(angle - f(0.35)) - f(1.0)) / f(0.084));
             let band = weight * (f(1.0) - fade(0.024, 0.13, t));
             bands.push(band);
             let v = parent.positions.at_mut(i.times(cols).plus(j));
@@ -136,27 +136,6 @@ fn seat(parent: &mut Surface, rows: usize, cols: usize) {
         *parent.normals.at_mut(first.plus(sides)) = *parent.normals.at(first);
     }
 }
-// The seat exponent is confined to [-24,0]. Match the binary32
-// range reduction and rational approximation used for the reference.
-fn seat_weight(x: Scalar) -> Scalar {
-    let q = (x * f(1.4426950408889634) + f(12582912.0)) - f(12582912.0);
-    let z = q.mul_add(f(-0.00000142860677), q.mul_add(f(-0.693145752), x));
-    let mut a = f(0.0005082762527590694);
-    for c in [
-        0.006757896990527505,
-        0.05114512081637298,
-        0.24736154348955208,
-        0.7257664613233124,
-        1.0,
-    ] {
-        a = a.mul_add(z, f(c));
-    }
-    let b = f(0.0215950937568583)
-        .mul_add(z, f(-0.27423353904116675))
-        .mul_add(z, f(1.0));
-    a / b * f(2.0f32.powf(value(q)))
-}
-
 pub fn join(parent: &mut Surface, child: &mut Surface, anchor: V3) {
     if parent.positions.len() < 201 * 81
         || child.positions.len() < 23 * 17

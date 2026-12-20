@@ -1,0 +1,530 @@
+// Lobe apex, midrib origin and following sinus in template coordinates.
+use crate::at::{At, AtMut};
+use crate::bark_maps::{abs, byte, clip, rand, smooth};
+use crate::conv::{Strict, ToF64};
+use crate::math::{clamp, rl, Real};
+use crate::rings::{f, max, min, norm, sin, value, Scalar};
+use crate::sampling::Sampler;
+use crate::shoots::wide;
+
+type Lobe = (f64, f64, f64, f64, f64);
+fn lobes(variant: usize, side: usize) -> &'static [Lobe] {
+    match variant.times(2).plus(side) {
+        0 => &[
+            (124.0, 127.0, 134.0, 108.0, 188.0),
+            (202.0, 237.0, 178.0, 133.0, 289.0),
+            (227.0, 435.0, 262.0, 162.0, 455.0),
+            (278.0, 648.0, 407.0, 129.0, 609.0),
+            (203.0, 816.0, 567.0, 98.0, 819.0),
+        ],
+        1 => &[
+            (111.0, 135.0, 139.0, 95.0, 180.0),
+            (186.0, 262.0, 191.0, 139.0, 323.0),
+            (251.0, 469.0, 307.0, 154.0, 473.0),
+            (265.0, 661.0, 452.0, 188.0, 670.0),
+            (181.0, 833.0, 604.0, 84.0, 778.0),
+        ],
+        2 => &[
+            (102.0, 121.0, 132.0, 95.0, 164.0),
+            (163.0, 232.0, 169.0, 123.0, 260.0),
+            (227.0, 377.0, 240.0, 150.0, 390.0),
+            (247.0, 554.0, 356.0, 192.0, 558.0),
+            (193.0, 724.0, 496.0, 128.0, 704.0),
+            (156.0, 853.0, 666.0, 86.0, 854.0),
+        ],
+        3 => &[
+            (113.0, 119.0, 128.0, 90.0, 167.0),
+            (176.0, 241.0, 178.0, 117.0, 286.0),
+            (215.0, 404.0, 264.0, 165.0, 421.0),
+            (251.0, 577.0, 383.0, 135.0, 559.0),
+            (218.0, 752.0, 534.0, 130.0, 747.0),
+            (152.0, 852.0, 698.0, 67.0, 824.0),
+        ],
+        4 => &[
+            (136.0, 121.0, 132.0, 121.0, 208.0),
+            (241.0, 315.0, 193.0, 138.0, 327.0),
+            (284.0, 510.0, 308.0, 202.0, 532.0),
+            (304.0, 697.0, 457.0, 185.0, 697.0),
+            (212.0, 850.0, 615.0, 85.0, 811.0),
+        ],
+        5 => &[
+            (128.0, 134.0, 142.0, 129.0, 210.0),
+            (211.0, 342.0, 211.0, 156.0, 346.0),
+            (292.0, 567.0, 353.0, 169.0, 566.0),
+            (269.0, 743.0, 504.0, 125.0, 695.0),
+            (215.0, 864.0, 665.0, 112.0, 859.0),
+        ],
+        6 => &[
+            (101.0, 122.0, 136.0, 112.0, 202.0),
+            (190.0, 317.0, 200.0, 122.0, 314.0),
+            (271.0, 486.0, 319.0, 210.0, 482.0),
+            (287.0, 610.0, 425.0, 163.0, 593.0),
+            (242.0, 742.0, 520.0, 155.0, 727.0),
+            (161.0, 859.0, 652.0, 85.0, 817.0),
+        ],
+        7 => &[
+            (111.0, 129.0, 134.0, 108.0, 188.0),
+            (183.0, 273.0, 182.0, 114.0, 280.0),
+            (244.0, 443.0, 280.0, 129.0, 402.0),
+            (286.0, 645.0, 396.0, 209.0, 658.0),
+            (210.0, 814.0, 573.0, 102.0, 757.0),
+        ],
+        _ => &[],
+    }
+}
+fn damage(variant: usize) -> &'static [(f32, f32, f32)] {
+    match variant {
+        0 => &[],
+        1 => &[(-233.0, 544.0, 11.0), (-225.0, 526.0, 6.0), (123.0, 327.0, 4.0)],
+        2 => &[
+            (204.0, 323.0, 14.0),
+            (197.0, 304.0, 9.0),
+            (182.0, 326.0, 6.0),
+            (-169.0, 606.0, 4.0),
+        ],
+        3 => &[
+            (-237.0, 741.0, 17.0),
+            (-207.0, 737.0, 9.0),
+            (-210.0, 750.0, 8.0),
+            (-172.0, 676.0, 5.0),
+            (152.0, 551.0, 6.0),
+            (145.0, 540.0, 3.0),
+            (163.0, 557.0, 4.0),
+        ],
+        _ => &[],
+    }
+}
+#[derive(Clone, Copy)]
+struct P(Real, Real);
+impl P {
+    fn add(self, b: P) -> P {
+        P(self.0 + b.0, self.1 + b.1)
+    }
+    fn sub(self, b: P) -> P {
+        P(self.0 - b.0, self.1 - b.1)
+    }
+    fn mul(self, t: Real) -> P {
+        P(self.0 * t, self.1 * t)
+    }
+    fn length(self) -> Real {
+        (self.0 * self.0 + self.1 * self.1).sqrt()
+    }
+}
+fn arc(line: &mut Vec<P>, tangent: &mut P, end: P, dir: P, out_len: Real, in_len: Real) {
+    let prev = *line.at(line.len().minus(1));
+    let a = prev.add(tangent.mul(out_len));
+    let b = end.sub(dir.mul(in_len));
+    for i in 1..19usize {
+        let t = rl(i.f64()) / 18.0;
+        let s = rl(1.0) - t;
+        line.push(
+            prev.mul(s.powi(3))
+                .add(a.mul(s * 3.0 * s * t))
+                .add(b.mul(t * 3.0 * t * s))
+                .add(end.mul(t.powi(3))),
+        );
+    }
+    *tangent = dir;
+}
+
+fn outline(data: &[Lobe], sign: Real) -> Vec<P> {
+    let mut prev = P(rl(0.7), rl(-0.65));
+    let mut line = vec![P(rl(0.0), rl(94.0))];
+    let angle = |i: usize| {
+        let (x, y, k, _, _) = *data.at(i);
+        (rl(y) - k).atan2(rl(x))
+    };
+    for k in 0..data.len() {
+        let (x, y, _, u, v) = *data.at(k);
+        let a = angle(k);
+        let scale = (rl(0.86) + rl(0.22) * (rl(y) / 720.0)).min(rl(1.08))
+            * (rl(5.0) / data.len().f64()).powf(rl(0.55));
+        arc(
+            &mut line,
+            &mut prev,
+            P(rl(x), rl(y)),
+            P(-a.sin(), a.cos()),
+            if k == 0 { rl(40.0) } else { scale * 32.0 },
+            if k == 0 { rl(69.0) } else { scale * 92.0 },
+        );
+        let b = (a + if k.plus(1) < data.len() {
+            angle(k.plus(1))
+        } else {
+            rl(1.5707963267948966)
+        }) * 0.5;
+        arc(
+            &mut line,
+            &mut prev,
+            P(rl(u), rl(v)),
+            P(-b.sin(), b.cos()),
+            if k == 0 { rl(43.0) } else { scale * 94.0 },
+            if k == 0 { rl(22.0) } else { scale * 29.0 },
+        );
+    }
+    arc(
+        &mut line,
+        &mut prev,
+        P(rl(0.0), rl(965.0)),
+        P(rl(-1.0), rl(0.0)),
+        rl(42.0),
+        rl(134.0),
+    );
+    for p in &mut line {
+        p.0 = p.0 * sign;
+    }
+    line
+}
+
+fn stroke(field: &mut Vec<Scalar>, n: usize, line: &[P], pad: f64, contour: bool) {
+    let dx = rl(720.0) / n.f64();
+    let dy = rl(1000.0) / n.f64();
+    let index = |v: Real| v.max(rl(0.0)).to_usize().min(n);
+    for j in 1..line.len() {
+        let P(x0, y0) = *line.at(j.minus(1));
+        let P(x1, y1) = *line.at(j);
+        let hx = x1 - x0;
+        let hy = y1 - y0;
+        let left = index((x0.min(x1) + 360.0 - pad) / dx);
+        let right = index((x0.max(x1) + 360.0 + pad) / dx + 1.0);
+        let low = index((y0.min(y1) - pad) / dy);
+        let high = index((y0.max(y1) + pad) / dy + 1.0);
+        for row in low..high {
+            let y = (rl(row.f64()) + 0.5) * dy - y0;
+            for col in left..right {
+                let x = (rl(col.f64()) + 0.5) * dx - 360.0 - x0;
+                let t = clamp((x * hx + y * hy) / (hx * hx + hy * hy + 1e-12), rl(0.0), rl(1.0));
+                let dist = f(P(x - t * hx, y - t * hy).length().to_f32());
+                let a = field.at_mut(row.times(n).plus(col));
+                *a = if contour && value(*a).is_sign_negative() {
+                    -min(abs(*a), dist)
+                } else {
+                    min(*a, dist)
+                };
+            }
+        }
+        if contour && hy != rl(0.0) {
+            for row in index((y0.min(y1) / dy - 0.5).ceil())..index((y0.max(y1) / dy - 0.5).ceil()) {
+                let hit = x0 + hx * ((rl(row.f64()) + 0.5) * dy - y0) / hy;
+                for col in 0..index(((hit + 360.0) / dx - 0.5).ceil()) {
+                    let x = field.at_mut(row.times(n).plus(col));
+                    *x = -*x;
+                }
+            }
+        }
+    }
+}
+
+fn venation(r: &mut Sampler, variant: usize, n: usize) -> [Vec<Scalar>; 3] {
+    let mut margin = vec![f(-20.0); n.times(n)];
+    let mut ribs = vec![f(50.0); n.times(n)];
+    let mut bridges = vec![f(6.0); n.times(n)];
+    for j in [0usize, 1] {
+        let sign = if j == 0 { rl(-1.0) } else { rl(1.0) };
+        let data = lobes(variant, j);
+        stroke(&mut margin, n, &outline(data, sign), 20.0, true);
+        let mut curves = Vec::new();
+        for i in 0..data.len().plus(1) {
+            let (u, v, stem, _, _) = if i == data.len() {
+                (0.0, 965.0, 800.0, 0.0, 0.0)
+            } else {
+                *data.at(i)
+            };
+            let root = P(rl(0.0), rl(stem));
+            let end = P(sign * u, rl(v));
+            let bow = P(sign * (rl(v) - stem), -rl(u)).mul(rand(r, -0.16, 0.07));
+            let mut curve = Vec::new();
+            for l in 0..33usize {
+                let t = rl(l.f64()) / 32.0;
+                curve.push(
+                    root.add(end.sub(root).mul(t))
+                        .add(bow.mul(t * 4.0 * (rl(1.0) - t))),
+                );
+            }
+            if u != 0.0 {
+                stroke(&mut ribs, n, &curve, 50.0, false);
+            }
+            curves.push(curve);
+        }
+        for i in 1..curves.len() {
+            let low = curves.at(i.minus(1));
+            let high = curves.at(i);
+            let delta = low.at(32).sub(*low.at(0));
+            let step = rl(20.0) / delta.length();
+            let count = ((rl(1.2) - 0.08) / step).ceil().to_usize();
+            for j in 0..count {
+                let k = rl(0.08) + (rl(0.08) + step - 0.08) * j.f64();
+                let a = k + rand(r, -0.017, 0.017);
+                let b = a + rand(r, -0.12, 0.02);
+                let pick = |v: &[P], x: Real| {
+                    v.at((x * 32.0).round().max(rl(0.0)).to_usize().min(32))
+                        .add(v.at(32).sub(*v.at(0)).mul((x - 1.0).max(rl(0.0))))
+                };
+                let p = pick(low, a);
+                let q = pick(high, b);
+                let bend = delta.mul(rand(r, 0.015, 0.068));
+                let mut rib = Vec::new();
+                for l in 0..10usize {
+                    let s = rl(1.0) / 9.0 * l.f64();
+                    let noise = P(r.normal(), r.normal())
+                        .mul((s * 3.141592653589793).sin())
+                        .mul(rl(1.6));
+                    rib.push(
+                        p.add(q.sub(p).mul(s))
+                            .add(bend.mul(s * 4.0 * (rl(1.0) - s)))
+                            .add(noise),
+                    );
+                }
+                stroke(&mut bridges, n, &rib, 6.0, false);
+            }
+        }
+    }
+    [margin, ribs, bridges]
+}
+
+fn sf(x: usize) -> Scalar {
+    f(rl(x.f64()).to_f32())
+}
+fn mix(a: Scalar, b: Scalar, t: Scalar) -> Scalar {
+    a + (b - a) * t
+}
+fn lookup(data: &[Scalar], stride: usize, u: Scalar, v: Scalar, soft: bool) -> Scalar {
+    let i = wide(u).to_usize();
+    let j = wide(v).to_usize();
+    let shape = |x| if soft { smooth(x) } else { x };
+    let a = shape(u - sf(i));
+    let b = shape(v - sf(j));
+    let row = |y: usize| {
+        let k = y.times(stride).plus(i);
+        mix(*data.at(k), *data.at(k.plus(1)), a)
+    };
+    mix(row(j), row(j.plus(1)), b)
+}
+fn sample(data: &[Scalar], n: usize, x: Scalar, y: Scalar) -> Scalar {
+    let limit = |a| min(f((rl(n.f64()) - 1.01).to_f32()), max(f(0.0), a - f(0.5)));
+    lookup(
+        data,
+        n,
+        limit((x + f(360.0)) * f((rl(n.f64()) / 720.0).to_f32())),
+        limit(y * f((rl(n.f64()) / 1000.0).to_f32())),
+        false,
+    )
+}
+#[derive(Drop)]
+struct Field {
+    w: usize,
+    scale: Scalar,
+    data: Vec<Scalar>,
+}
+impl Field {
+    fn new(r: &mut Sampler, spacing: f64, cell: bool) -> Self {
+        let border = if cell { 4usize } else { 3 };
+        let w = (rl(900.0) / spacing).to_usize().plus(border);
+        let h = (rl(1150.0) / spacing).to_usize().plus(border);
+        let len = w.times(h).times(if cell { 2 } else { 1 });
+        let mut data = Vec::with_capacity(len);
+        for _ in 0..len {
+            data.push(if cell {
+                f(rand(r, 0.07, 0.93).to_f32())
+            } else {
+                r.normal32()
+            });
+        }
+        Self {
+            w,
+            scale: f(rl(spacing).to_f32()),
+            data,
+        }
+    }
+    fn read(&self, x: Scalar, y: Scalar) -> Scalar {
+        lookup(
+            &self.data,
+            self.w,
+            (x + f(450.0)) / self.scale,
+            (y + f(75.0)) / self.scale,
+            true,
+        )
+    }
+    fn wall(&self, x: Scalar, y: Scalar) -> Scalar {
+        let u = (x + f(450.0)) / self.scale;
+        let v = (y + f(75.0)) / self.scale;
+        let i = wide(u).to_usize();
+        let j = wide(v).to_usize();
+        let mut first = f(1e6);
+        let mut second = first;
+        for a in i.minus(1)..i.plus(2) {
+            for b in j.minus(1)..j.plus(2) {
+                let k = b.times(self.w).plus(a);
+                let dx = u - sf(a) - *self.data.at(k);
+                let dy = v - sf(b) - *self.data.at(k.plus(self.data.len() / 2));
+                let d = dx * dx + dy * dy;
+                second = min(second, max(first, d));
+                first = min(first, d);
+            }
+        }
+        gaussian((second.sqrt() - first.sqrt()) * self.scale / f(1.1))
+    }
+}
+fn decay(x: Scalar) -> Scalar {
+    if value(x) < -104.0 {
+        return f(0.0);
+    }
+    crate::rings::decay(x)
+}
+fn gaussian(x: Scalar) -> Scalar {
+    decay(-(x * x))
+}
+
+#[derive(Drop)]
+pub struct Atlas {
+    pub color: Vec<u8>,
+    pub normal: Vec<u8>,
+    pub roughness: Vec<u8>,
+}
+pub fn blade(variant: usize, n: usize) -> Atlas {
+    let mut r = Sampler::new(90550u32.wrapping_add(variant as u32));
+    let mut fields = Vec::new();
+    for s in [59.0, 21.0, 6.0, 70.0, 24.0, 6.0] {
+        fields.push(Field::new(&mut r, s, false));
+    }
+    let veins = venation(&mut r, variant, n);
+    for _ in 0..2 {
+        fields.push(Field::new(&mut r, 7.0, false));
+    }
+    let cell = Field::new(&mut r, 9.0, true);
+    let tiny = Field::new(&mut r, 4.3, true);
+    for s in [
+        10.0, 3.3, 1.2, 29.0, 4.0, 1.6, 1.25, 3.8, 18.0, 68.0, 28.0, 7.0, 9.0,
+    ] {
+        fields.push(Field::new(&mut r, s, false));
+    }
+    let count = n.times(n);
+    let mut relief = Vec::with_capacity(count);
+    let mut out = Atlas {
+        color: Vec::with_capacity(count.times(4)),
+        normal: Vec::with_capacity(count.times(3)),
+        roughness: Vec::with_capacity(count),
+    };
+    let phase = f(*[1.1, 4.5, 2.9, 5.6].at(variant));
+    let drift = f(*[14.0, -20.0, 26.0, -17.0].at(variant));
+    let base = *[
+        [71.0, 103.0, 39.0],
+        [82.0, 113.0, 36.0],
+        [62.0, 93.0, 37.0],
+        [94.0, 118.0, 39.0],
+    ]
+    .at(variant);
+    for row in 0..n {
+        let y = (sf(row) + f(0.5)) / sf(n) * f(1000.0);
+        let t = y / f(965.0);
+        let center =
+            (sin(f(0.0063) * y + phase) * f(18.0) + sin(f(0.016) * y + phase) * f(4.0) + drift * (t * t))
+                * smooth((y - f(38.0)) / f(280.0));
+        let warp = smooth((y - f(45.0)) / f(100.0));
+        let width = f(0.86)
+            + f(5.5) * f(value(clip(f(1.0) - t)).powf(1.4))
+            + f(2.6) * smooth((f(130.0) - y) / f(45.0));
+        for col in 0..n {
+            let x = ((sf(col) + f(0.5)) / sf(n) - f(0.5)) * f(720.0);
+            let g = |i: usize| fields.at(i).read(x, y);
+            let u = x - center + warp * (g(0) * f(4.2) + g(1) * f(1.1) + g(2) * f(0.38));
+            let v = y + warp * (g(3) * f(5.2) + g(4) * f(1.2) + g(5) * f(0.45));
+            let d = sample(&veins[1], n, u, v);
+            let fine = sample(&veins[2], n, u, v);
+            let cells = cell.wall(u + g(6) * f(1.35), v + g(7) * f(1.35)) + f(0.52) * tiny.wall(u, v);
+            let petiole = min(min(width - abs(u), y - f(35.0)), f(160.0) - y);
+            let edge = sample(&veins[0], n, u, v)
+                + (g(8) * f(1.15) + g(9) * f(0.54) + g(10) * f(0.28) + g(11) * f(2.5));
+            let mut bite = f(60.0);
+            for &(cx, cy, radius) in damage(variant) {
+                let a = wide(u - f(cx));
+                let b = wide((v - f(cy)) * f(1.15));
+                bite = min(bite, f((a * a + b * b).sqrt().to_f32()) - f(radius));
+            }
+            bite = bite + (f(0.8) * g(12) + f(0.43) * g(13));
+            let margin = min(max(edge, petiole), bite);
+            let alpha = smooth(margin * f((rl(n.f64()) / 1380.0).to_f32()) + f(0.5));
+            let lateral = abs(u);
+            let main = gaussian(u / width);
+            let reach = max(f(0.04), min(f(1.0), f(1.0) - lateral / f(360.0) - y / f(2400.0)));
+            let secondary = gaussian(d / (f(0.57) + f(1.42) * reach));
+            let ribs = max(main, secondary * (f(0.52) + reach * f(0.37)));
+            let minor = gaussian(fine / f(0.91));
+            let fold = gaussian(d / f(19.0));
+            let rim = gaussian(margin / f(1.7));
+            let micro = g(14);
+            let fleck = g(15);
+            let bloom = g(16);
+            let cloud = g(17);
+            relief.push(
+                width * f(0.53) * main + secondary * (f(0.38) + f(0.36) * reach)
+                    - f(1.17) * fold
+                    - f(0.13) * minor
+                    - f(0.074) * cells
+                    + f(0.31) * rim
+                    + f(0.048) * micro
+                    + f(0.095) * fleck
+                    + f(0.48) * bloom
+                    + f(1.5) * cloud
+                    - f(1.6) * gaussian(lateral / (f(4.0) * width + f(8.0))),
+            );
+            let rough = f(0.475)
+                + f(0.03) * cloud
+                + f(0.033) * bloom
+                + f(0.047) * micro
+                + f(0.02) * cells
+                + f(0.08) * ribs;
+            let tone = cloud * f(5.0)
+                + bloom * f(3.6)
+                + fleck * f(2.55)
+                + micro * f(3.35)
+                + cells * f(5.0)
+                + minor * f(7.0);
+            let warm = g(18) * f(4.1) + g(19) * f(2.8) + (y / f(1000.0) - f(0.5)) * f(8.0);
+            let gold = smooth(
+                (cloud * f(0.54) + bloom * f(0.54) + g(20) * f(0.51) + micro * f(0.14) - f(1.14)) / f(1.16),
+            );
+            let vein = max(
+                ribs,
+                f(0.92) * smooth((f(142.0) - y) / f(18.0)) * smooth((width + f(4.0) - lateral) / f(5.0)),
+            );
+            let high =
+                f(0.35) * tone + fold * f(3.0) + f(18.0) * rim + f(6.0) * decay(-max(edge, f(0.0)) / f(8.0));
+            let rust = max(
+                smooth((f(0.68) * fleck + f(0.44) * bloom + f(0.32) * micro - f(1.65)) / f(0.51)),
+                smooth((f(3.2) - bite + micro * f(0.6)) / f(3.0)),
+            );
+            for (k, tint, a, b, c) in [
+                (0usize, 1.0, 172.0, 166.0, 108.0),
+                (1, 0.45, 150.0, 164.0, 66.0),
+                (2, -0.55, 39.0, 71.0, 26.0),
+            ] {
+                let blend = |x: Real, y: f64, t: Scalar| x + (rl(y) - x) * wide(t);
+                let pigment = wide(f(*base.at(k)) + tone + warm * f(tint));
+                let lit = blend(blend(pigment, a, gold * f(0.77)), b, f(0.92) * vein) + wide(high);
+                let color = blend(lit, c, rust * f(0.86));
+                out.color
+                    .push(clamp(color + 0.5, rl(0.0), rl(255.0)).to_usize() as u8);
+            }
+            out.color.push(byte(alpha * f(255.0)));
+            out.roughness.push(byte(
+                min(f(0.78), max(f(0.32), rough + rust * f(0.15))) * f(255.0),
+            ));
+        }
+    }
+    for i in 0..count {
+        let slope = |j: usize, stride: usize, span: f64| {
+            let a = if j == 0 { i } else { i.minus(stride) };
+            let b = if j.plus(1) == n { i } else { i.plus(stride) };
+            let step = if i == a || i == b {
+                rl(span)
+            } else {
+                rl(span) * 2.0
+            };
+            (*relief.at(a) - *relief.at(b)) / f((step / n.f64()).to_f32())
+        };
+        for x in norm([slope(i % n, 1, 720.0), slope(i / n, n, 1000.0), f(1.0)]) {
+            out.normal.push(byte((x * f(0.5) + f(0.5)) * f(255.0)));
+        }
+    }
+    out
+}

@@ -148,3 +148,38 @@ impl Sampler {
         }
     }
 }
+
+impl Sampler {
+    fn uniform32(&mut self) -> crate::rings::Scalar {
+        crate::rings::f((rl((self.half() >> 8).f64()) / 16777216.0).to_f32())
+    }
+    pub fn normal32(&mut self) -> crate::rings::Scalar {
+        use crate::rings::{f, value};
+        use crate::ziggurat::{FI32, KI32, WI32};
+        loop {
+            let bits = self.half();
+            let i = (bits & 255) as usize;
+            let mag = bits >> 9;
+            let x = f(rl(mag.f64()).to_f32()) * f(*WI32.at(i));
+            let y = if bits & 256 != 0 { -x } else { x };
+            if mag < *KI32.at(i) {
+                return y;
+            }
+            if i == 0 {
+                loop {
+                    let a = f(-0.27366123732975827) * f(value(-self.uniform32()).ln_1p());
+                    let b = -f(value(-self.uniform32()).ln_1p());
+                    if value(b + b) > value(a * a) {
+                        let tail = f(3.654152885361009) + a;
+                        return if mag & 256 == 0 { tail } else { -tail };
+                    }
+                }
+            }
+            let low = f(*FI32.at(i));
+            let high = f(*FI32.at(i.minus(1)));
+            if value((high - low) * self.uniform32() + low) < value(f(-0.5) * x * x).exp() {
+                return y;
+            }
+        }
+    }
+}

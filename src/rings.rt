@@ -466,12 +466,12 @@ fn sample(tile: &[f32], size: usize, u: Scalar, v: Scalar) -> Scalar {
 }
 
 // Rational approximation for exp on the reduced interval (NumPy 2.3.4).
-fn decay(x: Scalar) -> Scalar {
+pub(crate) fn decay(x: Scalar) -> Scalar {
     if value(x) < -104.0 {
         return f(0.0);
     }
     let magic = f(12582912.0);
-    let q = madd(x, f(1.4426950408889634), magic) - magic;
+    let q = (x * f(1.4426950408889634) + magic) - magic;
     let r = madd(q, f(-1.42860677e-6), madd(q, f(-6.93145752e-1), x));
     let mut p = f(5.082762527590694e-4);
     for c in [

@@ -1,0 +1,132 @@
+// Encode source textures and the corresponding glTF material maps.
+use crate::at::{At, Span};
+use crate::compression::compress;
+use crate::conv::{Strict, ToF64, ToU32};
+use crate::export::{crc, crc_table};
+use crate::math::{clamp, rl};
+
+fn encode(data: &[u8], size: usize, channels: usize, depth: usize, level: usize) -> Vec<u8> {
+    let step = channels.times(depth / 8);
+    let width = size.times(step);
+    let mut rows = Vec::with_capacity(size.times(width.plus(1)));
+    for row in data.chunks_exact(width) {
+        if level == 2 {
+            rows.push(0);
+            rows.extend_from_slice(row);
+        } else {
+            rows.push(1);
+            rows.extend_from_slice(row.span(0, step));
+            for i in step..width {
+                rows.push(row.at(i).wrapping_sub(*row.at(i.minus(step))));
+            }
+        }
+    }
+    let table = crc_table();
+    let mut bytes = vec![137u8, 80, 78, 71, 13, 10, 26, 10];
+    let mut head = b"IHDR".to_vec();
+    for _ in 0..2 {
+        head.extend_from_slice(&size.u32().to_be_bytes());
+    }
+    head.extend_from_slice(&[
+        depth as u8,
+        if channels == 4 {
+            6
+        } else if channels == 3 {
+            2
+        } else {
+            0
+        },
+        0,
+        0,
+        0,
+    ]);
+    let mut pixels = b"IDAT".to_vec();
+    pixels.extend_from_slice(&compress(&rows, level));
+    for chunk in [head, pixels, b"IEND".to_vec()] {
+        bytes.extend_from_slice(&chunk.len().minus(4).u32().to_be_bytes());
+        bytes.extend_from_slice(&chunk);
+        bytes.extend_from_slice(&crc(&table, &chunk).to_be_bytes());
+    }
+    bytes
+}
+
+fn exposure(data: &mut Vec<u8>, channels: usize) {
+    let mut ramp = Vec::new();
+    for i in 0..256usize {
+        let x = rl(i.f64()) / 255.0;
+        let linear = if x <= rl(0.04045) {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(rl(2.4))
+        };
+        let y = linear * 1.6;
+        let encoded = if y <= rl(0.0031308) {
+            y * 12.92
+        } else {
+            y.powf(rl(1.0) / 2.4) * 1.055 - 0.055
+        };
+        ramp.push((clamp(encoded, rl(0.0), rl(1.0)) * 255.0).round().to_usize() as u8);
+    }
+    for (k, x) in data.iter_mut().enumerate() {
+        if k % channels < 3 {
+            *x = *ramp.at(*x as usize);
+        }
+    }
+}
+
+fn surface(
+    mut color: Vec<u8>,
+    normal: Vec<u8>,
+    roughness: Vec<u8>,
+    size: usize,
+    channels: usize,
+    level: usize,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let mut output = Vec::new();
+    output.push(("basecolor", encode(&color, size, channels, 8, level)));
+    output.push(("normal", encode(&normal, size, 3, 8, level)));
+    output.push(("roughness", encode(&roughness, size, 1, 8, level)));
+    exposure(&mut color, channels);
+    output.push(("color", encode(&color, size, channels, 8, 3)));
+    let mut orm = Vec::with_capacity(roughness.len().times(3));
+    for pixel in roughness {
+        orm.extend_from_slice(&[255, pixel, 0]);
+    }
+    output.push(("orm", encode(&orm, size, 3, 8, 3)));
+    output
+}
+
+pub fn bark() -> Vec<(&'static str, Vec<u8>)> {
+    let maps = crate::bark_maps::generate(4096);
+    let mut output = surface(maps.color, maps.normal, maps.roughness, 4096, 3, 2);
+    output.push(("height", encode(&maps.height, 4096, 1, 16, 2)));
+    output
+}
+
+pub fn leaves() -> Vec<(&'static str, Vec<u8>)> {
+    let mut variants = Vec::new();
+    for variant in 0..4usize {
+        variants.push(crate::leaf_maps::blade(variant, 1024));
+    }
+    let stack = |channels: usize| {
+        let mut pixels = Vec::with_capacity(2048usize.times(2048).times(channels));
+        let width = 1024usize.times(channels);
+        for row in 0..2048usize {
+            let y = 2047usize.minus(row);
+            for side in [0usize, 1] {
+                let item = variants.at((y / 1024).times(2).plus(side));
+                let data = if channels == 4 {
+                    &item.color
+                } else if channels == 3 {
+                    &item.normal
+                } else {
+                    &item.roughness
+                };
+                let start = (y % 1024).times(width);
+                pixels.extend_from_slice(data.span(start, start.plus(width)));
+            }
+        }
+        pixels
+    };
+    surface(stack(4), stack(3), stack(1), 2048, 4, 4)
+}
