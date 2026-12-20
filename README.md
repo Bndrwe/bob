@@ -219,6 +219,19 @@ Install, then use File > Import > Bob scene on a `--scene` GLB or a `.pipe`.
 You can also [save a packed `.blend` file in the background](tools/blender/README.md#save-an-editable-file)
 and set each part's origin to its centre or base.
 
+**Check a rectangular build envelope.** With Python 3.8+ (standard library only), check one
+part against an explicit usable width, depth and height in millimetres:
+
+```sh
+bob eval --full bracket.pipe | python3 tools/bob_bed_fit.py --part bracket --model-unit mm --bed-mm 200 180 220
+```
+
+Supply the model's real unit: the report does not record it. Use `--scene` to check every part as one
+rigid assembly, maintaining their relative positions. The JSON lists six orthogonal axis orders
+(`yxz` uses the model's Y extent for the bed's X dimension, for example) and whether any fits.
+It checks extents only, not where the mesh sits on the bed. It does not place parts, pack a plate,
+check printer exclusions, or predict printability.
+
 ## Benchmarks
 
 32 test parts in `bench/tasks`, 5 runs each on a shared 4-core machine. Each figure is a geometric
