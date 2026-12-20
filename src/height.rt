@@ -1,0 +1,269 @@
+// Decode a single-channel 16-bit height map. All reads are bounded by the
+// input slice. The image dimensions bound the entire decompressed stream.
+use crate::at::{At, AtMut, Span};
+use crate::conv::{Shift, Strict, ToU32};
+use crate::export::{adler, crc, crc_table};
+use crate::math::rl;
+
+#[derive(Drop)]
+struct Bits<'a> {
+    bytes: &'a [u8],
+    next: usize,
+    pending: usize,
+    count: usize,
+}
+
+impl Bits<'_> {
+    fn take(&mut self, n: usize) -> Option<usize> {
+        while self.count < n {
+            let byte = *self.bytes.get(self.next)? as usize;
+            self.pending |= byte.lsh(self.count.u32());
+            self.count = self.count.plus(8);
+            self.next = self.next.plus(1);
+        }
+        let result = self.pending & (1usize.lsh(n.u32()).minus(1));
+        self.pending = self.pending.rsh(n.u32());
+        self.count = self.count.minus(n);
+        Some(result)
+    }
+}
+
+#[derive(Drop)]
+struct Codes {
+    sizes: Vec<usize>,
+    values: Vec<usize>,
+}
+
+impl Codes {
+    fn new(lengths: &[usize]) -> Option<Self> {
+        let mut sizes = vec![0usize; 16];
+        for length in lengths {
+            if *length > 15 { return None; }
+            let count = sizes.at_mut(*length);
+            *count = count.plus(1);
+        }
+        let mut left = 1usize;
+        let mut offsets = vec![0usize; 16];
+        let mut i = 1usize;
+        let mut total = 0usize;
+        while i <= 15 {
+            left = left.times(2).checked_sub(*sizes.at(i))?;
+            *offsets.at_mut(i) = total;
+            total = total.plus(*sizes.at(i));
+            i += 1;
+        }
+        let mut values = vec![0usize; total];
+        i = 0;
+        for length in lengths {
+            if *length != 0 {
+                let offset = offsets.at_mut(*length);
+                *values.at_mut(*offset) = i;
+                *offset = offset.plus(1);
+            }
+            i = i.plus(1);
+        }
+        Some(Codes { sizes, values })
+    }
+
+    fn read(&self, bits: &mut Bits<'_>) -> Option<usize> {
+        let mut index = 0usize;
+        let mut code = 0usize;
+        let mut len = 1usize;
+        while len <= 15 {
+            code = code.times(2).plus(bits.take(1)?);
+            let count = *self.sizes.at(len);
+            if code < count { return Some(*self.values.at(index.plus(code))); }
+            index = index.plus(count);
+            code -= count;
+            len += 1;
+        }
+        None
+    }
+}
+
+fn tables(bits: &mut Bits<'_>, fixed: bool) -> Option<(Codes, Codes)> {
+    if fixed {
+        let mut lengths = vec![8usize; 144];
+        lengths.extend_from_slice(&[9; 112]);
+        lengths.extend_from_slice(&[7; 24]);
+        lengths.extend_from_slice(&[8; 8]);
+        return Some((Codes::new(&lengths)?, Codes::new(&[5; 32])?));
+    }
+    let literals = bits.take(5)?.plus(257);
+    let distances = bits.take(5)?.plus(1);
+    let count = bits.take(4)?.plus(4);
+    let order = [16usize,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+    let mut lens = vec![0usize; 19];
+    let mut i = 0usize;
+    while i < count {
+        *lens.at_mut(*order.at(i)) = bits.take(3)?;
+        i = i.plus(1);
+    }
+    let codes = Codes::new(&lens)?;
+    let total = literals.plus(distances);
+    let mut lengths = Vec::with_capacity(total);
+    while lengths.len() < total {
+        let (value, times) = match codes.read(bits)? {
+            16 => (*lengths.last()?, bits.take(2)?.plus(3)),
+            17 => (0, bits.take(3)?.plus(3)),
+            18 => (0, bits.take(7)?.plus(11)),
+            n => (n, 1),
+        };
+        if lengths.len().plus(times) > total { return None; }
+        lengths.resize(lengths.len().plus(times), value);
+    }
+    if *lengths.at(256) == 0 { return None; }
+    Some((Codes::new(lengths.span(0, literals))?, Codes::new(lengths.span(literals, total))?))
+}
+
+fn be(data: &[u8], i: usize) -> u32 {
+    let mut x = 0u32;
+    for b in data.span(i, i.plus(4)) { x = (x << 8) | (*b as u32); }
+    x
+}
+
+fn inflate(data: &[u8], expected: usize) -> Option<Vec<u8>> {
+    if data.len() < 6 || data[0] & 15 != 8 || data[0] > 120 || data[1] & 32 != 0
+        || ((data[0] as usize).times(256).plus(data[1] as usize)) % 31 != 0 { return None; }
+    let end = data.len() - 4;
+    let mut bits = Bits { bytes: data.span(2, end), next: 0, pending: 0, count: 0 };
+    let mut out = Vec::with_capacity(expected);
+    let mut last = false;
+    while !last {
+        last = bits.take(1)? != 0;
+        let kind = bits.take(2)?;
+        if kind == 3 { return None; }
+        if kind == 0 {
+            bits.pending = 0;
+            bits.count = 0;
+            let n = bits.take(16)?;
+            if n ^ bits.take(16)? != 65535 || out.len().plus(n) > expected { return None; }
+            let stop = bits.next.plus(n);
+            if stop > bits.bytes.len() { return None; }
+            out.extend_from_slice(bits.bytes.span(bits.next, stop));
+            bits.next = stop;
+            continue;
+        }
+        let (literal, distance) = tables(&mut bits, kind == 1)?;
+        loop {
+            let token = literal.read(&mut bits)?;
+            if token == 256 { break; }
+            if token < 256 {
+                if out.len() >= expected { return None; }
+                out.push(token as u8);
+                continue;
+            }
+            if token > 285 { return None; }
+            let k = token.minus(257);
+            let len = if k == 28 { 258 } else if k < 8 { 3usize.plus(k) } else {
+                let n = (k / 4).minus(1);
+                (4usize.plus(k % 4)).lsh(n.u32()).plus(3).plus(bits.take(n)?)
+            };
+            let d = distance.read(&mut bits)?;
+            if d > 29 { return None; }
+            let back = if d < 4 { d.plus(1) } else {
+                let n = (d / 2).minus(1);
+                (2usize.plus(d % 2)).lsh(n.u32()).plus(1).plus(bits.take(n)?)
+            };
+            if back > out.len() || out.len().plus(len) > expected { return None; }
+            let stop = out.len().plus(len);
+            while out.len() < stop {
+                let b = *out.at(out.len().minus(back));
+                out.push(b);
+            }
+        }
+    }
+    if bits.next != bits.bytes.len() || out.len() != expected || adler(&out) != be(data, end) { return None; }
+    Some(out)
+}
+
+pub fn height_png(data: &[u8]) -> Option<(usize, Vec<f32>)> {
+    if data.len() < 45 || data.span(0, 8) != b"\x89PNG\r\n\x1a\n" { return None; }
+    let mut offset = 8usize;
+    let mut bytes = Vec::new();
+    let mut size = 0usize;
+    let table = crc_table();
+    loop {
+        if offset.plus(12) > data.len() { return None; }
+        let n = be(data, offset) as usize;
+        let start = offset.plus(8);
+        let end = start.plus(n);
+        if end.plus(4) > data.len() || crc(&table, data.span(offset.plus(4), end)) != be(data, end) { return None; }
+        let tag = be(data, offset.plus(4));
+        if offset == 8 {
+            if tag != 0x49484452 || n != 13 || data.span(24,29) != &[16,0,0,0,0] { return None; }
+            size = be(data, 16) as usize;
+            if size == 0 || size > 8192 || size != be(data, 20) as usize { return None; }
+        } else if tag == 0x49444154 {
+            bytes.extend_from_slice(data.span(start, end));
+        } else if tag == 0x49454e44 {
+            if n != 0 { return None; }
+            break;
+        } else if tag & 0x20000000 == 0 {
+            return None;
+        }
+        offset = end.plus(4);
+    }
+    let stride = size.times(2).plus(1);
+    let raw = inflate(&bytes, stride.times(size))?;
+    let mut values = Vec::with_capacity(size.times(size));
+    let gain = (rl(1.0) / 65535.0).to_f32() as f64;
+    let mut i = 0usize;
+    while i < raw.len() {
+        if *raw.at(i) != 0 { return None; }
+        let stop = i.plus(stride);
+        i = i.plus(1);
+        while i < stop {
+            let sample = ((*raw.at(i) as u32) << 8) | (*raw.at(i.plus(1)) as u32);
+            values.push((rl(sample as f64) * gain).to_f32());
+            i = i.plus(2);
+        }
+    }
+    Some((size, values))
+}
+
+fn add(a: f32, b: f32) -> f32 { (rl(a as f64) + b as f64).to_f32() }
+
+/// Reduce in row order. Round after each binary32 addition so the result
+/// is independent of the machine's vector width.
+pub fn reduce(data: &[f32], size: usize, step: usize) -> Option<Vec<f32>> {
+    if (step != 2 && step != 8) || size % step != 0 || data.len() != size.times(size) { return None; }
+    let n = size / step;
+    let mut out = vec![0.0f32; n.times(n)];
+    let mut i = 0usize;
+    let mut row = 0usize;
+    while row < size {
+        let mut col = 0usize;
+        while col < n {
+            let pair = |j: usize| add(*data.at(i.plus(j)), *data.at(i.plus(j).plus(1)));
+            let sum = if step == 2 { pair(0) } else { add(add(pair(0), pair(2)), add(pair(4), pair(6))) };
+            let value = out.at_mut((row / step).times(n).plus(col));
+            *value = add(*value, sum);
+            i = i.plus(step);
+            col = col.plus(1);
+        }
+        row = row.plus(1);
+    }
+    let divisor = step.times(step).u32() as f64;
+    for x in &mut out { *x = (rl(*x as f64) / divisor).to_f32(); }
+    Some(out)
+}
+
+pub fn displacement_maps(data: &[u8]) -> Option<Vec<u8>> {
+    let (mut n, mut pixels) = height_png(data)?;
+    if n < 32 || n % 32 != 0 { return None; }
+    let mut out = Vec::new();
+    for step in [8usize, 2, 2] {
+        pixels = reduce(&pixels, n, step)?;
+        n /= step;
+        let mut row = n;
+        while row != 0 {
+            row -= 1;
+            for value in pixels.span(row.times(n), row.plus(1).times(n)) {
+                let sample = (rl(*value as f64) - 0.5).to_f32();
+                out.extend_from_slice(&sample.to_bits().to_le_bytes());
+            }
+        }
+    }
+    Some(out)
+}

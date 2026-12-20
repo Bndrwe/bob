@@ -1,0 +1,250 @@
+// Lateral shoots. Keep random draws in attribute order, including empty
+// buds, so adding mesh detail does not change the arrangement of leaves.
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64};
+use crate::growth::Surface;
+use crate::math::{Real, V3, vf, v3, rl};
+use crate::rings::{Point, Scalar, f, value, vec_at, difference, dot, cross, norm, sin, cos, min, max, grain, fade, empty};
+use crate::sampling::Sampler;
+
+pub(crate) fn add(a:Point,b:Point)->Point { [a[0]+b[0],a[1]+b[1],a[2]+b[2]] }
+pub(crate) fn mul(a:Point,b:Scalar)->Point { [a[0]*b,a[1]*b,a[2]*b] }
+pub(crate) fn wide(x:Scalar)->Real { rl(value(x) as f64) }
+pub(crate) fn vector(a:Point)->V3 { v3(wide(a[0]),wide(a[1]),wide(a[2])) }
+pub(crate) fn narrow(a:V3)->Point { [f(a.x.to_f32()),f(a.y.to_f32()),f(a.z.to_f32())] }
+pub(crate) fn unit(a:V3)->V3 {
+    let d = a.len();
+    let scale = if d < rl(1e-12) {rl(1e-12)} else {d};
+    v3(a.x/scale,a.y/scale,a.z/scale)
+}
+
+pub(crate) fn draws(r:&mut Sampler,m:usize,a:f64,b:f64)->Vec<Scalar> {
+    let mut out=Vec::with_capacity(m);
+    for _ in 0..m {out.push(f((rl(a)+(rl(b)-a)*r.uniform()).to_f32()));}
+    out
+}
+
+fn panels(mesh:&mut Surface,offset:usize,m:usize,rows:usize,cols:usize,close:bool) {
+    let size=rows.times(cols);
+    for k in 0..m {
+        let start=offset.plus(k.times(size));
+        for i in 0..rows.minus(1) {
+            for j in 0..cols.minus(1) {
+                let a=start.plus(i.times(cols)).plus(j);
+                let b=a.plus(cols);
+                for id in [a,a.plus(1),b.plus(1),a,b.plus(1),b] {mesh.indices.push(id);}
+            }
+        }
+    }
+    if close {
+        for tip in [true,false] {
+            for k in 0..m {
+                let start=offset.plus(k.times(size));
+                let a=if tip {start.plus(size.minus(cols))} else {start};
+                for i in 1..cols.minus(2) {
+                    let b=a.plus(i);
+                    let ids=if tip {[a,b,b.plus(1)]} else {[b.plus(1),b,a]};
+                    for id in ids { mesh.indices.push(id); }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Bud {
+    pub foot:Point,
+    pub blade:Point,
+    pub side:Point,
+}
+
+pub fn offshoots(mesh:&mut Surface,axes:&[f32],width:usize,r:&mut Sampler,terminal:bool)->Vec<Bud> {
+    let mut ids=Vec::new();
+    for i in 0..axes.len()/width.times(3) {
+        for _ in 0..1usize.plus(r.below(3) as usize) {ids.push(i);}
+    }
+    let m=ids.len();
+    let along=draws(r,m,0.15,0.96);
+    let phase=draws(r,m,0.0,6.28318);
+    let slope=draws(r,m,0.25,1.01);
+    let span=if terminal {draws(r,m,0.23,0.59)} else {draws(r,m,0.135,0.40)};
+    let bend=draws(r,m,-0.12,0.12);
+    let sky=[f(0.0),f(1.0),f(0.0)];
+    let up=vector(sky);
+    let mut paths=Vec::with_capacity(m);
+    for k in 0..m {
+        let t=*along.at(k)*f(rl(width.minus(1).f64()).to_f32());
+        let i=wide(t).to_usize();
+        let index=ids.at(k).times(width).plus(i).times(3);
+        let a=vec_at(axes,index);
+        let delta=difference(vec_at(axes,index.plus(3)),a);
+        let base=vector(a).add(vector(delta).mul(wide(t)-i.f64()));
+        let stem=norm(delta);
+        let side=norm(cross(stem,sky));
+        let angle=*phase.at(k);
+        let dir=add(mul(stem,*slope.at(k)),mul(side,sin(angle)));
+        let run=norm(add(add(dir,mul(cross(stem,side),cos(angle))),mul(sky,f(0.12))));
+        let length=*span.at(k);
+        let extent=mul(run,length);
+        let bow=mul(add(mul(sky,f(0.11)),mul(side,*bend.at(k))),length);
+        let mut path=[base;5];
+        for j in 1..5usize {
+            let u=f(rl(j.f64()*0.25).to_f32());
+            let mut noise=|| r.normal()*0.018*wide(length);
+            let p=base.add(vector(mul(extent,u))).add(vector(mul(bow,sin(u*f(3.1415927)))));
+            *path.at_mut(j)=p.add(v3(noise(),noise(),noise()));
+        }
+        paths.push(path);
+    }
+    let mut counts=Vec::with_capacity(m);
+    for _ in 0..m {counts.push(if terminal {9usize.plus(r.below(10) as usize)} else {5usize.plus(r.below(7) as usize)});}
+    for count in &mut counts {if r.uniform()<rl(0.068) {*count=0;}}
+    let offset=mesh.positions.len();
+    let mut buds=Vec::new();
+    for k in 0..m {
+        let count=*counts.at(k);
+        let mut length=*span.at(k);
+        let angle=*phase.at(k);
+        let mut path=*paths.at(k);
+        let tint=if count==0 {
+            let spur=f(0.035)+f(0.075)*(f(0.5)+f(0.5)*sin(angle*f(3.0)));
+            let base=path[0];
+            for p in &mut path {*p=base.add(p.sub(base).mul(wide(spur/length)));}
+            length=spur;
+            vf(0.80,0.65,0.52)
+        } else {vf(1.07,0.85,0.57)};
+        let mut dirs=[up;5];
+        let mut frame=up;
+        for j in 0..5usize {
+            let d=unit(path.at(j.plus(1).min(4)).sub(*path.at(j.max(1).minus(1))));
+            *dirs.at_mut(j)=d;
+            frame=if j==0 {unit(d.cross(up))} else {unit(frame.sub(d.mul(frame.dot(d))))};
+            let u=f((rl(j.f64())*0.25).to_f32());
+            let radius=f(0.00075)+length*f(0.008)*(f(1.0)-f(0.91)*u);
+            for col in 0..6usize {
+                let roll=f((rl(6.283185307179586)/5.0*col.f64()).to_f32());
+                let n=frame.mul(wide(cos(roll))).add(d.cross(frame).mul(wide(sin(roll))));
+                mesh.positions.push(path.at(j).add(n.mul(wide(radius))));
+                mesh.normals.push(n);
+                mesh.uvs.push([wide(roll/f(6.2831855)),wide(u*f(3.5)+angle)]);
+                mesh.colours.push(tint);
+            }
+        }
+        for rank in 0..count {
+            let t=(rl(0.12)+((r.uniform()*(rl(0.99)-0.17)+0.17+rank.f64())/count.f64()).powf(rl(0.84))*0.875)*4.0;
+            let i=t.to_usize();
+            let a=*path.at(i);
+            let p=a.add(path.at(i.plus(1)).sub(a).mul(t-i.f64()));
+            let phi=f((wide(angle)+rl(rank.f64())*2.4).to_f32());
+            let d=*dirs.at(i);
+            let side=unit(d.cross(up));
+            let radial=side.mul(wide(cos(phi))).add(d.cross(side).mul(wide(sin(phi))));
+            let blade=unit(d.mul(rl(0.66)).add(radial).add(vector(mul(sky,f(0.19)))));
+            buds.push((p,blade,unit(blade.cross(up))));
+        }
+    }
+    panels(mesh,offset,m,5,6,true);
+    let mut out=Vec::with_capacity(buds.len());
+    for (foot,blade,side) in buds {
+        let size=rl(0.079)+r.uniform()*(rl(0.146)-0.079);
+        out.push(Bud{foot:narrow(foot),blade:narrow(blade.mul(size)),side:narrow(side)});
+    }
+    out
+}
+
+fn blades(mesh:&mut Surface,buds:&[Bud],r:&mut Sampler) {
+    let offset=mesh.positions.len();
+    let m=buds.len();
+    let roll=draws(r,m,-0.57,0.57);
+    let twist=draws(r,m,-0.54,0.54);
+    let curl=draws(r,m,0.075,0.29);
+    let lift=draws(r,m,0.024,0.137);
+    let fall=draws(r,m,0.04,0.24);
+    let tilt=draws(r,m,-0.12,0.035);
+    let mut tiles=Vec::with_capacity(m);
+    for _ in 0..m {tiles.push(r.below(4));}
+    let shade=draws(r,m,-0.12,0.13);
+    let mut old=Vec::with_capacity(m);
+    for _ in 0..m {old.push(r.uniform()<rl(0.016));}
+    let brightness=draws(r,m,-0.22,0.22);
+    let up=[f(0.0),f(1.0),f(0.0)];
+    for k in 0..m {
+        let bud=*buds.at(k);
+        let size=min(max(dot(bud.blade,bud.blade).sqrt(),f(0.069)),f(0.182));
+        let d=norm(bud.blade);
+        let across=norm(cross(d,up));
+        let mut side=norm(difference(bud.side,mul(d,dot(bud.side,d))));
+        if value(dot(side,across))<0.0 {side=mul(side,f(-1.0));}
+        side=norm(add(mul(side,f(0.63)),mul(across,f(0.37))));
+        let angle=*roll.at(k);
+        side=add(mul(side,cos(angle)),mul(cross(side,d),sin(angle)));
+        let axis=cross(side,d);
+        let tile=*tiles.at(k);
+        let mut pos=[bud.foot;15];
+        for row in 0..5usize {
+            let t=f((rl(row.f64())*0.25).to_f32());
+            let w=(t-f(0.035))/f(0.93);
+            let h=*lift.at(k)*sin(f(3.1415927)*w)-*fall.at(k)*w*w;
+            let mid=add(add(mul(d,w),mul(axis,h)),mul(mul(mul(up,*tilt.at(k)),w),w));
+            for j in 0..3usize {
+                let s=f((rl(j.f64())-1.0).to_f32());
+                let fold=if j==1 {f(0.0)} else {*curl.at(k)+s*(*twist.at(k)*w)};
+                let edge=mul(add(mul(side,s),mul(axis,fold)),f(0.382));
+                *pos.at_mut(row.times(3).plus(j))=add(bud.foot,mul(add(mid,edge),size));
+                let u=(rl((tile%2).f64())+0.5+wide(f(0.494)*s))*0.5;
+                let v=(rl((tile/2).f64())+0.004+wide(f(0.992)*t))*0.5;
+                mesh.uvs.push([u,v]);
+            }
+        }
+        let root=add(pos[1],mul(difference(pos[4],pos[1]),f(0.125)));
+        let shift=difference(bud.foot,root);
+        for p in &mut pos {*p=add(*p,shift);}
+        let [x,y,z]=bud.foot;
+        let exposure=fade(2.0,10.0,y)*f(0.55)+fade(2.0,7.0,(x*x+z*z).sqrt())*f(0.45);
+        let noise=|s:Scalar| grain(s*x,s*y,s*z);
+        let group=noise(f(0.6))+noise(f(1.72))*f(0.39);
+        let gold=fade(0.39,1.23,group)*f(0.49)+exposure*f(0.30)+*shade.at(k);
+        let mut tint=[f(0.8)+gold*f(0.88),f(0.91)+gold*f(0.29),f(1.025)-f(0.52)*gold];
+        if *old.at(k) {
+            for (i,v) in [(0usize,1.85),(1,0.67),(2,0.55)] {
+                *tint.at_mut(i)=f((wide(*tint.at(i))*v).to_f32());
+            }
+        }
+        let color=vector(mul(tint,f(0.86)+f(0.24)*exposure+f(0.09)*group+*brightness.at(k)));
+        for i in 0..15usize {
+            let du=difference(*pos.at(if i%3==2 {i}else{i.plus(1)}),*pos.at(if i%3==0 {i}else{i.minus(1)}));
+            let dv=difference(*pos.at(if i>=12 {i}else{i.plus(3)}),*pos.at(if i<3 {i}else{i.minus(3)}));
+            let a=if i%3==1 {mul(du,f(0.5))}else{du};
+            let b=if i>=3 && i<12 {mul(dv,f(0.5))}else{dv};
+            mesh.positions.push(vector(*pos.at(i)));
+            mesh.normals.push(vector(norm(cross(a,b))));
+            mesh.colours.push(color);
+        }
+    }
+    panels(mesh,offset,m,5,3,false);
+}
+
+pub fn crown(wood:&mut crate::rings::Wood,leaves:&Surface,seed:u32) {
+    let mut r=Sampler::new(seed.wrapping_add(894));
+    let twigs=wood.parts.at_mut(4);
+    let mut buds=Vec::new();
+    for leaf in leaves.positions.chunks_exact(6) {
+        let foot=narrow(leaf[1]);
+        buds.push(Bud{foot,blade:difference(narrow(leaf[4]),foot),side:difference(narrow(leaf[2]),narrow(leaf[0]))});
+    }
+    buds.extend(offshoots(twigs,&wood.axes,7,&mut r,false));
+    let mut foliage=empty();
+    for batch in buds.chunks(16000) {blades(&mut foliage,batch,&mut r);}
+    let tips=offshoots(twigs,&wood.tips,7,&mut r,true);
+    blades(&mut foliage,&tips,&mut r);
+    let mut exposed=Vec::new();
+    for spine in wood.axes.chunks_exact(21) {
+        let [x,y,z]=vec_at(spine,18);
+        if value(y)>5.15 || (value(x*x+z*z)>24.0 && value(y)>3.95) {
+            for j in 9..21usize {exposed.push(*spine.at(j));}
+        }
+    }
+    let flush=offshoots(twigs,&exposed,4,&mut r,true);
+    blades(&mut foliage,&flush,&mut r);
+    wood.parts.push(foliage);
+}

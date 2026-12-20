@@ -1,0 +1,112 @@
+// Tileable value noise and furrowed bark for a stem.
+use crate::at::At;
+use crate::conv::{Strict, ToF64, ToUsize};
+use crate::growth::GrowthStream;
+use crate::math::{rl, Real, clamp};
+
+fn unit(x: Real) -> Real { clamp(x, rl(0.0), rl(1.0)) }
+fn ease(x: Real) -> Real {
+    let t = unit(x);
+    t * t * (3.0 - 2.0 * t)
+}
+fn fade(d: Real, width: Real) -> Real { ease(1.0 - d.abs() / width) }
+fn gap(x: Real) -> Real { (x - (x + 0.5).floor()).abs() }
+fn mix(a: Real, b: Real, k: Real) -> Real { a + (b - a) * k }
+
+#[derive(Drop)]
+pub struct Field {
+    grid: Vec<Real>,
+    sockets: Vec<[Real; 5]>,
+    scale: Real,
+    depth: Real,
+}
+
+impl Field {
+    pub fn new(seed: u32, scars: Real, scale: Real, depth: Real) -> Self {
+        let mut stream = GrowthStream(seed);
+        let mut grid = Vec::with_capacity(65536);
+        while grid.len() < 65536 {
+            grid.push(rl(stream.next().to_f32() as f64));
+        }
+        let mut field = Field { grid, sockets: Vec::with_capacity(12), scale, depth };
+        let mut i = 0usize;
+        while i < 12 {
+            let sample = |k: Real| field.noise((rl((i % 4).f64()) + k * 5.0) / 89.0,
+                (rl((i / 4).f64()) + k * 7.0) / 67.0, 89, 67);
+            let socket = [
+                0.36 + sample(rl(2.0)) * 0.28,
+                0.38 + sample(rl(3.0)) * 0.24,
+                (0.38 + 0.62 * sample(rl(4.0))) * ease((scars - sample(rl(1.0))) * 6.0),
+                (sample(rl(5.0)) - 0.5) * 0.7,
+                0.81 + sample(rl(6.0)) * 0.34,
+            ];
+            field.sockets.push(socket);
+            i += 1;
+        }
+        field
+    }
+
+    fn period(&self, base: Real) -> usize {
+        clamp((base / self.scale + 0.5).floor(), rl(2.0), rl(255.0)).to_usize()
+    }
+
+    pub fn noise(&self, u: Real, v: Real, w: usize, h: usize) -> Real {
+        let x = u * w.f64();
+        let y = v * h.f64();
+        let a = ease(x - x.floor());
+        let b = ease(y - y.floor());
+        let l = x.floor().to_i64().rem_euclid(w as i64).usize();
+        let r = l.plus(1) % w;
+        let j = y.floor().to_i64().rem_euclid(h as i64).usize();
+        let row = |i: usize| mix(*self.grid.at(i.times(256).plus(l)), *self.grid.at(i.times(256).plus(r)), a);
+        mix(row(j), row(j.plus(1) % h), b)
+    }
+
+    pub fn relief(&self, u: Real, v: Real) -> Real {
+        let drift = self.noise(u, v, 5, 3) - 0.5;
+        let grain = self.noise(u, v, 15, 8) - 0.5;
+        let chip = self.noise(u, v, 47, 31) - 0.5;
+        let grit = self.noise(u, v, 133, 119) - 0.5;
+        let mut x = u + 0.061 * drift + 0.024 * grain + 0.009 * chip + 0.003 * grit;
+        let mut y = v + 0.058 * grain + 0.016 * chip + 0.005 * grit;
+        let sx = (u - u.floor()) * 4.0;
+        let sy = (v - v.floor()) * 3.0;
+        let socket = self.sockets.at(sy.to_usize().times(4).plus(sx.to_usize()).min(11));
+        let size = socket[2];
+        let mut scar = rl(0.0);
+        if size > rl(0.0) {
+            let dy = (sy - sy.floor() - socket[1]) / size;
+            let dx = (sx - sx.floor() - socket[0]) / size + dy * socket[3];
+            let d2 = 1.44 * dx * dx + socket[4] * dy * dy;
+            if d2 < rl(0.105) {
+                let bend = 1.0 - ease(d2 / 0.105);
+                x -= dx * bend * size * 0.188;
+                y += dy * bend * size * 0.054;
+                let d = (d2.sqrt() * 7.6 + chip * 0.29 + grit * 0.17).max(rl(0.0));
+                let core = 1.0 - ease((d - 0.27) * 2.6);
+                let wound = 1.0 - ease((d - 0.53).abs() * 6.0);
+                let rim = (1.0 - ease((d - 0.86).abs() * 2.75)) * (0.91 + grain);
+                scar = 0.41 * rim - 0.39 * wound - 0.32 * core;
+            }
+        }
+        let rows = self.period(rl(5.0));
+        let columns = self.period(rl(18.0));
+        let face = self.noise(x, y, self.period(rl(24.0)), rows) - 0.5;
+        let splinter = self.noise(x, y, 83, 14) - 0.5;
+        let ragged = 0.83 * (0.15 * chip + 0.078 * grit + 0.16 * splinter);
+        let bend = self.noise(x, y, columns, rows) - 0.5;
+        let distance = gap(x * columns.f64() + 0.94 * bend + ragged + 0.33 * grain);
+        let width = 0.235 * (1.13 + 0.78 * grain + 0.52 * chip + 0.6 * splinter);
+        let open = unit(0.78 + 1.55 * face + 0.75 * chip);
+        let seam = fade(distance, width) * open;
+        let lip = fade(distance - width, width) * open;
+        let fork = x * self.period(rl(32.0)).f64() + 1.54 * grain - 0.83 * bend + ragged;
+        let branch = fade(gap(fork) * 2.0, rl(0.41)) * unit(0.54 - 1.23 * face + 0.62 * chip);
+        let cut = self.noise(x, y + 0.016 * bend, columns, 32) + 0.097 * grit + 0.09 * splinter;
+        let check = fade(cut - 0.48, rl(0.105)) * unit(0.64 + 1.08 * chip - 0.63 * grain);
+        let split = seam.max(0.63 * branch).max(0.24 * check);
+        let fibres = fade(splinter + 0.19 * grit, rl(0.127)) * unit(0.5 + grain + chip);
+        let lift = 0.18 * lip + 0.23 * splinter + 0.19 * bend + 0.17 * 0.83 * chip;
+        scar + self.depth * (lift + 0.18 * face - 0.64 * unit(split + 0.2 * fibres))
+    }
+}

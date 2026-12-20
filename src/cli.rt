@@ -14,6 +14,7 @@ const VERSION: &str = "0.1.10";
 
 #[derive(Drop)]
 struct Opts {
+    height_map: String,
     json: bool,
     outs: Vec<String>,
     renders: Vec<String>,
@@ -123,7 +124,7 @@ fn usage() -> String {
 }
 
 fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, String> {
-    let mut o = Opts { json: false, outs: Vec::new(), renders: Vec::new(), scene: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false };
+    let mut o = Opts { height_map: String::new(), json: false, outs: Vec::new(), renders: Vec::new(), scene: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false };
     let mut i = start;
     while i < args.len() {
         let a = args[i].as_str();
@@ -139,6 +140,10 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, String> {
             "--full" => {
                 o.json = true;
                 o.full = true;
+            }
+            "--height-map" => {
+                o.height_map = next(i)?;
+                i += 1;
             }
             "--preview" => o.preview = true,
             "--quiet" | "-q" => o.quiet = true,
@@ -544,6 +549,33 @@ fn cmd_eval(o: &Opts) -> Result<(), String> {
             chosen.push((st(&sc.last), m.clone()));
         }
     }
+    if !o.height_map.is_empty() {
+        if chosen.is_empty() || chosen.len() > 2 || !o.renders.is_empty() { return Err(st("height-map requires wood and optionally matching leaves")); }
+        let seed = match chosen.at(0).1.growth_seed {
+            Some((seed, false)) => seed,
+            _ => return Err(st("height-map requires wood first")),
+        };
+        let input = chosen.at(0).1.authored.as_ref().ok_or_else(|| st("expected a stem"))?;
+        let png = std::fs::read(&o.height_map).map_err(|e| read_failed(&o.height_map, &e))?;
+        let mut detailed = crate::rings::wood_parts(input, &png).map_err(st)?;
+        if chosen.len() == 2 {
+            let leaves = &chosen.at(1).1;
+            if leaves.growth_seed != Some((seed, true)) {return Err(st("expected leaves with the same seed"));}
+            crate::shoots::crown(&mut detailed, leaves.authored.as_ref().ok_or_else(|| st("expected leaves"))?, seed);
+            let tufts=crate::scatter::moss(&detailed.parts,seed);
+            detailed.parts.push(tufts);
+            let accents = &chosen.at(0).1.fruit_sites;
+            detailed.parts.push(crate::fruit::acorns(&detailed.axes,seed,accents));
+        }
+        let names = ["Surface roots", "Bole", "Scaffold limbs", "Forks", "Twigs and lateral shoots", "Summer foliage", "Moss tufts", "Acorns"];
+        chosen.clear();
+        let mut part_index = 0usize;
+        for part in detailed.parts {
+            let name = *names.at(part_index);
+            part_index = part_index.plus(1);
+            if !part.positions.is_empty() { chosen.push((st(name),surface_mesh(part))); }
+        }
+    }
     let mut written: Vec<String> = Vec::new();
     for path in &o.outs {
         let refs: Vec<(&str, &Mesh)> = chosen.iter().map(|(n, m)| (n.as_str(), m)).collect();
@@ -574,7 +606,8 @@ fn cmd_eval(o: &Opts) -> Result<(), String> {
     let warns = warnings(sc, found);
     let mut pj = String::new();
     let mut pt = String::new();
-    for (n, m) in &sc.parts {
+    let reported = if o.height_map.is_empty() { &sc.parts } else { &chosen };
+    for (n, m) in reported {
         let (j, t) = part_json(n, m, o.full);
         put!(pj, Sep);
         put!(pj, j);
@@ -762,6 +795,12 @@ fn real_main() -> Result<(), String> {
         "version" | "--version" | "-V" => {
             say(&cat!("bob ", VERSION, '\n'));
             Ok(())
+        }
+        "height-maps" => {
+            if args.len() != 4 { return Err(st("usage: bob height-maps INPUT OUTPUT")); }
+            let data = std::fs::read(&args[2]).map_err(|e| read_failed(&args[2], &e))?;
+            let maps = crate::height::displacement_maps(&data).ok_or_else(|| st("expected square unfiltered 16-bit gray PNG"))?;
+            write_file(&args[3], &maps)
         }
         "inspect" => {
             if args.len() < 3 {

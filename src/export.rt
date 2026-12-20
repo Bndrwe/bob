@@ -227,6 +227,29 @@ impl Piece for Jf {
 }
 
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
+// Attributes refer to the original point and triangle order. After an edit
+// that changed either, let the ordinary crease-aware path shade the new mesh.
+fn authored_surface(m: &Mesh) -> Option<&crate::growth::Surface> {
+    let data = m.authored.as_ref()?;
+    if data.positions.len() != m.verts.len() || data.indices.len() != m.faces.len().times(3) {
+        return None;
+    }
+    let mut i = 0usize;
+    for p in &m.verts {
+        if yup(*p) != *data.positions.at(i) { return None; }
+        i = i.plus(1);
+    }
+    i = 0;
+    for face in &m.faces {
+        if face.len() != 3 { return None; }
+        for k in face {
+            if *k as usize != *data.indices.at(i) { return None; }
+            i = i.plus(1);
+        }
+    }
+    Some(data)
+}
+
 pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let mut meshes = String::new();
@@ -240,7 +263,16 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
     let mut pi = 0;
     let mut ext_used: Vec<&str> = Vec::new();
     for (name, m) in parts {
-        let sh = shade(m);
+        let authored = authored_surface(m);
+        let sh = if let Some(data) = authored {
+            let mut normals = Vec::with_capacity(data.normals.len());
+            let mut indices = Vec::with_capacity(data.indices.len());
+            for n in &data.normals { normals.push(v3(n.x, -n.z, n.y)); }
+            for k in &data.indices { indices.push(k.u32()); }
+            Shaded { pos: m.verts.clone(), nrm: normals, idx: indices }
+        } else {
+            shade(m)
+        };
         let (lo, hi) = (
             sh.pos.iter().fold(V3::splat(rl(1e300)), |a, p| a.min(yup(*p))),
             sh.pos.iter().fold(V3::splat(rl(-1e300)), |a, p| a.max(yup(*p))),
@@ -271,6 +303,30 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
         put!(views, "{\"buffer\":0,\"byteOffset\":", off_p, ",\"byteLength\":", len_p, ",\"target\":34962},{\"buffer\":0,\"byteOffset\":", off_n, ",\"byteLength\":", len_n, ",\"target\":34962},{\"buffer\":0,\"byteOffset\":", off_i, ",\"byteLength\":", len_i, ",\"target\":34963}");
         put!(accessors, Sep);
         put!(accessors, "{\"bufferView\":", n_view, ",\"componentType\":5126,\"count\":", sh.pos.len(), ",\"type\":\"VEC3\",\"min\":[", Jf(lo.x), ',', Jf(lo.y), ',', Jf(lo.z), "],\"max\":[", Jf(hi.x), ',', Jf(hi.y), ',', Jf(hi.z), "]},{\"bufferView\":", n_view.plus(1), ",\"componentType\":5126,\"count\":", sh.nrm.len(), ",\"type\":\"VEC3\"},{\"bufferView\":", n_view.plus(2), ",\"componentType\":5125,\"count\":", sh.idx.len(), ",\"type\":\"SCALAR\"}");
+        let mut extra = String::new();
+        let mut streams = 3usize;
+        if let Some(data) = authored {
+            // Pigment is linear and may exceed 1, outside glTF COLOR_0's range.
+            for (semantic, kind) in [("TEXCOORD_0", "VEC2"), ("_PIGMENT", "VEC3")] {
+                let offset = bin.len();
+                if is(kind, "VEC2") {
+                    for uv in &data.uvs {
+                        push_f32(&mut bin, uv[0]);
+                        push_f32(&mut bin, uv[1]);
+                    }
+                } else {
+                    for c in &data.colours {
+                        push_f32(&mut bin, c.x);
+                        push_f32(&mut bin, c.y);
+                        push_f32(&mut bin, c.z);
+                    }
+                }
+                put!(views, ",{\"buffer\":0,\"byteOffset\":", offset, ",\"byteLength\":", bin.len().minus(offset), ",\"target\":34962}");
+                put!(accessors, ",{\"bufferView\":", n_view.plus(streams), ",\"componentType\":5126,\"count\":", sh.pos.len(), ",\"type\":\"", kind, "\"}");
+                put!(extra, ",\"", semantic, "\":", n_acc.plus(streams));
+                streams = streams.plus(1);
+            }
+        }
         let mt = &m.mat;
         let mut ext = String::new();
         if mt.emission_strength != rl(1.0) && mt.emissive.max_comp() > rl(0.0) {
@@ -313,13 +369,13 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
         }
         put!(materials, '}');
         put!(meshes, Sep);
-        put!(meshes, "{\"name\":", Quoted(name, false), ",\"primitives\":[{\"attributes\":{\"POSITION\":", n_acc, ",\"NORMAL\":", n_acc.plus(1), "},\"indices\":", n_acc.plus(2), ",\"material\":", pi, "}]}");
+        put!(meshes, "{\"name\":", Quoted(name, false), ",\"primitives\":[{\"attributes\":{\"POSITION\":", n_acc, ",\"NORMAL\":", n_acc.plus(1), extra, "},\"indices\":", n_acc.plus(2), ",\"material\":", pi, "}]}");
         put!(nodes, Sep);
         put!(nodes, "{\"name\":", Quoted(name, false), ",\"mesh\":", pi, '}');
         put!(node_ids, Sep);
         put!(node_ids, pi);
-        n_acc = n_acc.plus(3);
-        n_view = n_view.plus(3);
+        n_acc = n_acc.plus(streams);
+        n_view = n_view.plus(streams);
         pi = pi.plus(1);
     }
     // Lights and camera.
@@ -439,7 +495,7 @@ fn quat_look(d: V3) -> [Real; 4] {
 
 // ------------------------------------------------------------------ PNG
 
-fn crc_table() -> Vec<u32> {
+pub fn crc_table() -> Vec<u32> {
     let mut t = Vec::with_capacity(256);
     let mut n = 0u32;
     while n < 256 {
@@ -456,7 +512,7 @@ fn crc_table() -> Vec<u32> {
 }
 
 #[inline(never)]
-fn crc(t: &Vec<u32>, data: &[u8]) -> u32 {
+pub fn crc(t: &Vec<u32>, data: &[u8]) -> u32 {
     let mut c = 0xFFFFFFFFu32;
     for b in data {
         c = (*t.at(((c ^ (*b as u32)) & 255) as usize)) ^ (c >> 8);
@@ -595,7 +651,7 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
     w.out
 }
 
-fn adler(data: &[u8]) -> u32 {
+pub fn adler(data: &[u8]) -> u32 {
     let mut a = 1u32;
     let mut b = 0u32;
     for x in data {

@@ -1,0 +1,335 @@
+use crate::at::At;
+use crate::conv::{Strict, ToF64, ToU32};
+use crate::growth::{GrowthStream, Recipe};
+use crate::math::{rl, v3, vf, Real, V3};
+use crate::mesh::{sample_path, smooth_path};
+
+#[derive(Drop)]
+pub struct Limb {
+    pub level: usize,
+    pub origin: V3,
+    pub delta: V3,
+    pub radius: Real,
+    pub arch: Real,
+    pub phase: Real,
+    pub anchors: Vec<V3>,
+    pub path: Vec<V3>,
+    pub sides: usize,
+    pub base: Real,
+    pub light: Real,
+    pub cluster: V3,
+    pub leaf_seed: Option<u32>,
+}
+
+fn point(path: &[V3], t: Real) -> V3 {
+    let x = t * path.len().minus(1).f64();
+    let i = x.to_usize().min(path.len().minus(2));
+    path.at(i).lerp(*path.at(i.plus(1)), x - i.f64())
+}
+
+fn radial(a: Real, width: Real, y: Real) -> V3 {
+    v3(a.cos() * width, y, a.sin() * width)
+}
+
+fn cap(r: Real, t: Real, tip: Real) -> Real {
+    r * (1.0 + 0.28 * (-t * 15.0).exp()) * (tip + (1.0 - tip) * (1.0 - t).powf(rl(0.86))) * 0.9 / 1.28
+}
+
+fn limb(rng: &mut GrowthStream, level: usize, parent: &[V3], base: Real, delta: V3,
+        radius: Real, arch: Real, twist: Real, smooth: Real) -> Limb {
+    let (segments, sides) = match level { 1 => (12usize, 32), 2 => (6, 14), _ => (3, 6) };
+    let origin = point(parent, base);
+    let phase = rng.signed() * std::f64::consts::PI;
+    let length = delta.len();
+    let lateral = delta.cross(vf(0.0, 1.0, 0.0)).norm();
+    let rough = twist * 0.075;
+    let mut anchors = Vec::with_capacity(segments.plus(1));
+    anchors.push(origin);
+    let mut i = 1usize;
+    while i <= segments {
+        let t = rl(i.f64()) / segments.f64();
+        let mut p = origin.add(delta.mul(t));
+        p.y += length * arch * (t * std::f64::consts::PI).sin();
+        p = p.add(lateral.mul(length * rough * ((5.0 * t + phase).sin() - phase.sin()) * 0.65));
+        let jitter = v3(rng.signed(), rng.signed() * 0.6, rng.signed());
+        anchors.push(p.add(jitter.mul(length * rough * 0.32)));
+        i = i.plus(1);
+    }
+    if level < 3 { anchors = smooth_path(&anchors, smooth); }
+    let path = sample_path(&anchors, segments.times(2), false);
+    Limb { level, origin, delta, radius, arch, phase, anchors, path, sides, base, light: rl(0.0), cluster: V3::zero(), leaf_seed: None }
+}
+
+impl Recipe<'_> {
+    pub fn crown(&self, trunk: &[V3], rng: &mut GrowthStream) -> Result<Vec<Limb>, &'static str> {
+        let form = self.form()?;
+        let height = self.number("height")?;
+        let start = self.number("start")?;
+        let lift = self.number("lift")?;
+        let tip = self.number("tipRadius")?;
+        let droop = self.number("droop")?;
+        let smooth = self.number("trunkSmooth")?;
+        let seed = self.number("seed")?.to_usize();
+        let count = self.number("branches")?.to_usize();
+        let forks = self.number("forks")?.to_usize();
+        let response = self.response(rl(10.0), rl(9.0))?;
+        let lateral = response[0];
+        let extent = height * lateral;
+        let spread = form.spread * lateral;
+        let pi = rl(std::f64::consts::PI);
+        let offset = rng.signed() * pi;
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        while i < count {
+            let u = (rl(i.f64()) + 0.5 + rng.signed() * 0.32) / count.f64();
+            let angle = rl(i.f64()) * 2.39996 + offset + rng.signed() * 0.44;
+            let t = start + (0.986 - start) * u;
+            let base = point(trunk, t);
+            let share = (1.0 - u).powf(rl(0.43)) * (0.99 + 0.195 * (pi * u).sin()) * (1.21 + (rl(1.05) - 1.21) * u);
+            let reach = height * spread * share * (0.87 + (0.11 + 0.28 * form.irregularity) * rng.signed());
+            rng.next();
+            let y = (height - base.y) * (lift * (0.26 + 0.92 * u) + 0.1 * rng.signed());
+            let delta = radial(angle, reach * 0.77, y * 0.83);
+            let radius = form.radius * (0.48 - 0.405 * u) * 1.04;
+            let bend = 0.094 - 0.123 * u - 0.012 + 0.087 * rng.signed();
+            let main = limb(rng, 1, trunk, t, delta, radius, bend, form.twist, smooth);
+            let length = rl(reach.0.hypot((y * lateral).0));
+            let main_idx = out.len();
+            out.push(main);
+            let mut f = 0usize;
+            while f < forks {
+                let v = (rl(f.f64()) + 0.6 + rng.signed() * 0.31) / forks.f64();
+                let at = 0.35 + 0.65 * v;
+                let turn = 0.32 + (1.0 - v) * 1.19 + rng.signed() * 0.35;
+                let phi = angle + (if f % 2 == 0 { -turn } else { turn });
+                let extension = (extent * 0.046).max(length * (0.21 + 0.17 * (1.0 - v))) * (0.98 + 0.28 * rng.signed());
+                rng.next();
+                let rise = extension * (0.15 + 0.68 * u + 0.54 * rng.signed() * 0.95 + 0.17 * (v * pi).sin());
+                let step = radial(phi, extension * 0.87, rise);
+                let width = (radius * (0.46 - 0.26 * v)).min(cap(radius, at, tip));
+                let curve = -0.047 + rng.signed() * 0.13;
+                let fork = limb(rng, 2, &out.at(main_idx).anchors, at, step, width, curve, form.twist, smooth);
+                let fork_idx = out.len();
+                out.push(fork);
+                let light = 0.68 + 0.39 * rng.next() + 0.27 * u;
+                let cluster = point(&out.at(fork_idx).anchors, rl(0.59));
+                let key = seed.plus(104729usize.times(i.plus(1))).plus(4441usize.times(f.plus(1)));
+                let mut bonus = GrowthStream(key.u32() ^ 0x52ca2b);
+                let extra = (9.0 * response[3] + bonus.next()).to_usize();
+                let mut m = 0usize;
+                while m < 9usize.plus(extra) {
+                    let added = m >= 9;
+                    let slot = if added { key % 9 } else { m };
+                    let mut independent = GrowthStream(key.plus(199usize.times(m.plus(1))).u32());
+                    let draw = if added { &mut independent } else { &mut *rng };
+                    let q = (rl(slot.f64()) + (if added { 0.39 } else { 0.88 }) + draw.signed() * 0.115) / 9.0;
+                    let turn = 1.2 + draw.signed() * 0.95;
+                    let heading = phi + (if m % 2 == 0 { turn } else { -turn });
+                    let len = (0.029 * extent + 0.28 * extension) * (1.0 + 0.42 * draw.signed());
+                    let mut dy = len * (0.48 + 0.8 * draw.signed() - droop * 1.8);
+                    dy += len * -0.08 * (0.38 + 0.62 * v) * (1.0 - 0.63 * u);
+                    dy += len * (u * 0.39 - 0.175);
+                    let step = radial(heading, len, dy);
+                    let thick = (0.0011 * (height / 10.0)).max(radius * 0.061).min(cap(width, q, tip));
+                    let mut shoot = limb(draw, 3, &out.at(fork_idx).anchors, q, step, thick, rl(0.16), form.twist, smooth);
+                    shoot.light = light;
+                    shoot.cluster = cluster;
+                    if added { shoot.leaf_seed = Some(key.plus(199usize.times(m.plus(1))).plus(893).u32()); }
+                    out.push(shoot);
+                    m = m.plus(1);
+                }
+                f = f.plus(1);
+            }
+            i = i.plus(1);
+        }
+        Ok(out)
+    }
+}
+
+use crate::at::AtMut;
+use crate::growth::{Surface, tint_ratio};
+use crate::math::clamp;
+use crate::roots::{stored, sample};
+
+#[derive(Clone, Copy)]
+struct Junction {
+    ring: usize,
+    direction: V3,
+    tangent: V3,
+    outward: V3,
+    center: Real,
+    pitch: Real,
+    radius: Real,
+    rise: Real,
+    angle: Real,
+}
+
+impl Limb {
+    fn junction(&self, mesh: &Surface, path: &[V3], sides: usize) -> Option<Junction> {
+        if self.level != 1 || self.base <= rl(0.05) || self.base >= rl(0.97) { return None; }
+        let last = path.len().minus(1);
+        let row = self.base * last.f64();
+        let i = (row + 0.5).floor().to_usize().max(1).min(last.minus(1));
+        let chord = path.at(i.plus(1)).sub(*path.at(i.minus(1)));
+        if chord.len2() < rl(1e-12) { return None; }
+        let tangent = chord.norm();
+        let spoke = |s: Real| {
+            let id = i.times(sides.plus(1)).plus((s + 0.5).floor().to_usize());
+            stored(*mesh.positions.at(id)).sub(*path.at(i))
+        };
+        let x = spoke(rl(0.0));
+        let width = rl(sides.f64());
+        let r = (x.len() + spoke(width / 2.0).len() + spoke(width / 4.0).len() + spoke(3.0 * width / 4.0).len()) / 4.0;
+        if self.radius > 0.95 * r || self.radius < 0.06 * r || x.len2() < rl(1e-12) { return None; }
+        let x = x.norm();
+        let y = tangent.cross(x);
+        if y.len2() < rl(1e-12) { return None; }
+        let mut k = 1usize;
+        while rl(k.f64()) <= rl(self.path.len().minus(1).f64()) * 0.6 {
+            let d = self.path.at(k).sub(*self.path.at(0));
+            let ray = d.add(tangent.mul(-d.dot(tangent)));
+            if ray.len() >= r + 1.3 * self.radius {
+                let out = ray.norm();
+                let direction = d.norm();
+                let sine = direction.dot(out);
+                if sine < rl(0.27) { return None; }
+                let rise = direction.dot(tangent) / sine;
+                let pitch = chord.len() / 2.0;
+                let center = row + r * rise / pitch;
+                if center + 1.7 * self.radius / (pitch * sine) >= rl(last.f64()) { return None; }
+                return Some(Junction { ring: k, direction, tangent, outward: out, center, pitch,
+                    radius: r, rise, angle: out.dot(y.norm()).atan2(out.dot(x)) });
+            }
+            k = k.plus(1);
+        }
+        None
+    }
+
+    fn fit(&self, mesh: &mut Surface, start: usize, join: Junction, sides: usize, last: Real, tile: Real) {
+        let rows = join.ring.plus(5);
+        let columns = self.sides.plus(1);
+        let mut s = 0usize;
+        while s < columns {
+            let end = start.plus(rows.times(columns)).plus(s);
+            let tip = stored(*mesh.positions.at(end));
+            let normal = stored(*mesh.normals.at(end));
+            let tint = stored(*mesh.colours.at(end));
+            let uv = *mesh.uvs.at(end);
+            let offset = tip.sub(*self.path.at(join.ring));
+            let vertical = offset.dot(join.tangent) - join.rise * offset.dot(join.outward);
+            let bend = clamp(1.47 * offset.dot(join.tangent.cross(join.outward)) / join.radius, rl(-0.96), rl(0.96)).asin();
+            let dy = vertical * (if vertical < rl(0.0) { 1.68 } else { 1.38 }) - join.rise * join.radius * (1.0 - bend.cos());
+            let row = clamp(join.center + dy / join.pitch, rl(0.0), last);
+            let col = (join.angle + bend) * sides.f64() / (2.0 * std::f64::consts::PI);
+            let (p, n, c) = sample(mesh, sides, row, col);
+            let r = offset.len();
+            let root = p.add(n.mul(-0.09 * r));
+            let mut a = p.lerp(tip, rl(0.57));
+            a = a.add(n.mul(-a.sub(p).dot(n) + 0.09 * r));
+            let length = tip.sub(root).len();
+            let b = tip.add(join.direction.mul(-(0.38 * length).min(1.22 * r)));
+            let mut j = 0usize;
+            while j <= rows {
+                let id = start.plus(j.times(columns)).plus(s);
+                let t = rl(j.f64()) / rows.f64();
+                let f = 1.0 - t;
+                let w = clamp((t - 0.12) / (rl(0.93) - 0.12), rl(0.0), rl(1.0));
+                let w = w * w * (3.0 - 2.0 * w);
+                *mesh.positions.at_mut(id) = root.mul(f * f * f).add(a.mul(3.0 * t * f * f))
+                    .add(b.mul(3.0 * t * t * f)).add(tip.mul(t * t * t));
+                *mesh.normals.at_mut(id) = n.lerp(normal, w).norm();
+                *mesh.colours.at_mut(id) = c.lerp(tint, w);
+                *mesh.uvs.at_mut(id) = [uv[0], rl(uv[1].to_f32() as f64) - f * length / tile];
+                j = j.plus(1);
+            }
+            s = s.plus(1);
+        }
+    }
+}
+
+impl Recipe<'_> {
+    pub fn wood(&self, mesh: &mut Surface, limbs: &[Limb], trunk: &[V3], sides: usize, old: V3, young: V3)
+        -> Result<(), &'static str> {
+        let scale = self.number("barkScale")?;
+        let height = self.number("height")?;
+        let weather = self.number("weathering")?;
+        let smooth = self.number("twigSmooth")?;
+        let tip = self.number("tipRadius")?;
+        let ratio = v3(tint_ratio(young.x, old.x), tint_ratio(young.y, old.y), tint_ratio(young.z, old.z));
+        let pi = rl(std::f64::consts::PI);
+        for limb in limbs {
+            let start = mesh.positions.len();
+            let join = limb.junction(mesh, trunk, sides);
+            let extra = if join.is_some() { 5usize } else { 0usize };
+            let cols = limb.sides.plus(1);
+            let last = limb.path.len().minus(1);
+            let circumference = 2.0 * pi * limb.radius;
+            let loops = (circumference / (0.91 * scale) + 0.5).floor().max(rl(1.0));
+            let tile = (1.14 * scale).min((circumference * 1.6).max(rl(0.15)));
+            let up = vf(0.0, 1.0, 0.0);
+            let mut side = vf(1.0, 0.0, 0.0);
+            let mut distance = rl(0.0);
+            let mut i = 0usize;
+            while i < extra.times(cols) {
+                mesh.positions.push(limb.origin);
+                mesh.normals.push(up);
+                mesh.colours.push(up);
+                mesh.uvs.push([rl(0.0); 2]);
+                i = i.plus(1);
+            }
+            i = 0;
+            for center in &limb.path {
+                let t = rl(i.f64()) / last.f64();
+                let prev = *limb.path.at(if i == 0 { 0 } else { i - 1 });
+                let next = *limb.path.at(i.plus(1).min(last));
+                let chord = next.sub(prev);
+                let dir = if chord.len2() < rl(1e-12) { up } else { chord.norm() };
+                distance += center.sub(prev).len();
+                if side.dot(dir).abs() > rl(0.98) { side = up; }
+                side = side.add(dir.mul(-side.dot(dir))).norm();
+                let across = dir.cross(side).norm();
+                let collar = if limb.level == 3 { rl(1.0) } else { 1.0 + 0.28 * (-t * 15.0).exp() };
+                let width = limb.radius * collar * (tip + (1.0 - tip) * (1.0 - t).powf(rl(0.86)));
+                let youth = ((rl(limb.level.f64()) + t) * 0.44).min(rl(1.0)) * smooth;
+                let gain = V3::splat(rl(1.0)).add(ratio.sub(V3::splat(rl(1.0))).mul(youth).mul(rl(0.38)));
+                let mut s = 0usize;
+                while s < cols {
+                    let angle = rl(s.f64()) * 2.0 * pi / limb.sides.f64();
+                    let mut n = side.mul(angle.cos()).add(across.mul(angle.sin()));
+                    let grain = 13.0 * angle + 5.0 * t + limb.phase;
+                    let fluting = 0.029 * grain.sin() + 0.019 * (9.0 * angle - 6.0 * t + limb.phase).sin();
+                    let k = fluting + 1.0 + 0.056 * (5.0 * angle + 3.0 * t).sin() + 0.035 * (3.0 * angle - 2.0 * t).cos();
+                    let mut p = center.add(n.mul(k * width));
+                    p.y = p.y.max(rl(0.0));
+                    let moss = weather * (1.0 - p.y / (height * 0.21)).max(rl(0.0))
+                        * (0.6 + 0.4 * (angle * 4.0 + limb.phase + t * 15.0).sin());
+                    let open = (0.6 + 0.4 * (t * 7.0).min(rl(1.0))) * (0.68 + 0.32 * (p.y / (0.06 * height)).min(rl(1.0)));
+                    let color = v3(open * (1.0 - 0.52 * moss), open * (1.0 + 0.09 * moss), open * (1.0 - 0.45 * moss));
+                    let slope = 0.12 * (5.0 * angle + 3.0 * t).sin() + 0.1 * grain.cos();
+                    n = n.add(side.mul(-slope * angle.sin())).add(across.mul(slope * angle.cos())).add(dir.mul(rl(0.05)));
+                    mesh.positions.push(p);
+                    mesh.normals.push(n.norm());
+                    mesh.colours.push(color.hadamard(gain));
+                    mesh.uvs.push([rl(s.f64()) / limb.sides.f64() * loops + limb.phase, distance / tile + limb.phase]);
+                    s = s.plus(1);
+                }
+                i = i.plus(1);
+            }
+            i = 0;
+            while i < last.plus(extra) {
+                let mut s = 0usize;
+                while s < limb.sides {
+                    let a = start.plus(i.times(cols)).plus(s);
+                    let d = a.plus(cols);
+                    mesh.indices.extend_from_slice(&[a, a.plus(1), d.plus(1), a, d.plus(1), d]);
+                    s = s.plus(1);
+                }
+                i = i.plus(1);
+            }
+            if let Some(j) = join {
+                limb.fit(mesh, start, j, sides, rl(trunk.len().f64()) - 1.001, tile);
+            }
+        }
+        Ok(())
+    }
+}

@@ -198,6 +198,9 @@ impl Material {
 
 #[derive(Drop, Debug)]
 pub struct Mesh {
+    pub fruit_sites: Vec<(V3,f64,f64)>,
+    pub growth_seed: Option<(u32,bool)>,
+    pub authored: Option<crate::growth::Surface>,
     pub verts: Vec<V3>,
     pub faces: Vec<Vec<u32>>,
     pub mat: Material,
@@ -209,14 +212,14 @@ impl Clone for Mesh {
     /// Field by field and out of line: a derived clone is inlined at every use.
     #[inline(never)]
     fn clone(&self) -> Mesh {
-        Mesh { verts: self.verts.clone(), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth }
+        Mesh { fruit_sites: self.fruit_sites.clone(), growth_seed: self.growth_seed, authored: self.authored.clone(), verts: self.verts.clone(), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth }
     }
 }
 
 impl Mesh {
     #[inline(never)]
     pub fn new() -> Mesh {
-        Mesh { verts: Vec::new(), faces: Vec::new(), mat: Material::default_mat(), smooth: rl(0.0) }
+        Mesh { fruit_sites: Vec::new(), growth_seed: None, authored: None, verts: Vec::new(), faces: Vec::new(), mat: Material::default_mat(), smooth: rl(0.0) }
     }
 
     /// Turns every face over if the solid is inside out (negative volume).
