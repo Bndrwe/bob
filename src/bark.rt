@@ -2,16 +2,24 @@
 use crate::at::At;
 use crate::conv::{Strict, ToF64, ToUsize};
 use crate::growth::GrowthStream;
-use crate::math::{rl, Real, clamp};
+use crate::math::{clamp, rl, Real};
 
-fn unit(x: Real) -> Real { clamp(x, rl(0.0), rl(1.0)) }
+fn unit(x: Real) -> Real {
+    clamp(x, rl(0.0), rl(1.0))
+}
 fn ease(x: Real) -> Real {
     let t = unit(x);
     t * t * (3.0 - 2.0 * t)
 }
-fn fade(d: Real, width: Real) -> Real { ease(1.0 - d.abs() / width) }
-fn gap(x: Real) -> Real { (x - (x + 0.5).floor()).abs() }
-fn mix(a: Real, b: Real, k: Real) -> Real { a + (b - a) * k }
+fn fade(d: Real, width: Real) -> Real {
+    ease(1.0 - d.abs() / width)
+}
+fn gap(x: Real) -> Real {
+    (x - (x + 0.5).floor()).abs()
+}
+fn mix(a: Real, b: Real, k: Real) -> Real {
+    a + (b - a) * k
+}
 
 #[derive(Drop)]
 pub struct Field {
@@ -28,11 +36,22 @@ impl Field {
         while grid.len() < 65536 {
             grid.push(rl(stream.next().to_f32() as f64));
         }
-        let mut field = Field { grid, sockets: Vec::with_capacity(12), scale, depth };
+        let mut field = Field {
+            grid,
+            sockets: Vec::with_capacity(12),
+            scale,
+            depth,
+        };
         let mut i = 0usize;
         while i < 12 {
-            let sample = |k: Real| field.noise((rl((i % 4).f64()) + k * 5.0) / 89.0,
-                (rl((i / 4).f64()) + k * 7.0) / 67.0, 89, 67);
+            let sample = |k: Real| {
+                field.noise(
+                    (rl((i % 4).f64()) + k * 5.0) / 89.0,
+                    (rl((i / 4).f64()) + k * 7.0) / 67.0,
+                    89,
+                    67,
+                )
+            };
             let socket = [
                 0.36 + sample(rl(2.0)) * 0.28,
                 0.38 + sample(rl(3.0)) * 0.24,
@@ -58,7 +77,13 @@ impl Field {
         let l = x.floor().to_i64().rem_euclid(w as i64).usize();
         let r = l.plus(1) % w;
         let j = y.floor().to_i64().rem_euclid(h as i64).usize();
-        let row = |i: usize| mix(*self.grid.at(i.times(256).plus(l)), *self.grid.at(i.times(256).plus(r)), a);
+        let row = |i: usize| {
+            mix(
+                *self.grid.at(i.times(256).plus(l)),
+                *self.grid.at(i.times(256).plus(r)),
+                a,
+            )
+        };
         mix(row(j), row(j.plus(1) % h), b)
     }
 
@@ -71,7 +96,9 @@ impl Field {
         let mut y = v + 0.058 * grain + 0.016 * chip + 0.005 * grit;
         let sx = (u - u.floor()) * 4.0;
         let sy = (v - v.floor()) * 3.0;
-        let socket = self.sockets.at(sy.to_usize().times(4).plus(sx.to_usize()).min(11));
+        let socket = self
+            .sockets
+            .at(sy.to_usize().times(4).plus(sx.to_usize()).min(11));
         let size = socket[2];
         let mut scar = rl(0.0);
         if size > rl(0.0) {

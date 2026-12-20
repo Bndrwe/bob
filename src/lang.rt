@@ -3124,6 +3124,9 @@ fn stem_mesh(a: &Args) -> Result<Mesh, String> {
     }
     let surface = recipe.stem(seed, sides, intervals, vf(119.0, 104.0, 84.0), vf(185.0, 170.0, 140.0), &part).map_err(st)?;
     let mut mesh = surface_mesh(surface);
+    if a.get(99,"jointAnchor").is_some() {
+        mesh.joint_anchor = Some(a.vec3(99,"jointAnchor",V3::zero())?);
+    }
     if let Some(sites) = a.get(99, "fruitSites") {
         let points = to_pts3(sites).ok_or_else(|| st("fruitSites must be a list of points"))?;
         let settings = a.get(99,"fruitOffsets").and_then(to_pts2).ok_or_else(|| st("expected fruitOffsets pairs"))?;

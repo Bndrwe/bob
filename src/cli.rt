@@ -14,6 +14,7 @@ const VERSION: &str = "0.1.10";
 
 #[derive(Drop)]
 struct Opts {
+    plant_maps: String,
     height_map: String,
     json: bool,
     outs: Vec<String>,
@@ -124,7 +125,7 @@ fn usage() -> String {
 }
 
 fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, String> {
-    let mut o = Opts { height_map: String::new(), json: false, outs: Vec::new(), renders: Vec::new(), scene: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false };
+    let mut o = Opts { plant_maps: String::new(), height_map: String::new(), json: false, outs: Vec::new(), renders: Vec::new(), scene: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false };
     let mut i = start;
     while i < args.len() {
         let a = args[i].as_str();
@@ -140,6 +141,10 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, String> {
             "--full" => {
                 o.json = true;
                 o.full = true;
+            }
+            "--plant-maps" => {
+                o.plant_maps = next(i)?;
+                i += 1;
             }
             "--height-map" => {
                 o.height_map = next(i)?;
@@ -549,23 +554,30 @@ fn cmd_eval(o: &Opts) -> Result<(), String> {
             chosen.push((st(&sc.last), m.clone()));
         }
     }
+    if !o.plant_maps.is_empty() && (o.height_map.is_empty() || o.outs.is_empty() || o.outs.iter().any(|p| !ends_with_ci(p, ".glb"))) {
+        return Err(st("plant maps require a height map and GLB output"));
+    }
     if !o.height_map.is_empty() {
         if chosen.is_empty() || chosen.len() > 2 || !o.renders.is_empty() { return Err(st("height-map requires wood and optionally matching leaves")); }
         let seed = match chosen.at(0).1.growth_seed {
             Some((seed, false)) => seed,
             _ => return Err(st("height-map requires wood first")),
         };
-        let input = chosen.at(0).1.authored.as_ref().ok_or_else(|| st("expected a stem"))?;
+        let input = export::authored_surface(&chosen.at(0).1).ok_or_else(|| st("expected a stem"))?;
+        if input.indices.len()<3 || *input.indices.at(2)!=130 {
+            return Err(st("wood detail requires a 128-sided stem"));
+        }
         let png = std::fs::read(&o.height_map).map_err(|e| read_failed(&o.height_map, &e))?;
         let mut detailed = crate::rings::wood_parts(input, &png).map_err(st)?;
         if chosen.len() == 2 {
             let leaves = &chosen.at(1).1;
             if leaves.growth_seed != Some((seed, true)) {return Err(st("expected leaves with the same seed"));}
-            crate::shoots::crown(&mut detailed, leaves.authored.as_ref().ok_or_else(|| st("expected leaves"))?, seed);
+            crate::shoots::crown(&mut detailed, export::authored_surface(leaves).ok_or_else(|| st("expected leaves"))?, seed);
             let tufts=crate::scatter::moss(&detailed.parts,seed);
             detailed.parts.push(tufts);
             let accents = &chosen.at(0).1.fruit_sites;
             detailed.parts.push(crate::fruit::acorns(&detailed.axes,seed,accents));
+            crate::joints::finish(&mut detailed.parts,chosen.at(0).1.joint_anchor);
         }
         let names = ["Surface roots", "Bole", "Scaffold limbs", "Forks", "Twigs and lateral shoots", "Summer foliage", "Moss tufts", "Acorns"];
         chosen.clear();
@@ -584,7 +596,25 @@ fn cmd_eval(o: &Opts) -> Result<(), String> {
         } else if is_obj(path) {
             export::obj(&refs)
         } else if ends_with_ci(path, ".glb") {
-            export::glb(&refs, Some(sc))
+            if o.plant_maps.is_empty() {
+                export::glb(&refs, Some(sc))
+            } else {
+                if o.height_map.is_empty() {return Err(st("plant maps require a refined tree"));}
+                let path=cat!(&o.plant_maps,"/profile.txt");
+                let info=std::fs::read_to_string(&path).map_err(|e|read_failed(&path,&e))?;
+                let mut lines=info.lines();
+                let title=lines.next().unwrap_or("Tree");
+                let author=lines.next().unwrap_or("Bob");
+                let prefix=lines.next().unwrap_or("");
+                let mut maps=Vec::new();
+                for kind in ["bark","leaf"] {
+                    for role in ["basecolor","normal","roughness"] {
+                        let file=cat!(&o.plant_maps,"/",kind,"_",role,".png");
+                        maps.push(std::fs::read(&file).map_err(|e|read_failed(&file,&e))?);
+                    }
+                }
+                crate::plant_glb::package(&refs,&maps,title,author,prefix).ok_or_else(||st("expected eight surfaces and six PNGs"))?
+            }
         } else {
             return Err(cat!("unsupported output format: ", path));
         };

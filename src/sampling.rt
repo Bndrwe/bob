@@ -3,7 +3,7 @@
 use crate::at::{At, AtMut};
 use crate::conv::{Strict, ToF64};
 use crate::math::{rl, Real};
-use crate::ziggurat::{KI, WI, FI, KE, WE, FE};
+use crate::ziggurat::{FE, FI, KE, KI, WE, WI};
 
 fn mix(input: u32, key: &mut u32, multiplier: u32) -> u32 {
     let x = input ^ *key;
@@ -22,7 +22,10 @@ fn seeds(seed: u32) -> (u128, u128) {
         for j in 0..4usize {
             if i != j {
                 let x = mix(*pool.at(i), &mut key, 0x931e8875);
-                let y = pool.at(j).wrapping_mul(0xca01f9dd).wrapping_sub(x.wrapping_mul(0x4973f715));
+                let y = pool
+                    .at(j)
+                    .wrapping_mul(0xca01f9dd)
+                    .wrapping_sub(x.wrapping_mul(0x4973f715));
                 *pool.at_mut(j) = y ^ (y >> 16);
             }
         }
@@ -50,13 +53,20 @@ impl Sampler {
     pub fn new(seed: u32) -> Self {
         let (init, seq) = seeds(seed);
         let stream = (seq << 1) | 1;
-        let mut s = Self { state: stream.wrapping_add(init), stream, pending: None };
+        let mut s = Self {
+            state: stream.wrapping_add(init),
+            stream,
+            pending: None,
+        };
         s.next();
         s
     }
 
     pub fn next(&mut self) -> u64 {
-        self.state = self.state.wrapping_mul(0x2360ed051fc65da44385df649fccf645).wrapping_add(self.stream);
+        self.state = self
+            .state
+            .wrapping_mul(0x2360ed051fc65da44385df649fccf645)
+            .wrapping_add(self.stream);
         let hi = (self.state >> 64) as u64;
         let lo = (self.state & 0xffffffffffffffff) as u64;
         (hi ^ lo).rotate_right((hi >> 58) as u32)
@@ -73,11 +83,15 @@ impl Sampler {
     }
 
     pub fn below(&mut self, count: u32) -> u32 {
-        if count < 2 { return 0; }
+        if count < 2 {
+            return 0;
+        }
         let threshold = 0u32.wrapping_sub(count) % count;
         loop {
             let prod = (self.half() as u64).wrapping_mul(count as u64);
-            if (prod & 0xffffffff) >= threshold as u64 { return (prod >> 32) as u32; }
+            if (prod & 0xffffffff) >= threshold as u64 {
+                return (prod >> 32) as u32;
+            }
         }
     }
 
@@ -92,7 +106,9 @@ impl Sampler {
             let mag = (bits >> 9) & 0xfffffffffffff;
             let x = rl(mag.f64()) * *WI.at(layer);
             let sample = if bits & 256 == 0 { x } else { -x };
-            if mag < *KI.at(layer) { return sample; }
+            if mag < *KI.at(layer) {
+                return sample;
+            }
             if layer == 0 {
                 loop {
                     let dx = rl(-0.27366123732975827) * (-self.uniform()).0.ln_1p();
@@ -119,10 +135,16 @@ impl Sampler {
             let i = (raw & 255) as usize;
             let mag = raw >> 8;
             let x = rl(mag.f64()) * *WE.at(i);
-            if mag < *KE.at(i) { return x; }
-            if i == 0 { return rl(7.69711747013105) - (-self.uniform()).0.ln_1p(); }
+            if mag < *KE.at(i) {
+                return x;
+            }
+            if i == 0 {
+                return rl(7.69711747013105) - (-self.uniform()).0.ln_1p();
+            }
             let low = rl(*FE.at(i));
-            if (rl(*FE.at(i.minus(1))) - low) * self.uniform() + low < (-x).exp() { return x; }
+            if (rl(*FE.at(i.minus(1))) - low) * self.uniform() + low < (-x).exp() {
+                return x;
+            }
         }
     }
 }

@@ -6,8 +6,12 @@ use crate::math::{rl, Real};
 use std::num::MaybeNan;
 
 pub(crate) type Scalar = MaybeNan<f32>;
-pub(crate) fn f(x: f32) -> Scalar { Scalar::new(x) }
-pub(crate) fn value(x: Scalar) -> f32 { f32::from_bits(x.to_bits()) }
+pub(crate) fn f(x: f32) -> Scalar {
+    Scalar::new(x)
+}
+pub(crate) fn value(x: Scalar) -> f32 {
+    f32::from_bits(x.to_bits())
+}
 
 fn interpolate(a: Scalar, b: Scalar, c: Scalar, d: Scalar, t: Scalar) -> Scalar {
     let quadratic = f(2.0) * a - f(5.0) * b + f(4.0) * c - d;
@@ -21,11 +25,26 @@ fn weights(n: usize, count: usize, wrap: bool) -> Vec<([usize; 4], Scalar)> {
     let step = rl(last.f64()) / count.minus(1).f64();
     let mut k = 0usize;
     while k < count {
-        let x = if k.plus(1) == count { rl(last.f64()) } else { step * k.f64() };
+        let x = if k.plus(1) == count {
+            rl(last.f64())
+        } else {
+            step * k.f64()
+        };
         let i = x.floor().to_usize();
-        let a = if i == 0 { if wrap { last.minus(1) } else { 0 } } else { i.minus(1) };
+        let a = if i == 0 {
+            if wrap {
+                last.minus(1)
+            } else {
+                0
+            }
+        } else {
+            i.minus(1)
+        };
         let at = |j: usize| if wrap { j % last } else { j.min(last) };
-        out.push(([a, at(i), at(i.plus(1)), at(i.plus(2))], f((x - i.f64()).to_f32())));
+        out.push((
+            [a, at(i), at(i.plus(1)), at(i.plus(2))],
+            f((x - i.f64()).to_f32()),
+        ));
         k = k.plus(1);
     }
     out
@@ -37,14 +56,20 @@ fn winding(data: &mut Vec<f32>, rows: usize, cols: usize, amount: Real) {
     while i < rows.times(cols) {
         let j = i % cols;
         let u = data.at_mut(i.times(11).plus(6));
-        let shift = if j.plus(1) == cols { f(amount.to_f32()) } else { step * f(rl(j.f64()).to_f32()) };
+        let shift = if j.plus(1) == cols {
+            f(amount.to_f32())
+        } else {
+            step * f(rl(j.f64()).to_f32())
+        };
         *u = value(f(*u) + shift);
         i = i.plus(1);
     }
 }
 
 pub fn refine(mut data: Vec<f32>, rows: usize, cols: usize, height: usize, width: usize) -> Option<Vec<f32>> {
-    if rows < 2 || cols < 2 || height < 2 || width < 2 || data.len() != rows.times(cols).times(11) { return None; }
+    if rows < 2 || cols < 2 || height < 2 || width < 2 || data.len() != rows.times(cols).times(11) {
+        return None;
+    }
     let delta = f(*data.at(cols.minus(1).times(11).plus(6))) - f(*data.at(6));
     let loops = rl(value(delta) as f64).round();
     winding(&mut data, rows, cols, -loops);
@@ -64,7 +89,13 @@ pub fn refine(mut data: Vec<f32>, rows: usize, cols: usize, height: usize, width
             let mut k = 0usize;
             while k < 11 {
                 let get = |i: usize| *tmp.at(i.times(11).plus(k));
-                output.push(value(interpolate(get(cs[0]), get(cs[1]), get(cs[2]), get(cs[3]), *u)));
+                output.push(value(interpolate(
+                    get(cs[0]),
+                    get(cs[1]),
+                    get(cs[2]),
+                    get(cs[3]),
+                    *u,
+                )));
                 k += 1;
             }
         }
@@ -76,7 +107,9 @@ pub fn refine(mut data: Vec<f32>, rows: usize, cols: usize, height: usize, width
 /// Triangle strips first, then all tip fans and finally all reversed base fans.
 pub fn faces(rows: usize, cols: usize, count: usize, tip: bool, base: bool) -> Vec<u32> {
     let mut out = Vec::new();
-    if rows < 2 || cols < 2 { return out; }
+    if rows < 2 || cols < 2 {
+        return out;
+    }
     let stride = rows.times(cols);
     let mut i = 0usize;
     while i < count.times(stride) {
@@ -85,20 +118,29 @@ pub fn faces(rows: usize, cols: usize, count: usize, tip: bool, base: bool) -> V
             let b = i.plus(1).u32();
             let d = i.plus(cols).u32();
             let c = d.plus(1);
-            out.extend_from_slice(&[a,b,c,a,c,d]);
+            out.extend_from_slice(&[a, b, c, a, c, d]);
         }
         i = i.plus(1);
     }
     for reverse in [false, true] {
-        if (reverse && !base) || (!reverse && !tip) { continue; }
+        if (reverse && !base) || (!reverse && !tip) {
+            continue;
+        }
         let mut part = 0usize;
         while part < count {
-            let a = part.times(stride).plus(if reverse { 0 } else { stride.minus(cols) }).u32();
+            let a = part
+                .times(stride)
+                .plus(if reverse { 0 } else { stride.minus(cols) })
+                .u32();
             let mut j = 1usize;
             while j.plus(2) < cols {
                 let b = a.plus(j.u32());
                 let c = b.plus(1);
-                if reverse { out.extend_from_slice(&[c,b,a]); } else { out.extend_from_slice(&[a,b,c]); }
+                if reverse {
+                    out.extend_from_slice(&[c, b, a]);
+                } else {
+                    out.extend_from_slice(&[a, b, c]);
+                }
                 j = j.plus(1);
             }
             part = part.plus(1);
@@ -107,11 +149,14 @@ pub fn faces(rows: usize, cols: usize, count: usize, tip: bool, base: bool) -> V
     out
 }
 
-
 pub(crate) fn fade(a: f64, b: f64, x: Scalar) -> Scalar {
     let t = (x - f(rl(a).to_f32())) / f((rl(b) - a).to_f32());
-    if value(t) <= 0.0 { return f(0.0); }
-    if value(t) >= 1.0 { return f(1.0); }
+    if value(t) <= 0.0 {
+        return f(0.0);
+    }
+    if value(t) >= 1.0 {
+        return f(1.0);
+    }
     t * t * (f(3.0) - f(2.0) * t)
 }
 
@@ -136,13 +181,15 @@ pub fn finish_base(grid: &mut Vec<f32>, rows: usize, cols: usize, root: bool) {
             let mut z = f(0.0);
             let mut j = 0usize;
             while j < cols {
-                let k = index(i,j);
+                let k = index(i, j);
                 if j < sides {
                     x = x + f(*grid.at(k));
                     z = z + f(*grid.at(k.plus(2)));
                 }
                 let y = *grid.at(k.plus(1));
-                if y > value(high) { high = f(y); }
+                if y > value(high) {
+                    high = f(y);
+                }
                 j = j.plus(1);
             }
             let n = f(rl(sides.f64()).to_f32());
@@ -150,16 +197,20 @@ pub fn finish_base(grid: &mut Vec<f32>, rows: usize, cols: usize, root: bool) {
             i = i.plus(1);
         }
         let shallow = f(1.0) - fade(0.24, 0.38, high);
-        if value(shallow) == 0.0 { return; }
+        if value(shallow) == 0.0 {
+            return;
+        }
         let short = value(*radii.at(last) - *radii.at(0)) < 1.1;
         i = 0;
         for r in &radii {
             let envelope = fade(0.3, 0.68, *r) * (f(1.0) - fade(0.7, 1.94, *r));
             let lift = f(0.18) * envelope - f(0.052) * fade(1.55, 2.0, *r);
-            let bury = f(0.048) * (f(1.0) - fade(0.07, 0.12, high)) * (f(1.0) - fade(0.46, 0.79, at_fraction(i,last)));
+            let bury = f(0.048)
+                * (f(1.0) - fade(0.07, 0.12, high))
+                * (f(1.0) - fade(0.46, 0.79, at_fraction(i, last)));
             let mut j = 0usize;
             while j < cols {
-                let y = grid.at_mut(index(i,j).plus(1));
+                let y = grid.at_mut(index(i, j).plus(1));
                 if short {
                     *y = value(f(*y) - bury);
                 } else {
@@ -177,21 +228,22 @@ pub fn finish_base(grid: &mut Vec<f32>, rows: usize, cols: usize, root: bool) {
     let probe = (rl(count.f64()) * 0.19).round().to_usize();
     let mut j = 0usize;
     while j < cols {
-        let steep = fade(0.08, 0.29, f(*grid.at(index(probe,j).plus(1))));
-        let top = f(*grid.at(index(count,j).plus(1)));
-        let angle = f(grid.at(index(0,j)).atan2(*grid.at(index(0,j).plus(2))));
-        let ridge = f(0.20) + f(0.045) * trig(f(7.0) * angle + f(0.71), false)
+        let steep = fade(0.08, 0.29, f(*grid.at(index(probe, j).plus(1))));
+        let top = f(*grid.at(index(count, j).plus(1)));
+        let angle = f(grid.at(index(0, j)).atan2(*grid.at(index(0, j).plus(2))));
+        let ridge = f(0.20)
+            + f(0.045) * trig(f(7.0) * angle + f(0.71), false)
             + f(0.021) * trig(f(15.0) * angle - f(0.35), false);
         let mut i = 0usize;
         while i <= count {
-            let k = index(i,j);
-            let t = at_fraction(i,count);
+            let k = index(i, j);
+            let t = at_fraction(i, count);
             let x = f(*grid.at(k));
             let y = f(*grid.at(k.plus(1)));
             let z = f(*grid.at(k.plus(2)));
             let y = y + (t * top - y) * steep * (f(1.0) - fade(0.0, 0.97, t)) * f(0.91);
             let s = (f(1.0) - fade(-0.10, 0.45, y)) * (f(1.0) - fade(0.25, 0.99, t)) * steep;
-            let r = hypot(x,z);
+            let r = hypot(x, z);
             let scale = f(1.0) + s * ridge / (if value(r) < 0.1 { f(0.1) } else { r });
             *grid.at_mut(k) = value(x * scale);
             *grid.at_mut(k.plus(1)) = value(y);
@@ -213,22 +265,52 @@ fn madd(a: Scalar, b: Scalar, c: Scalar) -> Scalar {
 fn trig(x: Scalar, cosine: bool) -> Scalar {
     let magic = f(12582912.0);
     let q = madd(x, f(f32::from_bits(0x3f22f983)), magic) - magic;
-    let r = madd(q, f(f32::from_bits(0xa7c234c4)), madd(q, f(f32::from_bits(0xb4a8885a)), madd(q, f(f32::from_bits(0xbfc90fd8)), x)));
+    let r = madd(
+        q,
+        f(f32::from_bits(0xa7c234c4)),
+        madd(
+            q,
+            f(f32::from_bits(0xb4a8885a)),
+            madd(q, f(f32::from_bits(0xbfc90fd8)), x),
+        ),
+    );
     let s = r * r;
     let mut quadrant = rl(value(q) as f64).to_i64().rem_euclid(4);
-    if cosine { quadrant = (quadrant + 1) % 4; }
+    if cosine {
+        quadrant = (quadrant + 1) % 4;
+    }
     let result = if quadrant % 2 == 0 {
-        let p = madd(madd(madd(f(f32::from_bits(0x363e9dde)), s, f(f32::from_bits(0xb95035dd))), s, f(f32::from_bits(0x3c0888cd))), s, f(f32::from_bits(0xbe2aaaab)));
+        let p = madd(
+            madd(
+                madd(f(f32::from_bits(0x363e9dde)), s, f(f32::from_bits(0xb95035dd))),
+                s,
+                f(f32::from_bits(0x3c0888cd)),
+            ),
+            s,
+            f(f32::from_bits(0xbe2aaaab)),
+        );
         madd(p * s, r, r)
     } else {
-        let p = madd(madd(f(f32::from_bits(0x37cc730b)), s, f(f32::from_bits(0xbab6036e))), s, f(f32::from_bits(0x3d2aaa9e)));
+        let p = madd(
+            madd(f(f32::from_bits(0x37cc730b)), s, f(f32::from_bits(0xbab6036e))),
+            s,
+            f(f32::from_bits(0x3d2aaa9e)),
+        );
         madd(madd(p, s, f(f32::from_bits(0xbf000000))), s, f(1.0))
     };
-    if quadrant >= 2 { f(0.0) - result } else { result }
+    if quadrant >= 2 {
+        f(0.0) - result
+    } else {
+        result
+    }
 }
 
-pub(crate) fn sin(x: Scalar) -> Scalar { trig(x, false) }
-pub(crate) fn cos(x: Scalar) -> Scalar { trig(x, true) }
+pub(crate) fn sin(x: Scalar) -> Scalar {
+    trig(x, false)
+}
+pub(crate) fn cos(x: Scalar) -> Scalar {
+    trig(x, true)
+}
 
 pub(crate) fn grain(x: Scalar, y: Scalar, z: Scalar) -> Scalar {
     let coarse = x * f(3.51) + y * f(1.32) + f(2.9) * z + f(1.34) * sin(z * f(4.3) - y * f(0.98));
@@ -254,7 +336,8 @@ pub(crate) fn sum(values: &[Scalar]) -> Scalar {
                 i = i.plus(1);
             }
         }
-        total = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) + ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]));
+        total =
+            ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) + ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]));
     }
     while i < n {
         total = total + *values.at(i);
@@ -264,7 +347,7 @@ pub(crate) fn sum(values: &[Scalar]) -> Scalar {
 }
 
 fn length(x: Scalar, y: Scalar, z: Scalar) -> Scalar {
-    (x*x + y*y + z*z).sqrt()
+    (x * x + y * y + z * z).sqrt()
 }
 
 /// Emit the ring center, mean radius, normalized normal and three grain bands.
@@ -284,12 +367,18 @@ pub fn features(grid: &[f32], rows: usize, cols: usize) -> Vec<f32> {
             j = j.plus(1);
         }
         let count = f(rl(cols.minus(1).f64()).to_f32());
-        for x in &mut center { *x = *x / count; }
+        for x in &mut center {
+            *x = *x / count;
+        }
         distances.clear();
         j = 0;
         while j < cols {
             let k = index(j);
-            distances.push(length(f(*grid.at(k)) - center[0], f(*grid.at(k.plus(1))) - center[1], f(*grid.at(k.plus(2))) - center[2]));
+            distances.push(length(
+                f(*grid.at(k)) - center[0],
+                f(*grid.at(k.plus(1))) - center[1],
+                f(*grid.at(k.plus(2))) - center[2],
+            ));
             j = j.plus(1);
         }
         let radius = sum(&distances) / f(rl(cols.f64()).to_f32());
@@ -302,10 +391,20 @@ pub fn features(grid: &[f32], rows: usize, cols: usize) -> Vec<f32> {
             let nx = f(*grid.at(k.plus(3)));
             let ny = f(*grid.at(k.plus(4)));
             let nz = f(*grid.at(k.plus(5)));
-            let len = length(nx,ny,nz);
+            let len = length(nx, ny, nz);
             let denom = if value(len) < 1e-12 { f(1e-12) } else { len };
-            for item in [center[0],center[1],center[2],radius,nx/denom,ny/denom,nz/denom,grain(x,y,z),
-                grain(x*f(4.0),y*f(3.0),z*f(4.0)),grain(x*f(15.0),y*f(13.0),z*f(15.0))] {
+            for item in [
+                center[0],
+                center[1],
+                center[2],
+                radius,
+                nx / denom,
+                ny / denom,
+                nz / denom,
+                grain(x, y, z),
+                grain(x * f(4.0), y * f(3.0), z * f(4.0)),
+                grain(x * f(15.0), y * f(13.0), z * f(15.0)),
+            ] {
                 out.push(value(item));
             }
             j = j.plus(1);
@@ -315,22 +414,41 @@ pub fn features(grid: &[f32], rows: usize, cols: usize) -> Vec<f32> {
     out
 }
 
-
 pub(crate) type Point = [Scalar; 3];
 
 pub(crate) fn vec_at(grid: &[f32], k: usize) -> Point {
     [f(*grid.at(k)), f(*grid.at(k.plus(1))), f(*grid.at(k.plus(2)))]
 }
-pub(crate) fn difference(a: Point, b: Point) -> Point { [a[0]-b[0], a[1]-b[1], a[2]-b[2]] }
-pub(crate) fn dot(a: Point, b: Point) -> Scalar { a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
-pub(crate) fn cross(a: Point, b: Point) -> Point {
-    [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+pub(crate) fn difference(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-pub(crate) fn min(x: Scalar, y: Scalar) -> Scalar { if value(x) < value(y) { x } else { y } }
-pub(crate) fn max(x: Scalar, y: Scalar) -> Scalar { if value(x) > value(y) { x } else { y } }
+pub(crate) fn dot(a: Point, b: Point) -> Scalar {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub(crate) fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+pub(crate) fn min(x: Scalar, y: Scalar) -> Scalar {
+    if value(x) < value(y) {
+        x
+    } else {
+        y
+    }
+}
+pub(crate) fn max(x: Scalar, y: Scalar) -> Scalar {
+    if value(x) > value(y) {
+        x
+    } else {
+        y
+    }
+}
 pub(crate) fn norm(v: Point) -> Point {
-    let d = max(dot(v,v).sqrt(), f(1e-12));
-    [v[0]/d,v[1]/d,v[2]/d]
+    let d = max(dot(v, v).sqrt(), f(1e-12));
+    [v[0] / d, v[1] / d, v[2] / d]
 }
 
 fn sample(tile: &[f32], size: usize, u: Scalar, v: Scalar) -> Scalar {
@@ -338,55 +456,93 @@ fn sample(tile: &[f32], size: usize, u: Scalar, v: Scalar) -> Scalar {
         let x = rl(value(a * f(rl(size.f64()).to_f32()) - f(0.5)) as f64);
         let i = x.floor();
         let j = i.to_i64().rem_euclid(size as i64) as usize;
-        (j, j.plus(1) % size, x-i)
+        (j, j.plus(1) % size, x - i)
     };
-    let (x,x1,a) = coordinate(u);
-    let (y,y1,b) = coordinate(v);
+    let (x, x1, a) = coordinate(u);
+    let (y, y1, b) = coordinate(v);
     let read = |i: usize, j: usize| rl(*tile.at(j.times(size).plus(i)) as f64);
-    let row = |j: usize| read(x,j)*(1.0-a) + read(x1,j)*a;
-    f((row(y)*(1.0-b)+row(y1)*b).to_f32())
+    let row = |j: usize| read(x, j) * (1.0 - a) + read(x1, j) * a;
+    f((row(y) * (1.0 - b) + row(y1) * b).to_f32())
 }
 
 // Rational approximation for exp on the reduced interval (NumPy 2.3.4).
 fn decay(x: Scalar) -> Scalar {
-    if value(x) < -104.0 { return f(0.0); }
+    if value(x) < -104.0 {
+        return f(0.0);
+    }
     let magic = f(12582912.0);
     let q = madd(x, f(1.4426950408889634), magic) - magic;
     let r = madd(q, f(-1.42860677e-6), madd(q, f(-6.93145752e-1), x));
     let mut p = f(5.082762527590694e-4);
-    for c in [0.006757896990527505, 0.05114512081637298, 0.24736154348955208, 0.7257664613233124, 1.0] {
+    for c in [
+        0.006757896990527505,
+        0.05114512081637298,
+        0.24736154348955208,
+        0.7257664613233124,
+        1.0,
+    ] {
         p = madd(p, r, f(c));
     }
-    let d = madd(madd(f(0.0215950937568583),r,f(-0.27423353904116675)),r,f(1.0));
-    f((rl(value(p/d) as f64) * rl(2.0).powi(value(q) as i32)).to_f32())
+    let d = madd(madd(f(0.0215950937568583), r, f(-0.27423353904116675)), r, f(1.0));
+    f((rl(value(p / d) as f64) * rl(2.0).powi(value(q) as i32)).to_f32())
 }
 
-fn scars(angle: Scalar, y: Scalar, ripple: Scalar, flake: Scalar, depth: &mut Scalar,
-         u: &mut Scalar, v: &mut Scalar) -> Scalar {
+fn scars(
+    angle: Scalar,
+    y: Scalar,
+    ripple: Scalar,
+    flake: Scalar,
+    depth: &mut Scalar,
+    u: &mut Scalar,
+    v: &mut Scalar,
+) -> Scalar {
     let mut bruise = f(1.0);
-    for (a,h,size) in [(4.48,1.42,0.155),(5.65,2.02,0.112),(2.54,1.78,0.205),
-                       (1.03,0.92,0.103),(3.72,3.16,0.112),(4.86,1.09,0.046)] {
+    for (a, h, size) in [
+        (4.48, 1.42, 0.155),
+        (5.65, 2.02, 0.112),
+        (2.54, 1.78, 0.205),
+        (1.03, 0.92, 0.103),
+        (3.72, 3.16, 0.112),
+        (4.86, 1.09, 0.046),
+    ] {
         let pi = f(std::f32::consts::PI);
         let mut offset = angle - f(a) + pi;
-        if value(offset) < 0.0 { offset = offset + f(2.0)*pi; }
-        if value(offset) >= value(f(2.0)*pi) { offset = offset - f(2.0)*pi; }
+        if value(offset) < 0.0 {
+            offset = offset + f(2.0) * pi;
+        }
+        if value(offset) >= value(f(2.0) * pi) {
+            offset = offset - f(2.0) * pi;
+        }
         let dy = (y - f(h)) / f(rl(size).to_f32());
-        let dx = (offset - pi)*f(0.53)/f(rl(size).to_f32()) + f(0.13)*sin(dy*f(2.1)) + f(0.055)*ripple;
-        let r = (dx*dx + f(0.46)*dy*dy).sqrt() + f(0.076)*ripple + f(0.039)*flake;
-        let rim = (r-f(0.91))/f(0.24);
-        let gap = (r-f(0.60))/f(0.12);
-        let fissure = decay(-gap*gap);
-        let cavity = f(1.0)-fade(0.16,0.67,r*f(1.29));
-        *depth = *depth + f(rl(size).to_f32())*(f(0.27)*decay(-rim*rim)-f(0.18)*fissure-f(0.61)*cavity+f(0.12)*decay(-r*r*f(0.55)));
-        bruise = bruise*(f(1.0)-f(0.36)*fissure-f(0.77)*cavity);
-        *u = *u - f((rl(0.21)*size).to_f32())*dx*decay(-r*r*f(0.52));
-        *v = *v + f((rl(0.14)*size).to_f32())*dy*decay(-r*r*f(0.65));
+        let dx =
+            (offset - pi) * f(0.53) / f(rl(size).to_f32()) + f(0.13) * sin(dy * f(2.1)) + f(0.055) * ripple;
+        let r = (dx * dx + f(0.46) * dy * dy).sqrt() + f(0.076) * ripple + f(0.039) * flake;
+        let rim = (r - f(0.91)) / f(0.24);
+        let gap = (r - f(0.60)) / f(0.12);
+        let fissure = decay(-gap * gap);
+        let cavity = f(1.0) - fade(0.16, 0.67, r * f(1.29));
+        *depth = *depth
+            + f(rl(size).to_f32())
+                * (f(0.27) * decay(-rim * rim) - f(0.18) * fissure - f(0.61) * cavity
+                    + f(0.12) * decay(-r * r * f(0.55)));
+        bruise = bruise * (f(1.0) - f(0.36) * fissure - f(0.77) * cavity);
+        *u = *u - f((rl(0.21) * size).to_f32()) * dx * decay(-r * r * f(0.52));
+        *v = *v + f((rl(0.14) * size).to_f32()) * dy * decay(-r * r * f(0.65));
     }
     bruise
 }
 
-pub fn detail(grid: &mut Vec<f32>, rows: usize, cols: usize, order: i32, index: usize,
-              bands: &[f32], tile: &[f32], size: usize, collars: &[f32]) {
+pub fn detail(
+    grid: &mut Vec<f32>,
+    rows: usize,
+    cols: usize,
+    order: i32,
+    index: usize,
+    bands: &[f32],
+    tile: &[f32],
+    size: usize,
+    collars: &[f32],
+) {
     let root = order == -1;
     let trunk = order == 0;
     let sides = cols.minus(1);
@@ -395,7 +551,7 @@ pub fn detail(grid: &mut Vec<f32>, rows: usize, cols: usize, order: i32, index: 
     let mut i = 0usize;
     let mut loops = rl(0.0);
     while i < rows {
-        let t = at_fraction(i,last);
+        let t = at_fraction(i, last);
         let mut j = 0usize;
         let mut us = Vec::with_capacity(cols);
         let mut vs = Vec::with_capacity(cols);
@@ -409,37 +565,43 @@ pub fn detail(grid: &mut Vec<f32>, rows: usize, cols: usize, order: i32, index: 
             let wave = f(*bands.at(b.plus(7)));
             let ripple = f(*bands.at(b.plus(8)));
             let flake = f(*bands.at(b.plus(9)));
-            let a = f(((rl(2.0)*std::f64::consts::PI/sides.f64())*j.f64()).to_f32());
+            let a = f(((rl(2.0) * std::f64::consts::PI / sides.f64()) * j.f64()).to_f32());
             let y = f(*grid.at(p.plus(1)));
             let mut u = f(*grid.at(p.plus(6)));
             let mut v = f(*grid.at(p.plus(7)));
             let mut depth;
             if trunk {
-                depth = f(0.022)*wave + f(0.005)*ripple;
-                let bruise = scars(a,y,ripple,flake,&mut depth,&mut u,&mut v);
-                for ch in [8usize,9,10] {
+                depth = f(0.022) * wave + f(0.005) * ripple;
+                let bruise = scars(a, y, ripple, flake, &mut depth, &mut u, &mut v);
+                for ch in [8usize, 9, 10] {
                     let x = grid.at_mut(p.plus(ch));
-                    *x = value(f(*x)*bruise);
+                    *x = value(f(*x) * bruise);
                 }
-                depth = depth + (f(0.012)*sin(f(7.0)*a+f(1.85)*y+wave)+f(0.005)*sin(f(18.0)*a+y*f(3.2)+ripple))*fade(4.0,0.0,y);
-                u = u + (f(0.027)*wave+f(0.004)*ripple);
-                v = v + (f(0.042)*wave+f(0.009)*ripple);
+                depth = depth
+                    + (f(0.012) * sin(f(7.0) * a + f(1.85) * y + wave)
+                        + f(0.005) * sin(f(18.0) * a + y * f(3.2) + ripple))
+                        * fade(4.0, 0.0, y);
+                u = u + (f(0.027) * wave + f(0.004) * ripple);
+                v = v + (f(0.042) * wave + f(0.009) * ripple);
             } else {
-                depth = radius*(f(0.042)*wave+f(0.012)*ripple+f(0.021)*sin(a*f(5.0)+t*f(8.5)+f(rl(index.f64()).to_f32())));
-                u = u + (f(0.023)*wave+f(0.007)*ripple);
-                v = v + f(0.029)*wave;
+                depth = radius
+                    * (f(0.042) * wave
+                        + f(0.012) * ripple
+                        + f(0.021) * sin(a * f(5.0) + t * f(8.5) + f(rl(index.f64()).to_f32())));
+                u = u + (f(0.023) * wave + f(0.007) * ripple);
+                v = v + f(0.029) * wave;
                 if order == 1 {
-                    let inset = f((rl(0.24)*(*bands.at(3) as f64)).min(rl(0.058)).to_f32());
-                    let amt = inset*(f(1.0)-fade(0.0,0.058,t));
-                    for ch in [0usize,1,2] {
+                    let inset = f((rl(0.24) * (*bands.at(3) as f64)).min(rl(0.058)).to_f32());
+                    let amt = inset * (f(1.0) - fade(0.0, 0.058, t));
+                    for ch in [0usize, 1, 2] {
                         let x = grid.at_mut(p.plus(ch));
-                        *x = value(f(*x)-f(*bands.at(b.plus(4).plus(ch)))*amt);
+                        *x = value(f(*x) - f(*bands.at(b.plus(4).plus(ch))) * amt);
                     }
-                    depth = depth*fade(0.0,0.10,t);
+                    depth = depth * fade(0.0, 0.10, t);
                 }
                 if root && j > 0 {
-                    let diff = difference(vec_at(grid,p),vec_at(grid,p.minus(11)));
-                    distance = distance + dot(diff,diff).sqrt();
+                    let diff = difference(vec_at(grid, p), vec_at(grid, p.minus(11)));
+                    distance = distance + dot(diff, diff).sqrt();
                 }
             }
             arc.push(distance);
@@ -448,22 +610,30 @@ pub fn detail(grid: &mut Vec<f32>, rows: usize, cols: usize, order: i32, index: 
             depths.push(depth);
             j = j.plus(1);
         }
-        if i == 0 { loops = rl(value(*us.at(sides)-*us.at(0)) as f64).round(); }
-        let u_mean = sum(&us)/f(rl(cols.f64()).to_f32());
-        let v_mean = sum(&vs)/f(rl(cols.f64()).to_f32());
+        if i == 0 {
+            loops = rl(value(*us.at(sides) - *us.at(0)) as f64).round();
+        }
+        let u_mean = sum(&us) / f(rl(cols.f64()).to_f32());
+        let v_mean = sum(&vs) / f(rl(cols.f64()).to_f32());
         j = 0;
         while j < cols {
             let p = i.times(cols).plus(j).times(11);
             let mut u = *us.at(j);
             let mut v = *vs.at(j);
             if trunk || order == 1 {
-                let ramp = if j == sides { loops/2.0 } else { (loops/sides.f64())*j.f64()-loops/2.0 };
+                let ramp = if j == sides {
+                    loops / 2.0
+                } else {
+                    (loops / sides.f64()) * j.f64() - loops / 2.0
+                };
                 let regular = rl(value(u_mean) as f64) + ramp;
-                u = f((rl(value(f(0.45)*u) as f64)+0.55*regular).to_f32());
-                v = f(0.45)*v+f(0.55)*v_mean;
+                u = f((rl(value(f(0.45) * u) as f64) + 0.55 * regular).to_f32());
+                v = f(0.45) * v + f(0.55) * v_mean;
             } else if root {
-                if j > 0 { u = f(0.35)*u+f(0.65)*(*us.at(0)+*arc.at(j)/max(distance,f(1e-7))); }
-                v = f(0.35)*v+f(0.65)*v_mean;
+                if j > 0 {
+                    u = f(0.35) * u + f(0.65) * (*us.at(0) + *arc.at(j) / max(distance, f(1e-7)));
+                }
+                v = f(0.35) * v + f(0.65) * v_mean;
             }
             *grid.at_mut(p.plus(6)) = value(u);
             *grid.at_mut(p.plus(7)) = value(v);
@@ -471,64 +641,87 @@ pub fn detail(grid: &mut Vec<f32>, rows: usize, cols: usize, order: i32, index: 
         }
         i = i.plus(1);
     }
-    if trunk { ridges(grid,rows,cols,bands,collars,&mut depths); }
-    displace(grid,rows,cols,bands,&depths,tile,size,order);
+    if trunk {
+        ridges(grid, rows, cols, bands, collars, &mut depths);
+    }
+    displace(grid, rows, cols, bands, &depths, tile, size, order);
 }
 
-fn displace(grid: &mut Vec<f32>, rows: usize, cols: usize, bands: &[f32], depths: &[Scalar],
-            tile: &[f32], size: usize, order: i32) {
+fn displace(
+    grid: &mut Vec<f32>,
+    rows: usize,
+    cols: usize,
+    bands: &[f32],
+    depths: &[Scalar],
+    tile: &[f32],
+    size: usize,
+    order: i32,
+) {
     let sides = cols.minus(1);
     let last = rows.minus(1);
     let mut i = 0usize;
     while i < rows {
-        let t = at_fraction(i,last);
+        let t = at_fraction(i, last);
         let mut j = 0usize;
         while j < cols {
             let k = i.times(cols).plus(j);
             let p = k.times(11);
             let b = k.times(10);
             let r = f(*bands.at(b.plus(3)));
-            let n = vec_at(bands,b.plus(4));
+            let n = vec_at(bands, b.plus(4));
             let wave = f(*bands.at(b.plus(7)));
             let ripple = f(*bands.at(b.plus(8)));
             let flake = f(*bands.at(b.plus(9)));
-            let h = sample(tile,size,f(*grid.at(p.plus(6))),f(*grid.at(p.plus(7))));
+            let h = sample(tile, size, f(*grid.at(p.plus(6))), f(*grid.at(p.plus(7))));
             let mut y = f(*grid.at(p.plus(1)));
-            let mut depth = *depths.at(k) + h*min(f(0.032),f(0.13)*r);
-            depth = depth*(fade(0.0,0.096,y)*fade(0.007,0.065,r));
-            if order == -1 { depth = depth*fade(0.0,0.055,y); }
-            let w = f(0.52)*wave+f(0.30)*ripple+f(0.26)*flake+f(0.3)*n[1]-f(0.06)*n[0]-f(0.26)*h;
-            let mut moss = fade(0.09,0.53,w+f(0.35)-f(0.54)*min(y,f(1.5)))*(f(1.0)-fade(0.9,2.3,y));
-            moss = moss + (f(1.0)-moss)*fade(0.34,0.77,w)*fade(0.0,0.53,n[1]);
-            let lichen = fade(0.42,0.7,f(0.42)*ripple-f(0.33)*wave+f(0.29)*flake+f(0.28)*h);
-            let taper = if order == -1 { f(1.0) } else { fade(0.014,0.082,r) };
-            depth = depth + f(0.008)*moss*fade(0.01,0.18,y)*taper;
-            for ch in [0usize,1,2] {
+            let mut depth = *depths.at(k) + h * min(f(0.032), f(0.13) * r);
+            depth = depth * (fade(0.0, 0.096, y) * fade(0.007, 0.065, r));
+            if order == -1 {
+                depth = depth * fade(0.0, 0.055, y);
+            }
+            let w = f(0.52) * wave + f(0.30) * ripple + f(0.26) * flake + f(0.3) * n[1]
+                - f(0.06) * n[0]
+                - f(0.26) * h;
+            let mut moss =
+                fade(0.09, 0.53, w + f(0.35) - f(0.54) * min(y, f(1.5))) * (f(1.0) - fade(0.9, 2.3, y));
+            moss = moss + (f(1.0) - moss) * fade(0.34, 0.77, w) * fade(0.0, 0.53, n[1]);
+            let lichen = fade(
+                0.42,
+                0.7,
+                f(0.42) * ripple - f(0.33) * wave + f(0.29) * flake + f(0.28) * h,
+            );
+            let taper = if order == -1 {
+                f(1.0)
+            } else {
+                fade(0.014, 0.082, r)
+            };
+            depth = depth + f(0.008) * moss * fade(0.01, 0.18, y) * taper;
+            for ch in [0usize, 1, 2] {
                 let x = grid.at_mut(p.plus(ch));
-                *x = value(f(*x) + *n.at(ch)*depth);
+                *x = value(f(*x) + *n.at(ch) * depth);
             }
             y = f(*grid.at(p.plus(1)));
             if order == -1 {
-                y = y - (f(0.042)+f(0.026)*wave+f(0.012)*ripple)*fade(0.33,0.0,y);
-                y = y - f(0.067)*fade(0.56,0.94,t);
-                y = y + fade(0.16,0.51,t)*(f(0.034)*wave+f(0.016)*ripple);
+                y = y - (f(0.042) + f(0.026) * wave + f(0.012) * ripple) * fade(0.33, 0.0, y);
+                y = y - f(0.067) * fade(0.56, 0.94, t);
+                y = y + fade(0.16, 0.51, t) * (f(0.034) * wave + f(0.016) * ripple);
             } else if order == 0 {
-                y = y - f(0.068)*fade(0.15,0.0,y);
+                y = y - f(0.068) * fade(0.15, 0.0, y);
             }
             *grid.at_mut(p.plus(1)) = value(y);
-            let gain = f(1.0)+f(0.12)*wave+f(0.066)*ripple+f(0.039)*flake;
-            let shade = f(1.0)-f(0.15)*(f(1.0)-fade(0.0,0.18,y));
-            for (ch,m,l) in [(8usize,-0.39,0.32),(9,0.023,0.46),(10,-0.68,0.37)] {
+            let gain = f(1.0) + f(0.12) * wave + f(0.066) * ripple + f(0.039) * flake;
+            let shade = f(1.0) - f(0.15) * (f(1.0) - fade(0.0, 0.18, y));
+            for (ch, m, l) in [(8usize, -0.39, 0.32), (9, 0.023, 0.46), (10, -0.68, 0.37)] {
                 let col = grid.at_mut(p.plus(ch));
-                let base = f(value(max(f(*col),f(0.025))).powf(0.49));
-                *col = value(base*gain*shade*(f(1.0)+moss*f(m))+lichen*f(l));
+                let base = f(value(max(f(*col), f(0.025))).powf(0.49));
+                *col = value(base * gain * shade * (f(1.0) + moss * f(m)) + lichen * f(l));
             }
             j = j.plus(1);
         }
         i = i.plus(1);
     }
     if order == 2 {
-        for ch in [0usize,1,2] {
+        for ch in [0usize, 1, 2] {
             let mut foot = f(0.0);
             let mut j = 0usize;
             while j < sides {
@@ -539,7 +732,7 @@ fn displace(grid: &mut Vec<f32>, rows: usize, cols: usize, bands: &[f32], depths
             j = 0;
             while j < cols {
                 let x = grid.at_mut(j.times(11).plus(ch));
-                *x = value(foot+(f(*x)-foot)*f(0.77));
+                *x = value(foot + (f(*x) - foot) * f(0.77));
                 j = j.plus(1);
             }
         }
@@ -548,19 +741,28 @@ fn displace(grid: &mut Vec<f32>, rows: usize, cols: usize, bands: &[f32], depths
     while i < rows {
         let mut j = 0usize;
         while j < sides {
-            let at = |a: usize, b: usize| vec_at(grid,a.times(cols).plus(b).times(11));
-            let ds = difference(at(i,j.plus(1)%sides),at(i,if j == 0 { sides.minus(1) } else { j-1 }));
-            let mut dt = difference(at(i.plus(1).min(last),j),at(if i == 0 { 0 } else { i-1 },j));
-            if i != 0 && i != last { for v in &mut dt { *v = *v*f(0.5); } }
-            let mut geo = norm(cross(ds,dt));
+            let at = |a: usize, b: usize| vec_at(grid, a.times(cols).plus(b).times(11));
+            let ds = difference(
+                at(i, j.plus(1) % sides),
+                at(i, if j == 0 { sides.minus(1) } else { j - 1 }),
+            );
+            let mut dt = difference(at(i.plus(1).min(last), j), at(if i == 0 { 0 } else { i - 1 }, j));
+            if i != 0 && i != last {
+                for v in &mut dt {
+                    *v = *v * f(0.5);
+                }
+            }
+            let mut geo = norm(cross(ds, dt));
             let k = i.times(cols).plus(j);
-            let n = vec_at(bands,k.times(10).plus(4));
-            if value(dot(geo,n)) <= 0.0 { geo = n; }
-            for ch in [0usize,1,2] {
-                *geo.at_mut(ch) = *geo.at(ch)*f(0.83) + *n.at(ch)*f(0.17);
+            let n = vec_at(bands, k.times(10).plus(4));
+            if value(dot(geo, n)) <= 0.0 {
+                geo = n;
+            }
+            for ch in [0usize, 1, 2] {
+                *geo.at_mut(ch) = *geo.at(ch) * f(0.83) + *n.at(ch) * f(0.17);
             }
             let result = norm(geo);
-            for ch in [0usize,1,2] {
+            for ch in [0usize, 1, 2] {
                 *grid.at_mut(k.times(11).plus(3).plus(ch)) = value(*result.at(ch));
             }
             j = j.plus(1);
@@ -570,97 +772,124 @@ fn displace(grid: &mut Vec<f32>, rows: usize, cols: usize, bands: &[f32], depths
     i = 0;
     while i < rows {
         let begin = i.times(cols).times(11);
-        for ch in [0usize,1,2,3,4,5,8,9,10] {
+        for ch in [0usize, 1, 2, 3, 4, 5, 8, 9, 10] {
             *grid.at_mut(begin.plus(sides.times(11)).plus(ch)) = *grid.at(begin.plus(ch));
         }
         i = i.plus(1);
     }
 }
 
-fn ridges(grid: &mut Vec<f32>, rows: usize, cols: usize, bands: &[f32], collars: &[f32], depths: &mut Vec<Scalar>) {
+fn ridges(
+    grid: &mut Vec<f32>,
+    rows: usize,
+    cols: usize,
+    bands: &[f32],
+    collars: &[f32],
+    depths: &mut Vec<Scalar>,
+) {
     let sides = cols.minus(1);
-    let center = |i: usize| vec_at(bands,i.times(cols).times(10));
-    let angle = |j: usize| f(((rl(2.0)*std::f64::consts::PI / sides.f64())*j.f64()).to_f32());
+    let center = |i: usize| vec_at(bands, i.times(cols).times(10));
+    let angle = |j: usize| f(((rl(2.0) * std::f64::consts::PI / sides.f64()) * j.f64()).to_f32());
     let mut arc = vec![f(0.0)];
     let mut i = 1usize;
     while i < rows {
-        let d = difference(center(i),center(i.minus(1)));
-        arc.push(*arc.at(i.minus(1))+dot(d,d).sqrt());
+        let d = difference(center(i), center(i.minus(1)));
+        arc.push(*arc.at(i.minus(1)) + dot(d, d).sqrt());
         i = i.plus(1);
     }
     let mut offset = 0usize;
     while offset.plus(96) <= collars.len() {
-        let foot = |j: usize| vec_at(collars,offset.plus(j.times(3)));
-        let mut origin = [f(0.0);3];
+        let foot = |j: usize| vec_at(collars, offset.plus(j.times(3)));
+        let mut origin = [f(0.0); 3];
         let mut j = 0usize;
         while j < 32 {
             let v = foot(j);
-            for ch in [0usize,1,2] { *origin.at_mut(ch) = *origin.at(ch)+*v.at(ch); }
+            for ch in [0usize, 1, 2] {
+                *origin.at_mut(ch) = *origin.at(ch) + *v.at(ch);
+            }
             j += 1;
         }
-        for x in &mut origin { *x = *x/f(32.0); }
+        for x in &mut origin {
+            *x = *x / f(32.0);
+        }
         let mut row = 0usize;
         let mut best = f(1e30);
         i = 0;
         while i < rows {
-            let v = difference(center(i),origin);
-            let d = dot(v,v).sqrt();
-            if value(d) < value(best) { best = d; row = i; }
+            let v = difference(center(i), origin);
+            let d = dot(v, v).sqrt();
+            if value(d) < value(best) {
+                best = d;
+                row = i;
+            }
             i = i.plus(1);
         }
-        let axis = norm(difference(center(row.plus(1).min(rows.minus(1))),center(if row == 0 { 0 } else { row-1 })));
-        let delta = difference(origin,center(row));
-        let lateral = norm(cross(axis,delta));
-        let facing = cross(lateral,axis);
+        let axis = norm(difference(
+            center(row.plus(1).min(rows.minus(1))),
+            center(if row == 0 { 0 } else { row - 1 }),
+        ));
+        let delta = difference(origin, center(row));
+        let lateral = norm(cross(axis, delta));
+        let facing = cross(lateral, axis);
         let mut lengths = Vec::with_capacity(sides);
         let mut mid = f(0.0);
         let mut score = f(-2.0);
         j = 0;
         while j < sides {
-            let v = difference(vec_at(grid,row.times(cols).plus(j).times(11)),center(row));
-            lengths.push(dot(v,v).sqrt());
-            let s = dot(norm(v),facing);
-            if value(s) > value(score) { score = s; mid = angle(j); }
+            let v = difference(vec_at(grid, row.times(cols).plus(j).times(11)), center(row));
+            lengths.push(dot(v, v).sqrt());
+            let s = dot(norm(v), facing);
+            if value(s) > value(score) {
+                score = s;
+                mid = angle(j);
+            }
             j = j.plus(1);
         }
-        let radius = sum(&lengths)/f(rl(sides.f64()).to_f32());
+        let radius = sum(&lengths) / f(rl(sides.f64()).to_f32());
         let mut width = f(0.0);
         let mut height = f(0.0);
         j = 0;
         while j < 32 {
-            let v = difference(foot(j),origin);
-            width = max(width,f(value(dot(v,lateral)).abs()));
-            height = max(height,f(value(dot(v,axis)).abs()));
+            let v = difference(foot(j), origin);
+            width = max(width, f(value(dot(v, lateral)).abs()));
+            height = max(height, f(value(dot(v, axis)).abs()));
             j += 1;
         }
         offset = offset.plus(96);
-        if value(radius) < 0.16 || value(dot(delta,facing)) < value(f(0.3)*radius) || value(height) == 0.0 { continue; }
-        let spread = f(value(max(f(0.1),min(f(0.92),width/radius))).asin());
+        if value(radius) < 0.16 || value(dot(delta, facing)) < value(f(0.3) * radius) || value(height) == 0.0
+        {
+            continue;
+        }
+        let spread = f(value(max(f(0.1), min(f(0.92), width / radius))).asin());
         let pi = f(std::f32::consts::PI);
         i = 0;
         while i < rows {
-            let y = (*arc.at(i)-*arc.at(row))/height;
+            let y = (*arc.at(i) - *arc.at(row)) / height;
             if value(y) >= -2.25 && value(y) < 2.25 {
                 j = 0;
                 while j < cols {
                     let k = i.times(cols).plus(j);
                     let p = k.times(11);
-                    let mut d = angle(j)-mid+pi;
-                    if value(d) < 0.0 { d = d+f(2.0)*pi; }
-                    if value(d) >= value(f(2.0)*pi) { d = d-f(2.0)*pi; }
-                    let x = (d-pi)/spread;
-                    let rho = (x*x+y*y).sqrt();
-                    let bulge = (rho-f(0.97))/f(0.28);
-                    let crease = (rho-f(0.75))/f(0.115);
-                    let roll = decay(-bulge*bulge);
-                    let line = decay(-crease*crease);
-                    *depths.at_mut(k) = *depths.at(k)+width*(f(0.073)*roll-f(0.025)*line);
-                    for ch in [8usize,9,10] {
+                    let mut d = angle(j) - mid + pi;
+                    if value(d) < 0.0 {
+                        d = d + f(2.0) * pi;
+                    }
+                    if value(d) >= value(f(2.0) * pi) {
+                        d = d - f(2.0) * pi;
+                    }
+                    let x = (d - pi) / spread;
+                    let rho = (x * x + y * y).sqrt();
+                    let bulge = (rho - f(0.97)) / f(0.28);
+                    let crease = (rho - f(0.75)) / f(0.115);
+                    let roll = decay(-bulge * bulge);
+                    let line = decay(-crease * crease);
+                    *depths.at_mut(k) = *depths.at(k) + width * (f(0.073) * roll - f(0.025) * line);
+                    for ch in [8usize, 9, 10] {
                         let c = grid.at_mut(p.plus(ch));
-                        *c = value(f(*c)*(f(1.0)-f(0.19)*line));
+                        *c = value(f(*c) * (f(1.0) - f(0.19) * line));
                     }
                     let u = grid.at_mut(p.plus(6));
-                    *u = value(f(*u)-f(0.12)*spread*x*(f(1.0)-fade(0.48,2.2,rho)));
+                    *u = value(f(*u) - f(0.12) * spread * x * (f(1.0) - fade(0.48, 2.2, rho)));
                     j = j.plus(1);
                 }
             }
@@ -680,7 +909,9 @@ fn unpack(mesh: &Surface, start: usize, count: usize) -> Vec<f32> {
         let n = mesh.normals.at(i);
         let uv = mesh.uvs.at(i);
         let c = mesh.colours.at(i);
-        for x in [p.x,p.y,p.z,n.x,n.y,n.z,uv[0],uv[1],c.x,c.y,c.z] { data.push(x.to_f32()); }
+        for x in [p.x, p.y, p.z, n.x, n.y, n.z, uv[0], uv[1], c.x, c.y, c.z] {
+            data.push(x.to_f32());
+        }
         i = i.plus(1);
     }
     data
@@ -691,26 +922,36 @@ fn append(mesh: &mut Surface, data: &[f32], indices: &[u32]) {
     let mut i = 0usize;
     while i < data.len() {
         let read = |k: usize| *data.at(i.plus(k)) as f64;
-        mesh.positions.push(vf(read(0),read(1),read(2)));
-        mesh.normals.push(vf(read(3),read(4),read(5)));
-        mesh.uvs.push([rl(read(6)),rl(read(7))]);
-        mesh.colours.push(vf(read(8),read(9),read(10)));
+        mesh.positions.push(vf(read(0), read(1), read(2)));
+        mesh.normals.push(vf(read(3), read(4), read(5)));
+        mesh.uvs.push([rl(read(6)), rl(read(7))]);
+        mesh.colours.push(vf(read(8), read(9), read(10)));
         i = i.plus(11);
     }
-    for id in indices { mesh.indices.push(offset.plus(*id as usize)); }
+    for id in indices {
+        mesh.indices.push(offset.plus(*id as usize));
+    }
 }
 
 pub(crate) fn empty() -> Surface {
-    Surface { positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), colours: Vec::new(), indices: Vec::new() }
+    Surface {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        colours: Vec::new(),
+        indices: Vec::new(),
+    }
 }
 
 pub fn wood_parts(mesh: &Surface, png: &[u8]) -> Result<Wood, &'static str> {
     let (size, image) = crate::height::height_png(png).ok_or("invalid 16-bit height image")?;
-    if size != 4096 { return Err("wood detail requires a 4096 square height image"); }
+    if size != 4096 {
+        return Err("wood detail requires a 4096 square height image");
+    }
     let mut tiles = Vec::new();
     let mut previous = image;
     let mut dim = size;
-    for step in [8usize,2,2] {
+    for step in [8usize, 2, 2] {
         previous = crate::height::reduce(&previous, dim, step).ok_or("invalid height image")?;
         dim /= step;
         let mut tile = Vec::with_capacity(dim.times(dim));
@@ -719,11 +960,11 @@ pub fn wood_parts(mesh: &Surface, png: &[u8]) -> Result<Wood, &'static str> {
             row -= 1;
             let mut j = 0usize;
             while j < dim {
-                tile.push(value(f(*previous.at(row.times(dim).plus(j)))-f(0.5)));
+                tile.push(value(f(*previous.at(row.times(dim).plus(j))) - f(0.5)));
                 j = j.plus(1);
             }
         }
-        tiles.push((dim,tile));
+        tiles.push((dim, tile));
     }
     let mut pieces = Vec::new();
     let mut collars = Vec::new();
@@ -739,87 +980,114 @@ pub fn wood_parts(mesh: &Surface, png: &[u8]) -> Result<Wood, &'static str> {
             i = i.plus(6);
         }
         let count = end.plus(1).minus(begin);
-        if cols < 2 || count % cols != 0 || (count / cols).minus(1).times(cols.minus(1)).times(6) != i.minus(first) {
+        if cols < 2
+            || count % cols != 0
+            || (count / cols).minus(1).times(cols.minus(1)).times(6) != i.minus(first)
+        {
             return Err("expected a sequence of regular ring grids");
         }
         if cols == 33 {
             let mut j = 0usize;
             while j < 32 {
                 let p = mesh.positions.at(begin.plus(j));
-                collars.extend_from_slice(&[p.x.to_f32(),p.y.to_f32(),p.z.to_f32()]);
+                collars.extend_from_slice(&[p.x.to_f32(), p.y.to_f32(), p.z.to_f32()]);
                 j += 1;
             }
         }
         pieces.push((begin, count, cols));
     }
-    let mut groups = vec![empty(),empty(),empty(),empty()];
+    let mut groups = vec![empty(), empty(), empty(), empty()];
     let mut axes = Vec::new();
     let mut tips = Vec::new();
     let mut twigs = Vec::new();
     let mut index = 0usize;
-    for (begin,count,cols) in pieces {
-        let (group,h,w,map) = match cols {
-            129 if index == 0 => (1usize,1369usize,577usize,0usize),
-            13 => (0,129,65,1),
-            9 => (0,49,33,1),
-            33 if index < 1100 => (2,201,81,1),
-            33 => (2,97,49,1),
-            15 => (3,23,17,2),
+    for (begin, count, cols) in pieces {
+        let (group, h, w, map) = match cols {
+            129 if index == 0 => (1usize, 1369usize, 577usize, 0usize),
+            13 => (0, 129, 65, 1),
+            9 => (0, 49, 33, 1),
+            33 if index < 1100 => (2, 201, 81, 1),
+            33 => (2, 97, 49, 1),
+            15 => (3, 23, 17, 2),
             7 if count == 49 => {
-                let mut data = unpack(mesh,begin,count);
-                twig(&mut data,&mut axes);
+                let mut data = unpack(mesh, begin, count);
+                twig(&mut data, &mut axes);
                 twigs.extend_from_slice(&data);
                 index = index.plus(1);
                 continue;
             }
             _ => return Err("unsupported growth ring layout"),
         };
-        let data = unpack(mesh,begin,count);
+        let data = unpack(mesh, begin, count);
         if group >= 2 {
             let n = count / cols;
-            if n < 8 { return Err("missing branch support rings"); }
-            let span = |a: usize,b: usize| {
-                let d = difference(axis(&data,a,cols),axis(&data,b,cols));
-                value(dot(d,d).sqrt())
-            };
-            if group == 2 || span(n.minus(1),n.minus(7)) > 0.52 {
-                support(&mut tips,&data,n.minus(7),cols,if group == 2 { 6 } else { 2 });
+            if n < 8 {
+                return Err("missing branch support rings");
             }
-            if group == 3 && span(n.minus(1),0) > 2.7 {
-                support(&mut tips,&data,1,cols,3);
+            let span = |a: usize, b: usize| {
+                let d = difference(axis(&data, a, cols), axis(&data, b, cols));
+                value(dot(d, d).sqrt())
+            };
+            if group == 2 || span(n.minus(1), n.minus(7)) > 0.52 {
+                support(&mut tips, &data, n.minus(7), cols, if group == 2 { 6 } else { 2 });
+            }
+            if group == 3 && span(n.minus(1), 0) > 2.7 {
+                support(&mut tips, &data, 1, cols, 3);
             }
         }
-        let mut grid = refine(data,count/cols,cols,h,w).ok_or("invalid ring count")?;
-        if group < 2 { finish_base(&mut grid,h,w,group == 0); }
-        let bands = features(&grid,h,w);
-        let (size,tile) = tiles.at(map);
-        detail(&mut grid,h,w,(group as i32)-1,index,&bands,tile,*size,&collars);
-        let indices = faces(h,w,1,group != 0,false);
-        append(groups.at_mut(group),&grid,&indices);
+        let mut grid = refine(data, count / cols, cols, h, w).ok_or("invalid ring count")?;
+        if group < 2 {
+            finish_base(&mut grid, h, w, group == 0);
+        }
+        let bands = features(&grid, h, w);
+        let (size, tile) = tiles.at(map);
+        detail(
+            &mut grid,
+            h,
+            w,
+            (group as i32) - 1,
+            index,
+            &bands,
+            tile,
+            *size,
+            &collars,
+        );
+        let indices = faces(h, w, 1, group != 0, false);
+        append(groups.at_mut(group), &grid, &indices);
         index = index.plus(1);
     }
     let mut shoots = empty();
-    append(&mut shoots,&twigs,&faces(7,7,axes.len()/21,true,true));
+    append(&mut shoots, &twigs, &faces(7, 7, axes.len() / 21, true, true));
     groups.push(shoots);
-    Ok(Wood { parts: groups, axes, tips })
+    Ok(Wood {
+        parts: groups,
+        axes,
+        tips,
+    })
 }
 
 fn axis(grid: &[f32], row: usize, cols: usize) -> Point {
-    let mut center = [f(0.0);3];
+    let mut center = [f(0.0); 3];
     let mut j = 0usize;
     while j < cols.minus(1) {
-        let p = vec_at(grid,row.times(cols).plus(j).times(11));
-        for k in [0usize,1,2] { *center.at_mut(k) = *center.at(k) + *p.at(k); }
+        let p = vec_at(grid, row.times(cols).plus(j).times(11));
+        for k in [0usize, 1, 2] {
+            *center.at_mut(k) = *center.at(k) + *p.at(k);
+        }
         j = j.plus(1);
     }
-    for x in &mut center { *x = *x / f(rl(cols.minus(1).f64()).to_f32()); }
+    for x in &mut center {
+        *x = *x / f(rl(cols.minus(1).f64()).to_f32());
+    }
     center
 }
 
 fn support(dest: &mut Vec<f32>, grid: &[f32], start: usize, cols: usize, copies: usize) {
     let mut i = 0usize;
     while i < copies.times(7) {
-        for v in axis(grid,start.plus(i%7),cols) { dest.push(value(v)); }
+        for v in axis(grid, start.plus(i % 7), cols) {
+            dest.push(value(v));
+        }
         i = i.plus(1);
     }
 }
@@ -827,19 +1095,21 @@ fn support(dest: &mut Vec<f32>, grid: &[f32], start: usize, cols: usize, copies:
 fn twig(grid: &mut Vec<f32>, axes: &mut Vec<f32>) {
     let mut i = 0usize;
     while i < 7 {
-        let center = axis(grid,i,7);
-        for x in center { axes.push(value(x)); }
-        let radius = f((rl(0.00325)+((rl(0.00115)-0.00325)/6.0)*i.f64()).to_f32());
+        let center = axis(grid, i, 7);
+        for x in center {
+            axes.push(value(x));
+        }
+        let radius = f((rl(0.00325) + ((rl(0.00115) - 0.00325) / 6.0) * i.f64()).to_f32());
         let mut j = 0usize;
         while j < 7 {
             let offset = i.times(7).plus(j).times(11);
-            let delta = difference(vec_at(grid,offset),center);
+            let delta = difference(vec_at(grid, offset), center);
             let normal = norm(delta);
-            let width = max(dot(delta,delta).sqrt(),radius);
-            for ch in [0usize,1,2] {
-                *grid.at_mut(offset.plus(ch)) = value(*center.at(ch) + *normal.at(ch)*width);
+            let width = max(dot(delta, delta).sqrt(), radius);
+            for ch in [0usize, 1, 2] {
+                *grid.at_mut(offset.plus(ch)) = value(*center.at(ch) + *normal.at(ch) * width);
                 let tint = grid.at_mut(offset.plus(8).plus(ch));
-                *tint = value(max(f(0.27),f(*tint))).powf(0.4);
+                *tint = value(max(f(0.27), f(*tint))).powf(0.4);
             }
             j += 1;
         }

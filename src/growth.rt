@@ -101,9 +101,8 @@ impl<'a> Recipe<'a> {
     }
 }
 
-
-use crate::math::{v3, vf, V3};
 use crate::conv::{Strict, ToF64};
+use crate::math::{v3, vf, V3};
 
 #[derive(Clone, Copy)]
 pub struct GrowthStream(pub u32);
@@ -176,8 +175,17 @@ impl Recipe<'_> {
         let ratio = height / base_height;
         let capacity = clamp(3600.0 / count, rl(1.0), rl(3.4));
         let spacing = clamp(ratio.powf(rl(0.78)), rl(0.18), capacity.sqrt().min(rl(1.8)));
-        let buds = clamp((capacity / spacing - 1.0).min(ratio.powf(rl(0.6)) - 1.0), rl(0.0), rl(1.0));
-        Ok([ratio.powf(rl(-0.49)).min(rl(1.65)), (1.0 / ratio).min(rl(5.0)), spacing, buds])
+        let buds = clamp(
+            (capacity / spacing - 1.0).min(ratio.powf(rl(0.6)) - 1.0),
+            rl(0.0),
+            rl(1.0),
+        );
+        Ok([
+            ratio.powf(rl(-0.49)).min(rl(1.65)),
+            (1.0 / ratio).min(rl(5.0)),
+            spacing,
+            buds,
+        ])
     }
 
     pub fn leader(&self, fraction: Real) -> Result<V3, &'static str> {
@@ -226,14 +234,20 @@ pub struct Section {
 }
 
 fn direction(v: V3, fallback: V3) -> V3 {
-    if v.len2() < rl(1e-12) { fallback } else { v.norm() }
+    if v.len2() < rl(1e-12) {
+        fallback
+    } else {
+        v.norm()
+    }
 }
 
 impl Form {
     /// Parallel transport along the centerline keeps consecutive rings aligned.
     pub fn sections(&self, points: &[V3], taper: Real) -> Vec<Section> {
         let mut out = Vec::with_capacity(points.len());
-        if points.len() < 2 { return out; }
+        if points.len() < 2 {
+            return out;
+        }
         let last = points.len() - 1;
         let up = vf(0.0, 1.0, 0.0);
         let mut side = vf(1.0, 0.0, 0.0);
@@ -252,7 +266,15 @@ impl Form {
             let across = direction(tangent.cross(side), vf(0.0, 0.0, 1.0));
             let radius = self.radius * (0.027 + 0.973 * (1.0 - t).powf(taper));
             let flare = self.flare * (-t * 20.0).exp();
-            out.push(Section { center: *center, tangent, side, across, radius, flare, distance });
+            out.push(Section {
+                center: *center,
+                tangent,
+                side,
+                across,
+                radius,
+                flare,
+                distance,
+            });
             i = i.plus(1);
         }
         out
@@ -270,7 +292,11 @@ pub struct Surface {
 
 pub fn channel(value: Real) -> Real {
     let c = value / 255.0;
-    if c < rl(0.04045) { c * 0.0773993808 } else { (c * 0.9478672986 + 0.0521327014).powf(rl(2.4)) }
+    if c < rl(0.04045) {
+        c * 0.0773993808
+    } else {
+        (c * 0.9478672986 + 0.0521327014).powf(rl(2.4))
+    }
 }
 
 pub fn tint_ratio(young: Real, old: Real) -> Real {
@@ -278,9 +304,18 @@ pub fn tint_ratio(young: Real, old: Real) -> Real {
 }
 
 impl Recipe<'_> {
-    pub fn stem_surface(&self, sections: &[Section], sides: usize, phase: Real,
-                        bark: &crate::bark::Field, old: V3, young: V3) -> Result<Surface, &'static str> {
-        if sides < 3 || sections.len() < 2 { return Err("incomplete stem"); }
+    pub fn stem_surface(
+        &self,
+        sections: &[Section],
+        sides: usize,
+        phase: Real,
+        bark: &crate::bark::Field,
+        old: V3,
+        young: V3,
+    ) -> Result<Surface, &'static str> {
+        if sides < 3 || sections.len() < 2 {
+            return Err("incomplete stem");
+        }
         let cols = sides.plus(1);
         let count = cols.times(sections.len());
         let mut mesh = Surface {
@@ -297,7 +332,11 @@ impl Recipe<'_> {
         let circumference = rl(2.0) * std::f64::consts::PI * self.form()?.radius;
         let loops = (circumference / (0.91 * scale) + 0.5).floor().max(rl(1.0));
         let tile = (1.14 * scale).min((circumference * 1.6).max(rl(0.15)));
-        let ratio = v3(tint_ratio(young.x, old.x), tint_ratio(young.y, old.y), tint_ratio(young.z, old.z));
+        let ratio = v3(
+            tint_ratio(young.x, old.x),
+            tint_ratio(young.y, old.y),
+            tint_ratio(young.z, old.z),
+        );
         let mut i = 0usize;
         for frame in sections {
             let t = rl(i.f64()) / sections.len().minus(1).f64();
@@ -311,23 +350,39 @@ impl Recipe<'_> {
                 let grain = 13.0 * a + 5.0 * t + phase;
                 let fluting = 0.029 * grain.sin() + 0.019 * (9.0 * a - 6.0 * t + phase).sin();
                 let ripple = 0.012 * (23.0 * a + (9.0 * t + phase).sin() * 2.0 + (41.0 * t).sin()).sin()
-                    + 0.007 * (29.0 * a + t * 25.0 + phase).sin() + 0.003 * (a * 44.0 + 12.0 * t).cos();
-                let k = ripple + fluting + 1.0 + 0.056 * (5.0 * a + 3.0 * t).sin()
-                    + 0.035 * (3.0 * a - 2.0 * t).cos() + frame.flare * (1.0 + 0.35 * (9.0 * a + 2.0 * t).cos());
+                    + 0.007 * (29.0 * a + t * 25.0 + phase).sin()
+                    + 0.003 * (a * 44.0 + 12.0 * t).cos();
+                let k = ripple
+                    + fluting
+                    + 1.0
+                    + 0.056 * (5.0 * a + 3.0 * t).sin()
+                    + 0.035 * (3.0 * a - 2.0 * t).cos()
+                    + frame.flare * (1.0 + 0.35 * (9.0 * a + 2.0 * t).cos());
                 let drift = bark.noise(fraction, t, 5, 11) - 0.5;
                 let u = fraction * loops + phase + (0.12 * drift + 0.14 * (9.0 * t + phase).sin());
-                let v = frame.distance / tile + phase + 0.78 * (0.16 * drift + 0.073 * (3.0 * a + 4.0 * t).cos());
+                let v =
+                    frame.distance / tile + phase + 0.78 * (0.16 * drift + 0.073 * (3.0 * a + 4.0 * t).cos());
                 let relief = (0.019 * scale).min(frame.radius * 0.065) * bark.relief(u, v) * (1.0 - youth);
                 let stain = bark.noise(fraction, t, 8, 6) - 0.5;
                 let mut p = frame.center.add(n.mul(k * frame.radius + relief));
                 p.y = if i == 0 { rl(0.0) } else { p.y.max(rl(0.0)) };
-                let moss = weather * (1.0 - p.y / (height * 0.21)).max(rl(0.0))
+                let moss = weather
+                    * (1.0 - p.y / (height * 0.21)).max(rl(0.0))
                     * (0.6 + 0.4 * (a * 4.0 + phase + t * 15.0).sin());
-                let open = (0.6 + 0.4 * (t * 7.0).min(rl(1.0))) * (0.68 + 0.32 * (p.y / (0.06 * height)).min(rl(1.0)));
+                let open = (0.6 + 0.4 * (t * 7.0).min(rl(1.0)))
+                    * (0.68 + 0.32 * (p.y / (0.06 * height)).min(rl(1.0)));
                 let tint = open * (1.0 + stain * 0.49);
-                let color = v3(tint * (1.0 - 0.52 * moss), tint * (1.0 + 0.09 * moss), tint * (1.0 - 0.45 * moss));
-                let slope = 0.12 * (5.0 * a + 3.0 * t).sin() + 0.1 * grain.cos() + frame.flare * 0.39 * (9.0 * a + 2.0 * t).sin();
-                n = n.add(frame.side.mul(-slope * a.sin())).add(frame.across.mul(slope * a.cos()))
+                let color = v3(
+                    tint * (1.0 - 0.52 * moss),
+                    tint * (1.0 + 0.09 * moss),
+                    tint * (1.0 - 0.45 * moss),
+                );
+                let slope = 0.12 * (5.0 * a + 3.0 * t).sin()
+                    + 0.1 * grain.cos()
+                    + frame.flare * 0.39 * (9.0 * a + 2.0 * t).sin();
+                n = n
+                    .add(frame.side.mul(-slope * a.sin()))
+                    .add(frame.across.mul(slope * a.cos()))
                     .add(frame.tangent.mul(0.065 + frame.flare * 0.38));
                 let b = mesh.positions.len();
                 mesh.positions.push(p);
@@ -336,7 +391,8 @@ impl Recipe<'_> {
                 mesh.uvs.push([u, v]);
                 if i > 0 && s > 0 {
                     let a = b.minus(cols).minus(1);
-                    mesh.indices.extend_from_slice(&[a, a.plus(1), b, a, b, b.minus(1)]);
+                    mesh.indices
+                        .extend_from_slice(&[a, a.plus(1), b, a, b, b.minus(1)]);
                 }
                 s = s.plus(1);
             }
@@ -347,8 +403,15 @@ impl Recipe<'_> {
 }
 
 impl Recipe<'_> {
-    pub fn stem(&self, seed: u32, sides: usize, intervals: usize, old: V3, young: V3, part: &str)
-        -> Result<Surface, &'static str> {
+    pub fn stem(
+        &self,
+        seed: u32,
+        sides: usize,
+        intervals: usize,
+        old: V3,
+        young: V3,
+        part: &str,
+    ) -> Result<Surface, &'static str> {
         let form = self.form()?;
         let mut rng = GrowthStream(seed);
         let mut phase_rng = rng;
@@ -357,15 +420,32 @@ impl Recipe<'_> {
         let course = form.trunk(leader, 36, &mut rng);
         let smoothed = crate::mesh::smooth_path(&course, self.number("trunkSmooth")?);
         let anchors = crate::mesh::sample_path(&smoothed, 72, true);
-        let path = if intervals == 72 { anchors.clone() } else { crate::mesh::sample_path(&anchors, intervals, false) };
+        let path = if intervals == 72 {
+            anchors.clone()
+        } else {
+            crate::mesh::sample_path(&anchors, intervals, false)
+        };
         let frames = form.sections(&path, self.number("taper")?);
-        let field = crate::bark::Field::new(seed.wrapping_add(13), self.number("scars")?,
-            self.number("grooveScale")?, self.number("grooveDepth")?);
+        let field = crate::bark::Field::new(
+            seed.wrapping_add(13),
+            self.number("scars")?,
+            self.number("grooveScale")?,
+            self.number("grooveDepth")?,
+        );
         let mut mesh = self.stem_surface(&frames, sides, phase, &field, old, young)?;
         if let Some(Value::Number(amount)) = self.get("surfaceRoots") {
             if amount > rl(0.0) {
-                form.roots(&mut mesh, &anchors, &path, sides, seed, &mut rng, amount,
-                    self.number("barkScale")?, self.number("height")?);
+                form.roots(
+                    &mut mesh,
+                    &anchors,
+                    &path,
+                    sides,
+                    seed,
+                    &mut rng,
+                    amount,
+                    self.number("barkScale")?,
+                    self.number("height")?,
+                );
             }
         }
         if let Some(Value::Number(count)) = self.get("branches") {
@@ -377,7 +457,9 @@ impl Recipe<'_> {
                     let height = self.number("height")?;
                     let size = self.number("leafSize")? * (1.0 / (height / 10.0)).min(rl(5.0));
                     crate::foliage::shade(&mut mesh, &mut leaves, height, size);
-                    if is(part, "leaves") { return Ok(leaves); }
+                    if is(part, "leaves") {
+                        return Ok(leaves);
+                    }
                 }
             }
         }
