@@ -1,7 +1,8 @@
 # Optional Bob GLB to core 3MF conversion
 
 Use this local tool with Python 3.8+ (standard library only). It uses the existing Bob GLB
-exporter and doesn't change the Bob binary.
+exporter and doesn't change the Bob binary. Packed 16-bit and 32-bit triangle indexes can
+appear together in a scene.
 
 ```sh
 bob eval --scene --out model.glb model.pipe
