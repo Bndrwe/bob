@@ -43,6 +43,7 @@ fn seeds(seed: u32) -> (u128, u128) {
     (word(), word())
 }
 
+#[derive(Drop)]
 pub struct Sampler {
     state: u128,
     stream: u128,
