@@ -50,11 +50,15 @@ def fit(report, bed_mm, unit, part):
                   for i in range(3)]
     if not all(map(finite_number, extents_mm)):
         raise ValueError("bounds exceed the numeric range in mm")
+    # Subtracting two reported bounds can round a true exact fit upward.
+    # Keep the allowance relative to the bed axis, with no absolute clearance.
+    roundoff = 2 * sys.float_info.epsilon
     rows = []
     for order in permutations(range(3)):
         size = [extents_mm[i] for i in order]
         rows.append({"axes": "".join("xyz"[i] for i in order), "size_mm": size,
-                     "fits": all(a <= b for a, b in zip(size, bed_mm))})
+                     "fits": all(a <= b or math.isclose(a, b, rel_tol=roundoff)
+                                 for a, b in zip(size, bed_mm))})
     return {"parts": names, "model_unit": unit, "bed_mm": bed_mm,
             "fits": any(row["fits"] for row in rows), "orientations": rows}
 
