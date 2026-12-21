@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import bob_import
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bob_import  # noqa: E402
 import bpy
 from mathutils import Vector
 
@@ -60,6 +61,40 @@ class BlenderOrigins(unittest.TestCase):
         self.assertEqual(tuple(part.location), (0, 0, 0))
 
 
+class MaterialExtras(unittest.TestCase):
+    def test_photo_maps_from_glb_extras(self):
+        info = bob_import.material_info({
+            "name": "oak",
+            "extras": {
+                "bob_texture": "oak.hdr",
+                "bob_rough_tex": "oak_rough.hdr",
+                "bob_bump_tex": "oak_bump.hdr",
+                "bob_tscale": 2.4,
+            },
+        })
+        self.assertEqual(info["texture"], "oak.hdr")
+        self.assertEqual(info["rough_tex"], "oak_rough.hdr")
+        self.assertEqual(info["bump_tex"], "oak_bump.hdr")
+        self.assertEqual(info["tscale"], 2.4)
+
+
+class PipeComments(unittest.TestCase):
+    def read(self, text):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "scene.pipe"
+        path.write_text(text, encoding="utf-8")
+        return bob_import.read_pipe(path)
+
+    def test_inline_comment_after_string_keeps_hints(self):
+        hints = self.read('panel = box(1, 1, 1) | mat("wood", bump=0.2) # rounded\n')
+        self.assertEqual(hints["mats"]["panel"], {"bump": 0.2, "_preset": "wood"})
+
+    def test_hash_inside_string_is_not_a_comment(self):
+        hints = self.read('panel = box(1, 1, 1) | mat("wood", texture="a#b.png") # note\n')
+        self.assertEqual(hints["mats"]["panel"]["texture"], "a#b.png")
+
+
 class BlenderExport(unittest.TestCase):
     def setUp(self):
         bob = shutil.which(os.environ.get("BOB", "bob"))
@@ -73,7 +108,10 @@ class BlenderExport(unittest.TestCase):
         self.output = self.folder / "saved scene.blend"
 
     def convert(self, source, *options, error=None):
-        cmd = [sys.executable, IMPORTER, "--", source, "--save", self.output, *options]
+        # Inside the Blender app sys.executable lacks bpy, so run the importer through Blender itself.
+        run = [bpy.app.binary_path, "-b", "--factory-startup", "--python-exit-code", "1", "--python"] \
+            if bpy.app.binary_path else [sys.executable]
+        cmd = [*run, IMPORTER, "--", source, "--save", self.output, *options]
         result = subprocess.run(cmd, cwd=self.folder, capture_output=True, text=True, timeout=150, check=False)
         if error:
             self.assertNotEqual(result.returncode, 0)
@@ -163,4 +201,5 @@ class BlenderExport(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    # Under `blender -b --python test_import.py -- -v` only the arguments after "--" are ours.
+    unittest.main(argv=[sys.argv[0], *(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:])])

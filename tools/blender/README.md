@@ -2,7 +2,7 @@
 
 `bob_import.py` opens a Bob scene in Blender with node materials that rebuild Bob's procedural
 shaders, so wood, marble, brick, windows, metals and glass look the same as in Bob's own render
-and stay editable. Tested with Blender 4.0.
+and stay editable. Tested with Blender 4.0 and 5.1.
 
 ## Install
 
@@ -15,7 +15,8 @@ add-on's preferences to your `bob` executable.
 File > Import > Bob scene (.glb/.pipe), then pick either:
 
 - a GLB written with `bob eval --scene --out scene.glb scene.pipe` (without `--scene` the GLB
-  holds only the last part), or
+  holds only the last part). Photo-texture paths are stored in the material extras, so a bare
+  GLB still finds maps next to the file, or
 - a `.pipe` script: the add-on runs `bob eval --scene --out` on it for you.
 
 From a shell, without the UI:
@@ -26,7 +27,8 @@ blender --python tools/blender/bob_import.py -- scene.pipe --bob ~/.local/bin/bo
 ```
 
 Add `-b` to run headless, and `--no-materials`, `--no-camera`, `--no-lights`, `--no-world` or
-`--no-ground` to turn an option off.
+`--no-ground` to turn an option off. `--bake` writes colour, roughness and normal maps from the
+rebuilt materials, which is what a glTF viewer needs when it cannot run Bob's shaders.
 
 ## Save an editable file
 
@@ -78,14 +80,15 @@ child objects or users outside the import keep their original origins.
 
 The GLB carries meshes, the base PBR values (colour, metallic, roughness, clearcoat, sheen,
 transmission and IOR, emission and its strength), lights, the camera, and per material
-`extras`: `bob_shader`, `bob_color`, `bob_color2`, `bob_scale`. A material's name adds Bob's
+`extras`: `bob_shader`, `bob_color`, `bob_color2`, `bob_scale`, and photo maps `bob_texture`,
+`bob_rough_tex`, `bob_bump_tex`, `bob_tscale`. A material's name adds Bob's
 preset extras (metal edge tint, brushed anisotropy, concrete and alpine bump).
 
 Everything else is read from the `.pipe` source when the add-on knows it: `bump`, `wear`, `dirt`,
-`plank`, `aniso`, `edge`, `lit`, `snow`, `round`, `depth`, photo textures (`texture`, `rough_tex`,
-`bump_tex`, `tscale`), area light sizes, sun angle, `world()`, `ground()` and `render()` (size,
-tonemap, exposure). From a bare GLB these fall back to Bob's defaults: no bump, no wear or dirt,
-1 m area lights, no world and no ground.
+`plank`, `aniso`, `edge`, `lit`, `snow`, `round`, `depth`, area light sizes, sun angle, `world()`,
+`ground()` and `render()` (size, tonemap, exposure). Photo maps also come from the `.pipe` when
+the GLB is older and has no texture extras. From a bare GLB the remaining fields fall back to
+Bob's defaults: no bump, no wear or dirt, 1 m area lights, no world and no ground.
 
 ## Run the importer tests
 
@@ -94,6 +97,12 @@ with `bob` on PATH or set `BOB` to the executable path.
 
 ```sh
 python tools/blender/test_import.py -v
+```
+
+Without the package, run them inside Blender itself:
+
+```sh
+blender -b --factory-startup --python-exit-code 1 --python tools/blender/test_import.py -- -v
 ```
 
 The tests run in disposable scenes, save and reopen real Blender files, and check

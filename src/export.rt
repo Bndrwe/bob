@@ -145,6 +145,112 @@ pub fn shade(m: &Mesh) -> Shaded {
     out
 }
 
+/// +0 and -0 are the same coordinate; keep +0 so later bit compares match.
+#[inline(never)]
+fn zero(x: Real) -> Real {
+    if x == rl(0.0) { rl(0.0) } else { x }
+}
+
+#[inline(never)]
+fn canon(v: V3) -> V3 {
+    v3(zero(v.x), zero(v.y), zero(v.z))
+}
+
+/// Coplanar boolean fragments can disagree in the last bits of a face normal.
+/// Snap to 1e-6, then unit length, so those corners share a stored normal.
+#[inline(never)]
+fn snap_nrm(n: V3) -> V3 {
+    let n = canon(n);
+    let s = rl(1.0e6);
+    canon(v3((n.x * s).round() / s, (n.y * s).round() / s, (n.z * s).round() / s)).norm()
+}
+
+/// The f32 bits of v, as stored, mixed into h.
+#[inline(never)]
+fn mix(h: u64, v: V3) -> u64 {
+    let mut h = h;
+    for x in [v.x, v.y, v.z] {
+        h = (h ^ x.to_f32().to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// Whether a and b are stored as the same f32 bits.
+#[inline(never)]
+fn same(a: V3, b: V3) -> bool {
+    a.x.to_f32().to_bits() == b.x.to_f32().to_bits() && a.y.to_f32().to_bits() == b.y.to_f32().to_bits() && a.z.to_f32().to_bits() == b.z.to_f32().to_bits()
+}
+
+/// Path of photo map `ti` (1-based into `Scene::tex`); empty when there is none.
+#[inline(never)]
+fn tex_path<'a>(scene: Option<&'a Scene>, ti: u8) -> &'a str {
+    if ti == 0 {
+        return "";
+    }
+    match scene {
+        Some(sc) => {
+            let i = (ti as usize).minus(1);
+            if i < sc.tex.len() { sc.tex.at(i).as_str() } else { "" }
+        }
+        None => "",
+    }
+}
+
+/// shade's soup with one vertex for each set of corners whose stored position and normal are
+/// bit-identical after canonical +0 and snapped normals, numbered in order of first use: idx
+/// expands back to the same corners in order.
+#[inline(never)]
+fn weld(sh: &Shaded) -> Shaded {
+    let n = sh.pos.len();
+    let mut keys: Vec<u64> = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        keys.push(mix(mix(0, canon((*sh.pos.at(i)))), snap_nrm((*sh.nrm.at(i)))));
+        i += 1;
+    }
+    // A run of equal keys is in ascending corner order: each corner joins the first earlier one equal to it.
+    let ord = sort_order(&keys);
+    let mut rep = iota(n);
+    let mut s = 0;
+    while s < n {
+        let mut e = s.plus(1);
+        while e < n && (*keys.at((*ord.at(e)))) == (*keys.at((*ord.at(s)))) {
+            e += 1;
+        }
+        let mut j = s.plus(1);
+        while j < e {
+            let c = (*ord.at(j));
+            let mut k = s;
+            while k < j {
+                let d = (*ord.at(k));
+                if (*rep.at(d)) == d && same(canon((*sh.pos.at(d))), canon((*sh.pos.at(c)))) && same(snap_nrm((*sh.nrm.at(d))), snap_nrm((*sh.nrm.at(c)))) {
+                    (*rep.at_mut(c)) = d;
+                    break;
+                }
+                k += 1;
+            }
+            j += 1;
+        }
+        s = e;
+    }
+    // Corner i is the i-th in shade's soup, and rep[i] <= i: rep becomes the new vertex numbers.
+    let mut out = Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::with_capacity(n) };
+    let mut i = 0;
+    while i < n {
+        let r = (*rep.at(i));
+        (*rep.at_mut(i)) = if r == i {
+            out.pos.push(canon((*sh.pos.at(i))));
+            out.nrm.push(snap_nrm((*sh.nrm.at(i))));
+            out.pos.len().minus(1)
+        } else {
+            (*rep.at(r))
+        };
+        out.idx.push((*rep.at(i)).u32());
+        i += 1;
+    }
+    out
+}
+
 // ------------------------------------------------------------------ STL / OBJ
 
 fn push_u32(b: &mut Vec<u8>, v: u32) {
@@ -226,6 +332,66 @@ impl Piece for Jf {
     }
 }
 
+/// Normalized glTF material factor. Keep JSON's zero fallback for non-finite input.
+fn normalized_factor(x: Real) -> Real {
+    if !x.is_finite() || x < rl(0.0) {
+        rl(0.0)
+    } else if x > rl(1.0) {
+        rl(1.0)
+    } else {
+        x
+    }
+}
+
+/// A point as a glTF translation: `[x,y,z]`, Y up.
+#[derive(Clone, Copy)]
+struct Yup(V3);
+
+impl Piece for Yup {
+    #[inline(never)]
+    fn put_to(self, out: &mut String) {
+        let q = yup(self.0);
+        put!(*out, '[', Jf(q.x), ',', Jf(q.y), ',', Jf(q.z), ']');
+    }
+}
+
+/// The group part `name` is in, from its last group() ("": none).
+#[inline(never)]
+fn group_of<'a>(tags: &'a Vec<(String, String, V3)>, name: &str) -> &'a str {
+    let mut g = "";
+    for (p, h, _) in tags {
+        if is(p, name) {
+            g = h;
+        }
+    }
+    g
+}
+
+/// The path above group `g` ("a" for "a/b", "" for "a").
+#[inline(never)]
+fn parent(g: &str) -> &str {
+    let b = g.as_bytes();
+    let mut i = b.len();
+    while i > 0 && *b.at(i.minus(1)) != b'/' {
+        i -= 1;
+    }
+    g.get(..i.saturating_sub(1)).unwrap_or("")
+}
+
+/// Where group `g` has its origin: the last pivot= given to it or, failing that, to the nearest
+/// group above it.
+#[inline(never)]
+fn origin(tags: &Vec<(String, String, V3)>, g: &str) -> V3 {
+    let (b, mut best) = (g.as_bytes(), (0, V3::zero()));
+    for (p, h, v) in tags {
+        let n = h.len();
+        if p.is_empty() && n >= best.0 && b.get(..n) == Some(h.as_bytes()) && b.get(n).map_or(true, |c| *c == b'/') {
+            best = (n, *v);
+        }
+    }
+    best.1
+}
+
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
 pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
@@ -238,17 +404,70 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
     let mut n_acc = 0;
     let mut n_view = 0;
     let mut pi = 0;
+    let groups = match scene {
+        Some(sc) => sc.glb_instances.as_ref(),
+        None => None,
+    };
+    let mut emitted: Vec<Option<usize>> = vec![None; groups.map_or(0, |g| g.groups)];
     let mut ext_used: Vec<&str> = Vec::new();
-    for (name, m) in parts {
+    let mut mi = 0;
+    // A grouped part's node and mesh have their origin at its group's: (group, node).
+    let none: Vec<(String, String, V3)> = Vec::new();
+    let tags = scene.map_or(&none, |s| &s.tags);
+    let mut grouped: Vec<(&str, usize)> = Vec::new();
+    for (name, part) in parts {
+        let g = group_of(tags, name);
+        let mut pv = origin(tags, g);
+        put!(nodes, Sep);
+        put!(nodes, "{\"name\":", Quoted(name, false));
+        if g.is_empty() {
+            put!(node_ids, Sep);
+            put!(node_ids, pi);
+        } else {
+            grouped.push((g, pi));
+        }
+        let mut m = *part;
+        let mut grp = None;
+        if let Some(copy) = groups.and_then(|gs| gs.placements.at(pi).as_ref()) {
+            // glTF matrices are column-major. Convert both the input and the
+            // output basis from Bob's Z-up to (x, z, -y). The offset is from
+            // the group's origin; the shared mesh itself is not moved.
+            let a = &copy.transform.m;
+            let t = yup(v3(a[3], a[7], a[11]).sub(pv));
+            put!(nodes, ",\"matrix\":[", Jf(a[0]), ',', Jf(a[8]), ',', Jf(-a[4]), ",0,",
+                 Jf(a[2]), ',', Jf(a[10]), ',', Jf(-a[6]), ",0,",
+                 Jf(-a[1]), ',', Jf(-a[9]), ',', Jf(a[5]), ",0,",
+                 Jf(t.x), ',', Jf(t.y), ',', Jf(t.z), ",1]");
+            m = copy.source.as_ref();
+            grp = Some(copy.group);
+            pv = V3::zero();
+        }
+        pi = pi.plus(1);
+        if let Some(index) = grp.and_then(|gi| *emitted.at(gi)) {
+            put!(nodes, ",\"mesh\":", index, '}');
+            continue;
+        }
         let sh = shade(m);
+        if sh.idx.is_empty() {
+            // glTF forbids empty accessors: an empty part is a bare named node.
+            put!(nodes, '}');
+            continue;
+        }
+        if let Some(gi) = grp {
+            *emitted.at_mut(gi) = Some(mi);
+        }
+        put!(nodes, ",\"mesh\":", mi, '}');
+        // min / max as stored: rounding to f32 keeps the order, so round the f64 extremes.
+        let f = |v: V3| -> V3 { v3(rl(crate::cli::wide_f32(v.x.to_f32().to_bits())), rl(crate::cli::wide_f32(v.y.to_f32().to_bits())), rl(crate::cli::wide_f32(v.z.to_f32().to_bits()))) };
         let (lo, hi) = (
-            sh.pos.iter().fold(V3::splat(rl(1e300)), |a, p| a.min(yup(*p))),
-            sh.pos.iter().fold(V3::splat(rl(-1e300)), |a, p| a.max(yup(*p))),
+            f(sh.pos.iter().fold(V3::splat(rl(1e300)), |a, p| a.min(yup(p.sub(pv))))),
+            f(sh.pos.iter().fold(V3::splat(rl(-1e300)), |a, p| a.max(yup(p.sub(pv))))),
         );
+        let sh = weld(&sh);
         // Positions.
         let off_p = bin.len();
         for p in &sh.pos {
-            let q = yup(*p);
+            let q = yup(p.sub(pv));
             push_f32(&mut bin, q.x);
             push_f32(&mut bin, q.y);
             push_f32(&mut bin, q.z);
@@ -263,14 +482,24 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
         }
         let len_n = bin.len().minus(off_n);
         let off_i = bin.len();
+        // 16-bit indices when every vertex fits, as other exporters do.
+        let short = sh.pos.len() <= 65535;
         for i in &sh.idx {
-            push_u32(&mut bin, *i);
+            if short {
+                let v = if *i <= 65535 { *i } else { 65535 };
+                push_u16(&mut bin, (v & 65535) as u16);
+            } else {
+                push_u32(&mut bin, *i);
+            }
         }
         let len_i = bin.len().minus(off_i);
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
         put!(views, Sep);
         put!(views, "{\"buffer\":0,\"byteOffset\":", off_p, ",\"byteLength\":", len_p, ",\"target\":34962},{\"buffer\":0,\"byteOffset\":", off_n, ",\"byteLength\":", len_n, ",\"target\":34962},{\"buffer\":0,\"byteOffset\":", off_i, ",\"byteLength\":", len_i, ",\"target\":34963}");
         put!(accessors, Sep);
-        put!(accessors, "{\"bufferView\":", n_view, ",\"componentType\":5126,\"count\":", sh.pos.len(), ",\"type\":\"VEC3\",\"min\":[", Jf(lo.x), ',', Jf(lo.y), ',', Jf(lo.z), "],\"max\":[", Jf(hi.x), ',', Jf(hi.y), ',', Jf(hi.z), "]},{\"bufferView\":", n_view.plus(1), ",\"componentType\":5126,\"count\":", sh.nrm.len(), ",\"type\":\"VEC3\"},{\"bufferView\":", n_view.plus(2), ",\"componentType\":5125,\"count\":", sh.idx.len(), ",\"type\":\"SCALAR\"}");
+        put!(accessors, "{\"bufferView\":", n_view, ",\"componentType\":5126,\"count\":", sh.pos.len(), ",\"type\":\"VEC3\",\"min\":[", Jf(lo.x), ',', Jf(lo.y), ',', Jf(lo.z), "],\"max\":[", Jf(hi.x), ',', Jf(hi.y), ',', Jf(hi.z), "]},{\"bufferView\":", n_view.plus(1), ",\"componentType\":5126,\"count\":", sh.nrm.len(), ",\"type\":\"VEC3\"},{\"bufferView\":", n_view.plus(2), ",\"componentType\":", if short { 5123 } else { 5125 }, ",\"count\":", sh.idx.len(), ",\"type\":\"SCALAR\"}");
         let mt = &m.mat;
         let mut ext = String::new();
         if mt.emission_strength != rl(1.0) && mt.emissive.max_comp() > rl(0.0) {
@@ -304,23 +533,46 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
         put!(materials, Sep);
         // A viewer without Bob's procedural shaders gets the pattern's mean color.
         let base = if mt.shader.is_empty() { mt.color } else { mt.color.add(mt.color2).mul(rl(0.5)) };
-        put!(materials, "{\"name\":", Quoted(&mt.name, false), ",\"pbrMetallicRoughness\":{\"baseColorFactor\":[", Jf(base.x), ',', Jf(base.y), ',', Jf(base.z), ',', Jf(mt.alpha), "],\"metallicFactor\":", Jf(mt.metallic), ",\"roughnessFactor\":", Jf(mt.roughness), "},\"emissiveFactor\":[", Jf(clamp(mt.emissive.x, rl(0.0), rl(1.0))), ',', Jf(clamp(mt.emissive.y, rl(0.0), rl(1.0))), ',', Jf(clamp(mt.emissive.z, rl(0.0), rl(1.0))), ']', if mt.alpha < rl(1.0) { ",\"alphaMode\":\"BLEND\"" } else { "" });
+        let alpha = normalized_factor(mt.alpha);
+        put!(materials, "{\"name\":", Quoted(&mt.name, false), ",\"pbrMetallicRoughness\":{\"baseColorFactor\":[",
+            Jf(normalized_factor(base.x)), ',', Jf(normalized_factor(base.y)), ',', Jf(normalized_factor(base.z)), ',', Jf(alpha),
+            "],\"metallicFactor\":", Jf(normalized_factor(mt.metallic)), ",\"roughnessFactor\":", Jf(normalized_factor(mt.roughness)),
+            "},\"emissiveFactor\":[", Jf(clamp(mt.emissive.x, rl(0.0), rl(1.0))), ',', Jf(clamp(mt.emissive.y, rl(0.0), rl(1.0))), ',', Jf(clamp(mt.emissive.z, rl(0.0), rl(1.0))), ']',
+            if alpha < rl(1.0) { ",\"alphaMode\":\"BLEND\"" } else { "" });
         if !ext.is_empty() {
             put!(materials, ",\"extensions\":{", ext, '}');
         }
-        if !mt.shader.is_empty() {
-            put!(materials, ",\"extras\":{\"bob_shader\":", Quoted(&mt.shader, false), ",\"bob_color\":[", Jf(mt.color.x), ',', Jf(mt.color.y), ',', Jf(mt.color.z), "],\"bob_color2\":[", Jf(mt.color2.x), ',', Jf(mt.color2.y), ',', Jf(mt.color2.z), "],\"bob_scale\":", Jf(mt.shader_scale), '}');
+        let tp0 = tex_path(scene, *mt.ti.at(0));
+        let tp1 = tex_path(scene, *mt.ti.at(1));
+        let tp2 = tex_path(scene, *mt.ti.at(2));
+        if !mt.shader.is_empty() || !tp0.is_empty() || !tp1.is_empty() || !tp2.is_empty() {
+            put!(materials, ",\"extras\":{");
+            if !mt.shader.is_empty() {
+                put!(materials, "\"bob_shader\":", Quoted(&mt.shader, false), ",\"bob_color\":[", Jf(mt.color.x), ',', Jf(mt.color.y), ',', Jf(mt.color.z), "],\"bob_color2\":[", Jf(mt.color2.x), ',', Jf(mt.color2.y), ',', Jf(mt.color2.z), "],\"bob_scale\":", Jf(mt.shader_scale));
+            }
+            if !tp0.is_empty() || !tp1.is_empty() || !tp2.is_empty() {
+                if !mt.shader.is_empty() {
+                    put!(materials, ',');
+                }
+                put!(materials, "\"bob_tscale\":", Jf(mt.tscale));
+                if !tp0.is_empty() {
+                    put!(materials, ",\"bob_texture\":", Quoted(tp0, false));
+                }
+                if !tp1.is_empty() {
+                    put!(materials, ",\"bob_rough_tex\":", Quoted(tp1, false));
+                }
+                if !tp2.is_empty() {
+                    put!(materials, ",\"bob_bump_tex\":", Quoted(tp2, false));
+                }
+            }
+            put!(materials, '}');
         }
         put!(materials, '}');
         put!(meshes, Sep);
-        put!(meshes, "{\"name\":", Quoted(name, false), ",\"primitives\":[{\"attributes\":{\"POSITION\":", n_acc, ",\"NORMAL\":", n_acc.plus(1), "},\"indices\":", n_acc.plus(2), ",\"material\":", pi, "}]}");
-        put!(nodes, Sep);
-        put!(nodes, "{\"name\":", Quoted(name, false), ",\"mesh\":", pi, '}');
-        put!(node_ids, Sep);
-        put!(node_ids, pi);
+        put!(meshes, "{\"name\":", Quoted(name, false), ",\"primitives\":[{\"attributes\":{\"POSITION\":", n_acc, ",\"NORMAL\":", n_acc.plus(1), "},\"indices\":", n_acc.plus(2), ",\"material\":", mi, "}]}");
         n_acc = n_acc.plus(3);
         n_view = n_view.plus(3);
-        pi = pi.plus(1);
+        mi = mi.plus(1);
     }
     // Lights and camera.
     let mut lights_json = String::new();
@@ -357,7 +609,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
             put!(lights_json, '}');
             let q = quat_look(yup(l.dir));
             let p = yup(l.pos);
-            put!(nodes, ",{\"name\":\"light_", li, "\",\"translation\":[", Jf(p.x), ',', Jf(p.y), ',', Jf(p.z), "],\"rotation\":[", Jf(q[0]), ',', Jf(q[1]), ',', Jf(q[2]), ',', Jf(q[3]), "],\"extensions\":{\"KHR_lights_punctual\":{\"light\":", li, "}}}");
+            put!(nodes, Sep, "{\"name\":\"light_", li, "\",\"translation\":[", Jf(p.x), ',', Jf(p.y), ',', Jf(p.z), "],\"rotation\":[", Jf(q[0]), ',', Jf(q[1]), ',', Jf(q[2]), ',', Jf(q[3]), "],\"extensions\":{\"KHR_lights_punctual\":{\"light\":", li, "}}}");
             let sep = if node_ids.is_empty() { "" } else { "," };
             put!(node_ids, sep, node_count);
             node_count = node_count.plus(1);
@@ -371,9 +623,43 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
             cams = cat!("\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":", Jf(deg(c.fov)), ",\"znear\":0.01,\"aspectRatio\":", Jf(rl(sc.render.width.f64()) / sc.render.height.f64()), "}}],");
             let q = quat_look(yup(c.target.sub(c.pos).norm()));
             let p = yup(c.pos);
-            put!(nodes, ",{\"name\":\"camera\",\"camera\":0,\"translation\":[", Jf(p.x), ',', Jf(p.y), ',', Jf(p.z), "],\"rotation\":[", Jf(q[0]), ',', Jf(q[1]), ',', Jf(q[2]), ',', Jf(q[3]), "]}");
+            put!(nodes, Sep, "{\"name\":\"camera\",\"camera\":0,\"translation\":[", Jf(p.x), ',', Jf(p.y), ',', Jf(p.z), "],\"rotation\":[", Jf(q[0]), ',', Jf(q[1]), ',', Jf(q[2]), ',', Jf(q[3]), "]}");
             let sep = if node_ids.is_empty() { "" } else { "," };
             put!(node_ids, sep, node_count);
+            node_count = node_count.plus(1);
+        }
+    }
+    // Group nodes after the camera: one per path and each of its parents ("a", "a/b"), parents first.
+    let mut paths: Vec<&str> = Vec::new();
+    for (g, _) in &grouped {
+        let b = g.as_bytes();
+        for i in 1..b.len().plus(1) {
+            let p = g.get(..i).unwrap_or("");
+            if (i == b.len() || b.get(i).copied() == Some(b'/')) && !paths.iter().any(|q| is(q, p)) {
+                paths.push(p);
+            }
+        }
+    }
+    for (j, g) in paths.iter().enumerate() {
+        let up = parent(g);
+        let seg = g.get(if up.is_empty() { 0 } else { up.len().plus(1) }..).unwrap_or("");
+        let mut kids = String::new();
+        for (h, n) in &grouped {
+            if is(h, g) {
+                put!(kids, Sep);
+                put!(kids, *n);
+            }
+        }
+        for (i, p) in paths.iter().enumerate() {
+            if is(parent(p), g) {
+                put!(kids, Sep);
+                put!(kids, node_count.plus(i));
+            }
+        }
+        put!(nodes, ",{\"name\":", Quoted(seg, false), ",\"translation\":", Yup(origin(tags, g).sub(origin(tags, up))), ",\"children\":[", kids, "]}");
+        if up.is_empty() {
+            put!(node_ids, Sep);
+            put!(node_ids, node_count.plus(j));
         }
     }
     while bin.len() % 4 != 0 {
@@ -388,7 +674,19 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>) -> Vec<u8> {
     if !ext_list.is_empty() {
         put!(json, "\"extensionsUsed\":[", ext_list, "],");
     }
-    put!(json, cams, "\"scene\":0,\"scenes\":[{\"nodes\":[", node_ids, "]}],\"nodes\":[", nodes, "],\"meshes\":[", meshes, "],\"materials\":[", materials, "],\"accessors\":[", accessors, "],\"bufferViews\":[", views, "],\"buffers\":[{\"byteLength\":", bin.len(), "}]");
+    put!(json, cams, "\"scene\":0,\"scenes\":[{");
+    if !node_ids.is_empty() {
+        put!(json, "\"nodes\":[", node_ids, ']');
+    }
+    put!(json, "}]");
+    if !nodes.is_empty() {
+        put!(json, ",\"nodes\":[", nodes, ']');
+    }
+    if !bin.is_empty() {
+        put!(json, ",\"meshes\":[", meshes, "],\"materials\":[", materials,
+            "],\"accessors\":[", accessors, "],\"bufferViews\":[", views,
+            "],\"buffers\":[{\"byteLength\":", bin.len(), "}]");
+    }
     if !lights_json.is_empty() {
         put!(json, ",\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[", lights_json, "]}}");
     }
