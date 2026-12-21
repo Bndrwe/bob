@@ -1,4 +1,10 @@
-# Bob
+# Bob with Turkish letters
+
+Bob'un Türkçe harfli hâli: `text3d("ÇIKIŞ")`, `text3d("ilik", lang="tr")`. [Windows için indir](https://github.com/gokberkaraca/bob/releases/latest)
+
+![ÇIKIŞ](docs/turkish.png)
+
+---
 
 **A 3D modeling, lighting and rendering engine for AI agents.** One 1.11 MB file, no dependencies.
 
