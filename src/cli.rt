@@ -18,6 +18,8 @@ struct Opts {
     outs: Vec<String>,
     renders: Vec<String>,
     scene: bool,
+    /// GLB only: parts exported together with the same material share one mesh and primitive.
+    merge_materials: bool,
     spp: usize,
     size: (usize, usize),
     script: String,
@@ -140,7 +142,7 @@ fn usage() -> String {
 }
 
 fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, String> {
-    let mut o = Opts { json: false, outs: Vec::new(), renders: Vec::new(), scene: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new() };
+    let mut o = Opts { json: false, outs: Vec::new(), renders: Vec::new(), scene: false, merge_materials: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new() };
     let mut i = start;
     while i < args.len() {
         let a = args[i].as_str();
@@ -160,6 +162,7 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, String> {
             "--preview" => o.preview = true,
             "--quiet" | "-q" => o.quiet = true,
             "--scene" => o.scene = true,
+            "--merge-materials" => o.merge_materials = true,
             "--strict" => o.strict = true,
             "--no-strict" => o.strict = false,
             "--out" | "-o" => {
@@ -612,7 +615,7 @@ fn cmd_eval(o: &Opts, src: &Result<String, String>, tag: &str) -> Result<(), Str
         } else if is_obj(path) {
             export::obj(&refs)
         } else if ends_with_ci(path, ".glb") {
-            export::glb(&refs, Some(sc))
+            export::glb(&refs, Some(sc), o.merge_materials)
         } else {
             return Err(cat!("unsupported output format: ", path));
         };
