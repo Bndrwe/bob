@@ -39,7 +39,7 @@ def sections(exe):
             k,blob=section(i)
             if names[k:].split(b'\0',1)[0]==b'.text':
                 result['gfx1030-'+str(len(result))]=digest(blob)
-    assert len(result)==3 and 'win64' in result
+    assert len(result)==7 and 'win64' in result
     return {'sha256':digest(pe),'elf_bytes':lengths,'text':result}
 
 
