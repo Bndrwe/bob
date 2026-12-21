@@ -7,6 +7,13 @@ HERE=Path(__file__).resolve().parent
 
 
 def model(source):
+    source=once(source,'                let ts = self.tools(&a)?;\n                for t in &ts {',
+        '''                let ts = self.tools(&a)?;
+                if let Some(result)=crate::csg::through_cuts(&base,&ts) {
+                    return Ok(mesh_val(result));
+                }
+                for t in &ts {''')
+    source=once(source,'m = union_all(parts);','m = crate::csg::placed_union(parts);')
     # Generate the matcher from upstream's table so aliases cannot drift.
     aliases=re.search(r'const ALIASES: &str = "([^"]+)";',source)
     table=aliases.group(1).split()
@@ -101,4 +108,4 @@ def optimize(wd):
     p=wd/'csg.rs'
     key='pub fn union_all(mut parts: Vec<Mesh>) -> Mesh {'
     csg=once(p.read_text('utf8'),key,key+'\n    if let Some(m)=separated_union(&parts) {return m;}')
-    p.write_text(csg+'\n'+(HERE/'disjoint.rs').read_text('utf8'),'utf8',newline='\n')
+    p.write_text(csg+'\n'+(HERE/'disjoint.rs').read_text('utf8')+'\n'+(HERE/'through.rs').read_text('utf8'),'utf8',newline='\n')
