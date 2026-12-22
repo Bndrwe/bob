@@ -6,7 +6,7 @@ use std::mem::size_of_val;
 use std::slice;
 
 // Compile once per process via Metal. A built binary is independent of the source tree.
-const SOURCE: &str = concat!(
+static SOURCE: &str = concat!(
     include_str!("shaders/Shared.metal"),
     "\n",
     include_str!("shaders/Random.metal"),
@@ -232,7 +232,8 @@ extern "C" {
         buffers: *const Blob,
         settings: *const f32,
         denoise: u32,
-        rgba: *mut u8,
+        rgb: *mut u8,
+        alpha: *mut u8,
         timings: *mut Timings,
         error: *mut u8,
         error_cap: usize,
@@ -618,11 +619,14 @@ pub(super) fn render(
     exposure: f64,
     bloom: Real,
     nlights: usize,
+    (moment, last): (usize, bool),
 ) -> Result<Image, String> {
     let bounces = u32::try_from(ctx.bounces).map_err(|_| "Metal bounce count exceeds 32 bits".to_owned())?;
-    // Match render.rt: screen-space effects do not apply to a transparent background.
     let bloom = if ctx.clear { 0.0 } else { bloom.to_f32().min(1.0) };
     let lens = if ctx.clear { 0.0 } else { rs.lens.to_f32() };
+    if w.saturating_mul(h) > 1 << 25 {
+        return Err("Metal image exceeds the pixel limit".to_owned());
+    }
     // A box blur's radius scales with the image height. The total-pixel
     // budget alone permits very thin images with hundreds of thousands of
     // taps per pixel, which would stall a single GPU submission.
@@ -918,19 +922,24 @@ pub(super) fn render(
         blob(&fall),
     ];
     let settings = [exposure as f32, rs.tonemap as f32, bloom, lens];
-    let mut rgba = vec![0u8; w * h * 4];
+    // CUDA and HIP keep intermediate shutter samples on the card.
+    let count = if last { w * h } else { 0 };
+    let alpha = if ctx.clear { count } else { 0 };
+    let mut rgb = Vec::with_capacity(count * 3);
+    let mut a = Vec::with_capacity(alpha);
     let mut timing = Timings { build_ms: 0.0, trace_ms: 0.0, finish_ms: 0.0, name: [0; 128] };
     let mut err = [0; 16384];
     // SAFETY: all twelve buffers are live and contain only contiguous initialized
     // scalar data. Bridge.m copies the inputs, waits for completion and returns
-    // exactly width * height RGBA pixels before any of these values can be dropped.
+    // packed RGB followed by one byte of coverage per pixel for transparent scenes.
     let status = unsafe {
         bob_render(
             SOURCE.as_ptr().cast(),
             buffers.as_ptr(),
             settings.as_ptr(),
             denoise as u32,
-            rgba.as_mut_ptr(),
+            if last { rgb.as_mut_ptr() } else { std::ptr::null_mut() },
+            a.as_mut_ptr(),
             &mut timing,
             err.as_mut_ptr(),
             err.len(),
@@ -939,14 +948,15 @@ pub(super) fn render(
     if status != 0 {
         return Err(format!("Metal: {} (use --cpu for the reference renderer)", text(&err)));
     }
-    let mut rgb = Vec::with_capacity(w * h * 3);
-    let mut a = Vec::with_capacity(if ctx.clear { w * h } else { 0 });
-    for p in rgba.chunks_exact(4) {
-        rgb.extend_from_slice(&p[..3]);
-        if ctx.clear {
-            a.push(p[3]);
-        }
+    if !last {
+        return Ok(Image { w, h: 0, rgb, a, stats: String::new() });
     }
+    // SAFETY: bob_render initialized the RGB plane and any requested alpha plane.
+    unsafe {
+        rgb.set_len(count * 3);
+        a.set_len(alpha);
+    }
+    let spp = spp * (moment + 1);
     let stats = format!(
         "render backend=metal {w}x{h} spp={spp} bounces={} tris={n} lights={nlights} device=\"{}\" as={:.3}ms trace={:.3}ms finish={:.3}ms",
         ctx.bounces, text(&timing.name), timing.build_ms, timing.trace_ms, timing.finish_ms

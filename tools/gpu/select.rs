@@ -51,7 +51,7 @@ pub fn fallback(e: &str) -> bool {
 pub fn render(sc: &Scene, parts: &Vec<&Mesh>, gpu: bool, clock: impl Fn(std::time::Instant) -> Real + Copy, start: std::time::Instant, sum: &mut Past, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Result<Image, String> {
     // Once the CPU has accumulated a shutter sample, it must finish the frame.
     let gpu = gpu && sum.0.is_empty() && !LOST.load(Ordering::Relaxed);
-    bridge::MOMENT.set((moment as u32, last));
+    bridge::MOMENT.set(moment as u32);
     let image = if gpu && holed(sc) {
         Err(HOLED.to_string())
     } else {
