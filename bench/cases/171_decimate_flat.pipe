@@ -1,0 +1,6 @@
+# check: inv_t plate
+# On flat faces the extra triangles go and nothing moves: the same volume and the same two holes.
+_slab = box(4,2,0.4) | deform(bend, axis=x, angle=0, subdivs=24)
+_hole = box(0.5,0.5,1)
+plate = _slab | cut(_hole, at=[(1,0,0),(-1,0,0)]) | decimate(faces=72)
+plate_t = box(4,2,0.4) | cut(_hole, at=[(1,0,0),(-1,0,0)])

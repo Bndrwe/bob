@@ -1,0 +1,10 @@
+# check: wt *
+# Decimating a closed solid keeps it closed, whatever the shape and however far it goes.
+ball = sphere(1, segs=64, rings=32) | decimate(0.1)
+ring = torus(1, 0.3, segs=64, rings=24) | decimate(faces=60)
+drilled = box(1,1,1) | cut(cyl(0.3, 2, segs=48)) | decimate(0.5)
+gearwheel = gear(20) | decimate(0.4)
+rounded = box(2,1,0.5) | fillet(all, 0.1, segs=6) | decimate(0.2)
+hollow = sphere(1, segs=48, rings=24) | shell(0.1) | decimate(0.25)
+twisted = box(0.7,0.7,3) | deform(twist, axis=z, angle=90) | decimate(0.3)
+two = join(sphere(0.5), [sphere(0.5, at=(3,0,0))]) | decimate(faces=100)

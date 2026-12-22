@@ -2453,6 +2453,7 @@ impl Interp {
             "color" => 16,
             "shader" => 17,
             "deform" => 18,
+            "decimate" => 19,
             _ => return Ok(None),
         };
         let mut m = a.mesh(0, "part")?;
@@ -2639,6 +2640,24 @@ impl Interp {
                     let ax = if md > 2 { 2 } else { a.axis(2, 2)? };
                     let (ang, k, n) = if md < 3 { (a.num(3, "angle", rl(45.0))?, a.num(3, "factor", rl(0.5))?, count_of(a, 99, "subdivs", rl(0.0), 0.0, 24.0)?) } else { (rl(0.0), rl(0.0), 0) };
                     ops::deform(&m, md, ax, ang, k, n, &pts)
+                }
+            }
+            19 => {
+                // Sculta's decimate(ratio=0.5, faces=): the share of the triangles to keep, or how many.
+                let n = m.triangles().len();
+                let r = a.num(1, "ratio", rl(0.5))?;
+                if !(r > rl(0.0) && r <= rl(1.0)) {
+                    return Err(st("decimate: ratio must be more than 0 and at most 1 (0.25 keeps a quarter of the triangles)"));
+                }
+                let goal = count_of(a, 2, "faces", (r * n.f64()).round(), 4.0, 4e9)?;
+                if goal >= n {
+                    m
+                } else {
+                    let o = ops::decimate(&m, goal);
+                    if o.faces.len() > goal {
+                        self.scene.warn.push(cat!(Line(self.line), ": decimate: stopped at ", o.faces.len(), " triangles, not ", goal, ": fewer would close a hole or fold the surface through itself"));
+                    }
+                    o
                 }
             }
             _ => m,
@@ -3825,7 +3844,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) array(n,s
  move(x,y,z) rot(rx,ry,rz,origin=) scale(s|sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) solidify(t) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
- More: gear thread text3d loft sheet bezier deform inst group join (sculta); terrain (scene); volume bbox section clearance print (cli)
+ More: gear thread text3d loft sheet bezier deform decimate inst group join (sculta); terrain (scene); volume bbox section clearance print (cli)
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=) (more: materials), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32) (more: scene)
@@ -3887,6 +3906,7 @@ join(part,[parts],...): one part of meshes as they are, no boolean: fast for man
 tube(...,segs=12) arc_tube(...,segs=24): ring segments
 deform(bend|twist|taper,axis=z,angle=45) (taper: factor=0.5) deform(curve,path=[(x,y,z),...],axis=z) deform(lattice,corners=[8 absolute pts in (x,y,z) bit order]); subdivs= refines (not lattice)
 solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0); bevel(vertical) rounds a prism's inner corners too
+decimate(ratio=0.5,faces=): fewer triangles, that share or at most that many, moving the surface least; a closed solid stays closed
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...
 @cli
 bob eval [--json|--full] [--strict|--no-strict] [--out f.glb|.stl|.obj]... [--render f.png|.gif|.y4m] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
