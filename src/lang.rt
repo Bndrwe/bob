@@ -2974,7 +2974,7 @@ impl Interp {
                 }
                 // One tool at a time is quicker only where boolean_near takes it.
                 if base.faces.len() < 4096 {
-                    ts = vec![union_all(ts)];
+                    ts = vec![cut_tools(ts)];
                 }
                 for t in &ts {
                     base = boolean_in(base, t, Op::Subtract);

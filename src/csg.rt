@@ -2891,6 +2891,23 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
     m.faces = new_faces;
 }
 
+/// Groups of disjoint cutters can have overlapping boxes. Test the original
+/// boxes before building the union tree, and append in order if all are apart.
+#[inline(never)]
+pub fn cut_tools(parts: Vec<Mesh>) -> Mesh {
+    if parts.len() < 4 || parts.len() > 1024 || parts.iter().any(|p| p.faces.is_empty() || p.verts.len() > 512 || !p.mat.uv().is_empty()) {
+        return union_all(parts);
+    }
+    let mut grid = Grid::new(parts.iter().map(|p| p.bbox()).collect());
+    let pad = (1.0 + grid.size.len() * 2.0) * 1e-6;
+    if !grid.each_meets(1, pad) { return union_all(parts); }
+    let mut r = parts.at(0).clone();
+    for p in parts.iter().skip(1) {
+        r.append(p);
+    }
+    r
+}
+
 /// Union of many meshes, done as a balanced tree of pairwise unions.
 pub fn union_all(mut parts: Vec<Mesh>) -> Mesh {
     if parts.is_empty() {
