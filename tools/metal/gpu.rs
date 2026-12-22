@@ -50,9 +50,9 @@ struct RawMat {
 #[repr(C)]
 struct Emitter {
     tri: u32,
-    cdf: f32,
+    cutoff: u32,
     lum: f32,
-    pad: f32,
+    mat: u32,
 }
 
 /// The weather, for the build in ../gpu (its air.h).
@@ -155,6 +155,9 @@ fn material(m: &Material, tex: Place) -> RawMat {
 }
 
 fn light(l: &RLight) -> [F4; 7] {
+    // Squared chord length is 2(1 - cos). Narrow cones lose their width in f32 cosine space.
+    let outer = 2.0 * (1.0 - l.cos_out.get());
+    let falloff = 0.5 / (l.cos_in.get() - l.cos_out.get()).max(1e-6);
     [
         xyz(l.pos, l.kind as f32),
         xyz(l.dir, l.size.to_f32()),
@@ -162,8 +165,15 @@ fn light(l: &RLight) -> [F4; 7] {
         xyz(l.b, l.cos_max.to_f32()),
         xyz(l.color, l.power.to_f32()),
         xyz(l.le, if l.camera { 1.0 } else { 0.0 }),
-        [l.cos_out.to_f32(), l.cos_in.to_f32(), l.size2.to_f32(), f32::from(l.soft)],
+        [outer as f32, falloff as f32, l.size2.to_f32(), f32::from(l.soft)],
     ]
+}
+
+// Largest draw accepted by Bob's inclusive (draw * 2^-32) * total <= cdf.
+fn cdf_cutoff(cdf: f64, total: f64) -> u32 {
+    const RANGE: f64 = 4294967296.0;
+    let k = (cdf / total * RANGE).ceil() as u32;
+    k - u32::from((f64::from(k) / RANGE) * total > cdf)
 }
 
 #[test]
@@ -189,6 +199,27 @@ fn fallback_stream_depends_on_sample_index_not_previous_draws() {
     };
     assert_eq!(first(1, 1), first(1, 7));
     assert_ne!(first(1, 1), first(2, 1));
+}
+
+#[test]
+fn emitter_cutoffs_keep_ties_and_adjacent_draws() {
+    let mid = 1u32 << 31;
+    assert_eq!(cdf_cutoff(1.0, 2.0), mid);
+    assert_eq!(cdf_cutoff(1.0 + 2.0f64.powi(-31), 2.0), mid + 1);
+    assert_eq!(cdf_cutoff(1.0, 3.0), u32::MAX / 3);
+    assert_eq!(cdf_cutoff(3.0, 3.0), u32::MAX);
+}
+
+// Keep RGB and the inclusive draw cutoff in the existing four-word texel.
+fn pack_env(env: &super::Env, pixels: &mut Vec<u32>) -> U4 {
+    let start = pixels.len() / 4;
+    let total = env.cdf[env.cdf.len() - 1].get();
+    let scale = env.cdf.len() as f64 / (2.0 * std::f64::consts::PI.powi(2) * total);
+    let img = env.img.unwrap();
+    pixels.extend(env.cdf.iter().enumerate().flat_map(|(i, c)| {
+        xyz(img.at(i), f32::from_bits(cdf_cutoff(c.get(), total))).map(f32::to_bits)
+    }));
+    [env.w as u32, env.h as u32, start as u32, (scale as f32).to_bits()]
 }
 
 #[test]
@@ -219,6 +250,19 @@ fn bump_mips_keep_color_and_unresolved_slopes() {
         slope(-0.25, -0.25, 0.5), black, slope(0.25, 0.0, 0.25),
         slope(0.0, 0.25, 0.25), black, black,
     ]);
+}
+
+#[test]
+fn hdr_weights_rows_and_keeps_dim_texels() {
+    let img = super::Img { w: 2, h: 3, raw: [0x81808080, 0x66808080].repeat(3), ..super::Img::default() };
+    let env = super::Env::new(&super::Scene::new().world, Some(&img));
+    let mut pixels = vec![0; 4];
+    let info = pack_env(&env, &mut pixels);
+    assert_eq!(&info[..3], &[2, 3, 1]);
+    assert!(env.cdf[2] > env.cdf[1] * 2.0); // Equatorial texels cover more solid angle.
+    assert_eq!(env.cdf[0].to_f32(), env.cdf[1].to_f32());
+    assert!(pixels[7] < pixels[11]);
+    assert_eq!(pixels[27], u32::MAX);
 }
 
 // Avoid silently turning a small object at a large world offset into a line. One that only comes out
@@ -282,7 +326,10 @@ pub(super) fn render(
         .emit_tri
         .iter()
         .enumerate()
-        .map(|(i, &tri)| Emitter { tri, cdf: ctx.emit_cdf[i].to_f32(), lum: { let m = &ctx.mats[bvh.attrs[tri as usize].mat as usize]; m.emissive.mul(m.emission_strength).lum().to_f32() }, pad: 0.0 })
+        .map(|(i, &tri)| {
+            let cutoff = cdf_cutoff(ctx.emit_cdf[i].get(), ctx.emit_total.get());
+            Emitter { tri, cutoff, lum: { let m = &ctx.mats[bvh.attrs[tri as usize].mat as usize]; m.emissive.mul(m.emission_strength).lum().to_f32() }, mat: bvh.attrs[tri as usize].mat }
+        })
         .collect();
     // Pictures with floats, the sky and those of .hdr files, have four a pixel. Those of 8 bits stay as they are, a word a
     // pixel or a byte if they are grey, and then their smaller copies: roots of 10 bits, or of 16 if they are grey.
@@ -309,7 +356,8 @@ pub(super) fn render(
         let info = [img.w as u32, img.h as u32, start as u32, n as u32 | kind];
         images.push(info);
         if sky(i) {
-            hdri = info;
+            hdri = pack_env(ctx.env, &mut pixels);
+            continue;
         }
         let root = |x: &f32, most: f32| (x.clamp(0.0, 1.0).sqrt() * most + 0.5) as u32;
         if grey[i] {
@@ -319,7 +367,7 @@ pub(super) fn render(
             pixels.extend(&img.raw);
             pixels.extend(img.px[256..].iter().map(|p| p.iter().rev().fold(0, |w, x| w << 10 | root(x, 1023.0))));
         } else {
-            pixels.extend((0..n).flat_map(|j| xyz(img.at(j), if sky(i) { ctx.env.cdf[j].to_f32() } else { 0.0 }).map(f32::to_bits)));
+            pixels.extend((0..n).flat_map(|j| xyz(img.at(j), 0.0).map(f32::to_bits)));
         }
         pixels.resize(pixels.len().next_multiple_of(4), 0);
     }
@@ -358,6 +406,8 @@ pub(super) fn render(
     }
     let fall = ctx.fall.concat();
     let world = ctx.world;
+    // Drop full turns before rounding away the fractional rotation.
+    let rotation = (ctx.env.rot.get() % std::f64::consts::TAU) as f32;
     let (ground_z, ground_id) = ctx.ground.map_or((0.0, u32::MAX), |(z, id)| (z.to_f32(), id as u32));
     let cfg = Config {
         camera: [
@@ -377,7 +427,7 @@ pub(super) fn render(
             xyz(world.sun_dir, world.sun_strength.to_f32()),
             xyz(world.glow, world.glow_height.to_f32()),
             xyz(world.fog_color, world.fog_height.to_f32()),
-            [ctx.env.rot.to_f32(), world.sweep.x.to_f32(), world.sweep.y.to_f32(), world.sweep.z.to_f32()],
+            [rotation, world.sweep.x.to_f32(), world.sweep.y.to_f32(), world.sweep.z.to_f32()],
             xyz(world.room, 0.0),
         ],
         image: hdri,
