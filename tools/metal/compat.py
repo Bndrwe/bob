@@ -194,7 +194,7 @@ fn bob_usage()""" % usage)
     load_images(sc, &mut it.assets)""")
             hook("let img = render::render(sc, &all,", r"    let mut on = |metal| render::render(sc, &all, metal,")
             hook("sum, moment, last, held, &mut Vec::new());", r"""sum, moment, last, held, &mut Vec::new());
-    let metal = o.metal && !sc.render.fast && auto::metal(sc);
+    let metal = o.metal && !sc.render.fast && last && moment == 0 && auto::metal(sc);
     let img = match on(metal) {
         Err(e) if metal && auto::instead(&e) => on(false),
         image => image,
@@ -202,6 +202,18 @@ fn bob_usage()""" % usage)
         else:
             hook("let img = render::render(sc, &all,", "    let img = render::render(sc, &all, o.metal && !sc.render.fast,")
             hook("sum, moment, last, held, &mut Vec::new());", "sum, moment, last, held, &mut Vec::new()).map_err(fail)?;", prefix="")
+            # After the first moment the card owns the partial sum. Replay from the original camera.
+            edit("struct Opts {", "#[derive(Clone)]\nstruct Opts {")
+            hook("let count = moments.f64();", r"\g<0>\n    let held = it.held;\n    let mut cpu = None;")
+            binding("img", lambda head, args: "        let o = cpu.as_ref().unwrap_or(o);\n" + head + "match " + args.removesuffix("?") + """ {
+            Err(e) if j > 1 && o.metal && sum.0.is_empty() && render::fallback(&e) => {
+                cpu = Some(Opts { metal: false, ..o.clone() });
+                it.held = held;
+                j = 0;
+                continue;
+            }
+            image => image?,
+        };""", prefix=rf"(?={pattern('render_image(')})")
         hook("let _ = render::render(sc, &one,", "        let _ = render::render(sc, &one, false,")
         hook("held, &mut hair);", "held, &mut hair).map_err(fail)?;", prefix="")
         hook("render_frames(&mut it,", "frames::run(&mut it,", prefix="")
@@ -226,18 +238,18 @@ fn bob_usage()""" % usage)
         edit("use std::simd::f32x4;", "use lanes::f32x4;")
 
     if name == "render" and backend != "cpu":
+        edit("own: Vec<u64>,", "own: Vec<u64>,\n    bounds: Option<Vec<(V3, V3)>>,")
+        edit("own: Vec::new(),", "own: Vec::new(), bounds: None,")
+        hook("let (plo, phi) = extent(vs);", r"""\g<0>
+        if let Some(bounds) = &mut self.bounds {
+            bounds.push(if bent { extent(&m.verts) } else { (plo, phi) });
+        }""")
         # Restrict the dispatch edits to render's body, which closes at column zero.
         before, source, after = re.split(r"(?ms)(^pub fn render\b.*?^\})", source)
         hook("clock: impl Fn(std::time::Instant) -> Real", r"metal: bool, \g<0>", prefix="")
         hook("hair: &mut Hair) -> Image", "hair: &mut Hair) -> Result<Image, String>", prefix="")
-        hook("let rs = &sc.render;", r"\g<0>\n    let metal = metal && last && moment == 0;")
-        binding("film", lambda head, value: head + """!metal && (%s);
-    if metal {
-        for m in parts {
-            let (lo, hi) = extent(&m.verts);
-            gpu::check_bounds(lo, hi)?;
-        }
-    }""" % value)
+        binding("film", lambda head, value: head + "!metal && (" + value + ");")
+        hook("let first = made.meet(", r"    made.bounds = metal.then(Vec::new);\n\g<0>")
         statement(pattern("made.bvh.build("), lambda head, args: """        if !metal || rs.photo && sc.camera.focus <= rl(0.0) && rs.frames <= rl(1.0)
             || held.gain <= rl(0.0) && rs.meter && (rs.tonemap <= 2 || rs.tonemap >= 6) {
     %s%s;
@@ -246,7 +258,7 @@ fn bob_usage()""" % usage)
         binding("exp", lambda head, value: head + value + """;
     if metal {
     %s
-        return gpu::render(&ctx, &cam, rs, [w, h, spp], exp, bl, nlights);
+        return gpu::render(&ctx, &cam, made.bounds.as_ref().unwrap(), rs, [w, h, spp], exp, bl, nlights);
     }""" % binding("bl"))
         hook("Image { w, h, rgb, a, stats }", '    Ok(Image { w, h, rgb, a, stats: cat!(stats, " backend=cpu") })')
         source = before + source + after + "\nmod gpu;\npub use gpu::{device, program};\n"

@@ -182,10 +182,8 @@ def prepare(work, windows):
          ("    let stats = format!(", "    let spp = spp * (super::bridge::MOMENT.get().0 as usize + 1);\n    let stats = format!("))
 
     edit(work / "render.rs",
-         ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, halves, render, wanted};"),
+         ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, fallback, halves, render, wanted};"),
          ("pub fn render(sc: &Scene,", "fn render_on(sc: &Scene,"),
-         ("    let metal = metal && last && moment == 0;",
-          "    let metal = metal && select::can(sc, parts, moment, last);"),
          ("        return gpu::render(",
           "        if sc.air.much > rl(0.0) {\n"
           "            let open = if rs.shutter > rl(0.0) { rs.shutter } else { rl(if sc.air.rain { 0.5 } else { 0.25 }) } / sc.air.fps;\n"

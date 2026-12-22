@@ -276,7 +276,6 @@ inline float3 mat_at(ImageInfo im, const device float4 *pixels, uint i) {
 // ImageInfo.offset is a pixel offset, so a photo and the HDRI can share a buffer.
 inline float3 mat_texel(ImageInfo im, float2 uv, const device float4 *pixels) {
     uint2 size(im.width, im.height);
-    uv.y *= float(im.width) / float(im.height);
     float2 xy = float2(fract(uv.x), 1.0f - fract(uv.y)) * float2(size);
     float2 pos = clamp(xy - 0.5f, 0.0f, max(float2(size) - 1.001f, 0.0f));
     uint2 a = min(uint2(pos), size - 1u), b = min(a + 1u, size - 1u);
@@ -286,16 +285,13 @@ inline float3 mat_texel(ImageInfo im, float2 uv, const device float4 *pixels) {
                mix(mat_at(im, pixels, row1 + a.x), mat_at(im, pixels, row1 + b.x), t.x), t.y);
 }
 
-inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p,
-                        float3 offset, float3 n, float scale) {
+inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p, float3 weight) {
     if (!im.width || !im.height) return float3(0.0f);
-    p = p / scale + offset / float(im.width);
-    float3 weight = n*n;
-    weight *= weight;
+    float4 uv = float4(p.xy, p.yz * (float(im.width) / float(im.height))) + im.phase;
     float3 c = 0.0f;
-    if (weight.x > 1e-3f) c += weight.x * mat_texel(im, p.yz, pixels);
-    if (weight.y > 1e-3f) c += weight.y * mat_texel(im, p.xz, pixels);
-    if (weight.z > 1e-3f) c += weight.z * mat_texel(im, p.xy, pixels);
+    if (weight.x > 1e-3f) c += weight.x * mat_texel(im, uv.yw, pixels);
+    if (weight.y > 1e-3f) c += weight.y * mat_texel(im, uv.xw, pixels);
+    if (weight.z > 1e-3f) c += weight.z * mat_texel(im, uv.xz, pixels);
     return c / max(weight.x + weight.y + weight.z, 1e-12f);
 }
 
@@ -317,7 +313,7 @@ inline float3 mat_around(ImageInfo im, const device float4 *pixels, uint3 copy, 
                mix(mat_pixel(im, pixels, copy, x, y + 1.0f), mat_pixel(im, pixels, copy, x + 1.0f, y + 1.0f), fract(x)), fract(y));
 }
 
-inline uint3 mat_smaller(uint3 copy) { return uint3(copy.x + copy.y*copy.z, max(copy.y/2u, 1u), max(copy.z/2u, 1u)); }
+inline uint3 mat_smaller(uint3 copy) { return max(copy.y, copy.z) == 1u ? copy : uint3(copy.x + copy.y*copy.z, max(copy.y/2u, 1u), max(copy.z/2u, 1u)); }
 
 // sheet() in uv.rt: between the two copies whose texels are about as big as what the ray covers.
 inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
@@ -326,7 +322,7 @@ inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const 
     if (!isfinite(uv.x) || !isfinite(uv.y)) return float3(0.0f);
     float n = max(sheet.duv.x * float(im.width), sheet.duv.y * float(im.height));
     uint3 copy = uint3(0u, im.width, im.height);
-    for (; n >= 2.0f && copy.x < mat_length(im); n *= 0.5f) copy = mat_smaller(copy);
+    for (; n >= 2.0f && max(copy.y, copy.z) > 1u; n *= 0.5f) copy = mat_smaller(copy);
     float3 c = mat_around(im, pixels, copy, uv);
     return n > 1.0f ? mix(c, mat_around(im, pixels, mat_smaller(copy), uv), saturate(n - 1.0f)) : c;
 }
@@ -371,7 +367,7 @@ inline void mat_finish(const device RawMat &m, float3 p, float fp, thread Mat &o
 }
 
 // Pattern space uses the part's bounding-box centre. Texture maps use world space.
-inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
+inline Mat eval_material(const device RawMat &m, float3 pw, float3 local, thread float3 &n,
                          float3 d, float fp, const device ImageInfo *info,
                          const device float4 *pixels, thread const Sheet &sheet) {
     Mat out;
@@ -381,7 +377,6 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     out.rough = m.pbr.y;
     uint kind = uint(m.pattern.x);
     float bump = m.pattern.y, gloss = 0.0f;
-    float3 local = pw - m.tex.xyz;
     if (kind) {
         float3 p = local;
         float scale = m.secondary.w;
@@ -426,10 +421,10 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
         out.base = mix(m.color.xyz, m.secondary.xyz, s) * (board.x * (1.0f - 0.8f*board.y));
         out.rough = mix(out.rough, 0.9f, board.y);
         if (kind == SH_ALPINE) {
-            float line = m.pattern.z != 0.0f ? m.pattern.z : m.tex.z + m.tex.w*0.35f;
+            float height = local.z - m.pattern.z;
             float rock = 1.0f - smoothstep(0.62f, 0.8f, n.z + (s - 0.5f)*0.3f);
             float snow = smoothstep(-0.03f, 0.03f,
-                (pw.z - line) / max(m.tex.w, 1e-9f) + (s - 0.5f)*0.2f)
+                height / max(m.tex.w, 1e-9f) + (s - 0.5f)*0.2f)
                 * smoothstep(0.45f, 0.65f, n.z + (s - 0.5f)*0.2f);
             float grain = mat_fbm(q*5.0f, 3).w;
             out.base = mix(mix(m.color.xyz * (0.7f + 0.6f*s),
@@ -500,8 +495,10 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     // Pictures: by the UVs of the surface if it has them, else boxed.
     float tile = m.pattern.w < 0.0f ? 1.0f : max(m.pattern.w, 1e-3f);
     bool laid = sheet.at.z > 0.0f;
-#define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sheet, offset) : mat_photo(info[(i)-1u], pixels, pw, offset, n, tile))
-    uint more = as_type<uint>(m.sssColor.w), coat = more & 0xffffu, tilt = more >> 16;
+    float3 weight = n*n;
+    weight *= weight;
+#define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sheet, offset) : mat_photo(info[(i)-1u], pixels, pw / tile + offset / float(info[(i)-1u].width), weight))
+    uint coat = m.maps.x, tilt = m.maps.y;
     if (m.images.x > 0) {
         float3 c = LOOK(m.images.x, float3(0.0f));
         out.base = c * m.color.xyz;
