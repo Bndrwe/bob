@@ -90,6 +90,8 @@ Everything else is read from the `.pipe` source when the add-on knows it: `bump`
 the GLB is older and has no texture extras. From a bare GLB the remaining fields fall back to
 Bob's defaults: no bump, no wear or dirt, 1 m area lights, no world and no ground.
 
+The CPU-only `clearcoat_tex` mask is omitted from GLB and ignored by the importer.
+
 ## Run the importer tests
 
 With the `bpy` Python package installed (tested with 4.5.18), run from the repository root
