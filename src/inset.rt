@@ -251,26 +251,74 @@ fn inset_side(m: &mut Mesh, e: &Vec<Rim>, hs: &Vec<u32>, seen: &mut Vec<bool>, n
         }
         discard(l);
     }
+    let inner = m.faces.len();
+    let corners = m.verts.len().minus(first);
     if !ok || rings.len() == 1 {
-        let n = m.verts.len().minus(first);
-        close(m, n);
+        close(m, corners);
+    }
+    // Without holes one face will do, unless it folds over itself. One with up to four corners does
+    // that only where a side doubles back, and `border` has ruled that out.
+    if !ok || rings.len() == 1 && (corners < 5 || fits(m, first, inner, n)) {
         discard(rings);
-    } else if let Some(caps) = triangulate_loops(rings, n, rl(0.0)) {
-        // With holes: the corners are found again by where they are.
-        for c in &caps {
-            let mut f: Vec<u32> = Vec::new();
-            for p in c {
-                let mut i = first;
-                while *m.verts.at(i) != *p { i = i.plus(1); }
-                f.put(i.u32());
-            }
-            m.faces.put(f);
-        }
-        discard(caps);
     } else {
+        m.faces.truncate(inner);
         ok = false;
+        if let Some(caps) = triangulate_loops(rings, n, rl(0.0)) {
+            // The corners are found again by where they are.
+            for c in &caps {
+                let mut f: Vec<u32> = Vec::new();
+                for p in c {
+                    let mut i = first;
+                    while *m.verts.at(i) != *p { i = i.plus(1); }
+                    f.put(i.u32());
+                }
+                m.faces.put(f);
+            }
+            discard(caps);
+            ok = fits(m, first, inner, n);
+        }
     }
     discard(lines);
+    ok
+}
+
+/// Whether the faces of m from number f on cover the inside of a side's borders once and have all
+/// its corners, the vertices from number v on; n is the side's normal. `crosses` and `hits` do not
+/// see borders that touch, or overlap with their sides in line, as in a neck narrower than two
+/// borders. Faces can then lie over each other, or two corners are in one place and the faces have
+/// only the first.
+#[inline(never)]
+fn fits(m: &Mesh, v: usize, f: usize, n: V3) -> bool {
+    let mut part = Mesh::new();
+    let mut i = v;
+    while i < m.verts.len() {
+        part.add_vert(*m.verts.at(i));
+        i = i.plus(1);
+    }
+    let mut used = filled(part.verts.len(), false);
+    let mut i = f;
+    while i < m.faces.len() {
+        let mut l: Vec<u32> = Vec::new();
+        for c in m.faces.at(i) {
+            let c = (*c as usize).minus(v);
+            *used.at_mut(c) = true;
+            l.put(c.u32());
+        }
+        part.faces.put(l);
+        i = i.plus(1);
+    }
+    let mut ok = used.iter().all(|u| *u);
+    let (vs, ts) = part.tri_mesh();
+    for t in &ts {
+        let a = *vs.at((*t.at(0)) as usize);
+        let (b, c) = (vs.at((*t.at(1)) as usize).sub(a), vs.at((*t.at(2)) as usize).sub(a));
+        // A fold thinner than a millionth of its length is rounding, or a side not quite flat.
+        ok = ok && b.cross(c).dot(n) >= -1e-6 * (b.len2() + c.len2());
+    }
+    discard(used);
+    discard(vs);
+    discard(ts);
+    discard(part);
     ok
 }
 
