@@ -136,6 +136,23 @@ impl Clone for Material {
     }
 }
 
+impl Material {
+    /// Whether a part with this material shows as one with `o`. A new field goes here too. What bind()
+    /// bent counts as different: it is there to move.
+    #[inline(never)]
+    pub fn same(&self, o: &Material) -> bool {
+        let reals = |m: &Material| [m.alpha, m.metallic, m.roughness, m.emission_strength, m.transmission, m.ior, m.depth, m.clearcoat, m.sheen, m.shader_scale, m.bump, m.snow, m.lit, m.aniso, m.rough_var, m.fin_k, m.vary, m.tscale, m.sss];
+        let colors = |m: &Material| [m.color, m.emissive, m.color2, m.fx, m.edge, m.sss_radius, m.sss_color];
+        let kinds = |m: &Material| [m.sk, m.fin, m.brush];
+        let more = match (&self.more, &o.more) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.bind.is_none() && b.bind.is_none() && a.axes == b.axes && a.uv == b.uv,
+            _ => false,
+        };
+        more && self.name == o.name && self.shader == o.shader && self.rest == o.rest && self.ti == o.ti && reals(self) == reals(o) && colors(self) == colors(o) && kinds(self) == kinds(o)
+    }
+}
+
 pub const FN_NONE: u8 = 1;
 pub const FN_SOLID: u8 = 2;
 pub const FN_CLOTH: u8 = 3;

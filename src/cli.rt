@@ -987,6 +987,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<(String, Mesh)>, mut written:
     if n > 1 && !o.renders.is_empty() {
         // The box round all the film shows, from a few of its frames.
         let mut held = Held::new();
+        held.still.on = true;
         // The highest that all of it is above in one of them.
         let mut top = rl(-1e300);
         let mut j = 0;

@@ -388,5 +388,48 @@ camera((0,-4,0), (0,0,0), fov=40)
                 self.assertGreater(soft(b), 6)
 
 
+
+class Still(unittest.TestCase):
+    """A clip keeps what render() made of the parts that stay. Its pictures are those of single ones."""
+
+    # Over the 65,536 triangles from which the parts that stay get a tree of their own.
+    ROCK = 'rock = terrain(8,8,1.2,res=200,seed=3) | mat("rock", color=(0.5,0.45,0.4))\n'
+    SCENE = """k = frame
+%s
+light("sun", dir=(1,1,-2), power=3)
+camera((6+%s,-7,5), (0,0,0.4), fov=35)
+render(size=(96,54), spp=4, ground=false, exposure=0)
+"""
+
+    def same(self, parts, eye="0", n=5):
+        s = self.SCENE % (parts, eye)
+        with TemporaryDirectory() as d:
+            run(s, "--frames", str(n), "--render", Path(d) / "c.png")
+            clip = [(Path(d) / ("c_%04d.png" % k)).read_bytes() for k in range(n)]
+            for k in range(n):
+                run(s, "--set", "k=%d" % k, "--render", Path(d) / "one.png")
+                self.assertEqual(clip[k], (Path(d) / "one.png").read_bytes(), "frame %d" % k)
+        self.assertGreater(len(set(clip)), 1)
+
+    def test_a_part_moves_past_one_that_stays(self):
+        top = 'top = box(0.6,0.6,0.6) | rot(0,0,20*k) | move(0,0,1.6) | mat("red_plastic")\n'
+        self.same(self.ROCK + top)
+        self.same(top + self.ROCK)
+
+    def test_only_the_camera_moves(self):
+        self.same(self.ROCK, "k")
+
+    def test_a_part_starts_and_stops(self):
+        self.same(self.ROCK + 'a = box(0.6) | move(0,0.3*clamp(k-1,0,2),1.6) | mat("steel")\nb = sphere(0.4) | move(-2,0.2*max(k-2,0),1.6) | mat("gold")')
+
+    def test_a_colour_or_a_shape_changes(self):
+        self.same(self.ROCK.replace("0.45", "0.1 if k < 2 else 0.6"))
+        self.same(self.ROCK.replace("seed=3", "seed=3 if k < 2 else 4"))
+
+    def test_pieces_keep_their_tints(self):
+        row = '%s = join([box(0.3,%s,0.3,at=(i*0.5-2,%s,1.6)) for i in range(%s)]) | mat("walnut")\n'
+        self.same(row % ("bits", "0.3", "0", "3+int(k)") + self.ROCK + row % ("planks", "2", "-3", "6"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,5 @@
 use super::{prepare_frame, render_frame, render_image, write_frame, Interp, Opts, Scene};
+use crate::lang::Held;
 use std::mem;
 use std::sync::mpsc::sync_channel;
 use std::thread;
@@ -28,7 +29,7 @@ pub(super) fn run(
     thread::scope(|scope| {
         let (send_scene, scenes) = sync_channel(0);
         let (send_image, images) = sync_channel(0);
-        let mut held = it.held;
+        let mut held = mem::replace(&mut it.held, Held::new());
         let mut next = mem::replace(it, Interp::new());
         let last = &mut it.scene;
         let renderer = scope.spawn(move || -> Result<(), String> {

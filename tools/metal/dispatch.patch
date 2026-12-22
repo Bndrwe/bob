@@ -126,6 +126,21 @@
      let rs = &sc.render;
      let w = if rs.width < 8 { 8 } else { rs.width };
      let h = if rs.height < 8 { 8 } else { rs.height };
+@@ -2881,7 +2886,13 @@
+         alike = kept.alike.clone();
+         edges = std::mem::take(&mut kept.edges);
+     }
+-    let grow = |tris: Vec<Tri>, attrs: Vec<TriAttr>| Bvh::build(tris, attrs);
++    // Metal builds a native acceleration structure. Bob's own is just for measuring the light.
++    let flat = metal && (held.gain > rl(0.0) || !rs.meter || rs.tonemap > 2 && rs.tonemap < 6);
++    let grow = |tris: Vec<Tri>, attrs: Vec<TriAttr>| if flat {
++        Bvh { pairs: Vec::new(), quads: Vec::new(), root: (0, 0), hull: node(&none()), tris, attrs }
++    } else {
++        Bvh::build(tris, attrs)
++    };
+     let mut j = first;
+     loop {
+         if j == stay && tree.is_none() {
 @@ -2745,6 +2750,9 @@
          let bent = !unbent.is_empty();
          let vs = if bent { &unbent } else { &m.verts };
@@ -136,20 +151,6 @@
          let mi = mats.len().u32_in();
          if mt.fx.x == rl(0.0) {
              mt.fx.x = rs.round;
-@@ -2804,7 +2812,12 @@
-     }
-     (lo, hi) = (held.lo, held.hi);
-     let ntris = tris.len();
--    let bvh = Bvh::build(tris, attrs);
-+    // Metal builds a native acceleration structure. Bob's own is just for measuring the light.
-+    let bvh = if metal && (held.gain > rl(0.0) || !rs.meter || rs.tonemap > 2 && rs.tonemap < 6) {
-+        Bvh { pairs: Vec::new(), quads: Vec::new(), root: (0, 0), tris, attrs }
-+    } else {
-+        Bvh::build(tris, attrs)
-+    };
-     let t_bvh = clock() - t_start;
-     let ground = if rs.ground && !rs.transparent {
-         mats.put(rs.ground_mat.clone());
 @@ -2906,6 +2919,11 @@
          held.gain = clamp((clamp(lev, rl(low), rl(top)) / fmax(lev, rl(1e-9))).powf(rl(0.75)), rl(0.01), rl(2.5));
      }
