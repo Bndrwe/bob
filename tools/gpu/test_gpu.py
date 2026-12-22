@@ -40,6 +40,36 @@ class Gpu(unittest.TestCase):
         self.assertGreater(10 * math.log10(65025 * len(off) / max(sum(off), 1)), least)
         return got
 
+    def test_denoiser_repeats_the_edge_columns(self):
+        self.match('p = sphere(1) | mat("clay")\ncamera((0,-3,1),(0,0,0),fov=36)\n'
+                   'render(denoise=true,bloom=0,bounces=1)\n', 56, size="12x9", spp="4")
+
+    def test_shutter_variance_tracks_coverage(self):
+        self.match('p = sphere(1,at=(10*t,0,0)) | mat("clay")\ncamera((0,-3,1),(0,0,0),fov=36)\n'
+                   'render(transparent=true,shutter=1,fps=10,denoise=true,bloom=0,bounces=2)\n', 50, size="19x12")
+
+    def test_shutter_caps_light_before_dividing_by_coverage(self):
+        self.match('p = box(2) | mat(emissive=(1,0,0), emission=2e15)\ncamera((0,-4,0),(0,0,0),fov=45)\n'
+                   'render(transparent=true,shutter=1,fps=10,denoise=false,ground=false,exposure=-52,bounces=0)\n',
+                   40, size="16x12", spp="4")
+
+    def test_bright_panel_variance(self):
+        # The dim strip is filtered using the variance of the moving panel beside it.
+        scene = """early = t < 0.05
+a = box(12,1,14,at=(-6.5 if early else -6,0.5,0)) | mat(emissive=(1,0,0), emission=%s)
+%s
+b = box(1,1,6,at=(0.5,0.5,3)) | mat(emissive=(0,1,0), emission=0.1)
+c = box(1,1,6,at=(0.5,0.5,-3)) | mat(emissive=(0,1,0), emission=0.01)
+world(color=(0,0,0))
+camera((0,-6,0),(0,0,0),fov=90)
+render(denoise=true,bloom=0,ground=false,exposure=0,shutter=1,fps=10,bounces=0)
+"""
+        self.match(scene % ("1 if early else 10000", ""), 40, size="16x12", spp="4")
+        behind = 'd = box(12,1,14,at=(-6,0.6,0)) | mat(emissive=(1,0,0), emission=10001)'
+        self.match(scene % ("10000", behind), 40, size="16x12", spp="4")
+        self.match(scene % ("2e19", behind), 40, size="16x12", spp="4")
+        self.match(scene.replace("shutter=1", "shutter=0") % ("10000", behind), 40, size="16x12", spp="4")
+
     def test_pictures_by_uvs_under_an_hdri_sky(self):
         # With pictures on by UVs, every picture has its smaller copies behind it, that of the sky too.
         text = (HERE / "scenes/flag.pipe").read_text()
