@@ -535,17 +535,24 @@ fn load_images(sc: &mut Scene, old: &mut Vec<Img>) -> Result<(), Fail> {
             let color = |m: &Material| m.ti[0] as usize == i.up();
             let color = sc.parts.iter().any(|p| color(&p.1.mat)) || color(&sc.render.ground_mat);
             let of = cat!(usize::from(small).times(2).plus(usize::from(color)), f);
-            if let Some(j) = old.iter().position(|im| is(&im.of, &of)) {
-                sc.images.put(old.swap_remove(j));
-                continue;
-            }
-            let d = read_bytes("can't read the picture ", f)?;
-            let mut im = Img::new(of);
-            if !(if d.starts_with(b"\x89PNG") { decode_png(&d, color, &mut im) } else { decode_hdr(&d, &mut im) }) {
-                return Err(words!(m!("can't read the picture "), f, m!(": not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)")));
-            }
-            if small {
-                shrink(&mut im);
+            let mut im = if let Some(j) = old.iter().position(|im| is(&im.of, &of)) {
+                old.swap_remove(j)
+            } else {
+                let d = read_bytes("can't read the picture ", f)?;
+                let mut im = Img::new(of);
+                if !(if d.starts_with(b"\x89PNG") { decode_png(&d, color, &mut im) } else { decode_hdr(&d, &mut im) }) {
+                    return Err(words!(m!("can't read the picture "), f, m!(": not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)")));
+                }
+                if small {
+                    shrink(&mut im);
+                }
+                im
+            };
+            if !small && !im.slopes && sc.render.bounces > 0 {
+                let bump = |m: &Material| m.ti[2] as usize == i.up() && m.bump != rl(0.0);
+                if sc.parts.iter().any(|p| bump(&p.1.mat)) || bump(&sc.render.ground_mat) {
+                    render::bump_mips(&mut im);
+                }
             }
             sc.images.put(im);
         }

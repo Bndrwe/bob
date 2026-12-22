@@ -1062,7 +1062,7 @@ impl<'a> Stage<'a> {
         }
         // A level or a steep way off takes in more of it.
         let wide = t * c.pix / fmax(s.ng.by(d).abs(), rl(0.1));
-        let (mut m, n) = c.material(s.mat, s.p, s.n, s.on, *d, wide * 2.5, t * c.pix);
+        let (mut m, n) = c.material(s.mat, s.p, s.n, s.on, *d, wide * 2.5, t * c.pix, rl(0.0));
         let n = if c.air.wet > rl(0.0) { wet(&c.air, &mut m, s.p, n) } else { n };
         // Bumps finer than a pixel would only be noise.
         let raw = c.mats.at(s.mat);
