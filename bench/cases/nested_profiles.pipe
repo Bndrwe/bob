@@ -1,0 +1,7 @@
+# handmade case: nested_profiles; A closed pocket leaves two shells. The other cutter opens the top.
+# check: all *
+def r(a) = 1 + 0.135*cos(5*a)
+def outline(n, s) = [(s*r(2*pi*i/n)*cos(2*pi*i/n), s*r(2*pi*i/n)*sin(2*pi*i/n)) for i in range(n)]
+_body = extrude2d(outline(1024, 1), 0, 1)
+p = _body | cut(extrude2d(outline(960, 0.71), 0.2, 0.83))
+q = _body | cut(extrude2d(outline(960, 0.71), 0.2, 1.2)) | move(3,0,0)

@@ -889,11 +889,84 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: Op) -> Mesh {
     boolean_in(a.clone(), b, op)
 }
 
+/// Recognize a plain extrusion, with a simple outline. If even the boxes of
+/// non-neighbouring edges could touch, leave it to the general boolean.
+#[inline(never)]
+fn prism_ring(m: &Mesh, lo: Real, hi: Real, pad: Real) -> Option<(Vec<(Real, Real)>, Grid)> {
+    let cap = m.faces.last()?;
+    let n = cap.len();
+    if n < 3 || n > 4096 || n.plus(2) != m.faces.len() || n.times(2) != m.verts.len() || hi - lo <= pad {
+        return None;
+    }
+    let mut ring = room(n);
+    for v in cap {
+        let p = *m.verts.at(*v as usize);
+        ring.put((p.x, p.y));
+    }
+    let check = extrude2d(&ring, lo, hi);
+    if check.verts != m.verts || check.faces != m.faces { return None; }
+    let walls = simple_ring(&ring, pad)?;
+    Some((ring, walls))
+}
+
+/// Every edge box must meet just itself and the two adjacent boxes.
+#[inline(never)]
+pub fn simple_ring(ring: &Vec<(Real, Real)>, pad: Real) -> Option<Grid> {
+    let n = ring.len();
+    if n > 4096 { return None; }
+    let mut boxes = room(n);
+    let last = ring.last()?;
+    let mut prev = v3(last.0, last.1, rl(0.0));
+    let (mut lo, mut hi, mut longest) = (prev, prev, rl(0.0));
+    for xy in ring {
+        let p = v3(xy.0, xy.1, rl(0.0));
+        lo = lo.min(p);
+        hi = hi.max(p);
+        longest = fmax(longest, p.sub(prev).len2());
+        boxes.put((prev.min(p), prev.max(p)));
+        prev = p;
+    }
+    // Long diagonal edges could fill the grid with copies of their boxes.
+    if longest * n.f64_in() > hi.sub(lo).len2() * 16.0 { return None; }
+    let mut grid = Grid::new(boxes);
+    if grid.each_meets(3, pad) { Some(grid) } else { None }
+}
+
+/// A tool wholly inside the extrusion leaves every face intact. Keep the
+/// usual polygon order and weld, reversing only the walls of the cavity.
+#[inline(never)]
+fn cavity(a: &Mesh, b: &Mesh) -> Option<Mesh> {
+    let (lo, hi) = a.bbox();
+    let (l, h) = b.bbox();
+    let eps = hi.sub(lo).len() * 1e-7;
+    let pad = eps * 16.0;
+    if l.z <= lo.z + pad || h.z >= hi.z - pad { return None; }
+    let (outer, walls) = prism_ring(a, lo.z, hi.z, pad)?;
+    let (inner, tool) = prism_ring(b, l.z, h.z, pad)?;
+    if !pt_in_loop(*inner.at(0), &outer) || tool.boxes.iter().any(|(u, v)| walls.any_overlap(*u, *v, pad)) {
+        return None;
+    }
+    let mut ps = Vec::new();
+    for (p, _) in to_polys(a) {
+        ps.put(p);
+    }
+    for (mut p, _) in to_polys(b) {
+        p.flip();
+        ps.put(p);
+    }
+    let mut r = from_polys(ps, &a.mat, a.smooth, rl(0.0), Vec::new());
+    r.pivot = a.pivot.clone();
+    if r.verts.len() == a.verts.len().plus(b.verts.len()) && closed_shape(&r) == Some((2, 0)) { Some(r) } else { None }
+}
+
 /// boolean() of a part that is not needed after: near the tool it is changed in place.
 #[inline(never)]
 pub fn boolean_in(mut a: Mesh, b: &Mesh, op: Op) -> Mesh {
     if op == Op::Union {
         a.uv_with(b);
+    }
+    if op == Op::Subtract && a.faces.len() > 128 && a.faces.len() < 4096 {
+        if let Some(r) = cavity(&a, b) { return r; }
     }
     let r = near_or_moved(&mut a, b, op);
     if r.is_ok() {
@@ -3267,6 +3340,20 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
 }
 
 impl Grid {
+    /// Check the number of neighbours, counting the box itself.
+    #[inline(never)]
+    fn each_meets(&mut self, count: usize, pad: Real) -> bool {
+        let mut near = Vec::new();
+        let mut i = 0;
+        while i < self.boxes.len() {
+            let (l, h) = *self.boxes.at(i);
+            self.candidates(l, h, pad, &mut near);
+            if near.len() != count || h.sub(l).len() <= pad { return false; }
+            i += 1;
+        }
+        true
+    }
+
     /// Puts in `out`, in order, the boxes that meet lo..hi grown by `pad`.
     pub fn query(&mut self, lo: V3, hi: V3, pad: Real, out: &mut Vec<u32>) {
         self.candidates(lo, hi, pad, out);
