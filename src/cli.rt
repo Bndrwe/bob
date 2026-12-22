@@ -730,6 +730,7 @@ fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize)
         if moments > 1 {
             let at = open * (rl(j.f64()) + 0.5) / moments.f64() + k.f64();
             prepare_frame(it, src, o, at, n, fps, true)?;
+            it.scene.render.fast = false;
             let sc = &mut it.scene;
             let r = &mut sc.render;
             // What falls crosses the air for its part of the time.
