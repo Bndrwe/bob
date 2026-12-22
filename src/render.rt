@@ -67,6 +67,8 @@ struct Bvh {
     pairs: Vec<Pair>,
     quads: Vec<Quad>,
     root: (u32, u32),
+    /// The box round it all.
+    hull: Node,
     tris: Vec<Tri>,
     attrs: Vec<TriAttr>,
 }
@@ -154,6 +156,13 @@ fn node(b: &Bin) -> Node {
         v3(rl(x), rl(y), rl(z))
     };
     Node { lo: f(b.0), hi: f(b.1), start: 0, count: 0 }
+}
+
+/// The boxes of two nodes that are the children `kid` of a third.
+#[inline(always)]
+fn pair(l: &Node, r: &Node, kid: [(u32, u32); 2]) -> Pair {
+    let two = |a: Real, b: Real| f64x2::from_array([a.get(), b.get()]);
+    Pair { b: [two(l.lo.x, r.lo.x), two(l.hi.x, r.hi.x), two(l.lo.y, r.lo.y), two(l.hi.y, r.hi.y), two(l.lo.z, r.lo.z), two(l.hi.z, r.hi.z)], kid }
 }
 
 /// The ray (o, d) against the triangles of a quad, as lanes: a bit for each that it meets before
@@ -359,15 +368,29 @@ impl Bvh {
         let mut pairs: Vec<Pair> = room(nodes.len() / 2);
         let mut i = 1;
         while i.plus(1) < nodes.len() {
-            let (l, r) = (&(*nodes.at(i)), &(*nodes.at(i.plus(1))));
-            let two = |a: Real, b: Real| f64x2::from_array([a.get(), b.get()]);
-            pairs.put(Pair {
-                b: [two(l.lo.x, r.lo.x), two(l.hi.x, r.hi.x), two(l.lo.y, r.lo.y), two(l.hi.y, r.hi.y), two(l.lo.z, r.lo.z), two(l.hi.z, r.hi.z)],
-                kid: [kid(i), kid(i.plus(1))],
-            });
+            pairs.put(pair(nodes.at(i), nodes.at(i.plus(1)), [kid(i), kid(i.plus(1))]));
             i = i.plus(2);
         }
-        Bvh { pairs, quads, root: kid(0), tris, attrs }
+        Bvh { pairs, quads, root: kid(0), hull: *nodes.at(0), tris, attrs }
+    }
+
+    /// Adds the triangles of `b`, as they are in it, after its own, under a root over both.
+    #[inline(never)]
+    fn graft(&mut self, b: Bvh) {
+        let (p, q, t) = (self.pairs.len().u32_in(), self.quads.len().u32_in(), self.tris.len().u32_in());
+        let kid = |k: (u32, u32)| if k.1 > 0 { (k.0.plus(q), k.1) } else { (k.0.plus(p), 0) };
+        for x in &b.pairs {
+            self.pairs.put(Pair { b: x.b, kid: [kid(x.kid[0]), kid(x.kid[1])] });
+        }
+        for x in &b.quads {
+            self.quads.put(Quad { p: x.p, base: x.base.plus(t) });
+        }
+        self.tris.extend_from_slice(&b.tris);
+        self.attrs.extend_from_slice(&b.attrs);
+        let top = pair(&self.hull, &b.hull, [self.root, kid(b.root)]);
+        self.root = (self.pairs.len().u32_in(), 0);
+        self.pairs.put(top);
+        discard(b);
     }
 
     /// Closest hit; with `opaque`, an any-hit query that returns a hit on an
@@ -2605,9 +2628,9 @@ fn pieces(m: &Mesh, vs: &Vec<V3>, ts: &Vec<u32>, tris: &Vec<Tri>, first: usize, 
 }
 
 /// No two things that were made alike look quite the same: three or more of one key in `like` get
-/// a slightly different colour and gloss each.
+/// a slightly different colour and gloss each, by its place in `rank`.
 #[inline(never)]
-fn differ(mats: &mut Vec<Material>, like: &Vec<u64>) {
+fn differ(mats: &mut Vec<Material>, like: &Vec<u64>, rank: &Vec<usize>) {
     let ord = sort_order(like);
     let mut i = 0;
     while i < ord.len() {
@@ -2626,7 +2649,7 @@ fn differ(mats: &mut Vec<Material>, like: &Vec<u64>) {
             } else {
                 rl(0.6) * (1.0 - 0.8 * clamp(m.metallic, rl(0.0), rl(1.0)))
             };
-            let h = |j: i64| hash(k.i64(), j, 17) - 0.5;
+            let h = |j: i64| hash(rank.at(k).i64(), j, 17) - 0.5;
             let warm = 1.0 + v * h(2) * 0.3;
             let c = v3(warm, rl(1.0), 2.0 - warm).mul(1.0 + v * h(1));
             m.color = m.color.hadamard(c).min(V3::splat(fmax(m.color.max_comp(), rl(0.97))));
@@ -2720,6 +2743,86 @@ fn uv_records(mt: &mut Material, uv: &Vec<V3>, eb: u32, edges: &mut Vec<V3>) -> 
     if eb == u32::MAX { at } else { eb }
 }
 
+/// A part as the last picture had it.
+#[derive(Drop)]
+struct Seen {
+    /// A number that tells its shape, and what else its triangles depend on, from others.
+    mark: u64,
+    mat: Box<Material>,
+    /// Whether it is among the still parts, and how many of the materials are its own.
+    still: bool,
+    mats: usize,
+}
+
+/// What a film keeps from picture to picture: the parts that stay as they are, ready to render, so that
+/// only those that move are shaded and sorted into a tree again. At first that is all of them.
+#[derive(Drop)]
+pub struct Still {
+    /// Set for a film. A picture on its own keeps nothing.
+    pub on: bool,
+    parts: Vec<Seen>,
+    /// What render() makes of the still parts, and the box round them. No tree: none are kept yet.
+    bvh: Option<Bvh>,
+    mats: Vec<Material>,
+    tex: Vec<Place>,
+    alike: Vec<u64>,
+    edges: Vec<V3>,
+    lo: V3,
+    hi: V3,
+    /// The root of the tree, and how many pairs, quads, triangles, places and edge records are theirs: what
+    /// moves comes after them, and goes again with the picture.
+    root: (u32, u32),
+    cut: [usize; 5],
+}
+
+/// With fewer triangles than this in the parts that stay, all go in one tree, which is quicker to
+/// trace than two and does not take long to build.
+const FEW: usize = 1 << 16;
+
+impl Still {
+    #[inline(never)]
+    pub fn new() -> Still {
+        Still { on: false, parts: Vec::new(), bvh: None, mats: Vec::new(), tex: Vec::new(), alike: Vec::new(), edges: Vec::new(), lo: V3::splat(rl(1e300)), hi: V3::splat(rl(-1e300)), root: (0, 0), cut: [0; 5] }
+    }
+
+    /// Finds which of `parts` stayed as they were, and forgets what it kept if one of those moves now.
+    #[inline(never)]
+    fn sift(&mut self, parts: &Vec<&Mesh>, rs: &RenderSettings, unit: Real) {
+        let was = std::mem::take(&mut self.parts);
+        let (mut kept, mut size) = (self.bvh.is_some() && was.len() == parts.len(), 0usize);
+        let mut same: Vec<bool> = room(parts.len());
+        for (i, m) in parts.iter().enumerate() {
+            let mut mark = crate::rig::mark(&m.verts, 0);
+            for f in &m.faces {
+                let mut n = f.len() as u64;
+                for k in f {
+                    n = n.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ *k as u64;
+                }
+                mark = (mark ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                mark = mark ^ (mark >> 29);
+            }
+            mark = crate::rig::mark(&vec![v3(m.smooth, rs.round, unit), V3::splat(rl(if rs.photo { 1.0 } else { 0.0 }))], mark);
+            let old = was.get(i);
+            let s = was.len() == parts.len() && old.is_some_and(|o| o.mark == mark && o.mat.same(&m.mat));
+            if s {
+                size = size.plus(m.faces.iter().fold(0usize, |n, f| n.plus(f.len().saturating_sub(2))));
+            }
+            let (still, mats) = old.map_or((false, 0), |o| (o.still, o.mats));
+            kept = kept && (s || !still);
+            same.put(s);
+            self.parts.put(Seen { mark, mat: m.mat.clone(), still, mats });
+        }
+        discard(was);
+        if !kept {
+            discard(self.bvh.take());
+            for (p, s) in self.parts.iter_mut().zip(same.iter()) {
+                p.still = *s || size < FEW;
+            }
+        }
+        discard(same);
+    }
+}
+
 /// `clock` gives the time in milliseconds, for the timings in `Image::stats`. Rendering does no IO of
 /// its own: the caller chooses the thread count (`sc.render.threads`) and owns the clock. `sum` holds the
 /// rows of the moments of a frame before this one; the image is empty until the `last`.
@@ -2731,8 +2834,26 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
     let h = if rs.height < 8 { 8 } else { rs.height };
     let t_start = clock();
     // Build geometry.
+    let unit = unit_mm(&sc.units) * 0.001;
+    let mut kept = std::mem::replace(&mut held.still, Still::new());
+    if kept.on {
+        kept.sift(parts, rs, unit);
+    }
+    // The parts that stay come first.
+    let mut order: Vec<usize> = room(parts.len());
+    for still in [true, false] {
+        for i in 0..parts.len() {
+            if kept.parts.get(i).map_or(true, |p| p.still) == still {
+                order.put(i);
+            }
+        }
+    }
+    let stay = if kept.on { kept.parts.iter().filter(|p| p.still).count() } else { parts.len() };
+    let mut tree = kept.bvh.take();
+    let first = if tree.is_some() { stay } else { 0 };
     let mut est = 0usize;
-    for m in parts {
+    for i in order.iter().skip(first) {
+        let m = *parts.at(*i);
         for f in &m.faces {
             if f.len() >= 3 {
                 est = est.plus(f.len().minus(2));
@@ -2744,12 +2865,36 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
     let mut tex: Vec<Place> = Vec::new();
     let mut mats: Vec<Material> = Vec::new();
     let mut alike: Vec<u64> = Vec::new();
-    let mut lo = V3::splat(rl(1e300));
-    let mut hi = V3::splat(rl(-1e300));
+    let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
     // Per triangle edge of parts with rounded edges: the neighbour's face normal across a hard edge.
     let mut edges: Vec<V3> = Vec::new();
-    let unit = unit_mm(&sc.units) * 0.001;
-    for m in parts {
+    if tree.is_some() {
+        (lo, hi) = (kept.lo, kept.hi);
+        mats = kept.mats.clone();
+        tex = std::mem::take(&mut kept.tex);
+        alike = kept.alike.clone();
+        edges = std::mem::take(&mut kept.edges);
+    }
+    let grow = |tris: Vec<Tri>, attrs: Vec<TriAttr>| Bvh::build(tris, attrs);
+    let mut j = first;
+    loop {
+        if j == stay && tree.is_none() {
+            let b = grow(std::mem::take(&mut tris), std::mem::take(&mut attrs));
+            if kept.on {
+                (kept.lo, kept.hi) = (lo, hi);
+                kept.mats = mats.clone();
+                kept.alike = alike.clone();
+                kept.root = b.root;
+                kept.cut = [b.pairs.len(), b.quads.len(), b.tris.len(), tex.len(), edges.len()];
+            }
+            tree = Some(b);
+        }
+        if j >= order.len() {
+            break;
+        }
+        let i = *order.at(j);
+        j = j.up();
+        let m = parts.at(i);
         let sh = shade(m);
         let mut mt = (*m.mat).clone();
         if rs.photo && mt.fin == 0 {
@@ -2808,9 +2953,35 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         add_tris(&sh, mi, eb, &mut tris, &mut attrs, &mut lo, &mut hi);
         let at = (plo.add(phi).mul(rl(0.5)), (phi.z - plo.z) * 0.5, AXES[0], AXES[2]);
         pieces(m, vs, &sh.idx, if bent { &flat } else { &tris }, if bent { 0 } else { from }, &mut attrs, from, &mt, at, unit, &mut mats, &mut tex, &mut alike);
+        if let Some(p) = kept.parts.get_mut(i) {
+            p.mats = mats.len().minus(mi as usize);
+        }
     }
-    differ(&mut mats, &alike);
-    if tris.is_empty() {
+    let mut bvh = tree.unwrap_or_else(|| grow(Vec::new(), Vec::new()));
+    if !tris.is_empty() {
+        bvh.graft(grow(tris, attrs));
+    }
+    // The place of each material with the parts as the script has them.
+    let mut rank = iota(mats.len());
+    if stay < order.len() {
+        rank.clear();
+        let mut from: Vec<usize> = room(order.len());
+        let mut n = 0usize;
+        for p in &kept.parts {
+            from.put(n);
+            n = n.plus(p.mats);
+        }
+        for i in &order {
+            for k in 0..kept.parts.at(*i).mats {
+                rank.put(from.at(*i).plus(k));
+            }
+        }
+        discard(from);
+    }
+    differ(&mut mats, &alike, &rank);
+    discard(rank);
+    discard(order);
+    if bvh.tris.is_empty() {
         lo = V3::splat(rl(-1.0));
         hi = V3::splat(rl(1.0));
     }
@@ -2818,8 +2989,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         (held.lo, held.hi) = (lo, hi);
     }
     (lo, hi) = (held.lo, held.hi);
-    let ntris = tris.len();
-    let bvh = Bvh::build(tris, attrs);
+    let ntris = bvh.tris.len();
     let t_bvh = clock() - t_start;
     let ground = if rs.ground && !rs.transparent {
         mats.put(rs.ground_mat.clone());
@@ -2940,10 +3110,23 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
     }
     discard(ctx);
     discard(env);
-    discard(bvh);
-    discard(edges);
+    if kept.on {
+        let [p, q, n, x, e] = kept.cut;
+        bvh.pairs.truncate(p);
+        bvh.quads.truncate(q);
+        bvh.tris.truncate(n);
+        bvh.attrs.truncate(n);
+        bvh.root = kept.root;
+        tex.truncate(x);
+        edges.truncate(e);
+        (kept.bvh, kept.tex, kept.edges) = (Some(bvh), tex, edges);
+    } else {
+        discard(bvh);
+        discard(edges);
+        discard(tex);
+    }
+    held.still = kept;
     discard(mats);
-    discard(tex);
     discard(opaque);
     discard(rlights);
     let t_trace = clock() - t_start;
