@@ -157,6 +157,7 @@ FIELD_EXEMPT = {
     "Ctx.emit_tri": "the shaders find emitters from emit_cdf",
     "Ctx.emit_le": "the shaders read emission from the material",
     "Ctx.exp": "the cards trace all samples of every pixel",
+    "Ctx.few": "minimum sample count for CPU adaptive sampling",
     "Ctx.emit_near": "only a faster way into emit_cdf",
     "Ctx.emit_ng": "the shaders take normals from the triangle",
     "Ctx.part": "how the CPU adds up the moments of motion blur",
@@ -164,6 +165,7 @@ FIELD_EXEMPT = {
     "Env.h": "the HDRI image's own height",
     "Env.img": "the HDRI is the last image",
     "Env.k": "World.strength",
+    "Env.from": "only a faster way into Env.cdf",
 }
 # Fields Metal does not handle yet. Each pending entry is reported and does not fail.
 FIELD_PENDING = {
