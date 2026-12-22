@@ -1,22 +1,27 @@
 --- cli.rs
 +++ cli.rs
-@@ -443,10 +443,10 @@
+@@ -561,12 +561,12 @@
+     out
+ }
+ 
 -/// Renders frame `k` of `n` (evaluating the script again for it when there are several) and
 -/// writes it to every picture and video the command line names; gives the render's statistics.
 -
-+mod frames;
-+
- #[inline(never)]
+-#[inline(never)]
 -fn render_frame(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize, written: &mut Vec<String>) -> Result<String, String> {
 -    if n > 1 {
++mod frames;
++
++#[inline(never)]
 +fn prepare_frame(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize) -> Result<(), String> {
 +    // The first evaluation already gave frame 0 unless the script changed frames or fps.
 +    if n > 1 && (k != 0 || it.time[1].0 != n as f64 || it.time[2].0 != fps as f64) {
          eval_loaded(it, src, o, k, n, fps).map_err(|e| cat!("frame ", k, ": ", e))?;
      }
      let sc = &mut it.scene;
-     if sc.render.threads == 0 {
-@@ -464,3 +464,6 @@
+@@ -590,12 +590,19 @@
+             return Err(st("uv=true is not supported on Metal yet; use --cpu"));
+         }
      }
 -    load_images(sc)?;
 +    load_images(sc)
@@ -24,7 +29,8 @@
 +
 +fn render_image(sc: &Scene, o: &Opts) -> Result<render::Image, String> {
      // Renders show every finished part. Parts that only fed another
-@@ -477,4 +480,8 @@
+     // part (helpers) are left out, unless --scene asks for everything.
+     let all = render_parts(sc, o.scene);
      let start = std::time::Instant::now();
 -    let img = render::render(sc, &all, o.metal, || rl(start.elapsed().as_secs_f64()) * 1000.0)?;
 +    render::render(sc, &all, o.metal, || rl(start.elapsed().as_secs_f64()) * 1000.0)
@@ -34,7 +40,10 @@
 +               written: &mut Vec<String>) -> Result<String, String> {
      for path in &o.renders {
          let (w, h, px) = (img.w, img.h, &img.rgb);
-@@ -573,8 +580,3 @@
+         let mut f = st(path);
+@@ -694,12 +701,7 @@
+         write_file(path, &data)?;
+         written.push(st(path));
      }
 -    let mut render_stats = String::new();
 -    let mut k = 0;
@@ -44,3 +53,5 @@
 -    }
 +    let render_stats = frames::run(&mut it, &src, o, n, fps, &mut written)?;
      let mut found = std::mem::take(&mut it.scene.warn);
+     if !o.outs.is_empty() && chosen.iter().any(|(_, m)| m.mat.uv) {
+         found.push(st("uv=true is CPU-render only; exported files omit UVs"));
