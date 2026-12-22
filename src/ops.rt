@@ -1,4 +1,4 @@
-// Modeling operators: bevel, shell, subdivision, patterns and placement.
+// Modeling operators: bevel, shell, subdivision, decimation, patterns and placement.
 
 use crate::conv::{Strict, ToF64, ToI64, ToU32, ToUsize};
 use crate::at::{At, AtMut};
@@ -1755,6 +1755,540 @@ fn catmull_clark(m: &Mesh, crease: Real) -> Mesh {
             i += 1;
         }
         fi += 1;
+    }
+    out
+}
+
+/// A weighted sum of squared distances to planes: the terms xx xy xz yy yz zz of p·Ap, then half
+/// the linear part and the constant (Garland and Heckbert's quadric error metric).
+type Quadric = [Real; 10];
+
+/// Adds the plane n·p + d = 0 to `q` with weight `w`.
+#[inline(never)]
+fn add_plane(q: &mut Quadric, n: V3, d: Real, w: Real) {
+    let t = [n.x * n.x, n.x * n.y, n.x * n.z, n.y * n.y, n.y * n.z, n.z * n.z, n.x * d, n.y * d, n.z * d, d * d];
+    let mut i = 0;
+    while i < 10 {
+        q[i] += t[i] * w;
+        i += 1;
+    }
+}
+
+#[inline(never)]
+fn quadric_at(q: &Quadric, p: V3) -> Real {
+    let ap = v3(
+        q[0] * p.x + q[1] * p.y + q[2] * p.z + q[6] * 2.0,
+        q[1] * p.x + q[3] * p.y + q[4] * p.z + q[7] * 2.0,
+        q[2] * p.x + q[4] * p.y + q[5] * p.z + q[8] * 2.0,
+    );
+    fmax(ap.dot(p) + q[9], rl(0.0))
+}
+
+/// Where the edge from `a` to `b` should collapse to, and the error there. An end wins unless a
+/// point between or beside them is clearly better, so flat faces and straight edges stay exact.
+#[inline(never)]
+fn collapse_point(q: &Quadric, a: V3, b: V3) -> (V3, Real) {
+    let (ea, eb) = (quadric_at(q, a), quadric_at(q, b));
+    let (mut p, mut e) = if eb < ea { (b, eb) } else { (a, ea) };
+    let mid = a.lerp(b, rl(0.5));
+    let size = q[0] + q[3] + q[5];
+    // On a flat face or along a straight edge an end is already as good as it gets.
+    if size > rl(0.0) && e > rl(1e-15) {
+        let k = rl(1.0) / size;
+        let m = [[q[0] * k, q[1] * k, q[2] * k], [q[1] * k, q[3] * k, q[4] * k], [q[2] * k, q[4] * k, q[5] * k]];
+        // The planes nearly fail to fix a point where they are nearly parallel: keep it by the edge.
+        let near = |c: V3| c.sub(mid).len2() <= b.sub(a).len2();
+        for c in [Some(mid), solve3(m, [-q[6] * k, -q[7] * k, -q[8] * k])] {
+            if let Some(c) = c {
+                let ec = quadric_at(q, c);
+                if near(c) && ec < e * 0.99 - 1e-15 {
+                    p = c;
+                    e = ec;
+                }
+            }
+        }
+    }
+    (p, e)
+}
+
+/// A collapse waiting in the heap: its error, the corner that queued it, the other end, and the
+/// number of the step it was weighed at.
+type Waiting = (Real, u32, u32, usize);
+
+/// Cheapest first; equal errors go by the ends, so the result does not depend on the heap's order.
+fn sooner(a: &Waiting, b: &Waiting) -> bool {
+    a.0 < b.0 || a.0 == b.0 && pkey(a.1.min(a.2), a.1.max(a.2)) < pkey(b.1.min(b.2), b.1.max(b.2))
+}
+
+/// The heap has four children to a parent: half the depth of a binary one, so fewer cache misses.
+#[inline(never)]
+fn heap_push(h: &mut Vec<Waiting>, x: Waiting) {
+    let mut i = h.len();
+    h.push(x);
+    while i > 0 {
+        let up = i.minus(1) / 4;
+        let y = *h.at(up);
+        if !sooner(&x, &y) {
+            break;
+        }
+        (*h.at_mut(i)) = y;
+        i = up;
+    }
+    (*h.at_mut(i)) = x;
+}
+
+#[inline(never)]
+fn heap_pop(h: &mut Vec<Waiting>) -> Option<Waiting> {
+    let x = match h.pop() { Some(x) => x, None => return None };
+    if h.is_empty() {
+        return Some(x);
+    }
+    let top = *h.at(0);
+    let mut i = 0usize;
+    loop {
+        let mut c = i.times(4).plus(1);
+        if c >= h.len() {
+            break;
+        }
+        let end = c.plus(4).min(h.len());
+        let mut y = *h.at(c);
+        let mut k = c.plus(1);
+        while k < end {
+            let z = *h.at(k);
+            if sooner(&z, &y) {
+                y = z;
+                c = k;
+            }
+            k += 1;
+        }
+        if !sooner(&y, &x) {
+            break;
+        }
+        (*h.at_mut(i)) = y;
+        i = c;
+    }
+    (*h.at_mut(i)) = x;
+    Some(top)
+}
+
+/// No corner, triangle or place.
+const NONE: u32 = u32::MAX;
+
+#[inline(never)]
+fn nones(n: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        out.push(NONE);
+    }
+    out
+}
+
+fn has(t: &[u32; 3], v: u32) -> bool {
+    t[0] == v || t[1] == v || t[2] == v
+}
+
+#[inline(never)]
+fn zeros(n: usize) -> Vec<usize> {
+    vec![0usize; n]
+}
+
+/// A triangle mesh while `decimate` works on it.
+#[derive(Drop)]
+struct Shrink {
+    /// Corners centred on the origin at unit size, where the errors keep their precision.
+    p: Vec<V3>,
+    q: Vec<Quadric>,
+    /// A triangle that is gone has NONE for its first corner.
+    tris: Vec<[u32; 3]>,
+    /// The way each triangle faced at the start.
+    faced: Vec<V3>,
+    /// The triangles at each corner, as linked lists: `first` by corner and `next` by place, where
+    /// triangle t holds places 3t, 3t + 1 and 3t + 2.
+    first: Vec<u32>,
+    next: Vec<u32>,
+    /// The step that last changed each corner.
+    changed: Vec<usize>,
+    /// Corners on an open edge.
+    rim: Vec<bool>,
+    /// Corner i is a neighbour of the collapse in hand if near[i] is this step.
+    near: Vec<usize>,
+    step: usize,
+    count: usize,
+    /// One collapse for each corner: the cheapest of the edges it answers for.
+    heap: Vec<Waiting>,
+}
+
+impl Shrink {
+    /// Queues the cheapest edge that corner `v` answers for, of those that come after `last` (errors
+    /// start at 0, so one of -1 there lets every edge through). An edge belongs to the end that
+    /// changed last, so a corner whose neighbour has changed need not look again until its turn
+    /// comes: until then its place in the heap is early, never late.
+    #[inline(never)]
+    fn queue(&mut self, v: u32, last: &Waiting) {
+        let i = v as usize;
+        let (since, pv) = (*self.changed.at(i), *self.p.at(i));
+        let mut best: Waiting = (rl(1e300), v, NONE, self.step);
+        let mut c = *self.first.at(i);
+        while c != NONE {
+            let t = self.tris.at((c / 3) as usize);
+            c = *self.next.at(c as usize);
+            // The corner after `v`; the one before it comes up in the next triangle, but for an open edge.
+            let (x, y) = if t[0] == v { (t[1], t[2]) } else if t[1] == v { (t[2], t[0]) } else { (t[0], t[1]) };
+            let (mut w, mut two) = (x, *self.rim.at(i));
+            loop {
+                let j = w as usize;
+                let theirs = *self.changed.at(j);
+                if theirs < since || theirs == since && w > v {
+                    let pw = *self.p.at(j);
+                    // Among collapses that cost nothing (a flat face), the shortest edge goes first.
+                    let e = collapse_point(&self.joint(i, j), pv, pw).1 + pw.sub(pv).len2() * 1e-18;
+                    let new = (e, v, w, self.step);
+                    if sooner(last, &new) && sooner(&new, &best) {
+                        best = new;
+                    }
+                }
+                if !two {
+                    break;
+                }
+                w = y;
+                two = false;
+            }
+        }
+        if best.2 != NONE {
+            heap_push(&mut self.heap, best);
+        }
+    }
+
+    #[inline(never)]
+    fn joint(&self, i: usize, j: usize) -> Quadric {
+        let mut q = *self.q.at(i);
+        let r = self.q.at(j);
+        let mut k = 0;
+        while k < 10 {
+            q[k] += r[k];
+            k += 1;
+        }
+        q
+    }
+
+    /// Puts place `c` at the head of the list at corner `v`.
+    #[inline(never)]
+    fn link(&mut self, v: u32, c: u32) {
+        (*self.next.at_mut(c as usize)) = *self.first.at(v as usize);
+        (*self.first.at_mut(v as usize)) = c;
+    }
+
+    /// Takes triangle `f` out of the list at corner `v`.
+    #[inline(never)]
+    fn unlink(&mut self, v: u32, f: u32) {
+        let mut c = *self.first.at(v as usize);
+        let mut before = NONE;
+        while c != NONE {
+            let after = *self.next.at(c as usize);
+            if c / 3 != f {
+                before = c;
+            } else if before == NONE {
+                (*self.first.at_mut(v as usize)) = after;
+            } else {
+                (*self.next.at_mut(before as usize)) = after;
+            }
+            c = after;
+        }
+    }
+
+    /// Whether no triangle has the edge from `a` to `b` the other way round.
+    #[inline(never)]
+    fn is_open(&self, a: u32, b: u32) -> bool {
+        let mut c = *self.first.at(a as usize);
+        while c != NONE {
+            let t = self.tris.at((c / 3) as usize);
+            if t[0] == b && t[1] == a || t[1] == b && t[2] == a || t[2] == b && t[0] == a {
+                return false;
+            }
+            c = *self.next.at(c as usize);
+        }
+        true
+    }
+
+    /// Whether moving corner `v` to `to` keeps every triangle there that lacks corner `other`
+    /// facing the way it does, never turned right round from where it began (small turns add up,
+    /// and could leave a solid inside out), and none of them a sliver. If so, how much the move
+    /// adds to six times the volume between those triangles and the origin; the triangles that
+    /// have `other` end up flat, and count if `flat` is set.
+    #[inline(never)]
+    fn moves(&self, v: u32, other: u32, to: V3, flat: bool) -> Option<Real> {
+        let from = *self.p.at(v as usize);
+        let mut swell = rl(0.0);
+        let mut c = *self.first.at(v as usize);
+        while c != NONE {
+            let f = (c / 3) as usize;
+            c = *self.next.at(c as usize);
+            let t = self.tris.at(f);
+            // The two corners after `v`, in order round the triangle.
+            let (x, y) = if t[0] == v { (t[1], t[2]) } else if t[1] == v { (t[2], t[0]) } else { (t[0], t[1]) };
+            let (px, py) = (*self.p.at(x as usize), *self.p.at(y as usize));
+            let wall = px.cross(py);
+            if x == other || y == other {
+                if flat {
+                    swell -= from.dot(wall);
+                }
+                continue;
+            }
+            let side = py.sub(px);
+            let (was, now) = (side.cross(from.sub(px)), side.cross(to.sub(px)));
+            let (turn, w2, n2) = (now.dot(was), was.len2(), now.len2());
+            if turn < rl(0.0) || turn * turn < w2 * n2 * 0.04 || now.dot(*self.faced.at(f)) < rl(0.0) || n2 <= rl(1e-28) && w2 > rl(1e-28) {
+                return None;
+            }
+            swell += to.sub(from).dot(wall);
+        }
+        Some(swell)
+    }
+
+    /// Whether corners `a` and `b` can become one without changing how the surface connects: the
+    /// corners next to both must be just those across the edge (the link condition), or a hole
+    /// would close up or two sheets would meet along a new edge.
+    #[inline(never)]
+    fn connects(&mut self, a: u32, b: u32) -> bool {
+        self.step = self.step.plus(1);
+        let mark = self.step;
+        let mut across = (NONE, NONE);
+        let mut c = *self.first.at(a as usize);
+        while c != NONE {
+            let t = *self.tris.at((c / 3) as usize);
+            c = *self.next.at(c as usize);
+            let both = has(&t, b);
+            for v in t {
+                if both && v != a && v != b {
+                    if across.1 != NONE {
+                        return false;
+                    }
+                    across = (v, across.0);
+                }
+                (*self.near.at_mut(v as usize)) = mark;
+            }
+        }
+        // Two open edges joined across the inside would pinch the sheet to a point.
+        if across.0 == NONE || across.0 == across.1 || across.1 != NONE && *self.rim.at(a as usize) && *self.rim.at(b as usize) {
+            return false;
+        }
+        // Whether both `a` and `b` have a triangle on the two corners across: then this is a
+        // tetrahedron, which would fold flat.
+        let mut lid = false;
+        let mut c = *self.first.at(b as usize);
+        while c != NONE {
+            let t = *self.tris.at((c / 3) as usize);
+            c = *self.next.at(c as usize);
+            if has(&t, a) {
+                continue;
+            }
+            for v in t {
+                if v != b && v != across.0 && v != across.1 && *self.near.at(v as usize) == mark {
+                    return false;
+                }
+            }
+            lid = lid || across.1 != NONE && has(&t, across.0) && has(&t, across.1);
+        }
+        let mut c = *self.first.at(a as usize);
+        while lid && c != NONE {
+            let t = self.tris.at((c / 3) as usize);
+            if has(t, across.0) && has(t, across.1) {
+                return false;
+            }
+            c = *self.next.at(c as usize);
+        }
+        true
+    }
+
+    /// Makes `a` and `b` one corner at `to`.
+    #[inline(never)]
+    fn collapse(&mut self, a: u32, b: u32, to: V3) {
+        self.step = self.step.plus(1);
+        let (i, j) = (a as usize, b as usize);
+        (*self.q.at_mut(i)) = self.joint(i, j);
+        (*self.p.at_mut(i)) = to;
+        (*self.changed.at_mut(i)) = self.step;
+        (*self.changed.at_mut(j)) = self.step;
+        (*self.rim.at_mut(i)) = *self.rim.at(i) || *self.rim.at(j);
+        let starts = [*self.first.at(i), *self.first.at(j)];
+        (*self.first.at_mut(i)) = NONE;
+        (*self.first.at_mut(j)) = NONE;
+        for start in starts {
+            let mut c = start;
+            while c != NONE {
+                let after = *self.next.at(c as usize);
+                let f = (c / 3) as usize;
+                let t = *self.tris.at(f);
+                if t[0] == NONE {
+                    // Seen already, from `a`.
+                } else if has(&t, a) && has(&t, b) {
+                    for v in t {
+                        if v != a && v != b {
+                            self.unlink(v, c / 3);
+                        }
+                    }
+                    (*self.tris.at_mut(f)) = [NONE; 3];
+                    self.count = self.count.minus(1);
+                } else {
+                    for v in self.tris.at_mut(f).iter_mut() {
+                        if *v == b {
+                            *v = a;
+                        }
+                    }
+                    self.link(a, c);
+                }
+                c = after;
+            }
+        }
+        self.queue(a, &(rl(-1.0), 0, 0, 0));
+    }
+
+    /// Adds a plane through corner `at` to corner `v`.
+    #[inline(never)]
+    fn hold(&mut self, v: u32, at: u32, n: V3, w: Real) {
+        let d = -n.dot(*self.p.at(at as usize));
+        add_plane(self.q.at_mut(v as usize), n, d, w);
+    }
+
+    /// Gives an open edge a wall square to its triangle, which faces `n`, so the outline of a sheet
+    /// holds its shape. Whether it was open.
+    #[inline(never)]
+    fn hold_rim(&mut self, a: u32, b: u32, n: V3) -> bool {
+        let open = self.is_open(a, b);
+        if open {
+            let side = self.p.at(b as usize).sub(*self.p.at(a as usize));
+            let u = side.cross(n).norm();
+            self.hold(a, a, u, side.len2() * 10.0);
+            self.hold(b, a, u, side.len2() * 10.0);
+            (*self.rim.at_mut(a as usize)) = true;
+            (*self.rim.at_mut(b as usize)) = true;
+        }
+        open
+    }
+
+    /// Each triangle's plane, weighted by its area, at its corners. Whether there is an open edge.
+    #[inline(never)]
+    fn hold_all(&mut self) -> bool {
+        let mut open = false;
+        let mut i = 0;
+        while i < self.tris.len() {
+            let t = *self.tris.at(i);
+            let o = *self.p.at(t[0] as usize);
+            let x = self.p.at(t[1] as usize).sub(o).cross(self.p.at(t[2] as usize).sub(o));
+            let n = x.norm();
+            self.faced.push(n);
+            let mut a = t[2];
+            for b in t {
+                self.hold(b, t[0], n, x.len() * 0.5);
+                open = self.hold_rim(a, b, n) || open;
+                a = b;
+            }
+            i += 1;
+        }
+        open
+    }
+}
+
+/// The part with at most `goal` triangles, or as few as it can have: edges collapse one at a time,
+/// the one that moves the surface least first. A collapse that would change the topology or turn a
+/// face over is left out, so a closed solid stays closed, with the same holes and pieces, and keeps
+/// at least a tenth of its volume.
+#[inline(never)]
+pub fn decimate(m: &Mesh, goal: usize) -> Mesh {
+    // Where an edge's own corners are kept, so are their exact coordinates.
+    let (mut place, tris) = m.tri_mesh();
+    let (lo, hi) = m.bbox();
+    let c = lo.add(hi).mul(rl(0.5));
+    let size = hi.sub(lo).max_comp();
+    let size = if size > rl(0.0) { size } else { rl(1.0) };
+    let n = place.len();
+    let mut p = Vec::with_capacity(n);
+    for v in &place {
+        p.push(v.sub(c).mul(rl(1.0) / size));
+    }
+    let mut s = Shrink {
+        p,
+        q: vec![[rl(0.0); 10]; n],
+        faced: Vec::with_capacity(tris.len()),
+        first: nones(n),
+        next: nones(tris.len().times(3)),
+        changed: zeros(n),
+        rim: flags(n, false),
+        near: zeros(n),
+        step: 0,
+        count: tris.len(),
+        heap: Vec::with_capacity(n),
+        tris,
+    };
+    let mut k = 0u32;
+    let mut i = 0;
+    while i < s.tris.len() {
+        for v in *s.tris.at(i) {
+            s.link(v, k);
+            k = k.wrapping_add(1);
+        }
+        i += 1;
+    }
+    let open = s.hold_all();
+    // Six times the volume inside, and the least it may fall to (no limit for an open sheet).
+    let mut volume = tri_volume(&s.p, &s.tris) * 6.0;
+    let floor = if !open && volume > rl(0.0) { volume * 0.1 } else { rl(-1e300) };
+    loop {
+        let before = s.count;
+        let mut i = 0;
+        while i < n {
+            s.queue(i.u32(), &(rl(-1.0), 0, 0, 0));
+            i += 1;
+        }
+        while s.count > goal {
+            let x = match heap_pop(&mut s.heap) { Some(x) => x, None => break };
+            let (_, v, w, at) = x;
+            if *s.changed.at(v as usize) > at {
+                continue;
+            }
+            let (a, b) = (v.min(w), v.max(w));
+            let (i, j) = (a as usize, b as usize);
+            if *s.changed.at(w as usize) > at || !s.connects(a, b) {
+                s.queue(v, &x);
+                continue;
+            }
+            let (pa, pb) = (*s.p.at(i), *s.p.at(j));
+            let to = collapse_point(&s.joint(i, j), pa, pb).0;
+            let after = match (s.moves(a, b, to, true), s.moves(b, a, to, false)) {
+                (Some(p), Some(q)) => volume + p + q,
+                _ => rl(-1e301),
+            };
+            // Thin walls can pass through each other, face by face, until little or nothing is left inside.
+            if after < floor {
+                s.queue(v, &x);
+                continue;
+            }
+            volume = after;
+            if to == pb {
+                (*place.at_mut(i)) = *place.at(j);
+            } else if to != pa {
+                (*place.at_mut(i)) = to.mul(size).add(c);
+            }
+            s.collapse(a, b, to);
+        }
+        // A collapse left out may fit once its neighbourhood has changed: go round again.
+        if s.count <= goal || s.count == before {
+            break;
+        }
+        s.heap.clear();
+    }
+    let mut out = Mesh::new();
+    out.look_of(m);
+    let mut index = nones(n);
+    for t in &s.tris {
+        if t[0] != NONE {
+            for v in *t {
+                if *index.at(v as usize) == NONE {
+                    (*index.at_mut(v as usize)) = out.add_vert(*place.at(v as usize));
+                }
+            }
+            out.tri(*index.at(t[0] as usize), *index.at(t[1] as usize), *index.at(t[2] as usize));
+        }
     }
     out
 }

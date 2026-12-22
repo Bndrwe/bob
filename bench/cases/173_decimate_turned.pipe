@@ -1,0 +1,5 @@
+# check: inv_r block
+# Turned a quarter, a drilled block with flat faces thins to the same solid: which edge goes first must not matter there.
+_grid = box(1,2,3) | deform(bend, axis=z, angle=0, subdivs=12) | cut(box(0.4,0.4,4))
+block = _grid | decimate(faces=40)
+block_r = _grid | rot(0,0,90) | decimate(faces=40)

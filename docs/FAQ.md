@@ -121,6 +121,8 @@ to `segs=32`; `tube` defaults to 12; `loft` to 24. Spheres and tori also take `r
 `smooth(angle=35)` changes shading: edges sharper than `angle` stay creased. It does not add
 triangles. `flat()` turns smoothing off. `subsurf(levels)` is the operation that densifies a
 mesh; each level quadruples the faces. `icosphere(r, subdiv)` does the same for a sphere.
+`decimate(ratio)` goes the other way: `decimate(0.25)` keeps a quarter of the triangles (or give
+`faces=2000`), and a closed solid stays closed.
 
 `bob eval --json` reports `faces` (polygon count) for every part. `--full` adds `verts`, `tris`
 and `surface_area`. The text report prints `V=` (vertices) and `F=` (faces). `bob inspect` on an
@@ -196,7 +198,7 @@ Blender's editor. From the README Limits, and from the language:
   [Metal on Apple Silicon](../tools/metal/README.md) and
   [CUDA/OptiX](../tools/optix/README.md).
 - Linux binary; macOS and Windows use Docker or WSL. Apple Silicon Rosetta is wrong for Bob.
-- Not all of Sculta: no `nurbs`, `unwrap`, `remesh`, `decimate`, `bisect` or a separate `pivot`
+- Not all of Sculta: no `nurbs`, `unwrap`, `remesh`, `bisect` or a separate `pivot`
   operation (`group()` takes `pivot=`).
 - Import is OBJ and STL. GLB, 3MF and STEP import are not implemented.
 - One material per part.
