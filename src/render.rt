@@ -655,6 +655,9 @@ impl Bvh {
     /// query that returns a hit on an opaque triangle as soon as one is found and otherwise multiplies the
     /// transmittance of every see-through triangle into `tr` (order-free).
     fn traverse(&self, o: &V3, d: &V3, tmax: Real, c: Option<&Ctx>, shadow: bool, tr: &mut V3, stack: &mut Stack) -> Option<Hit> {
+        if self.tris.is_empty() {
+            return None;
+        }
         let mut ray = Ray::new(o, d, tmax);
         stack[0] = (0, -1.0);
         let mut at = [f64x4::splat(0.0); 4];
