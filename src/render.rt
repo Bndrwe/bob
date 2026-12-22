@@ -1332,7 +1332,7 @@ fn grain(x: V3, up: V3) -> [V3; 3] {
 
 /// `tex` = (part centre, half height): patterns live in object space so
 /// they stick to the part, and the gradient spans the part's height.
-fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, imgs: &Vec<Arc<Img>>, uv: &[V3; 4], out: &mut Mat) -> V3 {
+fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, footprint: Real, imgs: &Vec<Arc<Img>>, uv: &[V3; 4], out: &mut Mat) -> V3 {
     let mut base = m.color;
     let mut rough = m.roughness;
     let mut metallic = m.metallic;
@@ -1456,7 +1456,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
     }
     let mut coat = m.clearcoat;
     if m.ti != [0; 6] {
-        (base, rough, nn, coat) = photo(m, imgs, *pw, nn, base, rough, uv, &mut emit, &mut metallic);
+        (base, rough, nn, coat) = photo(m, imgs, *pw, nn, base, rough, footprint, uv, &mut emit, &mut metallic);
     }
     *out = Mat {
         base,
@@ -1599,88 +1599,167 @@ fn inside(o: &V3, e: &V3, wide: Real, bay: Real, r: Real) -> (Real, Real) {
     (fmin(shade, rl(1.0)) * 0.4 / (1.0 + 4.0 * t * t), shade * (0.4 + 0.8 * fmax(o.y + e.y * t, rl(0.0))))
 }
 
+/// Keep the original RGB for shared maps. Append mean slopes and their second
+/// moment in 2x2 levels while both axes halve exactly. Texture v points up.
+pub fn bump_mips(im: &mut Img) {
+    im.slopes = true;
+    let (mut w, mut h) = (im.w, im.h);
+    let mut off = 0usize;
+    while w > 0 && h > 0 && (w | h) & 1 == 0 {
+        let mut y = 0usize;
+        while y < h {
+            let mut x = 0usize;
+            while x < w {
+                let at = |i: usize, j: usize| im.at(off.plus(j.times(w)).plus(i));
+                let (x1, y1) = (x.plus(1), y.plus(1));
+                let (a, b, c, d) = (at(x, y), at(x1, y), at(x, y1), at(x1, y1));
+                let sum = if off == 0 {
+                    let right = if x.plus(2) == w { 0 } else { x.plus(2) };
+                    let up = if y == 0 { h.minus(1) } else { y.minus(1) };
+                    let (a, b, c, d) = (a.lum(), b.lum(), c.lum(), d.lum());
+                    let slope = |u: Real, v: Real| v3(u, v, u * u + v * v);
+                    slope(b - a, at(x, up).lum() - a)
+                        .add(slope(at(right, y).lum() - b, at(x1, up).lum() - b))
+                        .add(slope(d - c, a - c))
+                        .add(slope(at(right, y1).lum() - d, b - d))
+                } else {
+                    a.add(b).add(c).add(d)
+                };
+                im.add(sum.mul(rl(0.25)));
+                x = x.plus(2);
+            }
+            y = y.plus(2);
+        }
+        off = off.plus(w.times(h));
+        w /= 2;
+        h /= 2;
+    }
+}
+
 /// Photo textures on material m at world point p with normal n: colour times `color`,
 /// roughness, clearcoat weight, and heights one texel apart along the two tangents or a normal map
 /// tilting the normal. They lie by `uv` (see `Ctx::uv`) if the surface has it, else boxed.
 /// The light the surface gives off, `emit`, shows the picture too.
-fn photo(m: &Material, imgs: &Vec<Arc<Img>>, p: V3, n: V3, base: V3, rough: Real, uv: &[V3; 4], emit: &mut V3, metal: &mut Real) -> (V3, Real, V3, Real) {
-    let at: Spot = (imgs, p, n, m.tscale, uv);
-    let t = |k: usize, off: V3| tri(&at, m.ti[k % 6] as usize, &off);
+#[inline(never)]
+fn photo(m: &Material, imgs: &Vec<Arc<Img>>, p: V3, n: V3, base: V3, rough: Real, footprint: Real, uv: &[V3; 4], emit: &mut V3, metal: &mut Real) -> (V3, Real, V3, Real) {
+    let s = if m.tscale < rl(0.0) { rl(1.0) } else { m.tscale };
+    let a = n.hadamard(n);
+    let a = a.hadamard(a);
+    let inv = 1.0 / (a.x + a.y + a.z);
+    let scale = 1.0 / s;
+    let center = p.mul(scale);
+    // Skip blending when one projection has unit weight and the others round away.
+    let planar = inv == rl(1.0) && a.max_comp() == rl(1.0);
+    let t = |id: u8| {
+        let im = imgs.at((id as usize).minus(1));
+        if uv[0].z > rl(0.0) { sheet(im, uv, V3::zero()) } else { tri(im, center, a, inv, planar) }
+    };
     let mut r = (base, rough, n, m.clearcoat);
     if m.ti[0] > 0 {
-        let c = t(0, V3::zero());
+        let c = t(m.ti[0]);
         r.0 = c.hadamard(m.color);
         if m.gl == 0 {
             *emit = emit.hadamard(c);
         }
     }
     if m.ti[1] > 0 {
-        let c = t(1, V3::zero());
+        let c = t(m.ti[1]);
         r.1 = c.lum();
         if m.gl > 0 {
             (r.1, *metal) = (c.y * m.roughness, *metal * c.z);
         }
     }
     if m.ti[5] > 0 {
-        *emit = emit.hadamard(t(5, V3::zero()));
+        *emit = emit.hadamard(t(m.ti[5]));
     }
     if m.ti[3] > 0 {
-        r.3 = t(3, V3::zero()).lum();
+        r.3 = t(m.ti[3]).lum();
     }
     let k = if m.ti[4] > 0 { 4 } else { 2 };
-    if m.ti[k] > 0 {
-        let (t1, t2) = if uv[0].z > rl(0.0) { (uv[1], uv[2]) } else { onb(n) };
-        let c = t(k, V3::zero());
-        // Slopes along the tangents: of a normal map (OpenGL style, v up), or of the heights.
-        let g = if k == 4 {
-            let s = (if m.bump > rl(0.0) { m.bump } else { rl(1.0) }) / fmax(c.z - 0.5, rl(1e-3));
-            v3((0.5 - c.x) * s, (0.5 - c.y) * s, rl(1.0))
-        } else {
-            v3(t(k, t1).lum() - c.lum(), t(k, t2).lum() - c.lum(), m.bump)
-        };
-        r.2 = n.sub_far(&t1.mul_far(g.x).add_far(&t2.mul_far(g.y)).mul_far(g.z)).norm();
+    if m.ti[k] == 0 || (k == 2 && m.bump == rl(0.0)) {
+        return r;
     }
+    let im = imgs.at((m.ti[k] as usize).minus(1));
+    let mut step = rl(1.0);
+    if footprint > rl(0.0) && k == 2 && im.slopes && m.tscale > rl(0.0) {
+        step = fmax(rl(1.0), footprint * im.w.f64_in() / m.tscale);
+        let (mut w, mut h, mut off, mut size) = (im.w, im.h, 0usize, step);
+        while size >= rl(2.0) && (w | h) & 1 == 0 {
+            off = off.plus(w.times(h));
+            w /= 2;
+            h /= 2;
+            size = size * 0.5;
+        }
+        if off > 0 {
+            let at = |u: Real, v: Real| texel(im, (off, w, h), u / m.tscale, v / m.tscale);
+            let mut g = V3::zero();
+            let mut e = rl(0.0);
+            if a.x > rl(1e-3) {
+                let q = at(p.y, p.z).mul(a.x);
+                g = g.add(v3(rl(0.0), q.x, q.y));
+                e += q.z;
+            }
+            if a.y > rl(1e-3) {
+                let q = at(p.x, p.z).mul(a.y);
+                g = g.add(v3(q.x, rl(0.0), q.y));
+                e += q.z;
+            }
+            if a.z > rl(1e-3) {
+                let q = at(p.x, p.y).mul(a.z);
+                g = g.add(v3(q.x, q.y, rl(0.0)));
+                e += q.z;
+            }
+            g = g.mul(inv);
+            g = g.sub(n.mul(g.dot(n)));
+            // Unresolved slopes widen the GGX lobe. Alpha is roughness squared.
+            let variance = fmax(rl(0.0), e * inv - g.len2()) * m.bump * m.bump;
+            let alpha = r.1 * r.1;
+            return (r.0, (alpha * alpha + variance).sqrt().sqrt(), n.sub(g.mul(m.bump)).norm_in(), r.3);
+        }
+    }
+    let (t1, t2) = if uv[0].z > rl(0.0) { (uv[1], uv[2]) } else { onb(n) };
+    let c = t(m.ti[k]);
+    // Slopes along the tangents: of a normal map (OpenGL style, v up), or of the heights.
+    let g = if k == 4 {
+        let s = (if m.bump > rl(0.0) { m.bump } else { rl(1.0) }) / fmax(c.z - 0.5, rl(1e-3));
+        v3((0.5 - c.x) * s, (0.5 - c.y) * s, rl(1.0))
+    } else {
+        let dx = s / im.w.f64_in();
+        let height = |off: V3| {
+            let off = off.mul(step);
+            let q = if uv[0].z > rl(0.0) { sheet(im, uv, off) } else { tri(im, p.add(off.mul(dx)).mul(scale), a, inv, planar) };
+            q.lum() - c.lum()
+        };
+        v3(height(t1), height(t2), m.bump / step)
+    };
+    r.2 = n.sub(t1.mul(g.x).add(t2.mul(g.y)).mul(g.z)).norm_in();
     r
 }
 
-/// Where a picture is looked up: the pictures, the point p, the normal n, `Material::tscale` and `Ctx::uv`.
-type Spot<'a> = (&'a Vec<Arc<Img>>, V3, V3, Real, &'a [V3; 4]);
-
-/// Triplanar (box) lookup of picture i (1-based) at world point p moved by `off` texels: one
-/// planar projection per axis, tiles s metres wide and as tall as the picture's aspect, blended
-/// by the normal so seams fade where faces turn. A surface with UVs has it by those.
-#[inline(never)]
-fn tri((imgs, p, n, s, uv): &Spot, i: usize, off: &V3) -> V3 {
-    let (off, n, s) = (*off, *n, *s);
-    let im: &Img = imgs.at(i.minus(1));
-    if uv[0].z > rl(0.0) {
-        return sheet(im, uv, off);
+/// Blend the three planar projections with the same normal weights for every map.
+fn tri(im: &Img, p: V3, a: V3, inv: Real, planar: bool) -> V3 {
+    let at = |u: Real, v: Real| texel(im, (0, im.w, im.h), u, v);
+    if planar {
+        return at(if a.x == rl(1.0) { p.y } else { p.x }, if a.z == rl(1.0) { p.y } else { p.z });
     }
-    let p = p.mul(1.0 / if s < rl(0.0) { rl(1.0) } else { s });
-    // Scattered light sees each picture at 31 x 31 places only, which stay in the processor's cache.
-    let q = p.mul(rl(31.0));
-    let p = if uv[0].z < rl(0.0) { v3(q.x.floor(), q.y.floor(), q.z.floor()).mul(rl(1.0 / 31.0)) } else { p };
-    let p = p.add(off.mul(rl(1.0) / im.w.f64_in()));
-    let a = n.hadamard(n);
-    let a = a.hadamard(a);
     let mut c = V3::zero();
     let mut k = 0;
     while k < 3 {
         if a.axis(k) > rl(1e-3) {
-            c = c.add(texel(im, p.axis(if k == 0 { 1 } else { 0 }), p.axis(if k == 2 { 1 } else { 2 })).mul(a.axis(k)));
+            c = c.add(at(p.axis(if k == 0 { 1 } else { 0 }), p.axis(if k == 2 { 1 } else { 2 })).mul(a.axis(k)));
         }
         k += 1;
     }
-    c.mul(1.0 / (a.x + a.y + a.z))
+    c.mul(inv)
 }
 
 /// Bilinear lookup of a tiling picture at (u, v) tile widths, v up.
 #[inline(never)]
-fn texel(im: &Img, u: Real, v: Real) -> V3 {
-    let (w, h) = (rl(im.w.f64()), rl(im.h.f64()));
+fn texel(im: &Img, at: (usize, usize, usize), u: Real, v: Real) -> V3 {
+    let (w, h) = (rl(at.1.f64()), rl(at.2.f64()));
     let v = v * w / h;
     let (x, y) = ((u - u.floor()) * w, (v.floor() + 1.0 - v) * h);
-    im.blend((0, im.w, im.h), clamp(x - 0.5, rl(0.0), w - 1.001), clamp(y - 0.5, rl(0.0), h - 1.001))
+    im.blend(at, clamp(x - 0.5, rl(0.0), fmax(rl(0.0), w - 1.001)), clamp(y - 0.5, rl(0.0), fmax(rl(0.0), h - 1.001)))
 }
 
 /// q turned by a fixed rotation, so noise lattices run off the axes of flat faces.
@@ -2639,9 +2718,18 @@ impl<'a> Ctx<'a> {
         let m = self.mats.at(mat);
         let mut a = clamp_far(m.alpha, rl(0.0), rl(1.0));
         if m.cut > rl(0.0) && on.0 < STRAND {
+            let im = self.imgs.at((m.ti[0] as usize).plus(self.imgs.len() / 2).minus(1));
             let uv = self.uv(mat, on, rl(0.0));
-            let [p, e1, e2] = if uv[0].z > rl(0.0) { [uv[0], uv[1], uv[2]] } else { self.rest(m, on) };
-            a = a * tri(&(self.imgs, p, across(e1, e2), m.tscale, &uv), (m.ti[0] as usize).plus(self.imgs.len() / 2), &V3::zero()).x;
+            let mask = if uv[0].z > rl(0.0) {
+                sheet(im, &uv, V3::zero())
+            } else {
+                let [p, e1, e2] = self.rest(m, on);
+                let n = across(e1, e2);
+                let w = n.hadamard(n);
+                let w = w.hadamard(w);
+                tri(im, p.mul(1.0 / if m.tscale < rl(0.0) { rl(1.0) } else { m.tscale }), w, 1.0 / (w.x + w.y + w.z), false)
+            };
+            a = a * mask.x;
             if m.cut <= rl(1.0) {
                 a = rl(if a < m.cut { 0.0 } else { 1.0 });
             }
@@ -2653,13 +2741,13 @@ impl<'a> Ctx<'a> {
     /// bind() bent has it as it was before the bend, so that patterns and pictures stay on it: all
     /// directions turn with the triangle, there and back.
     #[inline(never)]
-    fn material(&self, mat: usize, p: &V3, n: &V3, on: (usize, Real, Real), d: &V3, fp: Real, pix: Real, out: &mut Mat) -> V3 {
+    fn material(&self, mat: usize, p: &V3, n: &V3, on: (usize, Real, Real), d: &V3, fp: Real, pix: Real, footprint: Real, out: &mut Mat) -> V3 {
         let (m, tex, mut uv) = (self.mats.at(mat), self.tex.at(mat), self.uv(mat, on, pix));
         if uv[0].z <= rl(0.0) && fp > pix * 2.0 {
             uv[0].z = rl(-1.0);
         }
         if m.rest == 0 {
-            return eval_material(m, p, n, tex, d, fp, self.imgs, &uv, out);
+            return eval_material(m, p, n, tex, d, fp, footprint, self.imgs, &uv, out);
         }
         let t = self.bvh.tris.at(on.0);
         let [q, e1, e2] = self.rest(m, on);
@@ -2669,7 +2757,7 @@ impl<'a> Ctx<'a> {
             *x = turned(*x, &from, &to);
         }
         (uv[1], uv[2]) = (v[2], v[3]);
-        let n = eval_material(m, &q, &v[0], tex, &v[1], fp, self.imgs, &uv, out);
+        let n = eval_material(m, &q, &v[0], tex, &v[1], fp, footprint, self.imgs, &uv, out);
         out.bt = turned(out.bt, &to, &from);
         turned(n, &to, &from)
     }
@@ -2903,7 +2991,7 @@ fn sample_emitter(c: &Ctx, p: V3, n: V3, least: Real, rng: &mut Rng) -> Option<L
     let plain = mt.ti[0] | mt.ti[5] == 0 && (mt.sk == 0 || (mt.sk != SH_WINDOWS && mt.lit <= rl(0.0)));
     let le = if plain { le } else {
         let mut m = Mat::none();
-        c.material(mi, &q, &ng, (k, r1 * (1.0 - r2), r1 * r2), &wi, rl(1e3), rl(0.0), &mut m);
+        c.material(mi, &q, &ng, (k, r1 * (1.0 - r2), r1 * r2), &wi, rl(1e3), rl(0.0), rl(0.0), &mut m);
         m.emit.mul(if mt.cut > rl(0.0) { c.there(mi, (k, r1 * (1.0 - r2), r1 * r2)) } else { rl(1.0) })
     };
     Some(LightSample { wi, dist: dist * (1.0 - 1e-5), radiance: le.mul(1.0 / pdf), pdf })
@@ -3142,8 +3230,10 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         if bounce == 0 {
             far = travel;
         }
+        let pix = travel * c.pix;
+        let footprint = if blur > rl(0.0) || (after_opaque && !guide) { pix * (1.0 + 30.0 * blur) } else { rl(0.0) };
         let n = if s.on.0 < STRAND {
-            c.material(s.mat, &s.p, &s.n, s.on, &to, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix, &mut m)
+            c.material(s.mat, &s.p, &s.n, s.on, &to, pix * (1.0 + 300.0 * blur), pix, footprint, &mut m)
         } else {
             m = c.hair(&s);
             s.n
@@ -4669,7 +4759,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass
                 }
                 let skin = if f.color.x < rl(0.0) {
                     let mut m = Mat::none();
-                    c.material(at.mat as usize, &root, &up, (i, u, v), &up.neg(), rl(0.0), rl(0.0), &mut m);
+                    c.material(at.mat as usize, &root, &up, (i, u, v), &up.neg(), rl(0.0), rl(0.0), rl(0.0), &mut m);
                     m.base
                 } else { f.color };
                 let tip = if f.tip.x < rl(0.0) { skin } else { f.tip };
@@ -5251,23 +5341,23 @@ fn tone(tm: usize, v: Real, agx: Real) -> Real {
 }
 
 /// Bilinear lookup at pixel coordinates (x, y), clamped to the frame.
-#[inline(never)]
-fn bil(c: &Vec<V3>, w: usize, h: usize, x: Real, y: Real) -> V3 {
-    let (fx, fy) = (clamp(x - 0.5, rl(0.0), rl(w.f64()) - 1.001), clamp(y - 0.5, rl(0.0), rl(h.f64()) - 1.001));
-    let (x0, y0) = (fx.to_usize(), fy.to_usize());
+#[inline(always)]
+fn bil(c: &[V3], w: usize, h: usize, size: (Real, Real), x: Real, y: Real) -> V3 {
+    let pos = |v: Real, limit: Real| fmax(rl(0.0), fmin(v - 0.5, limit - 1.001));
+    let (fx, fy) = (pos(x, size.0), pos(y, size.1));
+    let (x0, y0) = (fx.to_usize_in(), fy.to_usize_in());
     let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
-    let row = |yy: usize| {
-        let i = yy.min(h.minus(1)).times(w);
-        let at = |xx: usize| *c.at(i.plus(xx.min(w.minus(1))));
-        at(x0).mul(1.0 - tx).add(at(x0.plus(1)).mul(tx))
-    };
-    row(y0).mul(1.0 - ty).add(row(y0.plus(1)).mul(ty))
+    let x1 = x0.plus(1).min(w.minus(1));
+    let y1 = y0.plus(1).min(h.minus(1));
+    let row = |i: usize| (*c.at(i.plus(x0))).mul(1.0 - tx).add((*c.at(i.plus(x1))).mul(tx));
+    row(y0.times(w)).mul(1.0 - ty).add(row(y1.times(w)).mul(ty))
 }
 
 /// Lens and film, strength k: cos^4 vignetting, lateral chromatic aberration (red pushed out,
 /// blue pulled in, about a pixel at the corners) and fine luminance grain.
 fn lens(c: &Vec<V3>, w: usize, h: usize, k: Real, tan_half: Real, seed: u64) -> Vec<V3> {
-    let (cx, cy) = (rl(w.f64()) * 0.5, rl(h.f64()) * 0.5);
+    let size = (rl(w.f64()), rl(h.f64()));
+    let (cx, cy) = (size.0 * 0.5, size.1 * 0.5);
     let mut out = room(c.len());
     for i in 0..c.len() {
         let (xi, yi) = (i.modulo(w), i.over(w));
@@ -5276,7 +5366,7 @@ fn lens(c: &Vec<V3>, w: usize, h: usize, k: Real, tan_half: Real, seed: u64) -> 
         let t2 = (dx * dx + dy * dy) / (cy * cy) * tan_half * tan_half;
         let e = k * 0.002;
         let v = (1.0 + k * (1.0 / ((1.0 + t2) * (1.0 + t2)) - 1.0)) * (1.0 + k * 0.08 * (hash(xi.i64(), yi.i64(), seed.cast_signed()) - 0.5));
-        let at = |s: Real| bil(c, w, h, cx + dx * s, cy + dy * s);
+        let at = |s: Real| bil(c.as_slice(), w, h, size, cx + dx * s, cy + dy * s);
         out.put(v3(at(1.0 + e).x, (*c.at(i)).y, at(1.0 - e).z).mul(v));
     }
     out

@@ -586,7 +586,10 @@ fn load_images(sc: &mut Scene, files: &mut Vec<Box<read::Loaded>>) -> Result<(),
         if !f.is_empty() {
             let color = |m: &Material| m.ti[0] as usize == i.up() || m.ti[5] as usize == i.up();
             let color = sc.parts.iter().any(|p| color(&p.1.mat)) || color(&sc.render.ground_mat);
-            wanted.put((st(f), usize::from(small).times(2).plus(usize::from(color)).plus(4)));
+            let bump = |m: &Material| m.ti[2] as usize == i.up() && m.bump != rl(0.0);
+            let slopes = !small && sc.render.bounces > 0 && (sc.parts.iter().any(|p| bump(&p.1.mat)) || bump(&sc.render.ground_mat));
+            let how = if slopes { 8 } else if small { 6 } else { 4 };
+            wanted.put((st(f), usize::from(color).plus(how)));
         }
     }
     // What is left makes room.
@@ -706,7 +709,7 @@ fn read_image(path: &str, how: usize) -> Result<Box<read::Loaded>, Fail> {
     let mut f = Box::new(read::Loaded { path: st(path), how, key, ..Default::default() });
     if im.cut > 0 {
         // Its alpha, as a grey picture.
-        let mut a = Img { w: im.w, h: im.h, raw: room(im.raw.len()), px: Vec::new(), tones: 256, wrap: im.wrap, cut: 0 };
+        let mut a = Img { w: im.w, h: im.h, raw: room(im.raw.len()), px: Vec::new(), tones: 256, wrap: im.wrap, cut: 0, slopes: false };
         for c in &im.raw {
             a.raw.put((c >> 24) * 0x1_0101);
         }
@@ -715,6 +718,8 @@ fn read_image(path: &str, how: usize) -> Result<Box<read::Loaded>, Fail> {
     }
     if how & 2 == 2 {
         shrink(&mut im);
+    } else if how & 8 == 8 {
+        render::bump_mips(&mut im);
     }
     f.im = Some(Arc::new(im));
     Ok(f)

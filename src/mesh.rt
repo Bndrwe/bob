@@ -30,6 +30,7 @@ pub struct Img {
     /// What it lets show through: 0 = nothing, 1 = it has holes, 2 = it is thin in places. How much of it is there is then
     /// a picture of its own (see `Scene::images`).
     pub cut: u8,
+    pub slopes: bool,
 }
 
 impl Img {
