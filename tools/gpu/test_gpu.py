@@ -23,15 +23,15 @@ if "BOB_GPU_LIB" in os.environ:  # the pictures are made in another folder
 
 
 class Gpu(unittest.TestCase):
-    def match(self, script, least):
+    def match(self, script, least, size="96x54", spp="16"):
         """Both pictures of a script, which may use the files in scenes/, are alike to `least` dB."""
         got = []
         with TemporaryDirectory() as d:
             (Path(d) / "waves.hdr").write_bytes(build.waves())
             script = script.replace("waves.hdr", f"{d}/waves.hdr")
             for how in ("--gpu", "--cpu"):
-                path = Path(d) / "a.png"
-                r = subprocess.run([BOB, "eval", "-", "-q", how, "--size", "96x54", "--spp", "16", "--render", path],
+                path = Path(d, how + ".png")
+                r = subprocess.run([BOB, "eval", "-", "-q", how, "--size", size, "--spp", spp, "--render", path],
                                    input=script, text=True, capture_output=True, cwd=HERE / "scenes")
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertNotIn("on the CPU", r.stderr)
@@ -44,6 +44,14 @@ class Gpu(unittest.TestCase):
         text = (HERE / "scenes/flag.pipe").read_text()
         self.assertIn("world(physical=1, sun=(-0.5,-0.6,0.6))", text)
         self.match(text.replace("world(physical=1, sun=(-0.5,-0.6,0.6))", 'world(hdri="sky24.hdr")'), 40)
+
+    def test_spotlight_selection(self):
+        lamps = ''.join(f'light("point",at=({i},-2,1),power=40,color=(0.1,0.3,1))\n' for i in range(-3, 3))
+        for angle, d in ((60, 1), (0.1, 1000)):
+            spot = f'light("spot",at=({d},{-2*d},{d}),look=(0,0,0),angle={angle},power={400*d*d})\n'
+            self.match(lamps + spot + 'p = sphere(1) | mat("clay")\ncamera((0,-4,0),(0,0,0),fov=45)\n'
+                       'world(strength=0)\nrender(ground=false,denoise=false,bloom=0,bounces=1)\n',
+                       48, size="16x12", spp="4")
 
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
