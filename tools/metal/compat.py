@@ -240,9 +240,9 @@ fn bob_usage()""" % usage)
     if name == "render" and backend != "cpu":
         edit("own: Vec<u64>,", "own: Vec<u64>,\n    bounds: Option<Vec<(V3, V3)>>,")
         edit("own: Vec::new(),", "own: Vec::new(), bounds: None,")
-        hook("let (plo, phi) = extent(vs);", r"""\g<0>
+        statement(pattern("pieces("), lambda head, args: head + args + """;
         if let Some(bounds) = &mut self.bounds {
-            bounds.push(if bent { extent(&m.verts) } else { (plo, phi) });
+            bounds.resize(mats.len(), if bent { extent(&m.verts) } else { (plo, phi) });
         }""")
         # Restrict the dispatch edits to render's body, which closes at column zero.
         before, source, after = re.split(r"(?ms)(^pub fn render\b.*?^\})", source)
