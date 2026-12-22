@@ -118,6 +118,7 @@ struct Bvh {
     attrs: Vec<TriAttr>,
     /// The number of each material in the order of the parts, if that is another.
     rank: Vec<u32>,
+    emitters: Vec<usize>,
     /// About how many rays are to come, 0 if not known: better trees are worth their while where that is many.
     rays: usize,
 }
@@ -589,7 +590,7 @@ impl Bvh {
     }
 
     fn new(tris: Vec<Tri>, attrs: Vec<TriAttr>) -> Bvh {
-        Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs, rank: Vec::new(), rays: 0 }
+        Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs, rank: Vec::new(), emitters: Vec::new(), rays: 0 }
     }
 
     /// Puts the triangles after the first `from`, which are in the tree, in it too.
@@ -646,6 +647,23 @@ impl Bvh {
             first = locks(&nodes, tris, from, mid, ls);
         } else {
             first = quads(&nodes, tris, from, &idx, qs);
+        }
+        if !self.emitters.is_empty() {
+            // Quads now own the original indices. Invert the permutation for scene-order sampling.
+            for i in 0..n {
+                let mut j = i;
+                let mut k = *idx.at(i);
+                while k >= DONE {
+                    let next = (k ^ DONE) as usize;
+                    k = *idx.at(next);
+                    *idx.at_mut(next) = j.u32_in();
+                    if next == i { break; }
+                    j = next;
+                }
+            }
+            for id in self.emitters.iter_mut() {
+                *id = *idx.at(*id) as usize;
+            }
         }
         free!(idx);
         widen(&nodes, &first, wides);
@@ -4933,8 +4951,10 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
         free!(bent);
         seen = (sight, grown);
     }
-    for k in order(&ctx, GLOW) {
+    let glow = if film { order(&ctx, GLOW) } else { Vec::new() };
+    for id in if film { &glow } else { &bvh.emitters } {
         calm();
+        let k = *id;
         let m = &(*mats.at((*bvh.attrs.at(k)).mat as usize));
         let t = bvh.tris.at(k);
         let pw = m.emissive.mul(m.emission_strength).lum() * t.e1.cross(t.e2).len() * 0.5;
@@ -5380,6 +5400,7 @@ impl Made {
         b.wides.truncate(w);
         b.quads.truncate(q);
         b.tris.truncate(t);
+        b.emitters.clear();
         b.attrs.truncate(t);
         // What stands still in a film is there for more than one picture.
         b.rays = rs.width.times(rs.height).times(rs.spp).times(if film && pass == 0 { 16 } else { 1 });
@@ -5437,6 +5458,11 @@ impl Made {
         }
         let from = tris.len();
         add_tris(&sh, mi, eb, tris, attrs, lo, hi);
+        if !film && mt.emissive.mul(mt.emission_strength).max_comp() > rl(0.0) {
+            for id in from..tris.len() {
+                bvh.emitters.put(id);
+            }
+        }
         comb(&mut mt, plo, phi, eb);
         let at = (plo.add(phi).mul(rl(0.5)), (phi.z - plo.z) * 0.5, AXES[0], AXES[2]);
         pieces(m, vs, &sh.idx, if bent { &flat } else { tris }, if bent { 0 } else { from }, attrs, from, &mt, at, unit, mats, tex, like);
