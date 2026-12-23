@@ -102,6 +102,18 @@ four weights that add to 1.
   collapsing. The clips move it. A clip from another program does not, so joints bend less smoothly then.
 - Tested in three.js and in Godot 4.5, where a name that ends in `_loop` makes a clip repeat. Not
   tested in Unity or Unreal, which need a glTF importer.
+- For a face that blinks and talks, give the script a value for each shape and save one version of the
+  model for each. `tools/glb_shapes.py` joins them into one GLB with blendshapes (morph targets), and
+  keeps the skeleton and the clips:
+
+  ```
+  bob eval --scene --out face.glb face.pipe
+  bob eval --scene --set blink=1 --out blink.glb face.pipe
+  python3 tools/glb_shapes.py face.glb out.glb blink=blink.glb
+  ```
+
+  The value may only move points, as in `scale(1, 0.4, 1.25 - 1.15*blink)`. One that changes how many
+  there are, or that a cut or `remesh()` depends on, is reported and nothing is written.
 
 For parts that you want to turn yourself in another program, `group("arm/hand", ["hand"],
 pivot=(x,y,z))` names a hierarchy and puts each group's origin on a joint. A `--scene` GLB then has
@@ -114,7 +126,7 @@ parent nodes (`hero` > `spine` > `shoulder_l` > `elbow_l`).
 
 Yes, as polygon meshes. Useful tools:
 
-- `spline`, `bezier` and `resample` for smooth paths
+- `spline`, `bezier`, `nurbs` and `resample` for smooth paths
 - `loft` through cross-sections, `sweep` of a 2D profile along a 3D path, `tube` with a radius list
 - `revolve` of an `(r, z)` outline, `sheet` for cloth or leaves
 - `deform(bend|twist|taper|curve|lattice)` and `subsurf` to smooth a coarse cage
@@ -145,9 +157,9 @@ The release program is a 64-bit Linux binary. Its compiler targets x86-64 Linux.
 
 ## What are the system requirements?
 
-- One static Linux x86-64 binary, 1,163,344 bytes, no shared libraries and no extra data files.
+- One static Linux x86-64 binary, 1,159,280 bytes, no shared libraries and no extra data files.
 - Modeling is light. On Bob's published benchmark set (4-core machine) peak memory
-  was 1.99 MB on average, and 1.3 to 6.2 MB per part.
+  was 1.91 MB on average, and 1.2 to 3.5 MB per part.
 - The release renderer is a CPU path tracer. It uses every core by default (`render(threads=)`
   overrides that, up to 256). A 1280×720 still takes from a few seconds to a couple of minutes,
   depending on the scene and the machine. For Full HD, use

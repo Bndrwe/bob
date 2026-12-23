@@ -1,4 +1,9 @@
-# Bob
+<h1>
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+<img src="docs/logo.svg" alt="Bob" width="230">
+</picture>
+</h1>
 
 **A 3D modeling, lighting and rendering engine for AI agents.** One 1.16 MB file, no dependencies.
 
@@ -10,14 +15,17 @@
 line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
 
-- **Small:** one static binary of 1,163,344 bytes, no dependencies.
-- **Fast:** on Bob's 31-part benchmark set, up to 403x faster than Blender (192x on average) and
-  up to 2.5x faster than Sculta (1.8x on average) ([numbers and limits](#benchmarks)). Many cuts
+- **Small:** one static binary of 1,159,280 bytes, no dependencies.
+- **Fast:** on Bob's 31-part benchmark set, up to 409x faster than Blender (218x on average) and
+  up to 3.1x faster than Sculta (2.0x on average) ([numbers and limits](#benchmarks)). Many cuts
   on one big part stay fast: a 384x192 sphere with 268 overlapping crater cuts builds in about 2 s,
   every part watertight.
 - **Photoreal:** a CPU path tracer with HDRI and physical skies, real metals, glass, subsurface
   scattering, photo textures, depth of field and lens effects. One line, `photo()`, puts the subject
   in a room with window light and a camera lens.
+- **Fur, weather and buildings:** `fur()` grows hair, grass or plush on any part, `snow()`, `rain()`,
+  `fog()` and `wind()` fill the air, and
+  `mat("windows")` puts lit rooms behind the glass of a whole street of houses.
 - **Moving characters:** skeletons, walk cycles, hair and straps that swing, and GLB files with
   named clips for game engines.
 - **Made for agents:** the core language fits on one screen (`bob spec`, about 1,000 tokens), and
@@ -175,6 +183,12 @@ More scenes are in [examples/](examples).
   and photo textures, HDR or PNG: colour, roughness, normal and bump maps on a loaded OBJ by its own
   UVs, through cuts, joins and poses and into the GLB, or boxed onto any mesh with none
   (`tools/totex.py` converts photos).
+- **Fur and grass:** `part | fur(length=, density=, curl=)` grows strands when the picture is made: coats, grass,
+  carpet or plush. They follow poses and bend in the `wind()`. GLB, STL and OBJ files leave the strands out.
+- **Weather:** `snow()`, `rain()` (it wets what faces up, with puddles) and `fog()` in real sizes and speeds,
+  lit by the lamps and the sun of the scene, with halos and beams. Fur and weather render on the CPU.
+- **Buildings:** `mat("windows")` puts rooms and lamps behind the glass, and `grime=` ages brick and concrete.
+  [buildings.pipe](examples/buildings.pipe) has a `building()` function to copy, which makes a whole house as separate parts.
 - **Photo look:** `photo()` sets a room with a window, a lens focused on the subject and film tone.
   Wood grain follows each piece, copies differ a little, and edges are slightly rounded
   ([breakfast_photo.pipe](examples/breakfast_photo.pipe)); `round=0`, `wear=0` and `vary=0` turn these off.
@@ -184,8 +198,9 @@ More scenes are in [examples/](examples).
   mapping. `--size 1920x1080` or `render(size=(3840,2160))`
   sets the image size, up to 8192x4096 pixels in all.
   `render(transparent=true)` writes an RGBA PNG for compositing: no ground or sky
-  backdrop, while the sky still lights the model. Experimental GPU builds, [CUDA/OptiX](tools/optix/README.md) for NVIDIA cards on
-  Windows and [Metal](tools/metal/README.md) for Apple Silicon, render a subset of scenes.
+  backdrop, while the sky still lights the model. There are experimental GPU builds: [bob-gpu](tools/gpu/README.md) for NVIDIA and AMD
+  cards on Linux (AMD compiled but not yet run), [Metal](tools/metal/README.md) for Apple Silicon and
+  [CUDA/OptiX](tools/optix/README.md) for NVIDIA cards on Windows.
 - **Animation:** anything can move, with keyframes, paths and motion blur; Bob writes PNG frames, a
   looping GIF, a Y4M video or an animated GLB
   ([below](#animation)).
@@ -215,6 +230,8 @@ looping GIF, `clip.y4m` a video (`ffmpeg -i clip.y4m clip.mp4`) and `f.png` numb
   and the camera. In Blender: File > Import > glTF. The GLB has no UVs (Bob boxes textures on in
   world space); for an engine that needs them, `python3 tools/glb_uv.py in.glb out.glb` adds them
   with the same box projection.
+  `python3 tools/glb_shapes.py` makes blendshapes (morph targets), such as a blink or a smile, from
+  versions of one model ([how](docs/FAQ.md)).
 - **3D printing and slicers:** use 3MF or STL. `bob eval --scene --out model.3mf part.pipe` keeps each
   part's name and colour and writes millimetres, so set `units("mm")` (the default is metres). Every
   part must be watertight. It holds no printer settings or bed layout. `bob inspect --json part.stl`
@@ -260,16 +277,16 @@ it is not the same job. Every engine starts, builds the part and saves a GLB.
 
 | | Bob | Sculta 0.4.8-dev | Blender 4.0.2 |
 |---|---|---|---|
-| Whole run (start, build, save GLB) | 3.36 ms | 6.16 ms (1.8x slower) | 644 ms (192x slower) |
-| Modeling step only | 1.13 ms | 2.66 ms (2.4x slower) | 30.0 ms (27x slower) |
-| Peak memory | 1.93 MB | 5.88 MB (3.0x more) | 219 MB (113x more) |
-| Cold start | 1.11 ms | 1.86 ms | 424 ms |
+| Whole run (start, build, save GLB) | 3.16 ms | 6.28 ms (2.0x slower) | 688 ms (218x slower) |
+| Modeling step only | 1.03 ms | 2.60 ms (2.5x slower) | 31.4 ms (30x slower) |
+| Peak memory | 1.83 MB | 6.18 MB (3.4x more) | 219 MB (120x more) |
+| Cold start | 0.94 ms | 1.81 ms | 452 ms |
 | Program size | 1.16 MB | 4.06 MB | 149 MB, plus 467 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 
-Bob is faster than Sculta on all 31 parts (1.5x to 2.5x) and faster than Blender on every part's
-whole run (54x to 403x). The machine is shared, so single-part ratios carry some noise. These are
+Bob is faster than Sculta on all 31 parts (1.4x to 3.1x) and faster than Blender on every part's
+whole run (79x to 409x). The machine is shared, so single-part ratios carry some noise. These are
 Bob's own test parts, small and quick to build, so Blender's startup time dominates its numbers.
 
 On a 400-point outline Bob bevels in about 0.02 s, a plate with four 64-sided holes and
@@ -286,10 +303,10 @@ Prerequisites are in [bench/README.md](bench/README.md).
 - **Runs on:** 64-bit Linux, natively. macOS and Windows run it through Docker or WSL. On Apple
   Silicon the installer uses QEMU; if you set up Docker yourself, turn off "Use Rosetta" in Docker
   Desktop ([#34](https://github.com/bndrwe/bob/issues/34)). `BOB_NATIVE=1` installs a native,
-  unproved build instead.
-- **Renders on:** the CPU, on every core. Experimental GPU builds cover a subset of scenes:
-  [Metal on Apple Silicon](tools/metal/README.md) and
-  [CUDA/OptiX on Windows with an NVIDIA card](tools/optix/README.md).
+  unproved Metal build instead. You can also [build native CPU Bob](tools/macos/README.md)
+  from source on Apple Silicon. This build is experimental and unproved.
+- **Renders on:** the CPU, on every core. Experimental GPU builds: [NVIDIA and AMD on Linux](tools/gpu/README.md),
+  [Metal on Apple Silicon](tools/metal/README.md) and [CUDA/OptiX on Windows with an NVIDIA card](tools/optix/README.md).
 - **Imports:** OBJ and STL, with `load("file.obj")` (`yup=true` turns Y-up files).
 - **Exports:** GLB, OBJ, STL and 3MF.
 - **Sculta scripts:** scripts that use only operations and options Bob has run unchanged. An

@@ -35,6 +35,8 @@ def convert(name: str, source: str) -> str:
         # Rattle's write-failure handler takes a message and a source location.
         edit("core::panicking::abort_at(", "write_failed(", 2)
         source += '\nfn write_failed(msg: &str, _: &[u8]) -> ! { panic!("{msg}") }\n'
+    elif name == "csg":
+        edit("(impl Fn(usize) -> bool + Unconditional)", "impl Fn(usize) -> bool")
     elif name == "lang":
         edit("asked.span(", "asked.as_str().span(")
     elif name == "render":
@@ -46,7 +48,11 @@ def convert(name: str, source: str) -> str:
         edit("(dyn Fn() -> Real + Unconditional)", "dyn Fn() -> Real")
         edit("Rows + Sync + Unconditional", "Rows + Sync")
         edit("hd.join()", 'hd.join().expect("render worker panicked")')
+    elif name == "text":
+        edit("use std::simd::cmp::SimdPartialEq;", '#[path = "render/lanes.rs"]\nmod wide;')
+        edit("use std::simd::u8x32;", "use wide::u8x32;")
     elif name == "math":
+        edit("use std::simd::u32x8;", '#[path = "render/lanes.rs"]\nmod lanes;\nuse lanes::u32x8;')
         # Rattle's Drop bound means "owns a destructor"; Rust's Drop trait does not.
         edit("pub fn discard<T: Drop>(x: T)", "pub fn discard<T>(x: T)")
         # What `put` promises to the prover.
