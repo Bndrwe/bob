@@ -148,6 +148,25 @@ class FirstTry(unittest.TestCase):
         self.assertEqual(self.quiet('a = box(1) | mat("steel", rough=0.1)'), self.quiet('a = box(1) | mat("steel", roughness=0.1)'))
         self.ok('a = box(1)\nlight("area", position=(1,1,2), target=(0,0,0), energy=50)')
 
+    def test_non_ascii_script_text(self):
+        for name in ("café", "木", "rot grün"):
+            self.assertEqual(self.ok(f'a = box(1) | mat("{name}")')["parts"]["a"]["material"], name)
+        for name in ("café red", "木red"):
+            self.assertEqual(self.quiet(f'a = box(1) | mat("{name}")')["a"]["material"], name)
+        self.error("a = 2×3", "unexpected character '×'")
+        self.error("box(1) | mat(“red”)", "unexpected character '“'")
+        self.error("a=😀", "line 1 col 3", "unexpected character '😀'")
+        with tempfile.TemporaryDirectory() as t:
+            paths = [Path(t, name) for name in ("a.pipe", "b.pipe", "c.pipe")]
+            for path, source in zip(paths, ("box(1)", "a = 2×3", "box(2)")):
+                path.write_text(source)
+            r = subprocess.run([BOB, "eval", "--json", "--out-dir", t, *paths], text=True,
+                               capture_output=True, timeout=60)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            lines = [json.loads(x) for x in r.stdout.splitlines()]
+            self.assertEqual([x["ok"] for x in lines], [True, False, True])
+            self.assertIn("unexpected character '×'", lines[1]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -101,6 +101,11 @@ fn is_digit(c: u8) -> bool {
     c >= b'0' && c <= b'9'
 }
 
+/// The width in bytes of the UTF-8 character whose leading byte is `c`.
+fn char_width(c: u8) -> usize {
+    if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, String> {
     let b = src.as_bytes();
     let mut out: Vec<Token> = Vec::new();
@@ -195,7 +200,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             i += 1;
             continue;
         }
-        let two = if i + 1 < b.len() { src.span(i, i + 2) } else { "" };
+        let two = if i + 1 < b.len() && c < 0x80 && b[i + 1] < 0x80 { src.span(i, i + 2) } else { "" };
         if two.len() == 2 && sym_op(two, OP_FLOOR_DIV, OP_GE).is_some() {
             out.put(Token { t: Tok::Sym(st(two)), line, col });
             i += 2;
@@ -210,7 +215,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         if c == b')' || c == b']' || c == b'}' {
             depth = depth.minus(1);
         }
-        let one = src.span(i, i + 1);
+        let one = src.span(i, i.plus(char_width(c)));
         if has("+-*/%()[]{},=|:<>.", one) {
             out.put(Token { t: Tok::Sym(st(one)), line, col });
             i += 1;
@@ -4141,7 +4146,7 @@ fn hue(name: &str, c: V3, known: bool) -> Option<V3> {
             continue;
         }
         let i = which(name.as_str().span(from, to), "red orange yellow green blue purple pink white black gray grey brown beige navy teal dark light");
-        to = to.plus(1);
+        to = if to < b.len() { to.plus(char_width(*b.at(to))) } else { to.plus(1) };
         from = to;
         if i < 15 {
             let rgb: u32 = *[0xb3261e, 0xe0701a, 0xf0bc1e, 0x35803a, 0x2459b5, 0x6b3a9c, 0xe58aa6, 0xeeeeec, 0x18181a, 0x808284, 0x808284, 0x6b4226, 0xd9c7a3, 0x1c2b52, 0x1b7f7d].at(i);
