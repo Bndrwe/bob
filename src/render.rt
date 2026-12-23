@@ -3927,9 +3927,13 @@ fn tally(h: &mut u64, look: V3, of: &[V3]) {
 #[inline(never)]
 fn tells(s: &Scene) -> u64 {
     let (mut h, w) = (0, &s.world);
-    tally(&mut h, w.top.add(w.horizon).mul(w.strength).add(w.sun_color.mul(w.sun_strength)), &[w.sun_dir.add(V3::splat(w.hdri_rot))]);
+    for c in [w.top, w.horizon, w.bottom] {
+        tally(&mut h, c.mul(w.strength), &[]);
+    }
+    tally(&mut h, w.sun_color.mul(w.sun_strength), &[w.sun_dir.add(V3::splat(w.hdri_rot))]);
+    tally(&mut h, w.fog_color.mul(w.fog), &[v3(w.fog, w.fog_height, w.sun_size)]);
     for l in &s.lights {
-        tally(&mut h, l.color.mul(l.power), &[l.pos, l.dir]);
+        tally(&mut h, l.color.mul(l.power), &[l.pos, l.dir, v3(l.radius, l.angle, l.blend), v3(l.size, l.size2, rl(f64::from(l.ty())))]);
     }
     for t in &s.tex {
         // The names of pictures.
@@ -3937,10 +3941,17 @@ fn tells(s: &Scene) -> u64 {
             h = crate::rig::mix(h, V3::splat(rl(f64::from(b))));
         }
     }
+    let surface = |h: &mut u64, m: &Material, n: usize| {
+        *h = stir(*h, u64::from(m.sk));
+        tally(h, m.color, &[v3(m.shader_scale, m.snow + m.lit, m.tscale + n.f64()), v3(m.metallic, m.roughness, m.transmission), v3(m.bump, m.clearcoat, m.ior)]);
+        tally(h, m.emissive.mul(m.emission_strength), &[V3::splat(m.alpha)]);
+        tally(h, m.color2, m.uv());
+    };
+    if s.render.ground && !s.render.transparent {
+        surface(&mut h, &s.render.ground_mat, 0);
+    }
     for (_, p) in &s.parts {
-        let m = &p.mat;
-        tally(&mut h, m.color.add(m.color2).add(V3::splat(m.alpha)).add(m.emissive.mul(m.emission_strength)), &[v3(m.shader_scale, m.snow + m.lit, m.tscale + p.verts.len().f64())]);
-        tally(&mut h, V3::zero(), m.uv());
+        surface(&mut h, &p.mat, p.verts.len());
     }
     h
 }
@@ -3958,7 +3969,7 @@ fn between(c: &Cam, d: &Cam, p: V3, q: V3, aspect: Real) -> Real {
 /// their time; more than 1e4 if that cannot be told.
 pub fn travel(a: &Scene, b: &Scene, held: &Held) -> Real {
     // What moves by itself, or looks or lights that change; or it is not known yet where the camera is.
-    if held.hi.x < held.lo.x && !a.camera.set || a.air.much + a.air.wind.len2() > rl(0.0) || tells(a) != tells(b) {
+    if held.hi.x < held.lo.x && !a.camera.set || a.air.much + b.air.much + a.air.wind.len2() > rl(0.0) || tells(a) != tells(b) {
         return rl(1e9);
     }
     let rs = &a.render;
@@ -4418,6 +4429,15 @@ fn two_passes(ctx: &mut Ctx, cam: &Cam, seed: u64, w: usize, h: usize, spp: usiz
     free!(more);
     crate::math::empty(&mut ctx.spots);
     out
+}
+
+/// Snow or rain can start or stop while the shutter is open. Dry moments hide nothing.
+fn dry(rows: &mut Rows, w: usize, n: usize) {
+    for r in rows.iter_mut() {
+        r.resize(w.times(13), 0.0f32);
+        r.resize(w.times(14), rl(n.f64()).to_f32());
+        r.resize(w.times(20).plus(8), 0.0f32);
+    }
 }
 
 /// Adds the row `o` of the moments before to the row `r`, and scales the sum by `k`; the last time, the
@@ -4985,6 +5005,13 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
         };
         renew(&mut rows, traced);
     }
+    let falls = !ctx.fall.is_empty();
+    let fell = !sum.0.is_empty() && sum.0.at(0).len() == w.times(20).plus(8);
+    if falls && !fell {
+        dry(&mut sum.0, w, moment);
+    } else if fell && !falls {
+        dry(&mut rows, w, 1);
+    }
     for (r, o) in rows.iter_mut().zip(sum.0.iter()) {
         // The last makes it the mean of the moments.
         blend(r, o, w, if last { rl(1.0) / moment.plus(1).f64() } else { rl(1.0) });
@@ -5014,7 +5041,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
         }
     }
     let mut fall = Vec::new();
-    if h > 0 && sc.air.much > rl(0.0) && !rs.fast {
+    if h > 0 && (falls || fell) {
         // What falls is not noise.
         for r in rows.iter() {
             let mut q = filled(w.times(5), 0.0f32);

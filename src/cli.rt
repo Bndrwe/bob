@@ -900,7 +900,6 @@ fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize,
     let open = it.scene.render.shutter.min(rl(1.0));
     let moments = if open > rl(0.0) && !it.scene.render.fast { (it.scene.render.spp / 2).max(1).min(32) } else { 1 };
     let r = &it.scene.render;
-    let mut air = it.scene.air;
     let look = (r.width, r.height, r.transparent, r.spp);
     // Keep the frame layout for motion estimates and shutter samples alike.
     let sample = |it: &mut Interp, at: Real| {
@@ -934,15 +933,10 @@ fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize,
         if most > 1 {
             let at = open * (rl(j.f64()) + 0.5) / count + now;
             sample(it, at)?;
-            let sc = &mut it.scene;
-            let r = &mut sc.render;
+            let r = &mut it.scene.render;
             // What falls crosses the air for its part of the time.
             r.shutter = open / count;
             r.spp = spp;
-            if (sc.air.much > rl(0.0)) != (air.much > rl(0.0)) {
-                air.t = at / fps.f64();
-                sc.air = air;
-            }
         }
         j = j.plus(1);
         let img = render_image(&it.scene, o, sum, j.minus(1), j == moments, &mut it.held)?;
