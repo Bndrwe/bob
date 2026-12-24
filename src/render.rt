@@ -3938,14 +3938,16 @@ fn two_passes(ctx: &Ctx, cam: &Cam, seed: u64, w: usize, h: usize, spp: usize, a
 /// Adds the row `o` of the moments before to the row `r`, and scales the sum by `k`; the last time, the
 /// colours of a transparent picture by what the moments cover (`Ctx::part`).
 #[inline(never)]
-fn blend(r: &mut Vec<f32>, o: &Vec<f32>, w: usize, k: Real) {
+fn blend(r: &mut Vec<f32>, o: &Vec<f32>, w: usize, k: Real, spp: Real) {
     let (at, mut i) = (w.times(12), 0);
+    let alpha = if k < rl(1.0) { k * 255.0 / spp } else { k };
     while i < o.len() {
         let j = at.plus(i.modulo(w));
         let sum = |i: usize| rl(f64::from(*r.at(i))) + f64::from(*o.at(i));
-        let k = if i < at && k < rl(1.0) && o.len() > at.plus(w) && sum(j) > rl(0.0) { 1.0 / sum(j) } else { k };
+        let k = if i < at && k < rl(1.0) && o.len() > at.plus(w) && sum(j) > rl(0.0) { spp / sum(j) } else { k };
         // The variance of a mean falls once more.
-        let k = if i.over(w).modulo(4) == 3 { k * k } else { k };
+        let plane = i.over(w);
+        let k = if plane == 12 { alpha } else if plane.modulo(4) == 3 { k * k } else { k };
         let x = (sum(i) * k).to_f32();
         *r.at_mut(i) = x;
         i = i.plus(1);
@@ -4444,7 +4446,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn(std::time::Instant
     }
     for (r, o) in rows.iter_mut().zip(sum.iter()) {
         // The last makes it the mean of the moments.
-        blend(r, o, w, if last { rl(1.0) / moment.plus(1).f64() } else { rl(1.0) });
+        blend(r, o, w, if last { rl(1.0) / moment.plus(1).f64() } else { rl(1.0) }, rl(spp.f64()));
     }
     if !last {
         std::mem::swap(sum, &mut rows);
@@ -4457,10 +4459,11 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn(std::time::Instant
     let h = if last { h } else { 0 };
     let mut a: Vec<u8> = Vec::new();
     if rs.transparent {
+        let scale = if rs.fast { 255.0 } else { 1.0 };
         for r in &rows {
             calm();
             for v in r.span(w.times(12), w.times(13)) {
-                a.put(byte(rl(f64::from(*v)) * 255.0 + 0.5));
+                a.put(byte(rl(f64::from(*v)) * scale + 0.5));
             }
         }
     }
@@ -4488,10 +4491,11 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn(std::time::Instant
                 let mut all = rl(1.0);
                 if let Some(v) = a.get_mut(y.times(w).plus(x)) {
                     // Over nothing it is there on its own.
-                    let had = rl(f64::from(*v)) / 255.0;
-                    all = 1.0 - (1.0 - had) * by;
-                    by = by * had;
-                    *v = byte(all * 255.0 + 0.5);
+                    let had = rl(f64::from(*v));
+                    let alpha = 255.0 - (255.0 - had) * by;
+                    all = alpha * (1.0 / 255.0);
+                    by = by * had * (1.0 / 255.0);
+                    *v = byte(alpha + 0.5);
                 }
                 c = c.mul(by).add(pixel(q, x, w)).mul(1.0 / fmax(all, rl(1e-9)));
             }
@@ -5182,7 +5186,8 @@ fn undo(t: &Vec<f32>, i: usize, w: usize, n: Real, sum: &mut V3) -> Real {
 /// `old` one of `spp` samples, each pixel gets after them as many as its first list says, times `by`.
 #[inline(never)]
 fn render_row(ctx_ref: &Ctx, cam_ref: &Cam, seed: u64, w: usize, h: usize, spp: usize, aspect: Real, y: usize, was: Option<(&Mutex<Rows>, &Rows)>, by: Real) -> Vec<f32> {
-    let falls = !ctx_ref.fall.is_empty();
+    // Keep the weather planes even when the amount rounds down to zero flakes.
+    let falls = ctx_ref.air.much > rl(0.0);
     let mut rc = filled(w.times(if falls { 20 } else if ctx_ref.clear { 13 } else { 12 }).plus(8), 0.0f32);
     let mut far = Vec::new();
     // BVH traversal stack, set up once per row.
@@ -5257,7 +5262,9 @@ fn render_row(ctx_ref: &Ctx, cam_ref: &Cam, seed: u64, w: usize, h: usize, spp: 
         put(4, p.aa, of(p.l2.y, p.aa));
         put(8, p.an, of(p.l2.z, p.an));
         if ctx_ref.clear {
-            (*rc.at_mut(x.plus(w.times(12)))) = part.to_f32();
+            // Keep shutter coverage in sample units until the final blend.
+            let scale = if ctx_ref.part { rl(spp.f64_in()) } else { rl(255.0) };
+            (*rc.at_mut(x.plus(w.times(12)))) = (part * scale).to_f32();
         }
     }
     if falls {

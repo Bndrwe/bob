@@ -787,7 +787,7 @@ unsafe fn frame(blobs: &[&[u8]; 12], settings: [f32; 4], denoise: bool, rgb: *mu
     let set = set(&gpu.card);
     gpu.ready(set)?;
     let d = gpu.card.driver;
-    let kernels = gpu.kernels[set];
+    let mut kernels = gpu.kernels[set];
     for (t, c) in timings.name.iter_mut().zip(gpu.card.name.bytes()) {
         *t = c;
     }
@@ -853,30 +853,34 @@ unsafe fn frame(blobs: &[&[u8]; 12], settings: [f32; 4], denoise: bool, rgb: *mu
     (job.config[28], job.config[29]) = (seed as u32, (seed >> 32) as u32);
     if !last && moment == 0 {
         sums.room(count * 64, "the moments of the frame")?;
-        if set == AIR {
-            sums.room(count * 16, "the moments of what falls")?;
-        }
     }
     if moment > 0 && (gpu.summed != count || sums.held.is_empty()) {
         return Err("the first moments of this frame are lost".to_owned());
     }
     job.outputs = memory.room(count * 64, "the samples")?;
     // What falls: the flakes, for every 8 by 8 pixels which of them lie there, and their sum.
-    let mut falls = [0; 4];
+    // A moment with no visible flakes contributes zero and needs no depth buffer.
+    let previous = sums.held.get(1).copied();
+    let mut falls = [0, 0, 0, previous.unwrap_or(0)];
     let flakes = blobs[11].len() / 64;
     if set == AIR {
-        let at = blobs[10].len() - 4;
-        let depths = u32::from_ne_bytes([blobs[10][at], blobs[10][at + 1], blobs[10][at + 2], blobs[10][at + 3]]) as usize;
         job.air = memory.put(blobs[10], "the weather")?;
-        job.depth = memory.room(count * 4 * depths, "the depths of the samples")?;
         if flakes > 0 {
+            let at = blobs[10].len() - 4;
+            let depths = u32::from_ne_bytes(blobs[10][at..].try_into().unwrap()) as usize;
+            job.depth = memory.room(count * 4 * depths, "the depths of the samples")?;
             let (first, list) = tiles(&vectors(blobs[11]), w as usize, h as usize);
             falls = [memory.put(blobs[11], "what falls")?, memory.put(bytes_of(&first), "what falls")?, memory.put(bytes_of(&list), "what falls")?,
-                match sums.held.get(1) { Some(&p) => p, None => memory.room(count * 16, "what falls")? }];
+                match previous {
+                    Some(p) => p,
+                    None if last => memory.room(count * 16, "what falls")?,
+                    None => sums.room(count * 16, "the moments of what falls")?,
+                }];
         }
     }
     timings.build_ms = start.elapsed().as_secs_f64() * 1e3;
 
+    kernels[FALL] = gpu.kernels[AIR][FALL];
     let spent: [std::cell::Cell<(u32, f64, f64)>; 12] = Default::default();
     // A launch is kept to a fraction of a second, or a card that also draws the screen would freeze
     // it and be reset. Samples and pixels per launch do not change the picture.
@@ -946,17 +950,15 @@ unsafe fn frame(blobs: &[&[u8]; 12], settings: [f32; 4], denoise: bool, rgb: *mu
         // Their light need not come far, and what comes to it by way of other things must not flash.
         job.config[17] = (0.4 / settings[0]).to_bits();
         job.config[23] = bounces.min(1);
-        // So that Random.metal starts as Rng::new(moment ^ number, number) on the CPU.
-        let seed = u64::from(moment).wrapping_mul(0xF1DE_83E1_9937_733D);
-        job.knobs = [seed as u32, (seed >> 32) as u32];
+        // Bob samples dim shadows on flakes before setting the denoiser exposure (world.room.w).
+        job.config[63] = 1.0f32.to_bits();
         job.size = [1024, flakes.div_ceil(1024) as u32];
-        // One path each will do for a moment.
-        job.batch = [flakes as u32, if moment == 0 && last { 6 } else { 1 }, 0, 0];
+        job.batch = [flakes as u32, moment, 0, 0];
         tell("samples", samples as usize);
         run(FLAKES, &job, true)?;
         tell("light of flakes", flakes);
         job.size = [w, h];
-        job.knobs = [moment, 0];
+        job.knobs = [u32::from(previous.is_some()), 0];
         run(STREW, &job, true)?;
         tell("flakes in the picture", flakes);
     }
@@ -982,11 +984,7 @@ unsafe fn frame(blobs: &[&[u8]; 12], settings: [f32; 4], denoise: bool, rgb: *mu
     job.size = [w, h];
     let mut step = |kernel: usize, images: [Ptr; 4], knobs: [u32; 2]| {
         (job.images, job.knobs) = (images, knobs);
-        run(kernel, &job, false)?;
-        if kernel == FALL {
-            job.config[22] = 65536; // the samples that it counts from then on
-        }
-        Ok::<(), String>(())
+        run(kernel, &job, false)
     };
     if denoise {
         let (paint, guides) = (b + stride as Ptr, b + 2 * stride as Ptr);
@@ -1004,7 +1002,7 @@ unsafe fn frame(blobs: &[&[u8]; 12], settings: [f32; 4], denoise: bool, rgb: *mu
     } else {
         step(RESOLVE, [a, 0, 0, 0], [moment, 0])?;
     }
-    if flakes > 0 {
+    if falls[3] != 0 {
         step(FALL, [a, 0, 0, falls[3]], [moment + 1, 0])?;
     }
     if settings[2] > 0.0 {
@@ -1032,7 +1030,7 @@ unsafe fn frame(blobs: &[&[u8]; 12], settings: [f32; 4], denoise: bool, rgb: *mu
 /// room for `error_cap` bytes. A null RGB pointer keeps the sums on the card until the last
 /// moment, which supplies packed RGB and optional alpha planes.
 #[no_mangle]
-pub unsafe extern "C" fn bob_render(_: *const c_char, buffers: *const Blob, settings: *const f32, denoise: u32, rgb: *mut u8, alpha: *mut u8,
+pub unsafe extern "C" fn bob_render(_: *const c_char, buffers: *const Blob, settings: *const f32, denoise: u32, _second_pass: u32, rgb: *mut u8, alpha: *mut u8,
     timings: *mut Timings, error: *mut u8, error_cap: usize) -> i32 {
     let mut blobs: [&[u8]; 12] = [&[]; 12];
     for (i, b) in blobs.iter_mut().enumerate() {

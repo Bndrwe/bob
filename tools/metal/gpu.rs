@@ -199,9 +199,25 @@ struct Emitter {
 /// The weather, for the build in ../gpu (its air.h).
 #[repr(C)]
 struct Air {
+    jumps: [[u64; 2]; 25],
     wind: F4,
     more: [f32; 5],
     marks: [u32; 3],
+}
+
+// PCG after the fog draws that remain once the available Sobol dimensions run out.
+// Each pair maps the incoming state to state * mul + increment * add.
+fn fog_jumps(draws: u32) -> [[u64; 2]; 25] {
+    let mut jumps = [[1, 0]; 25];
+    let (mut mul, mut add) = (1u64, 0u64);
+    for left in (0..draws).rev() {
+        add = add.wrapping_add(mul);
+        mul = mul.wrapping_mul(6364136223846793005);
+        if let Some(jump) = jumps.get_mut(left as usize) {
+            *jump = [mul, add];
+        }
+    }
+    jumps
 }
 
 #[repr(C)]
@@ -231,7 +247,8 @@ extern "C" {
         source: *const c_char,
         buffers: *const Blob,
         settings: *const f32,
-        denoise: u32,
+        adaptive_from: u32,
+        second_pass: u32,
         rgb: *mut u8,
         alpha: *mut u8,
         timings: *mut Timings,
@@ -605,7 +622,7 @@ pub(super) fn render(
     exposure: f64,
     bloom: Real,
     nlights: usize,
-    (moment, last): (usize, bool),
+    (moment, last, film): (usize, bool, bool),
 ) -> Result<Image, String> {
     let bounces = u32::try_from(ctx.bounces).map_err(|_| "Metal bounce count exceeds 32 bits".to_owned())?;
     let bloom = if ctx.clear { 0.0 } else { bloom.to_f32().min(1.0) };
@@ -663,7 +680,9 @@ pub(super) fn render(
         .enumerate()
         .map(|(i, &tri)| {
             let cutoff = cdf_cutoff(ctx.emit_cdf[i].get(), ctx.emit_total.get());
-            Emitter { tri, cutoff, lum: { let m = &ctx.mats[bvh.attrs[tri as usize].mat as usize]; m.emissive.mul(m.emission_strength).lum().to_f32() }, mat: bvh.attrs[tri as usize].mat }
+            let mat = bvh.attrs[tri as usize].mat;
+            let m = &ctx.mats[mat as usize];
+            Emitter { tri, cutoff, lum: m.emissive.mul(m.emission_strength).lum().to_f32(), mat }
         })
         .collect();
     let texels = ctx.imgs.iter().fold(0usize, |n, img| n.saturating_add(img.len()));
@@ -801,16 +820,21 @@ pub(super) fn render(
         return Err("Metal supports up to 262144 materials in a scene with fur; use --cpu".to_owned());
     }
     let a = &ctx.air;
-    let mut air = Vec::new();
-    if a.lit || a.much > super::rl(0.0) || a.low > super::rl(0.0) || a.wet > super::rl(0.0) {
-        air.push(Air {
-            wind: xyz(a.wind, a.t.to_f32()),
-            more: [a.low.to_f32(), a.wet.to_f32(), a.unit.to_f32(), if ctx.env.img.is_none() { 2.5 } else { 1.0 }, if a.rain { 0.85 } else { 0.45 }],
-            // Depths of samples take 1 GB at most.
-            marks: [a.lit as u32, materials.len() as u32 - 1, spp.min(64).min((1 << 28) / (w * h)).max(1) as u32],
-        });
-    }
     let fall = ctx.fall.concat();
+    // With more than four lights halo samples two. Reserve Bob's distance
+    // draw per light and a pair for each sun, area or soft light.
+    let lit = if a.lit && ctx.lights.len() > 4 {
+        ctx.lights.iter().map(|l| if l.kind >= 2 || l.radius.get() > 0.0 { 3u32 } else { 1 }).sum()
+    } else { a.lit as u32 };
+    let air = (a.lit || a.much > super::rl(0.0) || a.low > super::rl(0.0) || a.wet > super::rl(0.0)).then(|| Air {
+        jumps: fog_jumps(lit),
+        wind: xyz(a.wind, a.t.to_f32()),
+        more: [a.low.to_f32(), a.wet.to_f32(), a.unit.to_f32(), if ctx.env.img.is_none() { 2.5 } else { 1.0 }, if a.rain { 0.85 } else { 0.45 }],
+        // Only flakes need a material and sample depths (at most 1 GiB).
+        marks: if fall.is_empty() { [lit, 0, 0] } else {
+            [lit, materials.len() as u32 - 1, spp.min(64).min((1 << 28) / (w * h)).max(1) as u32]
+        },
+    });
     let world = ctx.world;
     // Drop full turns before rounding away the fractional rotation.
     let rotation = (ctx.env.rot.get() % std::f64::consts::TAU) as f32;
@@ -840,6 +864,10 @@ pub(super) fn render(
         forward_low[3] = (floor - cam.pos.z.get()) as f32;
     }
     let denoise = rs.denoise && spp < 4096;
+    // Match two_passes' stream boundary even when Metal assigns a different sample count.
+    let second_pass = if denoise && exposure > 0.0 && !ctx.clear && moment == 0 && last {
+        if film { super::SOME } else if spp >= 32 { spp / 3 } else { spp }
+    } else { spp };
     let cfg = Config {
         camera: [
             xyz(pos, cam.tan_half.to_f32()),
@@ -879,7 +907,7 @@ pub(super) fn render(
         blob(&images),
         blob(&pixels),
         blob(&hair),
-        blob(&air),
+        blob(air.as_slice()),
         blob(&fall),
     ];
     let settings = [exposure as f32, rs.tonemap as f32, bloom, lens];
@@ -898,7 +926,8 @@ pub(super) fn render(
             SOURCE.as_ptr().cast(),
             buffers.as_ptr(),
             settings.as_ptr(),
-            denoise as u32,
+            if denoise { ctx.few as u32 } else { 0 },
+            second_pass as u32,
             if last { rgb.as_mut_ptr() } else { std::ptr::null_mut() },
             a.as_mut_ptr(),
             &mut timing,

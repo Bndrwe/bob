@@ -63,7 +63,7 @@ struct World {
     float4 glow;      // w glow_height
     float4 fog;       // xyz fog radiance, w fog_height
     float4 hdri;      // x rotation radians; studio sweep: y and z middle, w radius (0 = none)
-    float4 room;      // xyz the way to the window of a photo's studio, 0 = no room
+    float4 room;      // xyz the way to the window of a photo's studio, 0 = no room, w exposure
     float4 indirect;  // xyz short-path sky transmission, w opaque ground
     uint4 image;      // width (0 = no HDRI), height, pixel offset, PDF scale (bitcast)
 };
@@ -95,7 +95,7 @@ struct Config {
 
 struct ImageInfo { uint width, height, offset; float aspect; float4 phase; };
 struct Emitter { uint tri; uint cutoff; float lum; uint mat; };
-struct MetalJob { uint start, count, x, y, guideOffset; };
+struct MetalJob { uint start, count, x, y, guideOffset, first, second, secondPass; };
 struct Attr {
     float4 n0, n1, n2; // w: material and edge indices (bitcast), scene-space plane distance
     float4 plane;      // geometric normal and signed distance from the part centre

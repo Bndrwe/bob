@@ -41,10 +41,19 @@ struct Rng {
 
     void init(uint2 raw, uint pixel) {
         ulong seed = ((ulong(raw.y) << 32) | raw.x) * 0x9E3779B97F4A7C15ul ^ pixel;
-        inc = 2ul * (pixel + 1u) + 1ul;
+        init_stream(seed, pixel + 1u);
+    }
+    void init_stream(ulong seed, uint stream) {
+        inc = 2ul * stream + 1ul;
         key = uint(seed ^ (seed >> 32));
         initial = (inc + seed) * 6364136223846793005ul + inc;
         next = 0u;
+    }
+    // Bob toggles stream bit 40 in the second pass. PCG doubles the stream
+    // and advances once on init. The Sobol scramble depends only on the seed.
+    void second_pass() {
+        inc += 1ul << 41;
+        initial += (6364136223846793005ul + 1ul) << 41;
     }
     void start(uint sampleIndex) {
         state = initial + ulong(sampleIndex) * 0x9E3779B97F4A7C15ul;

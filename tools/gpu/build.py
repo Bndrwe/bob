@@ -181,21 +181,18 @@ def prepare(work, windows):
     edit(work / "render.rs",
          ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, fallback, halves, render, wanted};"),
          ("pub fn render(sc: &Scene,", "fn render_on(sc: &Scene,"),
-         ("        return gpu::render(",
-          "        if sc.air.much > rl(0.0) {\n"
-          "            let open = if rs.shutter > rl(0.0) { rs.shutter } else { rl(if sc.air.rain { 0.5 } else { 0.25 }) } / sc.air.fps;\n"
-          "            let n = (sc.air.much * if sc.air.rain { 200.0 } else { 600.0 }).to_usize().min(100000);\n"
-          "            let fall = par_rows(n, 1, threads, &Work::Fall(&ctx, &cam, 0, 0, open, w, h));\n"
-          "            ctx.fall = fall;\n        }\n        return gpu::render("),
-         # Without samples, where they are: `Flake` in fall.h. The card finds their light.
+         # Keep Bob's camera ray and sampling decision. The card finds the light (Flake in fall.h).
+         ("fall: Rows,", "gpu: bool, fall: Rows,"),
+         ("fall: Vec::new()", "gpu: metal, fall: Vec::new()"),
          ("const KEPT: usize = 12;", "const KEPT: usize = 16;"),
-         ("    // Hidden, unless something of it may look out past what hides it.\n",
-          "    if spp < 1 {\n"
-          "        let at = thin(at);\n"
-          "        (f[8], f[9], f[10]) = (at.x, at.y, at.z);\n"
-          "        (f[12], f[13]) = (gleam, rl(i.f64_in()));\n"
+         ("    if small && c.bvh.traverse(",
+          "    if c.gpu {\n"
+          "        let ray = if cam.ortho { o.sub(cam.pos) } else { d };\n"
+          "        (f[8], f[9], f[10], f[14]) = (ray.x, ray.y, ray.z, far_off);\n"
+          "        (f[12], f[13]) = (gleam, rl(f32::from_bits(i as u32) as f64));\n"
+          "        f[15] = if small { rl(0.0) } else { rl(spp.f64()) };\n"
           "        return Some(f);\n    }\n"
-          "    // Hidden, unless something of it may look out past what hides it.\n"),
+          "    if small && c.bvh.traverse("),
          # As the tree of the triangles, Bob's own of the strands is only for measuring the light.
          ("    c.hair = Bvh::build(tris, attrs, true, threads, &mut Vec::new());",
           "    c.hair = if c.bvh.quads.is_empty() {\n        Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs }\n"

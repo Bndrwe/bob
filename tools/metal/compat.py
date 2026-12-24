@@ -218,11 +218,11 @@ fn bob_usage()""" % usage)
     } else {
         %s
     };""" % build, prefix=rf"(?={pattern('Bvh::build(')})")
-        # Reuse Bob's exposure and automatic bloom expressions for Metal.
-        binding("exp", lambda head, value: head + value + """;
+        # Dispatch after Bob has placed the flakes and drops.
+        statement(pattern("ctx.exp ="), lambda head, value: head + value + """;
     if metal {
     %s
-        return gpu::render(&ctx, &cam, &metal_bounds, rs, [w, h, spp], exp, bl, nlights, (moment, last));
+        return gpu::render(&ctx, &cam, &metal_bounds, rs, [w, h, spp], exp, bl, nlights, (moment, last, held.film));
     }""" % binding("bl"))
         hook("Image { w, h, rgb, a, stats }", '    Ok(Image { w, h, rgb, a, stats: cat!(stats, " backend=cpu") })')
         source = before + source + after + "\nmod gpu;\npub use gpu::{device, program};\n"

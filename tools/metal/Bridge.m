@@ -148,14 +148,14 @@ enum { Window = 3 };
 typedef struct {
     id<MTLBuffer> input[9];
     id<MTLAccelerationStructure> scene;
-    id<MTLBuffer> pixels;
+    id<MTLBuffer> pixels, light;
     uint32_t width, height, samples, bounces, guideOffset, clear;
     id<MTLCommandBuffer> pending[Window];
     size_t submitted;
     double traceStart;
 } Frame;
 
-static int trace(BobPipelines *p, Frame *f, Error err) {
+static int trace(BobPipelines *p, Frame *f, uint32_t adaptiveFrom, uint32_t secondPass, Error err) {
     // Limit both samples and pixel area per submission for the GPU watchdog.
     // The first sample batch overwrites every pixel; subsequent batches add.
     const uint32_t budget = MAX(4096u, (2u << 20) * 6 / MAX(6u, f->bounces));
@@ -163,7 +163,15 @@ static int trace(BobPipelines *p, Frame *f, Error err) {
     const uint32_t tileW = MIN(f->width, 4096u);
     const uint32_t tileH = MIN(f->height, budget / (batch * tileW));
     const MTLSize group = MTLSizeMake(8, 8, 1);
-    for (uint32_t s = 0; s < f->samples; s += batch) {
+    uint32_t first = 0, second = 0;
+    if (adaptiveFrom && f->samples >= adaptiveFrom) {
+        first = f->samples < 16 ? (f->samples + 1) / 2 : f->samples / 4;
+        if (f->samples >= 16) second = f->samples / 2;
+    }
+    for (uint32_t s = 0; s < f->samples; ) {
+        uint32_t end = MIN(s + batch, f->samples);
+        if (s < first) end = MIN(end, first);
+        else if (s < second) end = MIN(end, second);
         for (uint32_t y = 0; y < f->height; y += tileH) {
             for (uint32_t x = 0; x < f->width; x += tileW) {
                 @autoreleasepool {
@@ -181,9 +189,11 @@ static int trace(BobPipelines *p, Frame *f, Error err) {
                     [enc setBuffers:f->input offsets:offsets withRange:NSMakeRange(0, 9)];
                     [enc setAccelerationStructure:f->scene atBufferIndex:9];
                     [enc setBuffer:f->pixels offset:0 atIndex:10];
-                    uint32_t job[] = { s, MIN(batch, f->samples - s), x, y, f->guideOffset };
+                    [enc setBuffer:f->light offset:0 atIndex:12];
+                    uint32_t job[] = { s, end - s, x, y, f->guideOffset, first, second, MAX(s, secondPass) };
                     [enc setBytes:job length:sizeof(job) atIndex:11];
-                    MTLSize grid = MTLSizeMake(MIN(tileW, f->width - x), MIN(tileH, f->height - y), 1);
+                    // Keep each horizontal block of eight in one SIMD group, including short rows.
+                    MTLSize grid = MTLSizeMake((MIN(tileW, f->width - x) + 7u) & ~7u, MIN(tileH, f->height - y), 1);
                     [enc dispatchThreads:grid threadsPerThreadgroup:group];
                     [enc endEncoding];
                     [cmd commit];
@@ -192,6 +202,7 @@ static int trace(BobPipelines *p, Frame *f, Error err) {
                 }
             }
         }
+        s = end;
     }
     return 0;
 }
@@ -202,14 +213,12 @@ static int finish(BobPipelines *p, const Frame *f, const float *settings,
     id<MTLDevice> device = p->queue.device;
     BOOL denoise = f->guideOffset != 0, bloom = settings[2] > 0;
     NSUInteger plane = count * 16;
-    id<MTLBuffer> a = f->pixels, b = f->pixels;
-    if (denoise) {
-        // Filtered light (float4), noise allowance (float) and optional coverage (float).
-        a = [device newBufferWithLength:count * (f->clear ? 24 : 20) options:MTLResourceStorageModePrivate];
-    } else if (bloom) {
+    id<MTLBuffer> a = denoise ? f->light : f->pixels, b = f->pixels;
+    if (!denoise && bloom) {
         b = [device newBufferWithLength:2 * plane options:MTLResourceStorageModePrivate];
     }
-    NSUInteger bytes = count * (f->clear ? 4 : 3);
+    // The denoiser borrows the output buffer for one float per pixel until the final pass.
+    NSUInteger bytes = count * (denoise || f->clear ? 4 : 3);
     id<MTLBuffer> out = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     if (!out || !a || !b)
         return fail(err, @"Cannot allocate the Metal image buffers");
@@ -226,7 +235,7 @@ static int finish(BobPipelines *p, const Frame *f, const float *settings,
     if (denoise) {
         [enc setComputePipelineState:p->kernels[Prepare]];
         [enc setBuffer:f->pixels offset:0 atIndex:1];
-        [enc setBuffer:a offset:plane atIndex:3];
+        [enc setBuffer:out offset:0 atIndex:3];
         [enc dispatchThreads:grid threadsPerThreadgroup:group];
         [enc setComputePipelineState:p->kernels[Filter]];
         for (uint32_t pass = 0; pass < 6; ++pass) {
@@ -246,7 +255,7 @@ static int finish(BobPipelines *p, const Frame *f, const float *settings,
         }
     }
     [enc setComputePipelineState:p->kernels[Finish]];
-    [enc setBuffer:out offset:0 atIndex:3];
+    if (!denoise || bloom) [enc setBuffer:out offset:0 atIndex:3];
     [enc dispatchThreads:grid threadsPerThreadgroup:group];
     [enc endEncoding];
     // Post-processing shares the ordered queue with tracing, so the last sample batches
@@ -268,7 +277,7 @@ static int finish(BobPipelines *p, const Frame *f, const float *settings,
 }
 
 int bob_render(const char *shader_source, const Blob *buffers, const float *settings,
-               uint32_t denoise, uint8_t *rgb, uint8_t *alpha, Timings *timings, char *error, size_t error_cap) {
+               uint32_t adaptiveFrom, uint32_t secondPass, uint8_t *rgb, uint8_t *alpha, Timings *timings, char *error, size_t error_cap) {
     @autoreleasepool {
         Error err = {error, error_cap};
         if (error && error_cap) error[0] = 0;
@@ -327,12 +336,14 @@ int bob_render(const char *shader_source, const Blob *buffers, const float *sett
                 if (!f.scene) return 1;
             }
         }
-        f.guideOffset = denoise ? (uint32_t)count : 0;
-        NSUInteger bytes = count * (denoise ? 64 : 16);
+        f.guideOffset = adaptiveFrom ? (uint32_t)count : 0;
+        NSUInteger bytes = count * (adaptiveFrom ? 64 : 16);
         if (bytes > device.maxBufferLength)
             return fail(err, @"Requested image exceeds the Metal device buffer limit");
         f.pixels = [device newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-        if (!f.pixels) return fail(err, @"Cannot allocate the Metal path accumulation buffer");
+        // Tracing borrows the denoiser's light plane for two noise estimates per eight-pixel block.
+        f.light = adaptiveFrom ? [device newBufferWithLength:count * 16 options:MTLResourceStorageModePrivate] : p->empty;
+        if (!f.pixels || !f.light) return fail(err, @"Cannot allocate the Metal path accumulation buffer");
         if (build) {
             if (complete(build, err)) return 1;
             timings->build_ms = (build.GPUEndTime - build.GPUStartTime) * 1000;
@@ -341,7 +352,7 @@ int bob_render(const char *shader_source, const Blob *buffers, const float *sett
                 p->geometry = f.scene;
             }
         }
-        if (trace(p, &f, err)) return 1;
+        if (trace(p, &f, adaptiveFrom, secondPass, err)) return 1;
         return finish(p, &f, settings, rgb, alpha, timings, err);
     }
 }
