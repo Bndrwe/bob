@@ -1,6 +1,6 @@
 --- cli.rs
 +++ cli.rs
-@@ -662,11 +662,14 @@
+@@ -662,6 +662,8 @@
      }
  }
  
@@ -9,14 +9,7 @@
  /// Evaluates the script again for the time `at` (in frames) if `again`, and gets its scene ready to
  /// render: the threads, the limits and the pictures it uses.
  
- fn prepare_frame(it: &mut Interp, src: &str, o: &Opts, at: Real, n: usize, fps: usize, again: bool) -> Result<(), Fail> {
--    if again {
-+    // The last evaluation may have been for this frame, unless the script changed frames or fps.
-+    if again && (at.0 != it.time[0].0 || it.time[1].0 != n as f64 || it.time[2].0 != fps as f64) {
-         eval_loaded(it, src, o, at, n, fps).map_err(|e| words!(w!("frame "), at.to_usize(), w!(": "), e))?;
-     }
-     let sc = &mut it.scene;
-@@ -686,6 +689,12 @@
+@@ -698,6 +700,12 @@
      if sc.render.spp > 1 << 16 {
          return Err(m!("render: spp is at most 65536").fail());
      }
@@ -29,7 +22,22 @@
      load_images(sc, &mut it.assets)
  }
  
-@@ -1232,7 +1241,7 @@
+@@ -750,8 +758,13 @@
+ #[inline(never)]
+ fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize, sum: &mut render::Past) -> Result<render::Image, Fail> {
+     let t = std::time::Instant::now();
+     let now = rl(k.f64());
+-    prepare_frame(it, src, o, now, n, fps, n > 1)?;
++    prepare_frame(it, src, o, now, n, fps, k != 0)?;
++    expose(it, src, o, k, n, fps, sum, t)
++}
++
++fn expose(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize, sum: &mut render::Past, t: std::time::Instant) -> Result<render::Image, Fail> {
++    let now = rl(k.f64());
+     // With shutter=, the frame is the mean of moments spread over the time that the shutter is open.
+     let open = it.scene.render.shutter.min(rl(1.0));
+     let moments = if open > rl(0.0) && !it.scene.render.fast { (it.scene.render.spp / 2).max(1).min(32) } else { 1 };
+@@ -1232,7 +1244,7 @@
          }
      }
      let t1 = std::time::Instant::now();
