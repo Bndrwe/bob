@@ -136,7 +136,7 @@ class SlicerProject(unittest.TestCase):
         self.dest.write_text("prior bytes")
         proc = self.run_tool()
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("File exists", proc.stderr)
+        self.assertIn("exists", proc.stderr)  # Windows words this differently
         self.assertEqual(self.dest.read_text(), "prior bytes")
 
 
