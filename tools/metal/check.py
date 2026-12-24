@@ -355,6 +355,27 @@ render(threads=1,ground=false,bounces=0,bloom=0,denoise=false,exposure=0)
         frames = sorted(tmp.glob("gpu*.png"))
         check(frames == [tmp / f"gpu_{i:04d}.png" for i in range(3)], "wrong frame names")
         check(len({rgb(f, "137x83") for f in frames}) == 3, "animation did not move")
+        # Only the middle frame opens the shutter.
+        shutter_scene = tmp / "animated_shutter.pipe"
+        shutter_scene.write_text("""
+clips(a=1,b=1,c=1)
+p = box(1)
+world(color=(t,0.75 if clip=="c" else 0.2,0.5))
+render(threads=1,fps=1,shutter=1 if clip=="b" else 0,ground=false,exposure=0,bloom=0,denoise=false)
+""")
+        for mode in ("cpu", "gpu"):
+            render(shutter_scene, mode, "16x12", 4, frames=3)
+        # GLB export leaves the clip clock at 1 even though the scene is back at frame zero.
+        invoke("eval", "--cpu", "--out", tmp / "clips.glb", "--render", tmp / "clips.png",
+               "--size", "16x12", "--spp", "4", "--frames", "3", shutter_scene)
+
+        def film(name):
+            return [rgb(tmp / f"{name}_{k:04d}.png", "16x12") for k in range(3)]
+
+        cpu = film("cpu")
+        check(len(set(cpu)) == 3, "expected three distinct clip frames")
+        check(film("clips") == cpu, "GLB export changed the animation")
+        check(film("gpu") == cpu, "animated shutter mismatch")
         print("PASS #34 topology, Metal repeat, transparent shadows, sun under water, UVs, animation")
 
         if args.all:

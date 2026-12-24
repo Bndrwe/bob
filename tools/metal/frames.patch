@@ -1,6 +1,6 @@
 --- cli.rs
 +++ cli.rs
-@@ -662,11 +662,14 @@
+@@ -662,6 +662,8 @@
      }
  }
  
@@ -9,14 +9,7 @@
  /// Evaluates the script again for the time `at` (in frames) if `again`, and gets its scene ready to
  /// render: the threads, the limits and the pictures it uses.
  
- fn prepare_frame(it: &mut Interp, src: &str, o: &Opts, at: Real, n: usize, fps: usize, again: bool) -> Result<(), Fail> {
-     let mut old = Vec::new();
--    if again {
-+    // The last evaluation may have been for this frame, unless the script changed frames or fps.
-+    if again && (at.0 != it.time[0].0 || it.time[1].0 != n as f64 || it.time[2].0 != fps as f64) {
-         // Pictures take long to read: those that the frame before had too are taken from it.
-         old = std::mem::take(&mut it.scene.images);
-@@ -686,6 +689,12 @@
+@@ -698,6 +700,12 @@
      if sc.render.spp > 1 << 16 {
          return Err(m!("render: spp is at most 65536").fail());
      }
@@ -29,12 +22,25 @@
      load_images(sc, &mut old)
  }
  
-@@ -1232,7 +1241,7 @@
+@@ -750,7 +758,11 @@
+ #[inline(never)]
+ fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize) -> Result<render::Image, Fail> {
+     let t = std::time::Instant::now();
+-    prepare_frame(it, src, o, rl(k.f64()), n, fps, n > 1)?;
++    prepare_frame(it, src, o, rl(k.f64()), n, fps, k != 0)?;
++    expose(it, src, o, k, n, fps, t)
++}
++
++fn expose(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize, t: std::time::Instant) -> Result<render::Image, Fail> {
+     // With shutter=, the frame is the mean of moments spread over the time that the shutter is open.
+     let open = it.scene.render.shutter.min(rl(1.0));
+     let moments = if open > rl(0.0) && !it.scene.render.fast { (it.scene.render.spp / 2).max(1).min(32) } else { 1 };
+@@ -1232,7 +1244,7 @@
          }
-         it.held = held;
      }
+     let t1 = std::time::Instant::now();
 -    let r = if o.renders.is_empty() { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
 +    let r = if o.renders.is_empty() { Ok(String::new()) } else { frames::run(&mut it, &src, o, n, fps, spent, &mut written) };
      let total = (spent + rl(t1.elapsed().as_secs_f64())) * 1000.0;
-     let r = r.map(|stats| tell(o, &it.scene, tag, rl(t_eval), total, [&warns, &log, &*written], &pj, &lines, stats));
+     let r = r.map(|stats| tell(o, tag, rl(t_eval), total, [&warns, &log, &*written], &pj, &lines, stats));
      // Here, and not at each of the places where `tell` returns.
