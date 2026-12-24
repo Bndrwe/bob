@@ -14,31 +14,40 @@ struct RawMat {
     float4 finish;      // clearcoat, sheen, aniso, depth
     float4 pattern;     // sk as float, bump, snow, tscale
     float4 fx;          // round, wear, dirt, sss
-    float4 edge;        // xyz edge tint
+    float4 edge;        // xyz edge tint, w rough_var
     float4 tex;         // xyz bbox centre, w half-height
-    float4 sssRadius;
-    float4 sssColor;
-    uint4 images;       // 1-based colour, roughness, bump; zero = none
+    float4 sssRadius;   // w bitcast: where a bent part's corners before the bend are, past its first edge record
+    float4 sssColor;    // w bitcast: 1-based clearcoat picture, and normal map times 65536 (0 = none)
+    float4 grain;       // xyz direction the piece runs in, w finish (0 or 1 = none, 2 solid, 3 cloth)
+    float4 thin;        // xyz its thinnest way across, w lumps of the finish to a unit of length
+    uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush
 };
 
 struct Mat {
     float3 base;
-    float metallic, rough, transmission, ior, clearcoat, sheen;
+    float metallic, rough, transmission, ior, clearcoat, sheen, f0;
     float3 emit;
     float alpha, cc_a;
     float3 edge;
     float asp;
+    float2 bt;          // horizontal rough direction before projection, zero for default
     bool lam;
+#ifdef BOB_FUR  // the strands of fur, in ../../gpu/fur.h
+    bool strand;
+#endif
+#ifdef BOB_AIR  // what falls, in ../../gpu/air.h
+    bool flake;
+#endif
 };
 
 struct Light {
     float4 pos;       // w type 0 point, 1 spot, 2 area, 3 sun
-    float4 dir;       // w size
+    float4 dir;       // w area width
     float4 tangent;   // w radius
     float4 bitangent; // w cos_max
     float4 color;     // w power
     float4 le;        // w camera
-    float4 cone;      // cos_out, cos_in, unused, unused
+    float4 shape;     // cos_out, cos_in, area height, 1 a softbox, 2 a window
 };
 
 struct World {
@@ -48,7 +57,8 @@ struct World {
     float4 sun;       // xyz sun_dir, w sun_strength
     float4 glow;      // w glow_height
     float4 fog;       // xyz fog_color, w fog_height
-    float4 hdri;      // x rotation radians, y unused, z unused, w unused
+    float4 hdri;      // x rotation radians; studio sweep: y and z middle, w radius (0 = none)
+    float4 room;      // xyz the way to the window of a photo's studio, 0 = no room
     uint4 image;      // width (0 = no HDRI), height, pixel offset, unused
 };
 
@@ -60,13 +70,16 @@ struct Config {
     float4 params;  // ground z, clamp, pixel angle, emitter total
     uint4 frame;    // width, height, samples, bounces
     uint4 counts;   // ground material (0xffffffff = none), lights, emitters, triangles
-    uint4 options;  // seed low, seed high, all opaque, unused
+    uint4 options;  // seed low, seed high, all opaque, transparent background
     World world;
 };
 
-struct ImageInfo { uint width, height, offset, reserved; };
+struct ImageInfo { uint width, height, offset, length; }; // length with its smaller copies, which follow it
 struct Emitter { uint tri; float cdf; float lum; float pad; };
-struct Output { float4 color; float4 albedo; float4 normal; }; // color.w = luminance second moment
+// squares accumulates the squared lengths of the colour, albedo and normal. The guide w lanes hold
+// the RNG state between batches, then the inverse hit count and hit count respectively. That of the
+// colour counts the samples that met fur.
+struct Output { float4 color; float4 albedo; float4 normal; float4 squares; };
 struct Attr { float4 n0, n1, n2; }; // n0.w = bitcast material index, n1.w = bitcast edge index
 struct LightSample { float3 wi; float dist; float3 radiance; float pdf; }; // dist <= 0 if invalid, radiance pre-divided by pdf
 
@@ -78,4 +91,9 @@ inline void onb(float3 n, thread float3 &t, thread float3 &b) {
     float a = -1.0f / (s + n.z), h = n.x * n.y * a;
     t = float3(1.0f + s * n.x * n.x * a, s*h, -s*n.x);
     b = float3(h, s + n.y*n.y*a, -n.y);
+}
+// Directions that turn with the triangle whose sides are e1 and e2.
+inline float3x3 triangle_frame(float3 e1, float3 e2) {
+    float3 x = unit(e1), z = unit(cross(e1, e2));
+    return float3x3(x, cross(z, x), z);
 }

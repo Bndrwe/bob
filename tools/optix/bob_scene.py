@@ -40,7 +40,9 @@ _LOSSY = {
     "shader",
     "texture",
     "rough_tex",
+    "clearcoat_tex",
     "bump_tex",
+    "normal_tex",
     "wear",
     "dirt",
     "subsurface",
@@ -355,15 +357,41 @@ def _fallback(doc, result, scene, warnings):
         scene["lights"].extend(lights[result["lights"] :])
 
 
+def _group_offsets(doc):
+    """Accumulate Bob's parent-relative group pivots in GLB coordinates."""
+    nodes = doc.get("nodes", [])
+    offsets = {}
+    pending = [(i, None) for i in doc["scenes"][doc["scene"]].get("nodes", [])]
+    while pending:
+        i, parent = pending.pop()
+        if type(i) is not int or not 0 <= i < len(nodes) or i in offsets:
+            raise ValueError("Invalid Bob group hierarchy")
+        offsets[i] = parent
+        node = nodes[i]
+        if not node.get("children"):
+            continue  # Includes camera and light nodes with their own transforms.
+        if {"matrix", "rotation", "scale", "mesh"}.intersection(node):
+            raise ValueError("Expected a translation-only Bob group")
+        shift = node.get("translation", (0, 0, 0))
+        if len(shift) != 3 or not all(math.isfinite(v) for v in shift):
+            raise ValueError("Invalid Bob group translation")
+        if parent is not None:
+            shift = tuple(a + b for a, b in zip(parent, shift))
+        pending.extend((child, shift) for child in node["children"])
+    return offsets
+
+
 def _geometry(raw, scene, rounds, warnings):
     import numpy as np
 
     if len(raw) < 28:
         raise ValueError("Truncated Bob GLB header")
     magic, version, total, length, chunk = struct.unpack_from("<4s3I4s", raw)
-    if (magic, version, total, chunk) != (b"glTF", 2, len(raw), b"JSON") or length > total - 28:
+    # A scene without meshes has only the JSON chunk (Bob 1.0.1).
+    bare = total == 20 + length
+    if (magic, version, total, chunk) != (b"glTF", 2, len(raw), b"JSON") or (length > total - 28 and not bare):
         raise ValueError("Invalid Bob GLB header")
-    if struct.unpack_from("<I4s", raw, 20 + length) != (total - 28 - length, b"BIN\0"):
+    if not bare and struct.unpack_from("<I4s", raw, 20 + length) != (total - 28 - length, b"BIN\0"):
         raise ValueError("Invalid Bob GLB binary chunk")
     doc = json.loads(raw[20 : 20 + length])
     payload = memoryview(raw)[28 + length :]
@@ -371,7 +399,9 @@ def _geometry(raw, scene, rounds, warnings):
     def array(index, indices=False):
         acc = doc["accessors"][index]
         view = doc["bufferViews"][acc["bufferView"]]
-        layout = (5125, "SCALAR", 4) if indices else (5126, "VEC3", 12)
+        # Indices are 32-bit, or 16-bit when a mesh has at most 65,535 vertices (Bob 1.0.1).
+        short = indices and acc["componentType"] == 5123
+        layout = ((5123, "SCALAR", 2) if short else (5125, "SCALAR", 4)) if indices else (5126, "VEC3", 12)
         offset, count = view.get("byteOffset", 0), acc["count"]
         if (
             (acc["componentType"], acc["type"], view.get("byteStride", layout[2])) != layout
@@ -385,20 +415,22 @@ def _geometry(raw, scene, rounds, warnings):
         ):
             raise ValueError("Unexpected Bob GLB accessor layout")
         if indices:
-            return np.frombuffer(payload, "<u4", count, offset)
+            return np.frombuffer(payload, "<u2" if short else "<u4", count, offset).astype(np.uint32)
         return np.frombuffer(payload, "<f4", count * 3, offset).reshape(-1, 3)
 
     verts, normals, ids = [], [], []
     # Keep a material slot per part even when several nodes use the same mesh.
     # The modeling tools look up the slot by node name, as do the round probes.
     mats, mesh_names = [], []
-    for node in doc["nodes"]:
+    offsets = _group_offsets(doc)
+    for i, node in enumerate(doc.get("nodes", [])):
         if "mesh" not in node:
             continue
         if {"rotation", "translation", "scale"}.intersection(node):
             raise ValueError("Expected a Bob mesh matrix or baked vertices")
         mesh = doc["meshes"][node["mesh"]]
         name = node.get("name", mesh["name"])
+        offset = offsets[i]
         matrix = None
         if "matrix" in node:
             values = np.asarray(node["matrix"], dtype=float)
@@ -407,6 +439,9 @@ def _geometry(raw, scene, rounds, warnings):
             matrix = values.reshape(4, 4).T  # glTF stores columns
             if not np.array_equal(matrix[3], [0, 0, 0, 1]):
                 raise ValueError("Expected an affine Bob mesh matrix")
+            # Compose before rounding instance positions to float32.
+            if offset is not None:
+                matrix[:3, 3] += offset
             try:
                 normal = np.linalg.inv(matrix[:3, :3]).T
             except np.linalg.LinAlgError as exc:
@@ -423,6 +458,8 @@ def _geometry(raw, scene, rounds, warnings):
                     else:
                         transformed = xyz @ normal.T
                         xyz[:] = transformed / np.linalg.norm(transformed, axis=1, keepdims=True)
+                elif attr == "POSITION" and offset is not None:
+                    xyz += offset
                 xyz[:, 1], xyz[:, 2] = -xyz[:, 2], xyz[:, 1].copy()
                 arrays.append(xyz)
             ids.append(np.full(idx.size // 3, len(mats), dtype=np.uint32))

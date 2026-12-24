@@ -11,7 +11,7 @@
 bl_info = {
     "name": "Bob scene importer",
     "author": "Bob",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 0, 0),
     "location": "File > Import > Bob scene (.glb/.pipe)",
     "description": "Import Bob scenes with node materials that match Bob's shaders",
@@ -100,12 +100,22 @@ def _ev(node, env):
     raise ValueError("unsupported")
 
 
+def _number_hint(value, default):
+    # The hint reader can leave unresolved names as strings.
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else default
+
+
 def _split_top(s, sep):
     out, depth, cur, q = [], 0, [], None
+    escaped = False
     for c in s:
         if q:
             cur.append(c)
-            if c == q:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == q:
                 q = None
             continue
         if c in "\"'":
@@ -114,12 +124,18 @@ def _split_top(s, sep):
             depth += 1
         elif c in ")]}":
             depth -= 1
-        if c == sep and depth == 0:
+        if c in sep and depth == 0:
             out.append("".join(cur))
             cur = []
         else:
             cur.append(c)
-    out.append("".join(cur))
+    tail = "".join(cur)
+    if "\n" in sep and (q or depth):
+        # Keep completed multiline calls. A malformed tail should not hide later hints.
+        for line in tail.splitlines():
+            out.extend(_split_top(line, ";"))
+    else:
+        out.append(tail)
     return out
 
 
@@ -139,7 +155,8 @@ def _call(seg, env):
             else:
                 args.append(_ev(ast.parse(a.strip(), mode="eval").body, env))
         except Exception:
-            pass
+            if km and km.group(1) == "at" and m.group(1) in ("light", "lamp"):
+                kw["at"] = None  # The number of placements is only known to Bob.
     return m.group(1), args, kw
 
 
@@ -193,8 +210,8 @@ def read_pipe(path):
     except OSError:
         return hints
     stmts = []
-    for line in text.splitlines():
-        line = _strip_comment(line)
+    text = "\n".join(_strip_comment(line) for line in text.splitlines())
+    for line in _split_top(text, "\n;"):
         if not line.strip():
             continue
         if line.lstrip().startswith("|") and stmts:
@@ -202,6 +219,13 @@ def read_pipe(path):
         else:
             stmts.append(line)
     env = {"W": 640, "H": 480, "SPP": 32, "t": 0, "frame": 0, "frames": 1, "fps": 30}
+    # Material helpers such as `def oak(m) = mat(m, "oak", texture=...)`: a part piped into one
+    # takes that mat() call (blender53-vs patch: the shipped importer skipped every def).
+    matdefs = {}
+    for s in stmts:
+        dm = re.match(r"\s*def\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*\)\s*=\s*mat\(\s*\2\s*,(.*)$", s, re.S)
+        if dm:
+            matdefs[dm.group(1)] = "mat(" + dm.group(3)
     for s in stmts:
         if s.lstrip().startswith("def "):
             continue
@@ -215,6 +239,9 @@ def read_pipe(path):
             except Exception:
                 pass
         for seg in segs:
+            hm = re.match(r"\s*([A-Za-z_]\w*)\s*\(\s*\)\s*$", seg)
+            if hm and hm.group(1) in matdefs:
+                seg = matdefs[hm.group(1)]
             c = _call(seg, env)
             if not c:
                 continue
@@ -238,10 +265,16 @@ def read_pipe(path):
                     hints["camera"]["look"] = args[1]
             elif fn in ("render", "settings") and not name:
                 hints["render"].update(kw)
-            elif fn in ("light", "sun") and not name:
-                d = dict(kw)
-                d["_kind"] = args[0] if fn == "light" and args else "sun"
-                hints["lights"].append(d)
+            elif fn in ("light", "lamp", "sun"):
+                if fn == "sun":
+                    d = dict(kw, _kind="sun", radius=kw.get("angle", 0.5))
+                else:
+                    kind = args[0] if args else kw.get("kind", "point")
+                    d = dict(kw, _kind=kind)
+                    d.setdefault("radius", 0.5 if kind == "sun" else 0.1)
+                at = d.get("at", ())
+                count = len(at) if isinstance(at, tuple) and at and isinstance(at[0], tuple) else 1
+                hints["lights"].extend([d] * count)
     return hints
 
 
@@ -397,7 +430,7 @@ def build_material(mat, info, centre, half_h, hints=None, origin=None):
 
     info: {'shader', 'color', 'color2', 'scale', 'metallic', 'roughness', 'alpha',
     'emissive', 'emission', 'transmission', 'ior', 'clearcoat', 'sheen', plus hint keys
-    'bump', 'wear', 'dirt', 'plank', 'aniso', 'edge', 'lit', 'snow', 'round', 'texture',
+    'bump', 'wear', 'dirt', 'plank', 'aniso', 'brush', 'rough_var', 'edge', 'lit', 'snow', 'round', 'texture',
     'rough_tex', 'bump_tex', 'tscale'}; centre/half_h: the part's bounding box centre (object
     space) and half height, which Bob's patterns are relative to."""
     mat.use_nodes = True
@@ -493,6 +526,8 @@ def build_material(mat, info, centre, half_h, hints=None, origin=None):
         s = g.math("MULTIPLY_ADD", g.math("MULTIPLY", late, late), 0.75, g.math("MULTIPLY", streak, 0.25))
     elif k == "brick":
         qx, qy, qz = g.xyz(q)
+        # A brick is 2 units long, its height with the joint 0.31 of that.
+        qz = g.math("MULTIPLY", qz, 1.6)
         row = g.math("FLOOR", qz)
         off = g.math("MULTIPLY", g.math("FLOORED_MODULO", row, 2.0), 0.5)
         bx = g.frac(g.math("MULTIPLY_ADD", qx, 0.5, off))
@@ -609,6 +644,13 @@ def build_material(mat, info, centre, half_h, hints=None, origin=None):
         sm = g.fbm(g.vmath("MULTIPLY_ADD", p, (25.0,) * 3, (3.1, 7.7, 1.3)), 4, "wear smudges")
         base = g.vmath("SCALE", base, scale=g.math("SUBTRACT", 1.0, g.math("MULTIPLY", sm, 0.12 * wear)))
         rough = g.math("MULTIPLY_ADD", g.smoothstep(0.4, 0.8, sm), wear * 0.25, rough)
+    rough_var = _number_hint(info.get("rough_var"), 0.0)
+    if rough_var > 0:
+        # Rotate the noise lattice as in turn() in render.rt, before photo map overrides.
+        rows = ((0, 0.8, 0.6), (-0.8, 0.36, -0.48), (-0.6, -0.48, 0.64))
+        turned = g.combine(*(g.vmath("DOT_PRODUCT", p, row) for row in rows))
+        sm = g.fbm(g.vmath("SCALE", turned, scale=30.0), 5, "rough_var")
+        rough = g.math("MULTIPLY_ADD", g.smoothstep(0.3, 0.85, sm), 0.3 * rough_var, rough, clamp=True)
     dirt = float(info.get("dirt", 0.0) or 0.0)
     if dirt > 0:
         ao = g.node("ShaderNodeAmbientOcclusion", "dirt (crevices)")
@@ -635,6 +677,12 @@ def build_material(mat, info, centre, half_h, hints=None, origin=None):
         img = bpy.data.images.load(f, check_existing=True)
         if not colour:
             img.colorspace_settings.is_data = True
+        elif f.lower().endswith(".hdr"):
+            # Bob's Radiance maps are linear light, as tools/totex.py writes them.
+            try:
+                img.colorspace_settings.name = "Linear Rec.709"
+            except TypeError:
+                pass
         n = g.node("ShaderNodeTexImage", key)
         n.image = img
         n.projection = "BOX"
@@ -642,9 +690,11 @@ def build_material(mat, info, centre, half_h, hints=None, origin=None):
         g.set(n.inputs["Vector"], tex_vec)
         return n
 
+    glow = None
     if info.get("texture"):
         n = photo("texture", True)
         if n:
+            glow = n.outputs["Color"]
             base = g.vmath("MULTIPLY", n.outputs["Color"], c1)
     if info.get("rough_tex"):
         n = photo("rough_tex", False)
@@ -717,6 +767,9 @@ def build_material(mat, info, centre, half_h, hints=None, origin=None):
         tg.direction_type = "RADIAL"
         tg.axis = "Z"
         g.set(I["Tangent"], tg.outputs[0])
+        if info.get("brush") == "spun":
+            # The radial tangent follows a circle. Spun grooves need roughness across it.
+            I["Anisotropic Rotation"].default_value = 0.25
     I["IOR"].default_value = float(info.get("ior", 1.5))
     tr = float(info.get("transmission", 0.0))
     if tr > 0:
@@ -752,6 +805,9 @@ def build_material(mat, info, centre, half_h, hints=None, origin=None):
     elif max(emis) > 0:
         if lit > 0 and s is not None:
             g.set(I["Emission Color"], g.vmath("SCALE", emis, scale=s))
+        elif glow is not None:
+            # A lit sign shows its picture.
+            g.set(I["Emission Color"], g.vmath("MULTIPLY", glow, emis))
         else:
             g.set(I["Emission Color"], emis)
         I["Emission Strength"].default_value = estr
@@ -891,11 +947,11 @@ PRESETS = {
     "plastic": {"roughness": 0.35, "clearcoat": 0.3},
     "rubber": {"roughness": 0.9, "color": (0.05, 0.05, 0.05)},
     "ceramic": {"roughness": 0.15, "clearcoat": 0.8, "color": (0.92, 0.91, 0.88)},
-    "wood": {"shader": "wood", "roughness": 0.55, "color": (0.62, 0.43, 0.25), "color2": (0.372, 0.258, 0.15), "scale": 6.0},
-    "walnut": {"shader": "wood", "roughness": 0.55, "color": (0.33, 0.2, 0.12), "color2": (0.198, 0.12, 0.072), "scale": 6.0},
+    "wood": {"shader": "wood", "roughness": 0.55, "color": (0.5, 0.31, 0.16), "color2": (0.25, 0.155, 0.08), "scale": 6.0},
+    "walnut": {"shader": "wood", "roughness": 0.55, "color": (0.15, 0.075, 0.038), "color2": (0.075, 0.0375, 0.019), "scale": 6.0},
     "marble": {"shader": "marble", "roughness": 0.12, "clearcoat": 0.6, "color": (0.93, 0.92, 0.9), "color2": (0.35, 0.36, 0.4)},
-    "concrete": {"shader": "noise", "roughness": 0.85, "color": (0.55, 0.54, 0.52), "color2": (0.42, 0.41, 0.4), "bump": 0.3},
-    "stone": {"shader": "noise", "roughness": 0.85, "color": (0.55, 0.54, 0.52), "color2": (0.42, 0.41, 0.4), "bump": 0.3},
+    "concrete": {"shader": "noise", "roughness": 0.85, "color": (0.46, 0.45, 0.43), "color2": (0.27, 0.265, 0.255), "bump": 0.3},
+    "stone": {"shader": "noise", "roughness": 0.85, "color": (0.46, 0.45, 0.43), "color2": (0.27, 0.265, 0.255), "bump": 0.3},
     "fabric": {"roughness": 0.95, "sheen": 1.0},
     "alpine": {"shader": "alpine", "roughness": 0.9, "color": (0.14, 0.19, 0.07), "color2": (0.34, 0.31, 0.28), "scale": 0.5, "bump": 0.4},
     "windows": {"shader": "windows", "roughness": 0.8, "color": (0.42, 0.41, 0.4), "color2": (0.1, 0.13, 0.17),
@@ -909,9 +965,9 @@ def studio_rig(lo, hi):
     c = (lo + hi) * 0.5
     r = max((hi - lo).length * 0.5, 0.1)
     s = r * r
-    rig = [((-2.2, -2.6, 2.8), 100.0 * s, r * 1.6, (1.0, 0.96, 0.9)),
-           ((3.0, -1.6, 1.2), 25.0 * s, r * 2.0, (0.85, 0.9, 1.0)),
-           ((0.6, 3.0, 2.4), 60.0 * s, r * 1.2, (1.0, 1.0, 1.0))]
+    rig = [((-2.2, -2.6, 2.8), 110.0 * s, r * 2.0, (1.0, 0.97, 0.92)),
+           ((3.0, -1.6, 1.2), 5.0 * s, r * 2.0, (0.88, 0.93, 1.0)),
+           ((0.6, 3.0, 2.4), 40.0 * s, r * 1.6, (1.0, 1.0, 1.0))]
     return [(c + Vector(o) * r, c, p, sz, col) for o, p, sz, col in rig]
 
 
@@ -921,64 +977,79 @@ def studio_rig(lo, hi):
 # Bob writes KHR_lights_punctual intensities as P/(4 pi) W/sr for point and spot lights,
 # P/(2 pi) for area lights (exported as 90 degree spots) and W/m2 for the sun. Blender's
 # watts follow the same convention as Bob's (a spot has the intensity of a point light of
-# the same power), so energy = P. Area lights come back as square area lights; their size
-# is not in the GLB, so it is read from the .pipe when known (1 m otherwise).
+# the same power), so energy = P. Dimensions come from the .pipe when known.
 AREA_POWER_SCALE = 1.0
+
+
+def _light_hints(lights, hints):
+    """Match .pipe settings to Bob's light names in glTF order, before Blender sorts objects."""
+    names = {}
+    for light in lights:
+        name = light.get("name", "")
+        names.setdefault(name.rsplit("_", 1)[0], []).append(name)
+    result = {}
+    world = hints.get("world") or {}
+    world_sun = world.get("sun_strength", world.get("sun") or world.get("physical"))
+    for kind, group in names.items():
+        settings = [h for h in hints.get("lights", []) if h["_kind"] == kind]
+        if kind == "sun" and world_sun and len(group) > len(settings):
+            # Bob appends the world's sun after all explicit lights.
+            result[group.pop()] = {"radius": world.get("sun_size", 2.0)}
+        if len(settings) == 1 and len(group) > 1 and kind in ("point", "spot"):
+            # Keep the single-call radius fallback for procedural point and spot arrays.
+            settings *= len(group)
+        elif len(settings) < len(group):
+            # A computed at= list can have several placements. Only infer an unambiguous count.
+            unknown = [i for i, h in enumerate(settings) if not isinstance(h.get("at", ()), tuple)]
+            if len(unknown) == 1:
+                i = unknown[0]
+                settings[i:i] = [settings[i]] * (len(group) - len(settings))
+        if len(settings) == len(group):
+            result.update(zip(group, settings))
+    return result
 
 
 def fix_lights(objs, gl, hints):
     lights = (gl.get("extensions", {}).get("KHR_lights_punctual", {}) or {}).get("lights", [])
     by_name = {l.get("name"): l for l in lights}
-    hint_lights = [h for h in (hints or {}).get("lights", [])]
-    hint_area = [h for h in hint_lights if h.get("_kind") == "area"]
-    ai = 0
-    for ob in sorted([o for o in objs if o.type == "LIGHT"], key=lambda o: o.name):
+    settings = _light_hints(lights, hints or {})
+    for ob in objs:
+        if ob.type != "LIGHT":
+            continue
         L = ob.data
         src = by_name.get(L.name.split(".")[0]) or by_name.get(L.name)
         if not src:
             continue
         kind = src["name"].rsplit("_", 1)[0]
+        hint = settings.get(src["name"], {})
         col = tuple(src.get("color", (1, 1, 1)))
         inten = float(src.get("intensity", 1.0))
         if kind == "area":
-            size = 1.0
-            if ai < len(hint_area):
-                size = float(hint_area[ai].get("size", 1.0))
-            ai += 1
-            nl = bpy.data.lights.new(src["name"], "AREA")
-            nl.shape = "SQUARE"
-            nl.size = size
-            nl.energy = inten * 2.0 * math.pi * AREA_POWER_SCALE
-            nl.color = col
-            ob.data = nl
+            size = hint.get("size", 1.0)
+            width, height = size if isinstance(size, tuple) and len(size) == 2 else (size, 0)
+            width, height = _number_hint(width, None), _number_hint(height, None)
+            if width is None or height is None:
+                width, height = 1.0, 0
+            L.type = "AREA"
+            L = ob.data  # Reacquire the AreaLight after changing the imported spot's type.
+            L.shape = "RECTANGLE" if height > 0 else "SQUARE"
+            L.size = max(1e-6, width)
+            if L.shape == "RECTANGLE":
+                L.size_y = max(1e-6, height)
+            L.energy = inten * 2.0 * math.pi * AREA_POWER_SCALE
         elif L.type == "SUN":
             L.energy = inten
-            L.color = col
-            L.angle = math.radians(0.5 if kind == "sun" else 2.0)
+            angle = _number_hint(hint.get("radius"), 0.5 if kind == "sun" else 2.0)
+            L.angle = math.radians(max(0, min(angle, 180)))
         else:
             L.energy = inten * 4.0 * math.pi
-            L.color = col
+            L.shadow_soft_size = max(0, _number_hint(hint.get("radius"), 0.0))
             if L.type == "SPOT" and "spot" in src:
                 outer = float(src["spot"].get("outerConeAngle", math.pi / 4))
                 inner = float(src["spot"].get("innerConeAngle", 0.0))
                 L.spot_size = 2.0 * outer
                 L.spot_blend = 1.0 - inner / outer if outer > 0 else 0.0
-        if hasattr(L, "shadow_soft_size") and ob.data.type in ("POINT", "SPOT"):
-            ob.data.shadow_soft_size = 0.0
-    # Sun angle and point radius from the .pipe, matched in order.
-    suns = [o for o in objs if o.type == "LIGHT" and o.name in bpy.data.objects and o.data.type == "SUN"]
-    hs = [h for h in hint_lights if h.get("_kind") == "sun"]
-    w = (hints or {}).get("world") or {}
-    for o, h in zip(suns, hs):
-        if "angle" in h:
-            o.data.angle = math.radians(float(h["angle"]))
-    if suns and len(suns) > len(hs) and "sun_size" in w:
-        suns[-1].data.angle = math.radians(float(w["sun_size"]))
-    pts = [o for o in objs if o.type == "LIGHT" and o.name in bpy.data.objects and o.data.type in ("POINT", "SPOT")]
-    hp = [h for h in hint_lights if h.get("_kind") in ("point", "spot")]
-    for o, h in zip(pts, hp):
-        if "radius" in h:
-            o.data.shadow_soft_size = float(h["radius"])
+        L.color = col
 
 
 # ---------------------------------------------------------------------------
@@ -1044,8 +1115,109 @@ def load_objects(glb):
     return gl, [o for o in bpy.data.objects if o not in before]
 
 
+def bake_maps(objs, size=1024):
+    """Bake rebuilt Bob materials to image maps, as Blender's bake would.
+
+    Other tools then see colour, roughness and normals without Bob's node trees.
+    """
+    scene = bpy.context.scene
+    prev_engine = scene.render.engine
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = 1
+    size = max(64, min(int(size or 1024), 4096))
+    baked = 0
+    for ob in objs:
+        if ob.type != "MESH" or not ob.data.materials or not ob.data.materials[0]:
+            continue
+        mat = ob.data.materials[0]
+        if not mat.use_nodes or not mat.get("bob_rebuilt"):
+            continue
+        me = ob.data
+        if not me.uv_layers:
+            me.uv_layers.new(name="UVMap")
+        bpy.ops.object.select_all(action="DESELECT")
+        ob.select_set(True)
+        bpy.context.view_layer.objects.active = ob
+        try:
+            bpy.ops.object.mode_set(mode="EDIT")
+            bpy.ops.mesh.select_all(action="SELECT")
+            bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.02)
+            bpy.ops.object.mode_set(mode="OBJECT")
+        except RuntimeError:
+            if ob.mode != "OBJECT":
+                bpy.ops.object.mode_set(mode="OBJECT")
+            continue
+        nt = mat.node_tree
+        images = {}
+        for kind, bake_type, colorspace in (
+            ("color", "DIFFUSE", "sRGB"),
+            ("rough", "ROUGHNESS", "Non-Color"),
+            ("normal", "NORMAL", "Non-Color"),
+        ):
+            img = bpy.data.images.new("%s_%s" % (mat.name, kind), width=size, height=size, alpha=False)
+            img.colorspace_settings.name = colorspace
+            node = nt.nodes.new("ShaderNodeTexImage")
+            node.image = img
+            node.select = True
+            nt.nodes.active = node
+            bake_kw = {"type": bake_type, "margin": 4, "use_clear": True}
+            if bake_type == "DIFFUSE":
+                bake_kw["pass_filter"] = {"COLOR"}
+            try:
+                bpy.ops.object.bake(**bake_kw)
+            except RuntimeError:
+                nt.nodes.remove(node)
+                bpy.data.images.remove(img)
+                continue
+            img.pack()
+            images[kind] = img
+            nt.nodes.remove(node)
+        if "color" not in images:
+            continue
+        # Replace the rebuilt tree with the baked maps.
+        build_baked_material(mat, images)
+        baked += 1
+    scene.render.engine = prev_engine
+    return baked
+
+
+def build_baked_material(mat, images):
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    uv = nt.nodes.new("ShaderNodeUVMap")
+    out.location, bsdf.location, uv.location = (400, 0), (100, 0), (-600, 0)
+    nt.links.new(bsdf.outputs[0], out.inputs[0])
+    if "color" in images:
+        n = nt.nodes.new("ShaderNodeTexImage")
+        n.image = images["color"]
+        n.location = (-300, 200)
+        nt.links.new(uv.outputs[0], n.inputs["Vector"])
+        nt.links.new(n.outputs["Color"], bsdf.inputs["Base Color"])
+    if "rough" in images:
+        n = nt.nodes.new("ShaderNodeTexImage")
+        n.image = images["rough"]
+        n.location = (-300, -50)
+        nt.links.new(uv.outputs[0], n.inputs["Vector"])
+        nt.links.new(n.outputs["Color"], bsdf.inputs["Roughness"])
+    if "normal" in images:
+        n = nt.nodes.new("ShaderNodeTexImage")
+        n.image = images["normal"]
+        n.location = (-300, -300)
+        nt.links.new(uv.outputs[0], n.inputs["Vector"])
+        nm = nt.nodes.new("ShaderNodeNormalMap")
+        nm.location = (-50, -300)
+        nt.links.new(n.outputs["Color"], nm.inputs["Color"])
+        nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+    mat["bob_baked"] = True
+    return mat
+
+
 def import_bob(context, filepath, rebuild_materials=True, use_camera=True, import_lights=True,
-               bob_world=True, bob_ground=True, bob_binary="", pipe_hints=True, report=print, pivot="origin"):
+               bob_world=True, bob_ground=True, bob_binary="", pipe_hints=True, report=print, pivot="origin",
+               bake=False, bake_size=1024):
     filepath = os.path.abspath(filepath)
     hints = None
     if filepath.lower().endswith(".pipe"):
@@ -1062,6 +1234,10 @@ def import_bob(context, filepath, rebuild_materials=True, use_camera=True, impor
         if pipe_hints and os.path.isfile(side):
             hints = read_pipe(side)
         gl, objs = load_objects(glb)
+    tex_hints = hints if hints is not None else {"mats": {}, "dir": os.path.dirname(os.path.abspath(glb))}
+    if hints is not None and not hints.get("dir"):
+        hints["dir"] = os.path.dirname(os.path.abspath(glb))
+        tex_hints = hints
     scene = context.scene
     # Removing a Blender object invalidates its Python handle immediately.
     # Keep only live objects for the origin, light and camera passes.
@@ -1107,22 +1283,24 @@ def import_bob(context, filepath, rebuild_materials=True, use_camera=True, impor
         if mi is None or mi >= len(mats):
             continue
         gm = mats[mi]
+        if "baseColorTexture" in gm.get("pbrMetallicRoughness", {}) or "metallicRoughnessTexture" in gm.get("pbrMetallicRoughness", {}) or "normalTexture" in gm:
+            continue  # Pictures on by UVs: Blender's own importer has set them up.
         info = material_info(gm)
         hk = hints["mats"].get(base, {}) if hints else {}
         for kk, vv in hk.items():
-            if kk in ("bump", "wear", "dirt", "plank", "aniso", "edge", "lit", "snow", "round", "depth",
+            if kk in ("bump", "wear", "dirt", "plank", "aniso", "brush", "rough_var", "edge", "lit", "snow", "round", "depth",
                       "texture", "rough_tex", "bump_tex", "tscale"):
                 info[kk] = vv
-        if hints and "round" not in info and "round" in hints["render"]:
+        if hints and "round" not in info and "round" in hints.get("render", {}):
             info["round"] = hints["render"]["round"]
-        if not info.get("shader") and info["transmission"] <= 0 and not any(kk in info for kk in ("bump", "wear", "dirt", "aniso", "edge", "texture", "round", "depth")):
+        if not info.get("shader") and info["transmission"] <= 0 and not any(kk in info for kk in ("bump", "wear", "dirt", "aniso", "rough_var", "edge", "texture", "rough_tex", "bump_tex", "round", "depth")):
             continue
         bmin = Vector(map(min, *[Vector(c) for c in ob.bound_box]))
         bmax = Vector(map(max, *[Vector(c) for c in ob.bound_box]))
         centre = (bmin + bmax) * 0.5
         mat = ob.data.materials[0].copy() if ob.data.materials[0].users > 1 else ob.data.materials[0]
         ob.data.materials[0] = mat
-        build_material(mat, info, centre, (bmax.z - bmin.z) * 0.5, hints, offsets.get(ob.data))
+        build_material(mat, info, centre, (bmax.z - bmin.z) * 0.5, tex_hints, offsets.get(ob.data))
         n_rebuilt += 1
 
     if import_lights:
@@ -1157,10 +1335,15 @@ def import_bob(context, filepath, rebuild_materials=True, use_camera=True, impor
 
     if hints is not None:
         if bob_world:
-            setup_world(scene, hints.get("world"), hints)
-            if hints.get("world") is None and not hints.get("lights") and import_lights and lo.x < 1e29:
-                # No world() and no lights: Bob lights the part with its studio rig and a dimmer sky.
-                scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value *= 0.3
+            sky = hints.get("world")
+            if sky is None and not any(x.get("kind") in ("sun", "directional") for x in hints.get("lights", [])):
+                # No world() and no sun: Bob's grey studio, brighter with lamps of the script's own.
+                top, low = (0.25, 0.6) if hints.get("lights") else (0.03, 0.43)
+                sky = {"top": (top,) * 3, "horizon": (low,) * 3, "bottom": (low,) * 3}
+            setup_world(scene, sky, hints)
+            if (hints.get("world") is None and not hints.get("lights") and import_lights
+                    and not any(o.type == "LIGHT" for o in objs) and lo.x < 1e29):
+                # No world() and no lights: Bob lights the part with its studio rig.
                 for i, (pos, tgt, pw, sz, col) in enumerate(studio_rig(lo, hi)):
                     ld = bpy.data.lights.new("bob_studio_%d" % i, "AREA")
                     ld.size, ld.energy, ld.color = sz, pw * AREA_POWER_SCALE, col
@@ -1187,7 +1370,10 @@ def import_bob(context, filepath, rebuild_materials=True, use_camera=True, impor
         except TypeError:
             pass
         scene.view_settings.exposure = float(r.get("exposure", 0.0))
-    report({"INFO"}, "Bob: %d objects, %d materials rebuilt%s" % (len(objs), n_rebuilt, " (with .pipe hints)" if hints else ""))
+    n_baked = bake_maps(objs, bake_size) if bake and rebuild_materials else 0
+    report({"INFO"}, "Bob: %d objects, %d materials rebuilt%s%s" % (
+        len(objs), n_rebuilt, " (with .pipe hints)" if hints else "",
+        ", %d baked" % n_baked if n_baked else ""))
     return objs
 
 
@@ -1274,6 +1460,13 @@ class IMPORT_SCENE_OT_bob(bpy.types.Operator, ImportHelper):
                              description="Add Bob's ground plane when the .pipe source is known")
     pipe_hints: BoolProperty(name="Read a .pipe next to the .glb", default=True,
                              description="Use scene.pipe beside scene.glb for what the GLB leaves out")
+    bake_maps: BoolProperty(name="Bake texture maps", default=False,
+                            description="Bake rebuilt Bob materials to colour, roughness and normal maps")
+    bake_size: EnumProperty(name="Bake size", default="1024", items=[
+        ("512", "512", "512 px maps"),
+        ("1024", "1024", "1024 px maps"),
+        ("2048", "2048", "2048 px maps"),
+    ])
     bob_binary: StringProperty(name="Bob binary", subtype="FILE_PATH", default="",
                                description="Overrides the add-on preference for .pipe files")
 
@@ -1283,7 +1476,7 @@ class IMPORT_SCENE_OT_bob(bpy.types.Operator, ImportHelper):
         try:
             import_bob(context, self.filepath, self.rebuild_materials, self.use_camera, self.import_lights,
                        self.bob_world, self.bob_ground, bpy.path.abspath(binary) if binary else "",
-                       self.pipe_hints, self.report, self.pivot)
+                       self.pipe_hints, self.report, self.pivot, self.bake_maps, int(self.bake_size))
         except RuntimeError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
@@ -1337,6 +1530,8 @@ def main(argv):
     parser.add_argument("--save", help="Save a new, packed .blend file in background mode")
     for name in ("materials", "camera", "lights", "world", "ground"):
         parser.add_argument("--no-" + name, action="store_true")
+    parser.add_argument("--bake", action="store_true", help="Bake rebuilt materials to texture maps")
+    parser.add_argument("--bake-size", type=int, default=1024, help="Bake map size in pixels (default 1024)")
     args = parser.parse_args(argv)
     if args.save is not None:
         if not bpy.app.background or bpy.data.filepath:
@@ -1350,7 +1545,7 @@ def main(argv):
             raise RuntimeError("Blender could not start an empty scene")
     import_bob(bpy.context, args.scene, not args.no_materials, not args.no_camera, not args.no_lights,
                not args.no_world, not args.no_ground, args.bob, report=lambda lvl, msg: print(msg),
-               pivot=args.pivot)
+               pivot=args.pivot, bake=args.bake, bake_size=args.bake_size)
     if args.save is not None:
         save_scene(output)
 
