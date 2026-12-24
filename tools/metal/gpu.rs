@@ -838,6 +838,7 @@ pub(super) fn render(
     if ctx.ground.is_some() && !cam.ortho && aperture == 0.0 && horizon < 0.0 && ground.phase[3] == 0.0 {
         forward_low[3] = (floor - cam.pos.z.get()) as f32;
     }
+    let denoise = rs.denoise && spp < 4096;
     let cfg = Config {
         camera: [
             xyz(pos, cam.tan_half.to_f32()),
@@ -857,7 +858,7 @@ pub(super) fn render(
             xyz(world.glow, world.glow_height.to_f32()),
             xyz(world.fog_color.mul(world.strength), world.fog_height.to_f32()),
             [rotation, (world.sweep.x - origin.x).to_f32(), (world.sweep.y - origin.y).to_f32(), world.sweep.z.to_f32()],
-            xyz(world.room, 0.0),
+            xyz(world.room, if denoise { exposure as f32 } else { 0.0 }),
             xyz(indirect, f32::from(ground_opaque)),
         ],
         image: hdri,
@@ -892,7 +893,7 @@ pub(super) fn render(
             SOURCE.as_ptr().cast(),
             buffers.as_ptr(),
             settings.as_ptr(),
-            (rs.denoise && spp < 4096) as u32,
+            denoise as u32,
             rgba.as_mut_ptr(),
             &mut timing,
             err.as_mut_ptr(),

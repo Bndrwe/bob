@@ -104,7 +104,7 @@ inline LightSample emissive_sample(const thread Scene &sc, const thread Hit &s, 
 
 // The light of one source on the surface, if nothing is in the way along wi up to dist.
 inline float3 direct_sample(const thread Scene &sc, const thread Mat &m, const thread Hit &s,
-                            float eps, float3 n, float3 wo, float3 probs,
+                            float eps, float3 n, float3 wo, float3 probs, float3 beta, float many, uint bounce,
                             thread Rng &rng, uint index, thread float3 &wi, thread float &dist, thread uint &target) {
     LightSample ls;
     if (index < sc.cfg->counts.y) {
@@ -116,17 +116,35 @@ inline float3 direct_sample(const thread Scene &sc, const thread Mat &m, const t
     }
     wi = ls.wi;
     dist = ls.dist;
+    float3 f;
+    float weight = 1.0f;
+    bool fur = false;
 #ifdef BOB_FUR
-    // Light reaches a strand from all round, and no way that it scatters has a density.
-    if (m.strand) return ls.dist > 0.0f ? strand_light(m, wo, ls.wi) * ls.radiance : float3(0.0f);
+    fur = m.strand;
+    if (fur) {
+        if (ls.dist <= 0.0f) return 0.0f;
+        f = strand_light(m, wo, ls.wi);
+    } else
 #endif
-    // A light inside the shadow offset still illuminates the surface.
-    if (dot(ls.wi,s.ng) <= 0.0f) return 0.0f;
-    float pdf;
-    float3 f = eval_opaque(m, n, wo, ls.wi, probs, ls.pdf > 0.0f ? &pdf : nullptr);
+    {
+        if (dot(ls.wi,s.ng) <= 0.0f) return 0.0f;
+        float pdf;
+        f = eval_opaque(m, n, wo, ls.wi, probs, ls.pdf > 0.0f ? &pdf : nullptr);
+        if (ls.pdf > 0.0f) weight = power_heuristic(ls.pdf, pdf);
+    }
     if (max3(f) <= 0.0f) return 0.0f;
-    float weight = ls.pdf > 0.0f ? power_heuristic(ls.pdf, pdf) : 1.0f;
-    return f * ls.radiance * weight;
+    float3 light = beta * f * ls.radiance;
+    // Bob's worth() samples dim shadows before MIS, without consuming a Sobol dimension.
+    float exposure = sc.cfg->world.room.w;
+    bool env = index == sc.cfg->counts.y && sc.cfg->world.image.x != 0u;
+    if ((bounce || fur) && !env && exposure > 0.0f) {
+        float chance = max3(abs(light)) * many * exposure * (fur ? 10.0f : 20.0f);
+        if (chance < 1.0f) {
+            if (uniform01(rng.pcg()) >= chance) return 0.0f;
+            weight /= chance;
+        }
+    }
+    return light * weight;
 }
 
 // What a light may give at p, against the others. In a surface that shines, what it mirrors counts more.
@@ -137,7 +155,7 @@ inline float light_share(const device Light &l, const thread Mat &m, float3 p, f
     float share = light_guess(l, p, n, false);
     if (m.lam || m.rough > 0.4f || share <= 0.0f) return share;
     float3 wi = uint(l.pos.w) == 3u ? -l.dir.xyz : unit(l.pos.xyz - p);
-    return share * (1.0f + 3.0f * max3(eval_opaque(m, n, wo, wi, float3(0), nullptr)) / max(dot(n, wi), 0.05f));
+    return share * (1.0f + 3.0f * max(0.0f, max3(eval_opaque(m, n, wo, wi, float3(0), nullptr))) / max(dot(n, wi), 0.05f));
 }
 
 inline float3 sample_diffuse(float3 n, thread Rng &rng) {
@@ -580,13 +598,13 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
         uint j = i;
         float many = 1.0f;
         if (i < picks) {
-            // Evenly spread marks, so that two picks are seldom the same.
+            // The final mark can round up to the total. Keep the last positive interval.
             float want = (float(i) + mark) / float(picks) * guessed;
-            while (passed <= want && from < cfg.counts.y) {
+            while (passed <= want && passed < guessed && from < cfg.counts.y) {
                 share = light_share(sc.lights[from++], m, s.p, n, wo);
                 passed += share;
             }
-            if (!(passed > want)) continue;
+            if (!(share > 0.0f)) continue;
             j = from - 1u;
             many = guessed / (share * float(picks));
         } else if (picks > 0u) {
@@ -596,16 +614,17 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
         float dist;
 #ifdef BOB_FUR
         if (few && j < lights && j != pick) continue;
+        if (few && j < lights) many = float(lights);
 #endif
         uint target = 0xffffffffu;
-        float3 light = beta * direct_sample(sc,m,s,eps,n,wo,probs,rng,j,way,dist,target);
+        float3 light = direct_sample(sc,m,s,eps,n,wo,probs,beta,many,bounce,rng,j,way,dist,target);
 #ifdef BOB_FUR
-        if (few && j < lights) light *= float(lights);
+        if (few && j < lights) { light *= many; many = 1.0f; }
 #endif
-        if (max3(light) <= 0.0f) continue;
-        light *= visibility(sc, po, way, dist, s.tri, target);
+        if (max3(abs(light)) == 0.0f) continue;
+        float3 tr = visibility(sc, po, way, dist, s.tri, target);
         // One light in place of many counts for them only after the limit.
-        if (max3(light) > 0.0f) L += limit_energy(light, bounce >= 1 ? cfg.params.y : 0.0f) * many;
+        if (max3(tr) > 0.0f) L += limit_energy(light * tr, bounce >= 1 ? cfg.params.y : 0.0f) * many;
     }
 
     float r = rng.f();

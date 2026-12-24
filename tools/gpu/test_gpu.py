@@ -38,6 +38,7 @@ class Gpu(unittest.TestCase):
                 got.append(unpack(path.read_bytes()))
         off = [(x - y) ** 2 for a, b in zip(*got) for x, y in zip(a, b)]
         self.assertGreater(10 * math.log10(65025 * len(off) / max(sum(off), 1)), least)
+        return got
 
     def test_pictures_by_uvs_under_an_hdri_sky(self):
         # With pictures on by UVs, every picture has its smaller copies behind it, that of the sky too.
@@ -52,6 +53,25 @@ class Gpu(unittest.TestCase):
             self.match(lamps + spot + 'p = sphere(1) | mat("clay")\ncamera((0,-4,0),(0,0,0),fov=45)\n'
                        'world(strength=0)\nrender(ground=false,denoise=false,bloom=0,bounces=1)\n',
                        48, size="16x12", spp="4")
+
+    def test_last_light_pick_before_zero_weights(self):
+        # The sixth mark rounds up to the total at this seed.
+        lamps = 'light("point",at=(0,-2,1),radius=0,power=60)\n' + 'light("point",power=0)\n' * 6
+        self.match(lamps + 'p = sphere(1) | mat("clay")\ncamera((0,-4,0),(0,0,0),fov=45)\nworld(strength=0)\n'
+                   'render(seed=193668,ground=false,denoise=false,bloom=0,bounces=1)\n', 60, size="16x12", spp="1")
+
+    def test_negative_light_weight_sum(self):
+        scene = ('p = sphere(1) | mat("clay",emission=1,emissive="#ffffff")\n'
+                 'camera((0,-4,0),(0,0,0),fov=45)\nworld(strength=0)\n'
+                 'render(ground=false,denoise=false,bloom=0,bounces=1)\n')
+        lamps = 'light("point",at=(0,-2,1),power=20)\n' * 6
+        lamps += 'light("point",at=(0,-2,1),power=2000,color=(-1,-1,-1))\n'
+        self.match(lamps + scene, 48, size="16x12", spp="4")
+        # A dark seventh light triggers selection without changing the illumination.
+        red = 'light("point",at=(0,-2,1),radius=0,power=160,color=(-1,0,0))\n' * 6
+        dark = 'light("point",at=(0,-2,1),power=0)\n'
+        self.assertEqual(self.match(red + scene, 48, size="16x12", spp="4"),
+                         self.match(dark + red + scene, 48, size="16x12", spp="4"))
 
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
