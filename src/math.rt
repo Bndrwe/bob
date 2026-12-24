@@ -171,10 +171,12 @@ impl Mat {
     pub fn scale(s: V3) -> Mat {
         Mat { m: [s.x, O, O, O, O, s.y, O, O, O, O, s.z, O] }
     }
+    #[inline(never)]
     pub fn rot_x(a: Real) -> Mat {
         let (s, c) = sin_cos(a);
         Mat { m: [I, O, O, O, O, c, -s, O, O, s, c, O] }
     }
+    #[inline(never)]
     pub fn rot_y(a: Real) -> Mat {
         let (s, c) = sin_cos(a);
         Mat { m: [c, O, s, O, O, I, O, O, -s, O, c, O] }
@@ -225,7 +227,6 @@ impl Mat {
             m[8] * p.x + m[9] * p.y + m[10] * p.z,
         )
     }
-    #[inline(never)]
     pub fn det(&self) -> Real {
         let m = &self.m;
         m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
@@ -256,6 +257,7 @@ pub fn rev32(x: u32) -> u32 {
     x.reverse_bits()
 }
 
+#[inline(never)]
 pub fn hash32(mut x: u32) -> u32 {
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb_352d);
@@ -405,6 +407,14 @@ impl<T> Put<T> for Vec<T> {
     }
 }
 
+/// `vec![x]`, by a call.
+#[inline(never)]
+pub fn one<T>(x: T) -> Vec<T> {
+    let mut v = Vec::new();
+    v.put(x);
+    v
+}
+
 /// `Vec::with_capacity`, by a call: what it checks takes 50 bytes at each place.
 #[inline(never)]
 pub fn room<T>(n: usize) -> Vec<T> {
@@ -415,9 +425,8 @@ pub fn room<T>(n: usize) -> Vec<T> {
 #[inline(never)]
 pub fn filled<T: Copy>(n: usize, v: T) -> Vec<T> {
     let mut out = room(n);
-    while out.len() < n {
-        // Not push, which the compiler unrolls here to 900 bytes for each type.
-        out.put(v);
+    while out.len() < n && out.push_within_capacity(v).is_ok() {
+        calm();
     }
     out
 }
@@ -635,3 +644,10 @@ pub fn sort_dedup_u32(v: &mut Vec<u32>) {
 /// Does nothing, by a call: a loop with it is not unrolled or widened.
 #[inline(never)]
 pub fn calm() {}
+
+/// `b`, by a call: a loop that asks for what stays the same in it is not made twice, once for each
+/// answer.
+#[inline(never)]
+pub fn ask(b: bool) -> bool {
+    b
+}

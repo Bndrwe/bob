@@ -166,13 +166,13 @@ fn light(l: &RLight) -> [F4; 7] {
     ]
 }
 
-// Avoid silently turning a small object at a large world offset into a plane.
+// Avoid silently turning a small object at a large world offset into a line. One that only comes out
+// flat was thin already, as a plate turned by a hair, and looks the same.
 pub(super) fn check_bounds(lo: V3, hi: V3) -> Result<(), String> {
     let size = hi.sub(lo);
-    for axis in 0..3 {
-        if size.axis(axis) > size.max_comp() * 1e-9 && lo.axis(axis).to_f32() == hi.axis(axis).to_f32() {
-            return Err("Metal would flatten a mesh at these coordinates. Move the scene closer to the origin or use --cpu.".to_owned());
-        }
+    let lost = (0..3).filter(|&k| size.axis(k) > size.max_comp() * 1e-9 && lo.axis(k).to_f32() == hi.axis(k).to_f32()).count();
+    if lost > 1 {
+        return Err("Metal would flatten a mesh at these coordinates. Move the scene closer to the origin or use --cpu.".to_owned());
     }
     Ok(())
 }
@@ -200,6 +200,10 @@ pub(super) fn render(
     let n = bvh.tris.len();
     if n > u32::MAX as usize / 3 || ctx.edges.len() > u32::MAX as usize {
         return Err("Metal triangle or edge index exceeds 32 bits".to_owned());
+    }
+    // The number of UVs of a part tells where they are, in single precision.
+    if ctx.mats.iter().any(|m| m.tscale < super::rl(-16_777_216.0)) {
+        return Err("Metal supports up to 5.5 million triangles in a part with pictures on by UVs; use --cpu".to_owned());
     }
     let mut vertices = Vec::with_capacity(n * 3);
     for t in &bvh.tris {

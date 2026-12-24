@@ -3,8 +3,8 @@
 check and render with Bob. One file, Python 3.8+ standard library only.
 
 It speaks MCP over stdio (newline-delimited JSON-RPC 2.0) and runs the `bob` command found
-on PATH, or the one $BOB names. On macOS and Windows the Bob installers set up a `bob` that
-runs through Docker or WSL; this server finds it the same way (bob.cmd on Windows).
+on PATH, or the one $BOB names. On Windows that is bob.exe, or an installer's bob.cmd that
+runs Bob in WSL; elsewhere it may be a script that runs Bob in Docker.
 
 Both protocol eras are served: the stateless 2026-07-28 revision (server/discover, version in
 each request's _meta) and the initialize handshake of 2025-11-25 and earlier.
@@ -38,6 +38,9 @@ MODERN = ["2026-07-28"]
 LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 SUPPORTED = MODERN + LEGACY
 WINDOWS = os.name == "nt"
+FBX = os.environ.get("BOB_FBX") == "1"
+MESH_EXTS = (".glb", ".stl", ".obj", ".3mf") + ((".fbx",) if FBX else ())
+BATCH_EXTS = tuple(ext[1:] for ext in MESH_EXTS) + ("png",)
 IMAGE_BYTES = 700_000  # largest PNG sent back as-is (base64 grows it by a third)
 SHOW_WIDTH = 512  # default width of the picture sent back: images cost many tokens
 INSTRUCTIONS = (
@@ -51,14 +54,14 @@ SCRIPT = {"type": "string"}
 TOOLS = [
     {
         "name": "spec",
-        "description": "Bob's language reference. topic: none for the core, or materials, scene, anim, rig, sculta, cli, all.",
+        "description": "Bob's language reference. topic: none for the core, or materials, scene, anim, rig, sculta, " + ("fbx, " if FBX else "") + "cli, all.",
         "inputSchema": {"type": "object", "properties": {"topic": {"type": "string"}}},
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "eval",
         "description": "Run a script: warnings, then a line per part (F faces, WT=ok watertight or NO, pieces if not 1, g genus if not 0, "
-        "vol, bbox; like copies as one, name_0..9). out: files to write (.glb .stl .obj .3mf), the last part or all with scene=true. "
+        f"vol, bbox; like copies as one, name_0..9). out: files to write ({' '.join(MESH_EXTS)}), the last part or all with scene=true. "
         "Many models in one call: scripts {name: script} and/or sets [{var: value}, ...] (variants, replacing the script's "
         "top-level var = ...); writes out_dir/<name>[_k].<ext>, a JSON line each.",
         "inputSchema": {
@@ -119,6 +122,13 @@ TOOLS = [
 ]
 
 
+if FBX:
+    evaluation = next(tool for tool in TOOLS if tool["name"] == "eval")
+    evaluation["inputSchema"]["properties"]["shapes"] = {
+        "type": "object", "description": 'FBX blend shapes from individual parameter overrides, e.g. {"blink": 1}'
+    }
+
+
 class ToolError(Exception):
     """A problem the agent can fix: reported as a tool result with isError, not a protocol error."""
 
@@ -166,6 +176,10 @@ def find_bob():
         m = re.search(r"wsl(?:\.exe)?\s+-e\s+sh\s+-c\s+\"[^\r\n]*?\bexec\s+(\S+)\s", text, re.I)
         if m:
             return ["wsl.exe", "-e", "sh", "-c", 'exec %s "$@"' % m.group(1), "bob"], "wsl"
+        # Where bob.exe is installed, bob.cmd only starts it.
+        exe = os.path.join(os.path.dirname(path), "bob.exe")
+        if "%~dp0bob.exe" in text and os.path.isfile(exe):
+            return [exe], "native"
         return [path], "cmd"
     return [path], "native"
 
@@ -238,7 +252,7 @@ def bob_path(p, cwd, mode, nt=None):
     """
     nt = WINDOWS if nt is None else nt
     pm = __import__("ntpath") if nt else __import__("posixpath")
-    full = pm.normpath(pm.join(cwd, p))
+    full = pm.normpath(pm.join(cwd, pm.expanduser(p)))
     try:
         rel = pm.relpath(full, cwd)
     except ValueError:  # another drive on Windows
@@ -638,6 +652,20 @@ def variant(d):
     return ";".join("%s=%s" % (k, bob_value(v)) for k, v in d.items())
 
 
+def shape_args(args):
+    if "shapes" not in args:
+        return []
+    if not FBX:
+        raise ToolError("shapes requires the FBX build and BOB_FBX=1")
+    shapes = args["shapes"]
+    if not isinstance(shapes, dict):
+        raise ToolError("shapes must be an object with one parameter per FBX blend shape")
+    argv = []
+    for key, value in shapes.items():
+        argv += ["--shape", variant({key: value})]
+    return argv
+
+
 def tool_batch(args, job):
     """Many models in one bob run: scripts {name: script}, each with every variant in sets."""
     scripts = args.get("scripts")
@@ -659,7 +687,7 @@ def tool_batch(args, job):
     _, mode = find_bob()
     # --json: Bob prints JSON for a batch, but a lone script with no variants or
     # out_dir is not a batch, and would otherwise print its human report.
-    argv = ["eval", "--json"]
+    argv = ["eval", "--json"] + shape_args(args)
     for v in sets:
         argv += ["--variant", variant(v)]
     out_dir = get_str(args, "out_dir")
@@ -670,10 +698,11 @@ def tool_batch(args, job):
         raise ToolError("ext must be a list of file types")
     exts = [e.lower().lstrip(".") if isinstance(e, str) else e for e in exts]
     for e in exts:
-        if e not in ("glb", "stl", "obj", "3mf", "png"):
-            raise ToolError("ext is glb, stl, obj, 3mf or png")
+        if e not in BATCH_EXTS:
+            raise ToolError("ext is " + ", ".join(BATCH_EXTS[:-1]) + " or png")
     if out_dir:
         arg, full = bob_path(out_dir, cwd, mode)
+        out_dir = full
         try:
             os.makedirs(full, exist_ok=True)
         except OSError as e:
@@ -694,7 +723,7 @@ def tool_batch(args, job):
         code, out, err = run_bob(argv, cwd, None, timeout_for(max(120, 30 * n)), job)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    lines, good = [], 0
+    lines, good, frames = [], 0, False
     only = list(scripts)[0] if len(scripts) == 1 else None
     for line in out.splitlines():
         try:
@@ -705,6 +734,7 @@ def tool_batch(args, job):
         name = os.path.splitext(os.path.basename(named))[0] if named else (only or "")
         if sets:  # bob runs each script's variants in order: name_0, name_1, ...
             name = "%s_%d" % (name, len(lines) % len(sets))
+        frames = frames or len(rep.get("written") or []) > len(exts)  # one PNG per frame
         for key in ("elapsed_ms", "written", "set"):
             rep.pop(key, None)
         if isinstance(rep.get("parts"), dict):
@@ -714,7 +744,9 @@ def tool_batch(args, job):
     head = "%d/%d ok" % (good, n)
     if exts:
         where = os.path.normpath(os.path.join(cwd, out_dir)) if out_dir else cwd
-        head += "; files: %s/<name>.%s" % (where, "|".join(exts))
+        head += "; files: " + os.path.join(where, "<name>." + "|".join(exts))
+        if frames:
+            head += " (frames: <name>_0000.png, ...)"
     body = [head] + ([err.strip()] if err.strip() else []) + [json.dumps(x, separators=(",", ":")) for x in lines]
     return [text("\n".join(body))], good < n
 
@@ -725,14 +757,14 @@ def tool_eval(args, job):
     script = get_str(args, "script", True)
     cwd = work_dir(args)
     _, mode = find_bob()
-    argv = ["eval"]
+    argv = ["eval"] + shape_args(args)
     outs = args.get("out") or []
     if isinstance(outs, str):
         outs = [outs]
     if not isinstance(outs, list) or not all(isinstance(o, str) for o in outs):
         raise ToolError("out must be a list of file paths")
     for o in outs:
-        argv += ["--out", prepare_out(o, cwd, mode, (".glb", ".stl", ".obj", ".3mf"))]
+        argv += ["--out", prepare_out(o, cwd, mode, MESH_EXTS)]
     if args.get("scene"):
         argv.append("--scene")
     argv.append("-")
@@ -742,14 +774,14 @@ def tool_eval(args, job):
     lines = [l for l in out.splitlines() if not l.startswith(("OK [", "wrote "))]
     msg, failed = "\n".join([l for l in [err.strip()] + lines if l]) or "(no output, exit code %d)" % code, code != 0
     if outs and not failed:
-        msg += "\nwrote: " + ", ".join(os.path.normpath(os.path.join(cwd, o)) for o in outs)
+        msg += "\nwrote: " + ", ".join(os.path.normpath(os.path.join(cwd, os.path.expanduser(o))) for o in outs)
     return [text(msg)], failed
 
 
 def render_paths(cwd, out, written, path=os.path):
     """Bob writes every frame next to out. Keep the host directory, since Bob may
     report a WSL path like /mnt/d/renders/a_0000.png, and take just the filenames."""
-    target = path.normpath(path.join(cwd, out))
+    target = path.normpath(path.join(cwd, path.expanduser(out)))
     parent = path.dirname(target)
     return [path.join(parent, path.basename(w)) for w in written] or [target]
 

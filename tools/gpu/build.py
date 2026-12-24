@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
-"""Build Bob for NVIDIA and AMD cards on 64-bit Linux, WSL included. Nothing is installed.
+"""Build Bob for NVIDIA and AMD cards, one program for both makers. Nothing is installed.
 
-    python3 tools/gpu/build.py             target/bob-gpu, one program for both makers
-    python3 tools/gpu/build.py --standin   and target/libstandin.so, for the checks without a card
-    python3 tools/gpu/build.py --pack      and target/bob-gpu-test.tar.xz: all that check.py needs on another machine
+    python3 tools/gpu/build.py             target/bob-gpu, for 64-bit Linux, WSL included
+    python3 tools/gpu/build.py windows     target/bob-gpu.exe; `linux windows` makes both
+    python3 tools/gpu/build.py --standin   and libstandin.so or standin.dll, for the checks without a card
 
-Needs rustc, clang and lld (18 or later) and patch; no card, no CUDA, no ROCm. Set CLANG to name
-another clang, BOB_AMD_ARCH to build for fewer kinds of AMD card.
+Needs Linux with rustc, cargo, clang and lld (18 or later) and patch; no card, no CUDA, no ROCm. Also `rustup component
+add rust-src`, and for Windows `rustup target add x86_64-pc-windows-gnu` and llvm-dlltool. Set CLANG to name another clang, BOB_AMD_ARCH to build for fewer
+kinds of AMD card: names that are first in a line of AMD below.
 """
-import lzma
+import importlib.util
+import math
 import os
 import re
 import shutil
 import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -25,11 +27,22 @@ ROOT = HERE.parents[1]
 METAL = HERE.parent / "metal"
 OUT = ROOT / "target"
 
-# Every kind of AMD card clang 18 has a name for, from Vega on. RDNA 2 is gfx103x, RDNA 3 gfx110x,
-# RDNA 4 gfx120x.
-AMD = """gfx900 gfx902 gfx904 gfx906 gfx908 gfx909 gfx90a gfx90c gfx942 gfx1010 gfx1011 gfx1012 gfx1013
-gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151
-gfx1200 gfx1201""".split()
+spec = importlib.util.spec_from_file_location("native", HERE.parent / "native/build.py")
+native = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(native)
+
+# Every kind of AMD card clang 18 has a name for, from Vega on: RDNA 2 is gfx103x, RDNA 3 gfx110x, RDNA 4
+# gfx120x. The first of a line is compiled. The others have the same instructions, registers and faults (LLVM's
+# AMDGPU.td), so their file differs in name and number alone, which bridge.rs puts in; test_gpu.py compares.
+# gfx1152 and gfx1153 are of the same kind as gfx1150 there, but clang 18 does not know them. The number is
+# EF_AMDGPU_MACH in LLVM's ELF.h.
+AMD = [dict(gfx900=0x2c, gfx902=0x2d, gfx904=0x2e, gfx909=0x31, gfx90c=0x32), dict(gfx906=0x2f), dict(gfx908=0x30), dict(gfx90a=0x3f),
+       dict(gfx942=0x4c), dict(gfx1010=0x33, gfx1011=0x34, gfx1012=0x35, gfx1013=0x42),
+       dict(gfx1030=0x36, gfx1031=0x37, gfx1032=0x38, gfx1033=0x39, gfx1034=0x3e, gfx1035=0x3d, gfx1036=0x45),
+       dict(gfx1100=0x41), dict(gfx1101=0x46), dict(gfx1102=0x47), dict(gfx1103=0x44), dict(gfx1150=0x43, gfx1152=0x55, gfx1153=0x58),
+       dict(gfx1151=0x4a), dict(gfx1200=0x48, gfx1201=0x4e)]
+# Kinds with nearly the code of another one, and which. Of their code only the difference is in the program.
+NEAR = dict(gfx908="gfx906", gfx1101="gfx1100", gfx1102="gfx1100", gfx1103="gfx1100", gfx1151="gfx1150")
 
 FLAGS = ["-std=c++17", f"-I{HERE / 'include'}", "-O3", "-Wall", "-Wno-unknown-attributes", "-Wno-unused-function",
          "-fno-strict-aliasing", "-fno-math-errno"]
@@ -63,37 +76,72 @@ def amd(arch, out, *flags):
                     HERE / "kernels.cpp", "-o", out], check=True)
 
 
+def packed(data):
+    """The size, then zlib data: `unpacked` in bridge.rs. zopfli, if it is there, makes that some 4 % smaller."""
+    small = zlib.compress(data, 9)
+    if shutil.which("zopfli"):
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(data)
+            f.flush()
+            small = subprocess.run(["zopfli", "--zlib", "--i5", "-c", f.name], stdout=subprocess.PIPE, check=True).stdout
+        if zlib.decompress(small) != data:
+            raise ValueError("zopfli's data does not unpack to what it was")
+    return struct.pack("<I", len(data)) + small
+
+
+def difference(code, near):
+    """What makes `code` from `near`, for `differing` in bridge.rs: runs that each start with a number of new bytes, then
+    say where in `near` to go on and for how many bytes, and then have the new bytes. An instruction has 4 or 8 bytes."""
+    places = {}
+    for i in range(0, len(near) - 7, 4):
+        places.setdefault(near[i:i + 8], []).append(i)
+    runs, at, new, shift = [], 0, 0, 0
+    while at < len(code):
+        most, best = 0, 0
+        # Where the last run would go on, then the nearest places with the same 8 bytes.
+        for i in [at + shift, *sorted(places.get(code[at:at + 8], []), key=lambda i: abs(i - at - shift))[:8]]:
+            n = 0
+            while i >= 0 and code[at + n:at + n + 4] == near[i + n:i + n + 4] and at + n < len(code):
+                n += min(4, len(code) - at - n)
+            if n > most:
+                most, best = n, i
+        if most >= 16:
+            runs += [struct.pack("<III", at - new, best, most) + code[new:at]]
+            shift = best - at
+            at = new = at + most
+        else:
+            at += 4
+    return b"".join(runs) + struct.pack("<III", len(code) - new, 0, 0) + code[new:]
+
+
 def bundle(codes, out):
-    """clang's offload bundle, from which the HIP runtime takes the code for its card."""
-    entries = [("host-x86_64-unknown-linux--", b"")] + [(f"hipv4-amdgcn-amd-amdhsa--{a}", c) for a, c in codes]
-    head = b"__CLANG_OFFLOAD_BUNDLE__" + struct.pack("<Q", len(entries))
-    size = len(head) + sum(24 + len(name) for name, _ in entries)
-    body, at = b"", (size + 4095) & ~4095
-    start = at
-    for name, code in entries:
-        head += struct.pack("<QQQ", at, len(code), len(name)) + name.encode()
-        body += code + b"\0" * (-len(code) % 4096)
-        at = start + len(body)
-    out.write_bytes(head + b"\0" * (start - size) + body)
+    """The code for every kind of card, for `object` in bridge.rs: first a list of name, number, place, end and the name
+    of the kind that it differs from, if any."""
+    head, body, whole = [], b"", {next(iter(kinds)): code for kinds, code in codes}
+    start = 4 + 28 * sum(len(kinds) for kinds, _ in codes)
+    for kinds, code in codes:
+        near = NEAR.get(next(iter(kinds)), "")
+        near = near if near in whole else ""
+        at, body = start + len(body), body + packed(difference(code, whole[near]) if near else code)
+        head += [struct.pack("<8sIII8s", name.encode(), number, at, start + len(body), near.encode()) for name, number in kinds.items()]
+    out.write_bytes(struct.pack("<I", len(head)) + b"".join(head) + body)
 
 
 def kernels(work, jobs):
-    arches = os.environ.get("BOB_AMD_ARCH", "").split() or AMD
+    some = os.environ.get("BOB_AMD_ARCH", "").split()
+    kinds = [k for k in AMD if not some or next(iter(k)) in some]
     with ThreadPoolExecutor(jobs) as pool:
         waits = [pool.submit(ptx, work / "inline.ptx", "-DBOB_INLINE")]
         for name, flags in SETS.items():
             waits += [pool.submit(ptx, work / f"{name}.ptx", *flags)]
-            waits += [pool.submit(amd, a, work / f"{name}.{a}.o", *flags) for a in arches]
+            waits += [pool.submit(amd, a, work / f"{name}.{a}.o", *flags) for a in map(next, map(iter, kinds))]
         for w in waits:
             w.result()
-    for name in SETS:
-        bundle([(a, (work / f"{name}.{a}.o").read_bytes()) for a in arches], work / f"{name}.amd")
-    for path in work.glob("*.ptx"):
-        text = re.sub(r"^\s*//.*\n", "", path.read_text(), flags=re.M)
-        # Names of functions that only the file itself uses.
-        for i, name in enumerate(dict.fromkeys(re.findall(r"\b_ZN\w+", text))):
-            text = re.sub(rf"\b{name}\b", f"f{i}", text)
-        path.write_text(text)
+    with ThreadPoolExecutor(jobs) as pool:
+        waits = [pool.submit(bundle, [(k, (work / f"{name}.{next(iter(k))}.o").read_bytes()) for k in kinds], work / f"{name}.amd") for name in SETS]
+        waits += [pool.submit(lambda path: path.write_bytes(packed(path.read_bytes())), path) for path in work.glob("*.ptx")]
+        for w in waits:
+            w.result()
 
 
 def edit(path, *changes):
@@ -105,13 +153,11 @@ def edit(path, *changes):
     path.write_text(s, encoding="utf-8")
 
 
-def prepare(work):
+def prepare(work, windows):
     """The Rust sources: Bob's modules, translated and patched as for Metal, then a few words for GPUs."""
     sys.path.insert(0, str(METAL))
-    from compat import convert
-    for path in [*(ROOT / "src").glob("*.rt"), ROOT / "kernel/src/lib.rt"]:
-        name = "kernel" if path.name == "lib.rt" else path.stem
-        (work / f"{name}.rs").write_text(convert(name, path.read_text(encoding="utf-8")), encoding="utf-8")
+    from compat import translate
+    translate(work)
     for patch in ("dispatch.patch", "frames.patch"):
         subprocess.run(["patch", "-p0", "-f", "-F0", "-s", "-i", METAL / patch], cwd=work, check=True)
     for d in ("render", "cli"):
@@ -120,6 +166,10 @@ def prepare(work):
     shutil.copy(METAL / "frames.rs", work / "cli")
     shutil.copy(HERE / "bridge.rs", work / "render")
     shutil.copy(HERE / "select.rs", work / "render")
+    for f in ("check.rs", "process.rs"):
+        shutil.copy(HERE / f, work)
+    shutil.copytree(HERE / "scenes", work / "scenes")
+    (work / "scenes/waves.hdr").write_bytes(waves())
 
     # The packing of the scene is Metal's, with another name in its messages and no shader source.
     s = (METAL / "gpu.rs").read_text(encoding="utf-8")
@@ -131,7 +181,8 @@ def prepare(work):
     (work / "render/gpu.rs").write_text(s, encoding="utf-8")
 
     edit(work / "render.rs",
-         ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, share, wanted};"),
+         ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, halves, render, wanted};"),
+         ("pub fn render(sc: &Scene,", "fn render_on(sc: &Scene,"),
          ("    // The CPU adds up the moments of motion blur.\n    let metal = metal && last && moment == 0;",
           "    let metal = metal && select::can(parts, moment, last);"),
          ("    if metal {\n        return gpu::render(",
@@ -152,26 +203,34 @@ def prepare(work):
           "    // Hidden, unless something of it may look out past what hides it.\n"),
          # As the tree of the triangles, Bob's own of the strands is only for measuring the light.
          ("    c.hair = Bvh::build(tris, attrs, true);",
-          "    c.hair = if c.bvh.quads.is_empty() {\n        Bvh { pairs: Vec::new(), quads: Vec::new(), root: (0, 0), tris, attrs, hair: true }\n"
+          "    c.hair = if c.bvh.quads.is_empty() {\n        Bvh { wides: Vec::new(), quads: Vec::new(), tris, attrs, hair: true }\n"
           "    } else {\n        Bvh::build(tris, attrs, true)\n    };"))
     edit(work / "cli.rs",
          ("    let nset = o.sets.len();\n    let mut r = Ok(());\n",
-          "    if o.metal && exts.iter().any(|e| e == \"png\") {\n        if let Some(r) = render::share(&scripts) {\n            return r;\n        }\n    }\n"
+          "    if o.metal && exts.iter().any(|e| e == \"png\") {\n        if let Some(r) = render::halves(&scripts, vs.len(), &exts) {\n            return r.map_err(fail);\n        }\n    }\n"
           "    let nset = o.sets.len();\n    let mut r = Ok(());\n"),
          ("Opts { metal: true,", "Opts { metal: render::wanted(),"),
-         ('                    "metal" | "gpu" => true,\n                    "cpu" => false,\n                    _ => return Err(st("--device expects metal or cpu")),',
-          '                    "gpu" => true,\n                    "cpu" => false,\n                    n => { render::choose(n)?; true }'),
+         ('                    "metal" | "gpu" => true,\n                    "cpu" => false,\n                    _ => return Err(fail(st("--device expects metal or cpu"))),',
+          '                    "gpu" => { render::choose("")?; true }\n                    "cpu" => false,\n                    n => { render::choose(n)?; true }'),
          ('            "--gpu" => o.metal = true,', '            "--gpu" => { o.metal = true; render::choose("")?; }'),
          ("render and eval accept --gpu (default) or --cpu",
           "render and eval accept --gpu (the default when there is a card), --device N or --cpu"),
          ('            say(&format!("metal  {} (ray tracing)\\n", render::device()?));', "            say(&render::devices());"),
-         ('    if o.metal && sc.has_coat_map() {\n        return Err(st("Metal does not support clearcoat_tex; use --cpu"));\n    }\n'
-          '    if o.metal && sc.uv_maps() {\n        return Err(st("Metal does not support pictures on by UVs; use --cpu"));\n    }\n'
-          '    if o.metal && sc.furry() {\n        return Err(st("Metal does not support fur; use --cpu"));\n    }\n'
-          '    if o.metal && sc.air.fps > rl(0.0) {\n        return Err(st("Metal does not support snow, rain, lit fog and wind; use --cpu"));\n    }\n', ""))
+         ('        _ if is(&args[1], "devices") => {', '        _ if is(&args[1], "check") => crate::check::run(&args[2..], VERSION, PROJECT_URL).map_err(fail),\n        _ if is(&args[1], "devices") => {'),
+         ('    if o.metal && sc.furry() {\n        return Err(fail(st("Metal does not support fur; use --cpu")));\n    }\n'
+          '    if o.metal && sc.air.fps > rl(0.0) {\n        return Err(fail(st("Metal does not support snow, rain, lit fog and wind; use --cpu")));\n    }\n', ""))
+    edit(work / "main.rs", ("mod anim;", "mod anim;\nmod check;\nmod process;"))
+    edit(work / "export.rs", ("fn crc_table()", "pub fn crc_table()"), ("fn crc(", "pub fn crc("))
+    native.host(work)
+    if windows:
+        native.words(work)
+        native.windows(work)
 
 
 def main():
+    systems = [a for a in sys.argv[1:] if a != "--standin"] or ["linux"]
+    if not set(systems) <= {"linux", "windows"}:
+        sys.exit(__doc__)
     if not sys.platform.startswith("linux"):
         sys.exit("Run this build on Linux (on Windows, inside WSL).")
     for tool in ("rustc", "patch", *clang()):
@@ -181,41 +240,39 @@ def main():
     OUT.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="gpu-", dir=OUT) as tmp:
         work = Path(tmp)
-        (work / "src").mkdir()
-        prepare(work / "src")
+        for system in systems:
+            (work / system).mkdir()
+            prepare(work / system, system == "windows")
         kernels(work, jobs)
-        for f in [*work.glob("*.ptx"), *work.glob("*.amd")]:
-            f.replace(work / "src/render" / f.name)
-        if "--standin" in sys.argv:
-            standin(OUT / "libstandin.so")
-        subprocess.run(["rustc", "--edition=2021", "-O", "-C", "strip=symbols", "-C", f"codegen-units={min(jobs, 16)}",
-                        "main.rs", "-o", "bob-gpu"], cwd=work / "src", check=True)
-        (work / "src/bob-gpu").replace(OUT / "bob-gpu")
-    print(f"Built {OUT / 'bob-gpu'}, {(OUT / 'bob-gpu').stat().st_size} bytes")
-    if "--pack" in sys.argv:
-        pack(OUT / "bob-gpu-test.tar.xz")
+        for system in systems:
+            for f in [*work.glob("*.ptx"), *work.glob("*.amd")]:
+                shutil.copy(f, work / system / "render")
+            target, program, driver = native.TARGETS[system][0], OUT / "bob-gpu", OUT / "libstandin.so"
+            if system == "windows":
+                program, driver = OUT / "bob-gpu.exe", OUT / "standin.dll"
+            if "--standin" in sys.argv:
+                standin(work, target, driver)
+            native.compile(work / system, target, program)
+            print(f"Built {program}, {program.stat().st_size} bytes")
 
 
-def pack(out):
-    equal = ROOT / "docs/render_compare/equal_time"
-    files = {"bob-gpu": OUT / "bob-gpu", "LICENSE": ROOT / "LICENSE", "README.md": HERE / "README.md", "check.py": HERE / "check.py",
-             **{f"scenes/{p.name}": p for p in (HERE / "scenes").iterdir()},
-             **{f"bench/{p.name}": p for p in equal.iterdir() if p.suffix in (".pipe", ".json") or p.name == "cycles_scene.py"},
-             # From bench/photoreal/fetch_hdr.sh; without them two of the scenes of --bench are left out.
-             **{f"bench/{p.name}": p for p in (ROOT / "bench/photoreal/hdr").glob("*.hdr") if p.name in ("venice_sunset_1k.hdr", "san_giuseppe_bridge_2k.hdr")}}
-    with tarfile.open(out, "w:xz", preset=9 | lzma.PRESET_EXTREME, dereference=True) as tar:
-        for name in sorted(files):
-            tar.add(files[name], "bob-gpu-test/" + name)
-    print(f"Packed {out}, {out.stat().st_size} bytes")
+def waves():
+    """The normal map of scenes/flag.pipe, as a Radiance .hdr."""
+    line = [math.cos(math.pi * i / 4) * 0.35 for i in range(16)]
+    long = [[math.sqrt(1 + x * x + y * y) for x in line] for y in line]
+    return b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 16 +X 16\n" + bytes(
+        v for j, y in enumerate(line) for i, x in enumerate(line) for v in (*(int((c / long[j][i] + 1) * 128) for c in (-x, -y, 0.99)), 128))
 
 
-def standin(out):
-    flags = [*clang(), *FLAGS, "-DCALLED=inline", "-fPIC", *os.environ.get("BOB_STANDIN_FLAGS", "").split()]
-    with tempfile.TemporaryDirectory() as work:
-        more = [Path(work) / f"{name}.o" for name in SETS if SETS[name]]
-        for path in more:
-            subprocess.run([*flags, *SETS[path.stem], "-c", HERE / "standin.cpp", "-o", path], check=True)
-        subprocess.run([*flags, "-shared", HERE / "standin.cpp", *more, "-o", out], check=True)
+def standin(work, target, out):
+    """The library in place of a driver, see standin.rs."""
+    objects = []
+    for name, flags in SETS.items():
+        objects += [work / f"standin.{name}.o"]
+        subprocess.run([*clang(), f"--target={target.replace('pc-windows-gnu', 'w64-mingw32')}", *FLAGS, "-DCALLED=inline", "-fPIC", f"-DSTANDIN=standin_{name}", *flags,
+                        *os.environ.get("BOB_STANDIN_FLAGS", "").split(), "-c", HERE / "standin.cpp", "-o", objects[-1]], check=True)
+    shutil.copy(HERE / "standin.rs", work / "main.rs")
+    native.compile(work, target, out, "--crate-type=cdylib", *(f"-Clink-arg={o}" for o in objects), "-lm", std=False)
 
 
 if __name__ == "__main__":

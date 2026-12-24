@@ -45,28 +45,29 @@ struct Node {
     count: u32,
 }
 
-/// The two children of an inner node, for traversal: their boxes as lanes (left, right) of
-/// lo.x, hi.x, lo.y, hi.y, lo.z, hi.z, and each child as (start, count) with count > 0 for a
-/// leaf (its first quad and its number of triangles) and (pair, 0) for an inner node's children.
+/// Up to eight nodes of the tree: the low and the high ends of their boxes on each axis, rounded outward to
+/// single precision, and what each is: 32 k for the eight below it at k, 32 k + n for a leaf of n
+/// triangles from quad k. Unused ones have boxes that no ray meets, and lead to a quad without triangles, as
+/// numbers beyond single precision or that are none do meet them.
 #[derive(Clone, Copy)]
-struct Pair {
-    b: [[f64x2; 2]; 3],
-    kid: [(u32, u32); 2],
+struct Wide {
+    b: [[f32x8; 2]; 3],
+    kid: [u32; 8],
 }
 
 /// Up to four triangles of a leaf as lanes: p0, e1 and e2 by component (zero in unused lanes),
-/// and the index of the first.
+/// the index of the first, and the numbers that they had before the tree put them in its order.
 #[derive(Clone, Copy)]
 struct Quad {
     p: [f64x4; 9],
     base: u32,
+    was: [u32; 4],
 }
 
 #[derive(Drop)]
 struct Bvh {
-    pairs: Vec<Pair>,
+    wides: Vec<Wide>,
     quads: Vec<Quad>,
-    root: (u32, u32),
     tris: Vec<Tri>,
     attrs: Vec<TriAttr>,
     /// Whether the triangles are pieces of strands: from p0 along e1, with the radius e2.x and how much
@@ -79,13 +80,14 @@ struct Bvh {
 /// way across it that is thinnest.
 type Place = (V3, Real, V3, V3);
 
-/// A ray on its way through a tree: where it starts and 1 / its direction, as lanes, which plane of a box it
-/// meets first on each axis, how far it goes, and how many nodes are deferred.
+/// A ray on its way through a tree, as lanes in single precision: where it starts, moved outward for the near
+/// and for the far planes of the boxes, 1 / its direction, which plane of a box it meets first on each axis,
+/// how far it goes, and how many nodes are deferred.
 #[derive(Drop)]
 struct Ray {
-    o: [f64x2; 3],
-    i: [f64x2; 3],
-    n: [usize; 3],
+    o: [f32; 3],
+    f: [f32; 3],
+    i: [f32; 3],
     best: Real,
     sp: usize,
 }
@@ -94,15 +96,21 @@ impl Ray {
     /// The root of the tree is the first node deferred.
     #[inline(always)]
     fn new(o: V3, d: V3, best: Real) -> Ray {
-        let two = |x: Real| f64x2::splat(x.get());
         let i = v3(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
-        let side = |x: Real| if x < rl(0.0) { 1usize } else { 0 };
-        Ray { o: [two(o.x), two(o.y), two(o.z)], i: [two(i.x), two(i.y), two(i.z)], n: [side(i.x), side(i.y), side(i.z)], best, sp: 1 }
+        // More than rounding to single precision moves it.
+        let off = |o: Real, i: Real| (o.abs() * 1.5e-7 + 1e-40) * if i < rl(0.0) { -1.0 } else { 1.0 };
+        let e = v3(off(o.x, i.x), off(o.y, i.y), off(o.z, i.z));
+        let (a, b) = (o.add(e), o.sub(e));
+        Ray { o: [a.x.to_f32(), a.y.to_f32(), a.z.to_f32()], f: [b.x.to_f32(), b.y.to_f32(), b.z.to_f32()], i: [i.x.to_f32(), i.y.to_f32(), i.z.to_f32()], best, sp: 1 }
     }
 }
 
-/// Deferred BVH nodes as (start, count) and their entry distances.
-type Stack = [(u32, u32, Real); 64];
+/// Deferred nodes, as `Wide` has them, and how far off each is. A ray defers up to 7 at each level, and the
+/// tree is no deeper than `DEEP` levels and the 30 that halving 2^32 triangles takes, so they always fit
+/// below the last three, which tell of a flake.
+type Stack = [(u32, f32); STACK];
+const STACK: usize = 512;
+const DEEP: usize = 40;
 
 #[derive(Drop)]
 struct Hit {
@@ -200,7 +208,7 @@ fn meet(qd: &Quad, o: V3, d: V3, tbest: Real, at: &mut [f64x4; 3]) -> u64 {
     let v = (dx * qx + dy * qy + dz * qz) * id;
     let tt = (p[6] * qx + p[7] * qy + p[8] * qz) * id;
     let (zero, one) = (f64x4::splat(0.0), f64x4::splat(1.0));
-    let ok = det.abs().simd_gt(f64x4::splat(1e-14)) & u.simd_ge(zero) & u.simd_le(one) & v.simd_ge(zero) & (u + v).simd_le(one) & tt.simd_gt(f64x4::splat(1e-7)) & tt.simd_lt(f64x4::splat(tbest.get()));
+    let ok = det.abs().simd_gt(f64x4::splat(1e-14)) & u.simd_ge(zero) & v.simd_ge(zero) & (u + v).simd_le(one) & tt.simd_gt(f64x4::splat(1e-7)) & tt.simd_lt(f64x4::splat(tbest.get()));
     let bits = ok.to_bitmask();
     if bits != 0 {
         *at = [u, v, tt];
@@ -246,8 +254,8 @@ fn lanes(t: &[Tri; 4], c: usize) -> f64x4 {
     f64x4::from_array([f(&t[0]), f(&t[1]), f(&t[2]), f(&t[3])])
 }
 
-/// Each leaf's triangles in quads, and the first quad of each node.
-fn quads(nodes: &Vec<Node>, tris: &Vec<Tri>) -> (Vec<Quad>, Vec<u32>) {
+/// Each leaf's triangles in quads, with one at the end that has none, and the first quad of each node.
+fn quads(nodes: &Vec<Node>, tris: &Vec<Tri>, idx: &Vec<u32>) -> (Vec<Quad>, Vec<u32>) {
     let mut qs: Vec<Quad> = room(tris.len() / 2);
     let mut first = room(nodes.len());
     let z = Tri { p0: V3::zero(), e1: V3::zero(), e2: V3::zero() };
@@ -256,13 +264,13 @@ fn quads(nodes: &Vec<Node>, tris: &Vec<Tri>) -> (Vec<Quad>, Vec<u32>) {
         let mut k = nd.start as usize;
         let end = k.plus(nd.count as usize);
         while k < end {
-            let mut t = [z; 4];
+            let (mut t, mut was) = ([z; 4], [0; 4]);
             let mut j = 0;
             while j < 4 && k.plus(j) < end {
-                t[j] = (*tris.at(k.plus(j)));
+                (t[j], was[j]) = (*tris.at(k.plus(j)), *idx.at(k.plus(j)));
                 j = j.up();
             }
-            let mut q = Quad { p: [f64x4::splat(0.0); 9], base: k.u32_in() };
+            let mut q = Quad { p: [f64x4::splat(0.0); 9], base: k.u32_in(), was };
             let mut c = 0;
             while c < 9 {
                 q.p[c] = lanes(&t, c);
@@ -272,7 +280,69 @@ fn quads(nodes: &Vec<Node>, tris: &Vec<Tri>) -> (Vec<Quad>, Vec<u32>) {
             k = k.plus(4);
         }
     }
+    qs.put(Quad { p: [f64x4::splat(0.0); 9], base: 0, was: [0; 4] });
     (qs, first)
+}
+
+/// `x` in single precision, rounded down.
+#[inline(never)]
+fn below(x: Real) -> f32 {
+    x.to_f32().next_down()
+}
+
+/// The nodes with up to eight children each: of a node's children, the largest gives way to its own two until
+/// there are eight or only leaves.
+#[inline(never)]
+fn widen(nodes: &Vec<Node>, first: &Vec<u32>, blank: u32) -> Vec<Wide> {
+    // More than it takes: as much as was free again, so that it needs no new memory.
+    let mut wides: Vec<Wide> = Vec::with_capacity(nodes.len() / 4);
+    let mut todo: Vec<usize> = Vec::new();
+    todo.put(0);
+    let mut i = 0;
+    while i < todo.len() {
+        let mut on = [0usize; 8];
+        let mut n = 1usize;
+        on[0] = *todo.at(i);
+        let mut grow = true;
+        while grow && n < 8 {
+            let (mut k, mut most, mut j) = (8usize, rl(-1.0), 0usize);
+            while j < n {
+                let nd = nodes.at(on[j % 8]);
+                let a = area_of(nd.lo, nd.hi);
+                if nd.count == 0 && nd.start > 0 && a > most {
+                    (k, most) = (j, a);
+                }
+                j = j.up();
+            }
+            grow = k < 8;
+            if grow {
+                let l = nodes.at(on[k % 8]).start as usize;
+                (on[k % 8], on[n % 8]) = (l, l.plus(1));
+                n = n.up();
+            }
+        }
+        let (mut lo, mut hi, mut kid) = ([[f32::INFINITY; 8]; 3], [[f32::NEG_INFINITY; 8]; 3], [blank << 5 | 1; 8]);
+        let mut j = 0;
+        while j < n {
+            let k = on[j % 8];
+            let nd = nodes.at(k);
+            for a in [0, 1, 2] {
+                lo[a % 3][j % 8] = below(nd.lo.axis(a));
+                hi[a % 3][j % 8] = -below(-nd.hi.axis(a));
+            }
+            if nd.count > 0 {
+                kid[j % 8] = *first.at(k) << 5 | nd.count;
+            } else if nd.start > 0 {
+                kid[j % 8] = todo.len().u32_in() << 5;
+                todo.put(k);
+            }
+            j = j.up();
+        }
+        let two = |a: usize| [f32x8::from_array(lo[a % 3]), f32x8::from_array(hi[a % 3])];
+        wides.push(Wide { b: [two(0), two(1), two(2)], kid });
+        i = i.up();
+    }
+    wides
 }
 
 impl Bvh {
@@ -283,9 +353,9 @@ impl Bvh {
         for t in &tris {
             let b = tri_bounds(t);
             let r = f64x4::splat(if hair { t.e2.x.get() } else { 0.0 });
-            boxes.put((b.0 - r, b.1 + r));
+            let _ = boxes.push_within_capacity((b.0 - r, b.1 + r));
         }
-        let mut idx = iota(n);
+        let mut idx = iota32(n.u32_in());
         // Boxes and counts of the bins of each axis, and boxes of each bin with those after it.
         // Vectors, as the compiler unrolls loops over an array of known length.
         const B: usize = 12;
@@ -293,12 +363,12 @@ impl Bvh {
         let mut counts = filled(B * 3, 0usize);
         let mut tail = filled(B, none());
         let mut nodes: Vec<Node> = room(n);
-        // Work stack: node index, start, end and the box around the middles.
-        let mut stack: Vec<(usize, usize, usize, Bin)> = Vec::new();
+        // Work stack: node index, start, end, how deep it is, and the box around the middles.
+        let mut stack: Vec<(usize, usize, usize, usize, Bin)> = Vec::new();
         let (all, mids) = around(&boxes, 0, n);
         nodes.put(node(&all));
-        stack.put((0, 0, n, mids));
-        while let Some((ni, s, e, (clo, chi))) = stack.pop() {
+        stack.put((0, 0, n, 0, mids));
+        while let Some((ni, s, e, deep, (clo, chi))) = stack.pop() {
             let nd = nodes.at_mut(ni);
             let count = e.minus(s);
             if count <= 4 {
@@ -366,8 +436,8 @@ impl Bvh {
                 continue;
             }
             let mut mid = s;
-            if same {
-                // All middles coincide: split halfway.
+            if same || deep >= DEEP {
+                // All middles coincide, or the tree gets too deep: split halfway.
                 mid = (s.plus(e)) / 2;
             } else {
                 let mut b = e;
@@ -387,20 +457,18 @@ impl Bvh {
             for (i, s, e) in [(l, s, mid), (l.plus(1), mid, e)] {
                 let (all, mids) = around(&boxes, s, e);
                 nodes.put(node(&all));
-                stack.put((i, s, e, mids));
+                stack.put((i, s, e, deep.up(), mids));
             }
         }
         // Free the build temporaries before reordering the triangles in place.
         boxes = Vec::new();
-        discard(boxes);
         stack = Vec::new();
         let mut q = filled(n, 0usize);
         let mut k = 0;
         while k < n {
-            (*q.at_mut((*idx.at(k)))) = k;
+            (*q.at_mut((*idx.at(k)) as usize)) = k;
             k += 1;
         }
-        idx = Vec::new();
         let mut i = 0;
         while i < n {
             while (*q.at(i)) != i {
@@ -412,24 +480,10 @@ impl Bvh {
             i += 1;
         }
         discard(q);
-        let (quads, first) = quads(&nodes, &tris);
-        // Inner node i has children 2p + 1 and 2p + 2: pair p.
-        let kid = |i: usize| -> (u32, u32) {
-            let nd = &(*nodes.at(i));
-            if nd.count > 0 { ((*first.at(i)), nd.count) } else { (nd.start / 2, 0) }
-        };
-        let mut pairs: Vec<Pair> = room(nodes.len() / 2);
-        let mut i = 1;
-        while i.plus(1) < nodes.len() {
-            let (l, r) = (&(*nodes.at(i)), &(*nodes.at(i.plus(1))));
-            let two = |a: Real, b: Real| f64x2::from_array([a.get(), b.get()]);
-            pairs.put(Pair {
-                b: [[two(l.lo.x, r.lo.x), two(l.hi.x, r.hi.x)], [two(l.lo.y, r.lo.y), two(l.hi.y, r.hi.y)], [two(l.lo.z, r.lo.z), two(l.hi.z, r.hi.z)]],
-                kid: [kid(i), kid(i.plus(1))],
-            });
-            i = i.plus(2);
-        }
-        Bvh { pairs, quads, root: kid(0), tris, attrs, hair }
+        let (quads, first) = quads(&nodes, &tris, &idx);
+        idx = Vec::new();
+        let wides = widen(&nodes, &first, quads.len().minus(1).u32_in());
+        Bvh { wides, quads, tris, attrs, hair }
     }
 
     /// Closest hit; with `opaque`, an any-hit query that returns a hit on an
@@ -437,18 +491,20 @@ impl Bvh {
     /// transmittance of every see-through triangle into `tr` (order-free).
     fn traverse(&self, o: V3, d: V3, tmax: Real, shadow: Option<(&Vec<bool>, &Vec<Material>)>, tr: &mut V3, stack: &mut Stack) -> Option<Hit> {
         let mut ray = Ray::new(o, d, tmax);
-        stack[0] = (self.root.0, self.root.1, rl(-1.0));
+        stack[0] = (0, -1.0);
         let mut at = [f64x4::splat(0.0); 3];
         let mut best: Option<Hit> = None;
+        // How far to look, and the nearest hit so far: how far off it counts as, coarsely, and which triangle.
         let mut tbest = tmax;
+        let mut nearest = (u64::MAX, u32::MAX);
         loop {
-            let (cs, cc) = self.leaf(&mut ray, stack);
-            if cc == 0 {
+            let c = self.leaf(&mut ray, stack);
+            if c == 0 {
                 return best;
             }
             {
                 // Four triangles at a time, as lanes; then the hits in order.
-                let (mut g, mut left) = (cs as usize, cc as usize);
+                let (mut g, mut left) = ((c >> 5) as usize, (c & 31) as usize);
                 while left > 0 {
                     let qd = &(*self.quads.at(g));
                     let mut bits = if self.hair { touch(qd, o, d, tbest, &mut at) } else { meet(qd, o, d, tbest, &mut at) };
@@ -464,11 +520,19 @@ impl Bvh {
                                     None => {
                                         // Where two surfaces lie in one plane, as those of a glass and
                                         // the table under it, a ray enters the one, and does not leave
-                                        // the other into a gap that is not there.
+                                        // the other into a gap that is not there. Of two alike, it meets
+                                        // the later part, as if that lay on top, whatever the tree.
                                         let t = self.tris.at(k);
-                                        tbest = tt * if t.e1.cross(t.e2).dot(d) < rl(0.0) { 1.0 - 1e-9 } else { 1.0 + 1e-9 };
-                                        ray.best = tbest;
-                                        best = Some(Hit { t: tt, u, v, tri: k });
+                                        let far = tt * if t.e1.cross(t.e2).dot(d) < rl(0.0) { 1.0 - 1e-9 } else { 1.0 + 1e-9 };
+                                        let was = qd.was[j % 4];
+                                        // Without the last 19 bits, equal is what differs by a ten billionth.
+                                        let cell = far.get().to_bits() >> 19;
+                                        if cell < nearest.0 || cell == nearest.0 && best.as_ref().is_some_and(|b| self.above(k, b.tri, was < nearest.1)) {
+                                            nearest = (cell, was);
+                                            tbest = fmin(tmax, far * (1.0 + 2e-9));
+                                            ray.best = tbest;
+                                            best = Some(Hit { t: tt, u, v, tri: k });
+                                        }
                                     }
                                     Some(_) if self.hair => {
                                         // Light goes on through a strand, and takes on its colour.
@@ -495,59 +559,89 @@ impl Bvh {
                     left = left.minus(left.min(4));
                     g = g.plus(1);
                 }
+                if ray.sp == 0 {
+                    return best;
+                }
             }
         }
     }
 
-    /// The next leaf that the ray meets, nearer ones first: its first quad and its number of triangles, 0
-    /// when there are no more. On its own, so that all it needs stays in registers.
+    /// Whether triangle `a` is of a later part than `b`, or `first` when they are of the same.
     #[inline(never)]
-    fn leaf(&self, r: &mut Ray, stack: &mut Stack) -> (u32, u32) {
-        let ([ox, oy, oz], [ix, iy, iz], [nx, ny, nz]) = (r.o, r.i, r.n);
-        let (zero, best) = (f64x2::splat(0.0), f64x2::splat(r.best.get()));
+    fn above(&self, a: usize, b: usize, first: bool) -> bool {
+        let (a, b) = (self.attrs.at(a).mat, self.attrs.at(b).mat);
+        a > b || a == b && first
+    }
+
+    /// The next leaf that the ray meets, nearer ones first, as `Wide` has it, 0 when there are no more. On its
+    /// own, so that all it needs stays in registers.
+    #[inline(never)]
+    fn leaf(&self, r: &mut Ray, stack: &mut Stack) -> u32 {
+        let all = |x: f32| f32x8::splat(x);
+        let side = |x: f32| if x < 0.0 { 1usize } else { 0 };
+        let (ox, oy, oz) = (all(r.o[0]), all(r.o[1]), all(r.o[2]));
+        let (fx, fy, fz) = (all(r.f[0]), all(r.f[1]), all(r.f[2]));
+        let (ix, iy, iz) = (all(r.i[0]), all(r.i[1]), all(r.i[2]));
+        let (nx, ny, nz) = (side(r.i[0]), side(r.i[1]), side(r.i[2]));
+        // Rounding may not lose a box.
+        let most = (r.best * 1.000001).to_f32();
+        let (zero, best) = (f32x8::splat(0.0), f32x8::splat(r.best.to_f32()));
         let mut sp = r.sp;
         while sp > 0 {
             // The next deferred node that can still beat the best hit.
             sp = sp.minus(1);
             let e = (*stack.at(sp));
-            let (mut cs, mut cc) = (e.0, e.1);
-            let mut on = e.2 < r.best;
+            let mut c = e.0;
+            let mut on = e.1 <= most;
             while on {
-                if cc > 0 {
+                if c & 31 > 0 {
                     r.sp = sp;
-                    return (cs, cc);
+                    return c;
                 }
-                // Test both children (the slab test of each, as lanes), descend into the
-                // nearer, defer the other.
-                let Pair { b, kid } = &(*self.pairs.at(cs as usize));
-                let lt = |a: f64x2, b: f64x2| a.simd_lt(b).select(a, b);
-                let gt = |a: f64x2, b: f64x2| a.simd_gt(b).select(a, b);
+                // Test the children (the slab test of each, as lanes), descend into the nearest, defer the others.
+                let Wide { b, kid } = &(*self.wides.at((c >> 5) as usize));
+                let lt = |a: f32x8, b: f32x8| a.simd_lt(b).select(a, b);
+                let gt = |a: f32x8, b: f32x8| a.simd_gt(b).select(a, b);
                 // The distances inside each box, from 0 and to the best hit. NaNs from 0 * inf
                 // leave the other operand.
                 let tn = gt((b[0][nx % 2] - ox) * ix, gt((b[1][ny % 2] - oy) * iy, gt((b[2][nz % 2] - oz) * iz, zero)));
-                let tf = lt((b[0][1 - nx % 2] - ox) * ix, lt((b[1][1 - ny % 2] - oy) * iy, lt((b[2][1 - nz % 2] - oz) * iz, best)));
-                // Rounding may not lose a box.
-                let m = tn.simd_le(tf * f64x2::splat(1.0000001) + f64x2::splat(1e-12)).to_bitmask();
-                if m == 3 {
-                    let [l, r] = tn.to_array();
-                    let (near, far, t) = if l <= r { (kid[0], kid[1], r) } else { (kid[1], kid[0], l) };
-                    if sp < 64 {
-                        stack[sp] = (far.0, far.1, rl(t));
-                        sp = sp.plus(1);
-                    }
-                    (cs, cc) = near;
-                } else if m == 1 {
-                    // Branches, not a choice by m: the next node is then fetched before the test is done.
-                    (cs, cc) = kid[0];
-                } else if m == 2 {
-                    (cs, cc) = kid[1];
-                } else {
+                let tf = lt((b[0][1 - nx % 2] - fx) * ix, lt((b[1][1 - ny % 2] - fy) * iy, lt((b[2][1 - nz % 2] - fz) * iz, best)));
+                let mut m = tn.simd_le(tf * f32x8::splat(1.000001)).to_bitmask();
+                if m == 0 {
                     on = false;
+                } else {
+                    let k = m.trailing_zeros() as usize;
+                    m &= m.wrapping_sub(1);
+                    c = kid[k % 8];
+                    if m != 0 {
+                        let ts = tn.to_array();
+                        let mut t = ts[k % 8];
+                        let base = sp;
+                        while m != 0 {
+                            // The nearest so far in hand, the others deferred, farther ones first.
+                            let k = m.trailing_zeros() as usize;
+                            m &= m.wrapping_sub(1);
+                            let (mut fc, mut ft) = (kid[k % 8], ts[k % 8]);
+                            if ft < t {
+                                (c, t, fc, ft) = (fc, ft, c, t);
+                            }
+                            let mut at = sp;
+                            while at > base && stack.at(at.minus(1)).1 < ft {
+                                let e = *stack.at(at.minus(1));
+                                *stack.at_mut(at) = e;
+                                at = at.minus(1);
+                            }
+                            if at < STACK - 3 {
+                                *stack.at_mut(at) = (fc, ft);
+                                sp = sp.plus(1);
+                            }
+                        }
+                    }
                 }
             }
         }
         r.sp = 0;
-        (0, 0)
+        0
     }
 }
 
@@ -700,7 +794,7 @@ fn fbm_d(p: V3, oct: usize) -> (Real, V3) {
 }
 
 /// `fbm_d` without the gradient.
-fn fbm(p: V3, oct: usize) -> Real {
+pub fn fbm(p: V3, oct: usize) -> Real {
     fbm_d(p, oct).0
 }
 
@@ -728,7 +822,7 @@ fn voronoi(p: V3) -> Real {
 /// Mortar lines of the brick pattern, in pattern space.
 fn mortar(q: V3) -> bool {
     let row = q.z.floor();
-    let off = if (row.to_i64_in() as i64).rem_euclid(2) == 0 { 0.0 } else { 0.5 };
+    let off = if (row.to_i64() as i64).rem_euclid(2) == 0 { 0.0 } else { 0.5 };
     let bx = q.x * 0.5 + off;
     let by = q.y * 0.5 + off;
     let m = rl(0.06);
@@ -777,7 +871,7 @@ fn pattern(kind: u8, p: V3, scale: Real, far: bool) -> Real {
             let ring = f - f.floor();
             // Wood darkens toward the end of each ring and starts pale again; no two rings are the
             // same. Along the grain run fibres and short dark pores.
-            let late = ring * ring * ring * smooth_step(rl(1.0), rl(0.9), ring) * (0.4 + 0.6 * hash(f.floor().to_i64_in(), 5, 9));
+            let late = ring * ring * ring * smooth_step(rl(1.0), rl(0.9), ring) * (0.4 + 0.6 * hash(f.floor().to_i64(), 5, 9));
             if far {
                 return 0.75 * late + 0.16;
             }
@@ -1177,7 +1271,7 @@ fn tri(imgs: &Vec<Img>, i: usize, p: V3, off: V3, n: V3, s: Real, uv: &[V3; 3]) 
 /// Bilinear lookup of a tiling picture at (u, v) tile widths, v up.
 #[inline(never)]
 fn texel(im: &Img, u: Real, v: Real) -> V3 {
-    let (w, h) = (rl(im.w.f64_in()), rl(im.h.f64_in()));
+    let (w, h) = (rl(im.w.f64()), rl(im.h.f64()));
     let v = v * w / h;
     let (x, y) = ((u - u.floor()) * w, (v.floor() + 1.0 - v) * h);
     bil(&im.px, im.w, im.h, x, y)
@@ -1618,7 +1712,7 @@ fn prep_light(l: &Light, camera: bool, soft: u8) -> RLight {
     if l.size2 > rl(0.0) {
         // A rectangle lies level across (t) and as upright as it can (b).
         let h = vf(0.0, 0.0, 1.0).cross(dir);
-        t = if h.len() > rl(1e-6) { h.norm() } else { vf(1.0, 0.0, 0.0) };
+        t = if h.len() > rl(1e-6) { h.norm_in() } else { vf(1.0, 0.0, 0.0) };
         b = dir.cross(t);
     }
     let mut r = RLight {
@@ -1628,9 +1722,9 @@ fn prep_light(l: &Light, camera: bool, soft: u8) -> RLight {
         t,
         b,
         color: l.color,
-        power: fmax(l.power, rl(0.0)),
-        radius: fmax(l.radius, rl(0.0)),
-        size: fmax(l.size, rl(1e-6)),
+        power: l.power.max(rl(0.0)),
+        radius: l.radius.max(rl(0.0)),
+        size: l.size.max(rl(1e-6)),
         size2: fmax(if l.size2 > rl(0.0) { l.size2 } else { l.size }, rl(1e-6)),
         cos_out: deg(l.angle * 0.5).cos(),
         cos_in: deg(l.angle * 0.5 * (1.0 - clamp(l.blend, rl(0.0), rl(1.0)))).cos(),
@@ -1793,7 +1887,6 @@ fn sky_tr(w: &World, z: Real, k: Real) -> V3 {
     vexp(vf(0.046, 0.108, 0.265).add(V3::splat(0.023 * w.physical)).mul(k).add(vf(0.03, 0.035, 0.002)).mul(-am))
 }
 
-#[inline(never)]
 fn vexp(v: V3) -> V3 {
     v3(v.x.exp(), v.y.exp(), v.z.exp())
 }
@@ -1868,7 +1961,7 @@ impl<'a> Env<'a> {
             }
             tot += fmax((*px.at(i)).lum(), rl(0.0)) * weight + 1e-9;
             cdf.put(tot);
-            i = i.up();
+            i = i.plus(1);
         }
         Env { w, h, img: px, k: world.strength, rot: deg(world.hdri_rot), cdf }
     }
@@ -1883,13 +1976,13 @@ impl<'a> Env<'a> {
     #[inline(never)]
     fn pix(&self, d: V3) -> (Real, Real) {
         let u = 0.5 - (d.y.atan2(d.x) - self.rot) / (2.0 * PI);
-        ((u - u.floor()) * self.w.f64_in(), clamp(d.z, rl(-1.0), rl(1.0)).acos() / PI * self.h.f64_in())
+        ((u - u.floor()) * self.w.f64(), clamp(d.z, rl(-1.0), rl(1.0)).acos() / PI * self.h.f64())
     }
 
     #[inline(never)]
     fn le(&self, (fx, fy): (Real, Real)) -> V3 {
         // Bilinear, wrapping around in x.
-        let (x0, y0) = ((fx - 0.5).floor(), clamp((fy - 0.5).floor(), rl(0.0), rl(self.h.minus(1).f64_in())));
+        let (x0, y0) = ((fx - 0.5).floor(), clamp((fy - 0.5).floor(), rl(0.0), rl(self.h.minus(1).f64())));
         let (tx, ty) = (fx - 0.5 - x0, clamp(fy - 0.5 - y0, rl(0.0), rl(1.0)));
         let w = self.w.i64();
         let at = |x: i64, y: Real| (*self.img.at(y.to_usize_in().min(self.h.minus(1)).times(self.w).plus(x.rem_euclid(w).usize())));
@@ -1900,9 +1993,9 @@ impl<'a> Env<'a> {
     /// Solid-angle density of `sample` for direction d.
     #[inline(never)]
     fn pdf(&self, d: V3, (fx, fy): (Real, Real)) -> Real {
-        let i = fy.to_usize_in().min(self.h.minus(1)).times(self.w).plus(fx.to_usize_in().min(self.w.minus(1)));
+        let i = fy.to_usize().min(self.h.minus(1)).times(self.w).plus(fx.to_usize().min(self.w.minus(1)));
         let f = (*self.cdf.at(i)) - if i > 0 { (*self.cdf.at(i - 1)) } else { rl(0.0) };
-        f / (*self.cdf.at(self.cdf.len().minus(1))) * (self.cdf.len()).f64_in() / (2.0 * PI * PI * fmax((1.0 - d.z * d.z).sqrt(), rl(1e-6)))
+        f / (*self.cdf.at(self.cdf.len().minus(1))) * (self.cdf.len()).f64() / (2.0 * PI * PI * fmax((1.0 - d.z * d.z).sqrt(), rl(1e-6)))
     }
 
     #[inline(never)]
@@ -1917,7 +2010,7 @@ impl<'a> Env<'a> {
                 hi = mid;
             }
         }
-        self.dir(rng.f() + lo.modulo(self.w).f64_in(), rng.f() + lo.over(self.w).f64_in())
+        self.dir(rng.f() + lo.modulo(self.w).f64(), rng.f() + lo.over(self.w).f64())
     }
 
 }
@@ -2071,9 +2164,9 @@ pub fn turned(v: V3, from: &[V3; 3], to: &[V3; 3]) -> V3 {
 
 #[inline(never)]
 fn intersect_scene(c: &Ctx, o: V3, d: V3, tmax: Real, st: &mut Stack) -> Option<(Real, Surf)> {
-    if st[63].0 == FLAKE {
-        let t = st[63].2;
-        st[63].0 = 0;
+    if st[STACK - 1].0 == FLAKE {
+        let t = rl(f64::from_bits(u64::from(st[STACK - 2].0) << 32 | u64::from(st[STACK - 3].0)));
+        st[STACK - 1].0 = 0;
         return Some((t, Surf { p: o.add(d.mul(t)), n: d.neg(), ng: d.neg(), front: false, mat: c.mats.len().minus(1), on: (AIR, rl(if c.air.rain { 0.85 } else { 0.45 }), rl(0.0)) }));
     }
     let mut best_t = tmax;
@@ -2124,14 +2217,15 @@ fn intersect_scene(c: &Ctx, o: V3, d: V3, tmax: Real, st: &mut Stack) -> Option<
         let (t, at) = (c.hair.tris.at(h.tri), c.hair.attrs.at(h.tri));
         let ng = at.n0.lerp(at.n1, h.u).norm();
         best_t = h.t;
-        surf = Some(Surf { p: t.p0.add(t.e1.mul(h.u)), n: ng.mul(ng.dot(d)).sub(d).norm(), ng, front: false, mat: at.mat as usize, on: (h.tri.plus(STRAND), h.u, h.v) });
+        surf = Some(Surf { p: t.p0.add(t.e1.mul(h.u)), n: ng.mul(ng.dot(d)).sub(d).norm_in(), ng, front: false, mat: at.mat as usize, on: (h.tri.plus(STRAND), h.u, h.v) });
     }
     if let Some((gz, gm)) = c.ground {
         if d.z.abs() > rl(1e-12) {
             let t = (gz - o.z) / d.z;
-            // Ties go to the ground: a part standing on it (water in a basin, a glass) is then
-            // in contact, and a ray inside it reaches the ground instead of leaving below it.
-            if t > rl(1e-7) && t < best_t * (1.0 + 1e-7) {
+            // A part that lies on the ground hides it. But a part standing on it (water in a basin, a
+            // glass) is in contact: a ray inside it reaches the ground instead of leaving below it.
+            let on = surf.as_ref().is_some_and(|s| s.front);
+            if t > rl(1e-7) && t < best_t * if on { 1.0 - 1e-7 } else { 1.0 + 1e-7 } {
                 let p = o.add(d.mul(t));
                 let up = d.z < rl(0.0);
                 let nn = if up { vf(0.0, 0.0, 1.0) } else { vf(0.0, 0.0, -1.0) };
@@ -2247,7 +2341,7 @@ fn walk(c: &Ctx, raw: &Material, alb: V3, p: V3, ng: V3, n: V3, wo: V3, ior: Rea
     let mut o = p.sub(ng.mul(1e-5 * (1.0 + p.len())));
     let mut i = 0;
     while i < 256 {
-        let k = (rng.f() * 3.0).to_usize_in().min(2);
+        let k = (rng.f() * 3.0).to_usize().min(2);
         let t = -(1.0 - rng.f()).ln() / sig_t.axis(k);
         let hit = intersect_scene(c, o, d, t, st);
         let tr = vexp(sig_t.mul(-(match &hit { Some((th, _)) => *th, None => t })));
@@ -2285,7 +2379,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
     let mut pend: [Branch; 4] = [Branch { o: V3::zero(), d: V3::zero(), beta: V3::zero(), sig: (V3::zero(), rl(0.0)), bounce: 0 }; 4];
     let mut sig = (V3::zero(), rl(0.0)); // absorption of the medium the ray is in
     // The light on a flake need not have come far.
-    let mut most = if st[63].0 == FLAKE { c.bounces.min(1) } else { c.bounces };
+    let mut most = if st[STACK - 1].0 == FLAKE { c.bounces.min(1) } else { c.bounces };
     let (mut fur, mut coat) = (false, false); // the last thing hit was a strand, and the first
     let mut np = 0usize;
     let mut splits = 0usize;
@@ -2761,7 +2855,7 @@ const LOW: f64 = 0.22;
 #[inline(never)]
 fn streaks(a: &Air, p: V3) -> Real {
     let q = p.mul(a.unit).sub(a.wind.mul(a.t));
-    let way = a.wind.norm();
+    let way = a.wind.norm_in();
     let on = |k: Real| {
         let q = v3(q.dot(way) * 0.5, (q.y * way.x - q.x * way.y) * 2.2, q.z * 3.0 - a.t).mul(k);
         noise_v(q)
@@ -2792,7 +2886,7 @@ fn halo(c: &Ctx, o: V3, d: V3, tmax: Real, rng: &mut Rng, st: &mut Stack) -> V3 
             own = RLight { kind: L_POINT, pos: o.add(wi.mul(r)), dir: z, t: z, b: z, color: le, power: 4.0 * PI * r * r / fmax(pdf, rl(1e-9)), radius: zero, size: zero, size2: zero, cos_out: zero, cos_in: zero, cos_max: zero, le: z, camera: false, soft: 0 };
             &own
         };
-        i = i.up();
+        i = i.plus(1);
         let v = lamp.pos.sub(o);
         let mid = v.dot(d);
         let h = fmax((v.len2() - mid * mid).abs().sqrt(), rl(0.02) / a.unit);
@@ -2844,7 +2938,6 @@ fn wet(a: &Air, m: &mut Mat, p: V3, n: V3) -> V3 {
 
 /// The wind at the time `t` near p (in metres): how far its swirls have shifted what hangs in the air
 /// there from its way, and how fast it blows. All that the wind moves asks here.
-#[inline(never)]
 fn blow(a: &Air, p: f64x4, t: Real) -> (f64x4, f64x4) {
     let mut now = (f64x4::splat(0.0), wide(a.wind));
     let mut k = 1u32;
@@ -2886,14 +2979,13 @@ const KEPT: usize = 12;
 fn drift(c: &Ctx, cam: &Cam, from: usize, seed: u64, spp: usize, open: Real, w: usize, h: usize) -> Vec<f32> {
     let a = &c.air;
     let mut out = Vec::new();
-    let mut st: Stack = [(0, 0, rl(0.0)); 64];
-    let half = [rl(w.f64_in()) * 0.5, rl(h.f64_in()) * 0.5];
+    let mut st: Stack = [(0, 0.0); STACK];
+    let half = [rl(w.f64()) * 0.5, rl(h.f64()) * 0.5];
     let mut i = from;
     while i < from.plus(1024) {
-        i = i.up();
+        i = i.plus(1);
         if let Some(f) = flake(c, cam, i, &mut st, seed, spp, open, half) {
             for x in f {
-                calm();
                 out.put(x.to_f32());
             }
         }
@@ -2906,7 +2998,6 @@ fn drift(c: &Ctx, cam: &Cam, from: usize, seed: u64, spp: usize, open: Real, w: 
 const FALLS: [[f64; 6]; 2] = [[0.0007, 0.007, 7000.0, 2.5, 0.9, 1.0], [0.00034, 0.003, 14000.0, 1.0, 0.8, 0.0]];
 
 /// The numbers of the flake or drop `i`, if the picture needs it.
-#[inline(never)]
 fn flake(c: &Ctx, cam: &Cam, i: usize, st: &mut Stack, seed: u64, spp: usize, open: Real, half: [Real; 2]) -> Option<[Real; KEPT]> {
     let a = &c.air;
     let [across, high] = half;
@@ -2996,12 +3087,13 @@ fn flake(c: &Ctx, cam: &Cam, i: usize, st: &mut Stack, seed: u64, spp: usize, op
     let mut l = f64x4::splat(0.0);
     let mut n = 0;
     while n < spp {
-        rng.start(n.u32_in());
-        st[63] = (FLAKE, 0, far_off);
+        rng.start(n.u32());
+        let far = far_off.get().to_bits();
+        (st[STACK - 3].0, st[STACK - 2].0, st[STACK - 1].0) = ((far & 0xFFFF_FFFF) as u32, (far >> 32) as u32, FLAKE);
         l = l + wide(trace(c, o, d, &mut rng, st).0);
         n = n.up();
     }
-    let l = thin(l * real(gleam / rl(spp.f64_in())));
+    let l = thin(l * real(gleam / rl(spp.f64())));
     f[8] = l.x;
     f[9] = l.y;
     f[10] = l.z;
@@ -3046,7 +3138,7 @@ fn strew(fall: &Rows, far: &Vec<f32>, spp: usize, w: usize, y: usize, out: &mut 
         let hides = of(4);
         set_pixel(out, x.plus(w.times(16)), w, pixel(&sum, x, w).mul(hides / fmax(of(3), rl(1e-9))), rl(0.0));
         *out.at_mut(x.plus(w.times(13))) = (1.0 - hides).to_f32();
-        x = x.up();
+        x = x.plus(1);
     }
 }
 
@@ -3172,7 +3264,7 @@ fn frame_camera(sc: &Scene, tris: &Vec<Tri>, lo: V3, hi: V3, aspect: Real) -> Ca
         let dist = radius / fit.sin() * 1.08;
         (center.add(dir.mul(dist)), center)
     };
-    let fwd = target.sub(pos).norm();
+    let fwd = target.sub(pos).norm_in();
     let mut right = fwd.cross(vf(0.0, 0.0, 1.0));
     if right.len() < rl(1e-6) {
         right = vf(1.0, 0.0, 0.0);
@@ -3217,7 +3309,7 @@ fn photograph(cam: &mut Cam, sc: &Scene, bvh: &Bvh, aspect: Real, unit: Real) {
     if c.focus <= rl(0.0) && sc.render.frames <= rl(1.0) {
         let aim = cam.pos.add(cam.fwd.mul(cam.focus));
         let mut near = rl(1e300);
-        let mut st: Stack = [(0, 0, rl(0.0)); 64];
+        let mut st: Stack = [(0, 0.0); STACK];
         let mut dummy = V3::zero();
         for i in 0..289 {
             let (o, d) = cam.ray((i.modulo(17).f64_in() * rl(1.0) - 8.0) / 14.0, (i.over(17).f64_in() * rl(1.0) - 8.0) / 14.0, aspect);
@@ -3268,7 +3360,6 @@ fn agx(c: V3) -> V3 {
 
 /// AgX with the contrast of a print about mid grey, for the photographic look: `tone` mixes it with the
 /// ACES curve, so that highlights roll off softly and colours stay.
-#[inline(never)]
 fn film(c: V3) -> V3 {
     let f = |x: Real| 0.18 * (fmax(x, rl(0.0)) * 6.0).powf(rl(1.3));
     agx(v3(f(c.x), f(c.y), f(c.z)))
@@ -3368,7 +3459,6 @@ fn next(i: usize) -> usize {
 /// Gives each separate piece of a part, whose triangles are `ts`, `tris` from `first` on and `attrs`
 /// from `from` on, a copy of its material `mt`, so that patterns can follow the piece and pieces can
 /// differ. `like` takes what is the same for pieces that look alike, 0 for those too simple to tell.
-#[inline(never)]
 fn pieces(m: &Mesh, vs: &Vec<V3>, ts: &Vec<u32>, tris: &Vec<Tri>, first: usize, attrs: &mut Vec<TriAttr>, from: usize, mt: &Material, at: Place, unit: Real, mats: &mut Vec<Material>, tex: &mut Vec<Place>, like: &mut Vec<u64>) {
     let base = mats.len();
     let n = ts.iter().fold(0, |n, i| n.max(*i)) as usize + 1;
@@ -3447,6 +3537,7 @@ fn pieces(m: &Mesh, vs: &Vec<V3>, ts: &Vec<u32>, tris: &Vec<Tri>, first: usize, 
 
 /// No two things that were made alike look quite the same: three or more of one key in `like` get
 /// a slightly different colour and gloss each.
+#[inline(never)]
 fn differ(mats: &mut Vec<Material>, like: &Vec<u64>) {
     let ord = sort_order(like);
     let mut i = 0;
@@ -3782,14 +3873,13 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
     let mut est = 0usize;
     for m in parts {
         for f in &m.faces {
-            calm();
             if f.len() >= 3 {
                 est = est.plus(f.len().minus(2));
             }
         }
     }
-    let mut tris: Vec<Tri> = room(est);
-    let mut attrs: Vec<TriAttr> = room(est);
+    let mut tris: Vec<Tri> = Vec::with_capacity(est);
+    let mut attrs: Vec<TriAttr> = Vec::with_capacity(est);
     let mut tex: Vec<Place> = Vec::new();
     let mut mats: Vec<Material> = Vec::new();
     let mut alike: Vec<u64> = Vec::new();
@@ -3844,7 +3934,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
                             (*edges.at_mut(base.plus(e2))) = n1;
                         }
                     }
-                    j = j.up();
+                    j = j.plus(1);
                 }
             }
         }
@@ -3858,7 +3948,6 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         comb(&mut mt, plo, phi, eb);
         let at = (plo.add(phi).mul(rl(0.5)), (phi.z - plo.z) * 0.5, AXES[0], AXES[2]);
         pieces(m, vs, &sh.idx, if bent { &flat } else { &tris }, if bent { 0 } else { from }, &mut attrs, from, &mt, at, unit, &mut mats, &mut tex, &mut alike);
-        discard(sh);
     }
     differ(&mut mats, &alike);
     if tris.is_empty() {
@@ -3914,7 +4003,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         }
     }
     if held.view == V3::zero() {
-        held.view = v3(cam.fwd.x, cam.fwd.y + 1e-9, rl(0.0)).norm();
+        held.view = v3(cam.fwd.x, cam.fwd.y + 1e-9, rl(0.0)).norm_in();
     }
     let rig = if rs.studio || studio && !own { studio_rig(lo, hi, if rs.photo { Some(held.view) } else { None }) } else { Vec::new() };
     if let (Some(l), true) = (rig.first().or(sc.lights.first()), rs.photo && studio && world.sky) {
@@ -3925,7 +4014,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         world.horizon = V3::splat(rl(0.35));
         world.bottom = world.horizon;
     }
-    let mut rlights: Vec<RLight> = room(sc.lights.len() + rig.len() + 1);
+    let mut rlights: Vec<RLight> = Vec::with_capacity(sc.lights.len() + rig.len() + 1);
     for (i, lt) in sc.lights.iter().chain(rig.iter()).enumerate() {
         calm();
         rlights.put(prep_light(lt, false, if rs.photo { 2 } else { u8::from(i >= sc.lights.len()) }));
@@ -3945,7 +4034,10 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         rlights.put(prep_light(&ws, true, 0));
     }
     let env = Env::new(&world, if sc.world.hdri.is_empty() { None } else { sc.images.last() });
-    let opaque: Vec<bool> = mats.iter().map(|m| m.alpha >= rl(1.0) && (m.transmission <= rl(0.0) || m.metallic >= rl(1.0))).collect();
+    let mut opaque: Vec<bool> = room(mats.len());
+    for m in &mats {
+        opaque.put(m.alpha >= rl(1.0) && (m.transmission <= rl(0.0) || m.metallic >= rl(1.0)));
+    }
     // Light crosses a glass of water through six surfaces or more before it reaches a lamp.
     let bounces = if rs.deep && mats.iter().any(|m| m.transmission > rl(0.5)) { 12 } else { rs.bounces };
     let mut ctx = Ctx { bvh: &bvh, mats: &mats, lights: &rlights, world: &world, ground, bounces, clamp: rs.clamp, opaque: &opaque, tex: &tex, emit_tri: Vec::new(), emit_le: Vec::new(), emit_ng: Vec::new(), emit_lum: Vec::new(), emit_cdf: Vec::new(), emit_near: Vec::new(), exp: rl(1.0), emit_total: rl(0.0), pix: cam.tan_half * 2.0 / h.f64_in(), env: &env, edges: &edges, imgs: &sc.images, clear: rs.transparent, part: false, hair: Bvh::build(Vec::new(), Vec::new(), true), air: Air { unit, ..sc.air }, fall: Vec::new() };
@@ -3971,7 +4063,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
                 ctx.emit_cdf.put(ctx.emit_total);
             }
         }
-        k = k.up();
+        k = k.plus(1);
     }
     let (mut k, n) = (0usize, ctx.emit_cdf.len());
     while k < n {
@@ -3979,7 +4071,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         if i < n && *ctx.emit_cdf.at(k) * n.f64_in() >= i.f64_in() * ctx.emit_total {
             ctx.emit_near.put(k.u32_in());
         } else {
-            k = k.up();
+            k = k.plus(1);
         }
     }
     let spp = if rs.spp < 1 { 1 } else { rs.spp };
@@ -4027,14 +4119,9 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         std::mem::swap(sum, &mut rows);
         rows.clear();
     }
-    discard(ctx);
-    discard(env);
     discard(bvh);
     discard(edges);
-    discard(mats);
-    discard(tex);
     discard(opaque);
-    discard(rlights);
     let t_trace = clock() - t_start;
     let spp = spp.times(moment.plus(1));
     let h = if last { h } else { 0 };
@@ -4080,7 +4167,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
                 c = c.mul(by).add(pixel(q, x, w)).mul(1.0 / fmax(all, rl(1e-9)));
             }
             color.put(c);
-            x = x.up();
+            x = x.plus(1);
         }
     }
     discard(fall);
@@ -4109,7 +4196,6 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
     let stats = cat!("render ", w, 'x', h, " spp=", spp, " bounces=", bounces, " tris=", ntris, " lights=", nlights, " threads=", threads, " bvh=", Fixed(t_bvh, 1), "ms trace=", Fixed(t_trace - t_bvh, 1), "ms denoise=", Fixed(t_dn - t_trace, 1), "ms");
     discard(rows);
     discard(color);
-    discard(rig);
     discard(alike);
     Image { w, h, rgb, a, stats }
 }
@@ -4163,7 +4249,7 @@ pub fn visibility(sc: &Scene) -> Visibility {
     // Each part's pixels, and their bounds: left, top, right, bottom.
     let mut found: Vec<(usize, [usize; 4])> = filled(n, (0, [usize::MAX, usize::MAX, 0, 0]));
     let mut dummy = V3::zero();
-    let mut st: Stack = [(0, 0, rl(0.0)); 64];
+    let mut st: Stack = [(0, 0.0); STACK];
     let mut y = 0;
     while y < h {
         let py = 1.0 - (rl(y.f64()) + 0.5) / h.f64() * 2.0;
@@ -4197,7 +4283,7 @@ pub fn visibility(sc: &Scene) -> Visibility {
     let (mut pixels, mut bbox) = (room(n), room(n));
     for f in &found {
         pixels.put(f.0);
-        bbox.put(if f.0 > 0 { Some(f.1) } else { None });
+        let _ = bbox.push_within_capacity(if f.0 > 0 { Some(f.1) } else { None });
     }
     discard(found);
     discard(show);
@@ -4238,7 +4324,7 @@ fn tone(tm: usize, v: Real, agx: Real) -> Real {
 #[inline(never)]
 fn bil(c: &Vec<V3>, w: usize, h: usize, x: Real, y: Real) -> V3 {
     let (fx, fy) = (clamp(x - 0.5, rl(0.0), rl(w.f64_in()) - 1.001), clamp(y - 0.5, rl(0.0), rl(h.f64_in()) - 1.001));
-    let (x0, y0) = (fx.to_usize_in(), fy.to_usize_in());
+    let (x0, y0) = (fx.to_usize(), fy.to_usize());
     let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
     let row = |yy: usize| {
         let i = yy.min(h.minus(1)).times(w);
@@ -4250,7 +4336,6 @@ fn bil(c: &Vec<V3>, w: usize, h: usize, x: Real, y: Real) -> V3 {
 
 /// Lens and film, strength k: cos^4 vignetting, lateral chromatic aberration (red pushed out,
 /// blue pulled in, about a pixel at the corners) and fine luminance grain.
-#[inline(never)]
 fn lens(c: &Vec<V3>, w: usize, h: usize, k: Real, tan_half: Real, seed: u64) -> Vec<V3> {
     let (cx, cy) = (rl(w.f64()) * 0.5, rl(h.f64()) * 0.5);
     let mut out = room(c.len());
@@ -4420,6 +4505,7 @@ fn denoise_prep(t: &Rows, w: usize, h: usize, y: usize) -> Vec<f32> {
 /// averages over the pixel's samples and as noisy as its colour where the lens blurs an edge, so
 /// they carry variances too. Light and albedo are filtered apart: colour is divided by the
 /// filtered albedo, so faint textures survive noise, plus 0.2, so dark paint doesn't raise it.
+#[inline(never)]
 fn denoise(mut t: Rows, w: usize, h: usize, threads: usize) -> Rows {
     let tr = &t;
     let f = |y: usize| vec![denoise_prep(tr, w, h, y)];
@@ -4437,7 +4523,6 @@ fn denoise(mut t: Rows, w: usize, h: usize, threads: usize) -> Rows {
             copy(r, to.times(w), &q, k.times(w), w);
             k = k.up();
         }
-        discard(q);
     }
     let mut a = denoise_pass(&t, 4, &t, w, h, 1, threads);
     a = denoise_pass(&a, 0, &t, w, h, 2, threads);
@@ -4475,7 +4560,6 @@ fn denoise(mut t: Rows, w: usize, h: usize, threads: usize) -> Rows {
     for (r, q) in c.iter_mut().zip(t.iter()) {
         let mut x = 0;
         while x < w {
-            calm();
             let c = pixel(r, x, w).hadamard(pixel(q, x, w).add(V3::splat(rl(0.2))));
             set_pixel(r, x, w, c, rl(0.0));
             x = x.up();
@@ -4694,15 +4778,15 @@ struct Sum {
 fn sample(c: &Ctx, cam: &Cam, p: &mut Sum, (w, h, x, y): (usize, usize, usize, usize), aspect: Real, s: usize, st: &mut Stack, far: &mut Vec<f32>) {
     let rng = &mut p.rng;
     rng.start((s & 0xffff_ffff) as u32);
-    let px = (x.f64_in() + rng.f()) / (w.f64_in()) * 2.0 - 1.0;
-    let py = 1.0 - (y.f64_in() + rng.f()) / (h.f64_in()) * 2.0;
+    let px = (x.f64() + rng.f()) / (w.f64()) * 2.0 - 1.0;
+    let py = 1.0 - (y.f64() + rng.f()) / (h.f64()) * 2.0;
     let (mut o, mut d) = cam.ray(px, py, aspect);
     if cam.aperture > rl(0.0) && !cam.ortho {
         let fp = cam.pos.add(d.mul(cam.focus / d.dot(cam.fwd)));
         let r = cam.aperture * 0.5 * rng.f().sqrt();
         let phi = 2.0 * PI * rng.f();
         o = cam.pos.add(cam.right.mul(r * phi.cos())).add(cam.up.mul(r * phi.sin()));
-        d = fp.sub(o).norm_in();
+        d = fp.sub(o).norm();
     }
     let (l, a, n, fur, z) = trace(c, o, d, rng, st);
     if !c.fall.is_empty() {
@@ -4729,16 +4813,16 @@ fn render_row(ctx_ref: &Ctx, cam_ref: &Cam, seed: u64, w: usize, h: usize, spp: 
     let mut rc = filled(w.times(if falls { 20 } else if ctx_ref.clear { 13 } else { 12 }).plus(8), 0.0f32);
     let mut far = Vec::new();
     // BVH traversal stack, set up once per row.
-    let mut st: Stack = [(0, 0, rl(0.0)); 64];
+    let mut st: Stack = [(0, 0.0); STACK];
     let mut from = 0;
     while from < w {
         let to = from.plus(BLOCK).min(w);
-        let mut sums: Vec<Sum> = room(BLOCK);
+        let mut sums: Vec<Sum> = Vec::with_capacity(BLOCK);
         let mut x = from;
         while x < to {
             let at = (y.times(w).plus(x)) as u64;
-            sums.put(Sum { rng: Rng::new(seed.wrapping_mul(0x9E3779B97F4A7C15) ^ at, at.plus(1)), acc: V3::zero(), aa: V3::zero(), an: V3::zero(), l2: V3::zero(), hits: 0, furry: 0 });
-            x = x.up();
+            let _ = sums.push_within_capacity(Sum { rng: Rng::new(seed.wrapping_mul(0x9E3779B97F4A7C15) ^ at, at.plus(1)), acc: V3::zero(), aa: V3::zero(), an: V3::zero(), l2: V3::zero(), hits: 0, furry: 0 });
+            x = x.plus(1);
         }
         // First a quarter of the samples. Where these differ little that is enough, or half of them is.
         let (mut n, mut goal, mut least) = (0usize, if falls || spp < 16 || ctx_ref.exp <= rl(0.0) { spp } else { spp / 4 }, rl(0.003));
@@ -4749,7 +4833,7 @@ fn render_row(ctx_ref: &Ctx, cam_ref: &Cam, seed: u64, w: usize, h: usize, spp: 
                 let mut s = n;
                 while s < goal {
                     sample(ctx_ref, cam_ref, p, (w, h, from.plus(i), y), aspect, s, &mut st, &mut far);
-                    s = s.up();
+                    s = s.plus(1);
                 }
                 // The variance of one sample as the eye has it, for which the dark counts more.
                 let m = p.acc.mul(k).len2();
@@ -4780,7 +4864,6 @@ fn render_row(ctx_ref: &Ctx, cam_ref: &Cam, seed: u64, w: usize, h: usize, spp: 
                 (*rc.at_mut(x.plus(w.times(12)))) = part.to_f32();
             }
         }
-        discard(sums);
         from = to;
     }
     if falls {
@@ -4823,7 +4906,5 @@ fn par_rows(h: usize, n: usize, threads: usize, f: &(dyn Fn(usize) -> Rows + Syn
             k = k.up();
         }
     }
-    discard(next);
-    discard(parts);
     out
 }

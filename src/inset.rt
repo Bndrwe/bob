@@ -3,18 +3,18 @@
 
 use crate::at::cold::{At, AtMut};
 use crate::conv::{Strict, ToU32};
-use crate::csg::{pierced, seg_cross, triangulate_loops, uf_find};
+use crate::csg::{pierced, seg_cross, triangulate_loops};
 use crate::math::*;
 use crate::mesh::*;
 use crate::ops::{close, corner, crosses};
 use crate::real::{rl, Real};
-use crate::text::{st, which};
+use crate::text::{fail, Fail, st, which};
 
 type P = (Real, Real);
 
 /// Whether sel picks a face with the normal n; "" picks each one.
 #[inline(never)]
-fn picked(sel: &str, n: V3) -> bool {
+pub fn picked(sel: &str, n: V3) -> bool {
     if sel.is_empty() {
         return true;
     }
@@ -50,13 +50,13 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
         norm.put(n);
         let mut j = 0;
         while j < k {
-            let k = if j.plus(1) < f.len() { j.plus(1) } else { 0 };
+            let k = if j.up() < f.len() { j.up() } else { 0 };
             let (p, q) = ((*f.at(j)), (*f.at(k)));
             e.put(Rim(p as usize, b.plus(k), fi, 0));
             keys.put(if p < q { pkey(p, q) } else { pkey(q, p) });
-            j = j.plus(1);
+            j = j.up();
         }
-        fi = fi.plus(1);
+        fi = fi.up();
     }
     let nh = e.len();
     let ord = sort_order(&keys);
@@ -64,9 +64,9 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
     let mut ok = true;
     let mut i = 0;
     while i < nh {
-        let mut j = i.plus(1);
+        let mut j = i.up();
         while j < nh && *keys.at(*ord.at(j)) == *keys.at(*ord.at(i)) {
-            j = j.plus(1);
+            j = j.up();
         }
         let (a, b) = (*ord.at(i), *ord.at(j.minus(1)));
         if j.minus(i) == 2 && e.at(a).0 != e.at(b).0 {
@@ -74,20 +74,20 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
             e.at_mut(b).3 = a;
             let (f, g) = (e.at(a).2, e.at(b).2);
             if norm.at(f).dot(*norm.at(g)) > rl(1.0 - 1e-9) {
-                let r = uf_find(&mut side, f);
-                (*side.at_mut(r)) = uf_find(&mut side, g);
+                let r = find(&mut side, f);
+                (*side.at_mut(r)) = find(&mut side, g);
             }
         } else {
             ok = false;
             while i < j {
                 e.at_mut(*ord.at(i)).3 = nh;
-                i = i.plus(1);
+                i = i.up();
             }
         }
         i = j;
     }
     for h in e.iter_mut() {
-        h.2 = uf_find(&mut side, h.2);
+        h.2 = find(&mut side, h.2);
     }
     e.put(Rim(usize::MAX, nh, usize::MAX, nh));
     discard(norm);
@@ -155,7 +155,7 @@ pub fn flat_sides(m: &Mesh) -> Option<(Vec<Rim>, Vec<V3>)> {
         (*norm.at_mut(s)) = norm.at(s).add(p.cross(along(m, &e, h)));
         h = h.plus(1);
     }
-    let mut out: Vec<Rim> = room(nh);
+    let mut out: Vec<Rim> = Vec::with_capacity(nh);
     while out.len() < nh && ok {
         let h = out.len();
         let mut r = Rim(usize::MAX, 0, usize::MAX, 0);
@@ -181,9 +181,9 @@ pub fn flat_sides(m: &Mesh) -> Option<(Vec<Rim>, Vec<V3>)> {
 /// one side. The old boundary stays in place, so two adjacent sides can both get borders
 /// without a seam.
 #[inline(never)]
-pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<(), String> {
+pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<(), Fail> {
     if !amt.is_finite() || amt <= rl(0.0) || !depth.is_finite() {
-        return Err(t!("inset: expected a positive amount and a finite depth").text());
+        return Err(m!("inset: expected a positive amount and a finite depth").fail());
     }
     let (e, _) = half_edges(m, sel);
     // The edges on the outline of each side.
@@ -197,6 +197,7 @@ pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<()
         h = h.plus(1);
     }
     let count = m.verts.len();
+    let area = m.area();
     let mut seen = filled(e.len(), false);
     let mut ok = true;
     // A side goes where the first of its faces was.
@@ -213,9 +214,10 @@ pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<()
         }
     }
     discard(seen);
-    discard(rims);
     discard(e);
-    let bad = if !ok {
+    // Borders that overlap with their sides in line, as in a neck narrower than two of them, do not
+    // cross: the side lies over itself there.
+    let bad = if !ok || depth == rl(0.0) && m.area() > area * rl(1.0 + 1e-6) {
         "inset: a flat side has no room for a border this wide; use a smaller amount"
     } else if m.verts.len() == count {
         "inset: no faces match the selector"
@@ -225,7 +227,7 @@ pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<()
         ""
     };
     if !bad.is_empty() {
-        return Err(st(bad));
+        return Err(fail(st(bad)));
     }
     // A deep recess can turn a closed shell inside out without a crossing.
     if depth < rl(0.0) && m.volume() < rl(0.0) && is_watertight(m) {

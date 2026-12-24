@@ -9,7 +9,7 @@ use crate::at::cold::{At, AtMut, Span};
 use crate::conv::{Strict, ToF64, ToU32};
 use crate::csg::{tri_box, Grid};
 use crate::lang::point_tri_dist;
-use crate::export::{adler, DBASE, DEXT, LBASE, LEXT};
+use crate::export::{adler, extra, DBASE, LBASE};
 use crate::math::*;
 use crate::mesh::*;
 use crate::rig::Bind;
@@ -32,7 +32,6 @@ fn corners(vs: &[V3], c: &[u32; 3]) -> [V3; 3] {
     [get(vs, c[0] as usize), get(vs, c[1] as usize), get(vs, c[2] as usize)]
 }
 
-#[inline(never)]
 fn three_more(out: &mut Vec<V3>, p: [V3; 3]) {
     out.put(p[0]);
     out.put(p[1]);
@@ -97,7 +96,6 @@ impl Mesh {
             j = j.plus(6);
         }
         discard(ts);
-        discard(near);
         discard(g);
         discard(vs);
     }
@@ -217,7 +215,6 @@ impl<'a> Near<'a> {
 }
 
 /// Adds the triangles of face `f`, with their points and the UVs that `g` gives it of `vt`, to `out`.
-#[inline(never)]
 pub fn face(f: &Vec<u32>, g: &Vec<u32>, vs: &Vec<V3>, vt: &Vec<V3>, out: &mut Vec<V3>) {
     let ok = f.len() == g.len() && g.iter().all(|i| (*i as usize) < vt.len());
     for i in 0..f.len().saturating_sub(2).times(6) {
@@ -230,7 +227,6 @@ pub fn face(f: &Vec<u32>, g: &Vec<u32>, vs: &Vec<V3>, vt: &Vec<V3>, out: &mut Ve
 // ------------------------------------------------------------------ PNG
 
 /// The byte at `i`, or 0 past the end.
-#[inline(never)]
 pub fn byte(b: &[u8], i: usize) -> usize {
     match b.get(i) {
         Some(c) => *c as usize,
@@ -350,9 +346,9 @@ pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
             } else if s == 256 || s > 285 {
                 break;
             } else {
-                let n = pick(&LBASE, s.minus(257)).plus(bits(b, &mut i, pick(&LEXT, s.minus(257))));
+                let n = LBASE.get(s.minus(257)).map_or(0, |x| *x as usize).plus(bits(b, &mut i, extra(s.minus(257), 4)));
                 let s = symbol(&c, far, b, &mut i);
-                let back = pick(&DBASE, s).plus(bits(b, &mut i, pick(&DEXT, s) & 15));
+                let back = DBASE.get(s).map_or(999, |x| *x as usize).plus(bits(b, &mut i, extra(s, 2)));
                 for _ in 0..n {
                     out.put((byte(&out, out.len().wrapping_sub(back)) & 255) as u8);
                 }
@@ -370,7 +366,7 @@ pub fn decode_png(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>)> {
     let (w, h, kind, size) = (be(b, 16), be(b, 20), byte(b, 25), byte(b, 24) / 8);
     let ch = byte(b"\x01\x00\x03\x01\x02\x00\x04", kind);
     let bpp = ch.times(size);
-    let row = w.times(bpp).plus(1);
+    let row = w.times(bpp).up();
     let (mut z, mut pal, mut i) = (Vec::new(), 0, 8usize);
     while i < b.len() {
         let (n, tag) = (be(b, i), be(b, i.plus(4)));
@@ -391,7 +387,7 @@ pub fn decode_png(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>)> {
         unfilter(&mut d, row, bpp);
         let k = if ch < 3 { 0 } else { size };
         for i in 0..w.times(h) {
-            let at = row.times(i.over(w)).plus(1).plus(i.modulo(w).times(bpp));
+            let at = row.times(i.over(w)).up().plus(i.modulo(w).times(bpp));
             let c = if kind == 3 { rgb(b, pal.plus(byte(&d, at).times(3)), 1) } else { rgb(&d, at, k) };
             px.put(if srgb { crate::lang::lin(c) } else { c });
         }
@@ -408,7 +404,6 @@ fn rgb(x: &[u8], at: usize, k: usize) -> V3 {
 }
 
 /// Undoes the filters of rows of `row` bytes, the first of which says which.
-#[inline(never)]
 fn unfilter(d: &mut Vec<u8>, row: usize, bpp: usize) {
     for i in 0..d.len() {
         let x = i.modulo(row);
