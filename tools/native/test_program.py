@@ -51,6 +51,17 @@ class Program(unittest.TestCase):
         self.bob("eval", "a.pipe", "--render", "a b.png", "--size", "64x48", "--spp", "4")
         self.assertEqual((self.dir / "a b.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
+    def test_render_without_parts(self):
+        self.assertIn("no parts to render", self.bob("render", "--out", "empty.png", "-", ok=False))
+        self.assertFalse((self.dir / "empty.png").exists())
+
+        helper = b"_a = box(1,1,1)\n"
+        report = json.loads(self.bob("eval", "--json", "--render", "helper.png", "-", data=helper, ok=False))
+        self.assertFalse(report["ok"])
+        self.assertIn("no parts to render", report["error"])
+        self.assertFalse((self.dir / "helper.png").exists())
+        self.assertEqual(json.loads(self.bob("eval", "--json", "-", data=helper))["parts"], {})
+
     def test_encodings(self):
         want = self.bob("eval", self.script("a.pipe"), "--full")
         clean = lambda s: re.sub(r'"(elapsed|eval)_ms":[\d.]+', "", s)
