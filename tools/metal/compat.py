@@ -277,6 +277,15 @@ fn bob_usage()""" % usage)
         edit("if let Err(x) = self.push_within_capacity(x) {\n            self.put(x);\n        }", "self.push(x);")
     elif name == "export":
         edit("impl Iterator<Item = [u8; W]> + Drop)", "impl Iterator<Item = [u8; W]>)")
+        if backend == "metal":
+            for fn in ("crc_table", "crc", "adler"):
+                sub(rf"^((?:pub\s+)?fn\s+){fn}(?=\s*\()", rf"\1bob_{fn}")
+            source += """
+#[path = "render/checksum.rs"]
+mod checksum;
+use checksum::{crc, crc_table};
+pub use checksum::adler;
+"""
     elif name == "files":
         edit("self.texts.span(", "self.texts.as_str().span(")
     elif name == "fall":
