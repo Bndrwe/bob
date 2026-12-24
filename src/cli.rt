@@ -638,9 +638,6 @@ fn prepare_frame(it: &mut Interp, src: &str, o: &Opts, at: Real, n: usize, fps: 
         }
     }
     let sc = &mut it.scene;
-    if sc.parts.is_empty() {
-        return Err(t!("render: no parts to render").text());
-    }
     if sc.render.threads == 0 {
         sc.render.threads = match std::thread::available_parallelism() {
             Ok(n) => n.get(),
@@ -660,7 +657,7 @@ fn prepare_frame(it: &mut Interp, src: &str, o: &Opts, at: Real, n: usize, fps: 
 /// Renders the scene as one of the moments of a frame, which `sum` adds up until the `last`.
 #[unconfined]
 #[inline(never)]
-fn render_image(sc: &Scene, o: &Opts, sum: &mut render::Rows, moment: usize, last: bool, held: &mut Held) -> render::Image {
+fn render_image(sc: &Scene, o: &Opts, sum: &mut render::Rows, moment: usize, last: bool, held: &mut Held) -> Result<render::Image, String> {
     // Renders show every finished part. Parts that only fed another
     // part (helpers) are left out, unless --scene asks for everything.
     let mut all: Vec<&Mesh> = Vec::new();
@@ -672,8 +669,12 @@ fn render_image(sc: &Scene, o: &Opts, sum: &mut render::Rows, moment: usize, las
     if all.is_empty() {
         all = sc.parts.iter().map(|p| &*p.1).collect();
     }
+    // A cut can leave a named part with no faces. Its inputs may only be helpers.
+    if all.iter().all(|m| m.faces.is_empty()) {
+        return Err(t!("render: no parts to render").text());
+    }
     let start = std::time::Instant::now();
-    render::render(sc, &all, &|| rl(start.elapsed().as_secs_f64()) * 1000.0, sum, moment, last, held)
+    Ok(render::render(sc, &all, &|| rl(start.elapsed().as_secs_f64()) * 1000.0, sum, moment, last, held))
 }
 
 /// Renders frame `k` of `n` (evaluating the script again for it when there are several) and
@@ -695,7 +696,7 @@ fn render_frame(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: u
             it.scene.render.shutter = open / moments.f64();
         }
         j = j.plus(1);
-        let img = render_image(&it.scene, o, &mut sum, j.minus(1), j == moments, &mut it.held);
+        let img = render_image(&it.scene, o, &mut sum, j.minus(1), j == moments, &mut it.held)?;
         if j == moments {
             return write_frame(img, o, k, n, fps, written);
         }
