@@ -71,7 +71,7 @@ struct World {
 struct Lattice { float4 cell, offset; };
 struct Ground {
     float4 projection; // xy centre-ray displacement, z height delta, w forward.z or zero
-    float4 phase;      // xyz periodic offsets, w nonzero for relative coordinates (subpixel bits for ripples)
+    float4 phase;      // xyz periodic offsets, w nonzero for relative coordinates (negative for split projection, bit count for ripples)
     float4 rings;      // xy wood axis offset, z radius, w reduced radius
     float4 ripple[3];  // split camera steps and forward
     Lattice boards, pattern[9], wear[7], rough[5];
@@ -88,7 +88,7 @@ struct Config {
     uint4 options;  // seed low, seed high, all opaque, transparent background
     World world;
     float4 posLow;  // camera position remainder, w fractional horizon row (bitcast Q0.32)
-    float4 forwardLow; // forward vector remainder
+    float4 forwardLow; // forward remainder or split orthographic pitch, w signed pinhole ground height or zero
     float4 origin;  // scene origin, w integer horizon row or -1
     Ground ground;
 };
