@@ -2715,7 +2715,7 @@ pub fn report(m: &Mesh) -> Report {
     for i in 0..nverts {
         if (*used.at(i)) {
             nv = nv.plus(1);
-            if root(&mut parent, i) == i {
+            if *parent.at(i) as usize == i {
                 shells = shells.plus(1);
             }
         }
@@ -2752,7 +2752,7 @@ pub fn shells(m: &Mesh) -> usize {
     let mut n = 0;
     let mut i = 0;
     while i < p.len() {
-        if *used.at(i) && root(&mut p, i) == i {
+        if *used.at(i) && *p.at(i) as usize == i {
             n = n.plus(1);
         }
         i += 1;
