@@ -5,13 +5,28 @@ inline float3 limit_energy(float3 v, float cap) {
     return cap > 0.0f && peak > cap ? v * (cap / peak) : v;
 }
 
+// Keep the low 20 jitter bits separate when one pixel spans many cells.
+inline float4 split_pixel(uint4 screen, constant Config &cfg) {
+    float2 xy = float2(screen.xy) - 0.5f * float2(cfg.frame.xy);
+    float2 jitter = float2(screen.zw >> 20) * 0x1p-12f;
+    float2 hi = xy + jitter;
+    return float4(hi, ((xy - hi) + jitter) + float2(screen.zw << 12) * 0x1p-44f);
+}
+
+// Even shifts preserve checker parity while keeping the fractional cell separate.
+inline float4 projected_cells(float4 axis, float pixel, float jitter) {
+    float2 whole = 2.0f * rint(axis.xy * (0.5f * pixel));
+    float2 low = fma(axis.xy, float2(pixel), -whole) + axis.zw*pixel + axis.xy*jitter;
+    return float4(whole, low);
+}
+
 // Evaluate patterns in the original frame, then return shading directions to world space.
 inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 p, float3 local, thread float3 &n,
-                       uint tri, float3 d, float fp, float pix, float footprint) {
+                       uint tri, float3 d, float fp, float pix, float footprint, float4 view = float4(0)) {
     bool rest = raw.detail.x != 0.0f;
     Sheet sheet;
     sheet.at = sheet.u = sheet.v = 0.0f;
-    if (!rest && raw.pattern.w >= 0.0f) return eval_material(raw, p, local, local, n, d, float4(d.xy,0,1e-9f), fp, footprint, sc.info, sc.pixels, sheet, sc.cfg->origin.xyz);
+    if (!rest && raw.pattern.w >= 0.0f) return eval_material(raw, p, local, local, n, d, view, fp, footprint, sc.info, sc.pixels, sheet, sc.cfg->origin.xyz);
     const device float4 *v = sc.vertices + 3u * tri;
     const device float4 *r = sc.edges + 3u * (as_type<uint>(sc.attrs[tri].n1.w) & 0x7fffffffu);
     float3 e1 = v[1].xyz - v[0].xyz, e2 = v[2].xyz - v[0].xyz, q = p - v[0].xyz;
@@ -33,7 +48,7 @@ inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 
             sheet.v = unit_or_z(turn < 0.0f ? -v : v);
         }
     }
-    if (!rest) return eval_material(raw, p, local, local, n, d, float4(d.xy,0,1e-9f), fp, footprint, sc.info, sc.pixels, sheet, sc.cfg->origin.xyz);
+    if (!rest) return eval_material(raw, p, local, local, n, d, view, fp, footprint, sc.info, sc.pixels, sheet, sc.cfg->origin.xyz);
     float3 a = r[0].xyz, r1 = r[1].xyz - a, r2 = r[2].xyz - a;
     float3x3 from = transpose(triangle_frame(e1, e2)), to = triangle_frame(r1, r2);
     n = to * (from * n);
@@ -41,7 +56,7 @@ inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 
     sheet.v = to * (from * sheet.v);
     float3 restLocal = a + r1*uv.x + r2*uv.y;
     float3 restDir = to * (from * d);
-    Mat m = eval_material(raw, raw.tex.xyz + restLocal, restLocal, restLocal, n, restDir, float4(restDir.xy,0,1e-9f), fp, footprint, sc.info, sc.pixels, sheet, float3(0));
+    Mat m = eval_material(raw, raw.tex.xyz + restLocal, restLocal, restLocal, n, restDir, float4(0), fp, footprint, sc.info, sc.pixels, sheet, float3(0));
     n = transpose(from) * (transpose(to) * n);
     if (raw.images.w) m.bt = transpose(from) * (transpose(to) * m.bt);
     return m;
@@ -327,8 +342,12 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
     float3 n = s.n;
     float fp = travel * cfg.params.z * (1.0f + 300.0f * blur);
     uint most = cfg.frame.w;
+    // Keep the pixel offset separate until the ground shadow ray starts.
+    if (s.tri == 0xffffffffu && bounce == 0 && cfg.forwardLow.w != 0.0f) {
+        float t = cfg.forwardLow.w / (cfg.forward.z + path.cameraDelta.z);
+        s.p.xy = fma(cfg.forward.xy, float2(t), o.xy) + t * path.cameraDelta.xy;
+    }
     float eps = epsilon_at(s.p + cfg.origin.xyz);
-    float dist = s.t - seg;
     if (!cfg.options.z && raw.sssColor.w > 0.0f &&
         (raw.color.w == 0.0f || rng.draw() > as_type<uint>(raw.sssExtinction.w))) {
         if (++passes > 64) return false;
@@ -352,10 +371,15 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
             if (abs(residual) < eps * abs(slope))
                 point += fma(d, float3(residual / slope), offset);
         }
+        // A rounded edge can sample the opposite tile if a flat coordinate rounds below zero.
+        if (raw.images.x && s.tri != 0xffffffffu && any(n != s.ng)) {
+            bool3 flat = s.ng.yzx == 0.0f && s.ng.zxy == 0.0f;
+            if (any(flat)) point = select(point, sc.vertices[3u*s.tri].xyz, flat);
+        }
         float3 local = point - raw.tex.xyz;
         if (raw.fx.x != 0.0f && s.tri != 0xffffffffu) {
-            // Add short ray displacements in part space before world rounding loses them.
-            local = select(s.p - raw.tex.xyz, fma(d, float3(dist), o - raw.tex.xyz), abs(raw.tex.xyz) > dist);
+            // Cutouts advance the minimum distance but keep the original ray origin.
+            local = select(s.p - raw.tex.xyz, fma(d, float3(s.t), o - raw.tex.xyz), abs(raw.tex.xyz) > s.t);
             local += (bounce == 0 ? cfg.posLow.xyz : float3(0)) - raw.texLow.xyz;
             if (raw.pattern.x != 0.0f) {
                 float4 plane = sc.attrs[s.tri].plane;
@@ -368,10 +392,11 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
         float3 pattern = local;
         float4 view = float4(d.xy, 0, 1e-9f);
         constant Ground *ground = nullptr;
+        bool split = false;
         if (s.tri == 0xffffffffu && cfg.ground.phase.w != 0.0f) {
             ground = &cfg.ground;
             float4 proj = cfg.ground.projection;
-            if (bounce != 0 || passes != 0) {
+            if (bounce != 0) {
                 pattern = float3(fma(d.xy, float2(s.t), (o.xy - cfg.pos.xy) - proj.xy), 0);
             } else if (proj.w != 0.0f) {
                 // Subtract the centre ray analytically before projecting the pixel.
@@ -382,6 +407,12 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
                 float3 lens = cfg.forward.w > 0.0f || cfg.right.w > 0.0f ? path.cameraDelta : float3(0);
                 pattern = float3(lens.xy + d.xy * ((proj.z - lens.z) / d.z), 0);
             }
+            split = bounce == 0 && ground->phase.w < 0.0f;
+            if (split) {
+                float4 pixel = split_pixel(path.screen, cfg);
+                view = projected_cells(ground->pattern[8].cell, pixel.x, pixel.z)
+                     + projected_cells(ground->pattern[8].offset, pixel.y, pixel.w);
+            }
             if (bounce == 0 && raw.pattern.x == SH_RIPPLE && raw.pattern.y > 0.0f) {
                 view = ripple_view(cfg, path.screen, path.disk, d);
             }
@@ -389,9 +420,23 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
         float footprint = blur > 0.0f || (opaque && !guide) ? travel * cfg.params.z * (1.0f + 30.0f * blur) : 0.0f;
         if (ground) {
             Sheet sheet = {};
-            m = eval_material(raw, point, local, pattern, n, d, view, fp, footprint, sc.info, sc.pixels, sheet, cfg.origin.xyz, ground);
+            m = eval_material(raw, point, local, pattern, n, d, view, fp, footprint, sc.info, sc.pixels, sheet, cfg.origin.xyz, ground, split);
         } else {
-            m = material_at(sc, raw, point, local, n, s.tri, d, fp, travel * cfg.params.z, footprint);
+            view = 0;
+            if (bounce == 0 && raw.pattern.x == SH_VORONOI && cfg.forward.w*raw.secondary.w > 1024.0f &&
+                max3(abs(d)) == 1.0f && s.tri != 0xffffffffu) {
+                // Recover the part of the orthographic offset lost when adding the camera origin.
+                float4 pixel = split_pixel(path.screen, cfg);
+                float2 pitch = cfg.forwardLow.xy;
+                float3 axis = cfg.right.xyz * pixel.x - cfg.up.xyz * pixel.y;
+                float3 tail = cfg.right.xyz * pixel.z - cfg.up.xyz * pixel.w;
+                float3 base = cfg.pos.xyz - raw.tex.xyz;
+                float3 offset = local - base;
+                float3 delta = fma(axis, float3(pitch.x), -offset) + (base - (local - offset));
+                delta += (cfg.posLow.xyz - raw.texLow.xyz) + axis*pitch.y + tail*pitch.x;
+                view.xyz = select(float3(0), delta, d == 0.0f);
+            }
+            m = material_at(sc, raw, point, local, n, s.tri, d, fp, travel * cfg.params.z, footprint, view);
         }
 #ifdef BOB_FUR
         m.strand = false;
@@ -650,7 +695,9 @@ inline void camera_ray(constant Config &cfg, uint2 xy, float2 halfSize, thread R
         delta *= cfg.forward.w;
         o += delta;
     } else {
-        d += fma(delta, float3(cfg.pos.w), cfg.forwardLow.xyz);
+        float3 offset = fma(delta, float3(cfg.pos.w), cfg.forwardLow.xyz);
+        d += offset;
+        if (cfg.forwardLow.w != 0.0f) delta = offset;
         // Subtract before rounding. One lost jitter bit can skip a ground tile.
         if (cfg.origin.w >= 0.0f && abs(d.z) < 0.01f) {
             uint fraction = as_type<uint>(cfg.posLow.w);

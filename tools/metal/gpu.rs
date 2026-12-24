@@ -82,12 +82,20 @@ fn lattice_keeps_subcell_offsets_across_octaves() {
     }
 }
 
+fn octave_scales(layers: &mut [[F4; 2]], mut frequency: f64) {
+    for [cell, offset] in layers {
+        cell[3] = frequency as f32;
+        offset[3] = (frequency - f64::from(cell[3])) as f32;
+        frequency *= 2.03;
+    }
+}
+
 impl Ground {
-    fn prepare(&mut self, m: &Material, anchor: V3) {
+    fn prepare(&mut self, m: &Material, anchor: V3, split: bool) {
         use super::{vf, SH_ALPINE, SH_BRICK, SH_MARBLE, SH_NOISE, SH_RIPPLE, SH_VORONOI, SH_WAVE, SH_WOOD};
         let q = anchor.mul(m.shader_scale);
         let phase = |v: Real| (v.get() % 2.0) as f32;
-        self.phase = [phase(q.x), phase(q.y), phase(q.z), 1.0];
+        self.phase = [phase(q.x), phase(q.y), phase(q.z), if split { -1.0 } else { 1.0 }];
         let a = &mut self.pattern;
         match m.sk {
             SH_NOISE | SH_ALPINE => {
@@ -97,12 +105,7 @@ impl Ground {
             SH_VORONOI => lattice(&mut a[..1], q),
             SH_RIPPLE => {
                 lattice(&mut a[..4], q);
-                let mut frequency = 1.0_f64;
-                for [cell, offset] in &mut a[..4] {
-                    cell[3] = frequency as f32;
-                    offset[3] = (frequency - f64::from(cell[3])) as f32;
-                    frequency *= 2.03;
-                }
+                octave_scales(&mut a[..4], 1.0);
             }
             SH_BRICK => {
                 let brick = V3 { z: q.z * 1.6, ..q };
@@ -125,16 +128,32 @@ impl Ground {
             SH_WOOD => {
                 let w = m.snow.get().abs();
                 let len = if m.snow.get() < 0.0 { 1e4 } else { 7.0 };
+                let (y, z) = (q.y.get(), q.z.get() * 1.6);
                 if w > 0.0 {
                     lattice(&mut self.boards, vf(anchor.x.get() / (len * w), anchor.y.get() / w, 0.0));
                 }
-                let (y, z) = (q.y.get(), q.z.get() * 1.6);
+                if split {
+                    let (u, v) = (y.round() as f32, z.round() as f32);
+                    a[7][1] = [u, (y - f64::from(u)) as f32, v, (z - f64::from(v)) as f32];
+                    if w > 0.0 {
+                        // Scale the board shift before rounding it to float.
+                        let scale = m.shader_scale.get();
+                        for (i, factor) in [(2, 40.0 * scale), (3, scale)] {
+                            self.boards[0][0][i] = factor as f32;
+                            self.boards[0][1][i] = (factor - f64::from(factor as f32)) as f32;
+                        }
+                        let inv = 1.0 / (w * scale);
+                        let x = inv / len;
+                        a[7][0] = split_xy(vf(x, inv, 0.0));
+                    }
+                }
                 let r = y.hypot(z);
                 self.rings = [y as f32, z as f32, r as f32, ((r * 8.0).fract() / 8.0) as f32];
                 lattice(&mut a[..3], q.hadamard(vf(0.35, 0.7, 0.7)));
                 lattice(&mut a[3..4], q.hadamard(vf(0.8, 24.0, 24.0)));
                 lattice(&mut a[4..5], q.hadamard(vf(2.0, 80.0, 80.0)));
                 lattice(&mut a[5..6], q.hadamard(vf(7.0, 130.0, 130.0)));
+                if split { octave_scales(&mut a[..3], 0.7); }
                 let ring = (r * 8.0) as i64;
                 a[6][0][0] = f32::from_bits(ring as u32);
                 a[6][0][1] = f32::from_bits((ring >> 32) as u32);
@@ -260,6 +279,11 @@ fn sampled(v: Real) -> f32 {
 fn low(v: V3) -> F4 {
     let residual = |x: Real| (x.get() - f64::from(x.to_f32())) as f32;
     [residual(v.x), residual(v.y), residual(v.z), 0.0]
+}
+
+fn split_xy(v: V3) -> F4 {
+    let [x, y, ..] = low(v);
+    [v.x.to_f32(), v.y.to_f32(), x, y]
 }
 
 // Use part coordinates only where they are smaller across the entire mesh.
@@ -656,25 +680,40 @@ pub(super) fn render(
             pixels.extend((0..n).map(|j| xyz(img.at(j), 0.0)));
         }
     }
+    let pitch = 2.0 * cam.ortho_h.get() / h as f64;
     let mut ground = Ground::default();
     let mut anchor = origin;
     if let Some((z, id)) = ctx.ground {
         let m = &ctx.mats[id];
-        let extent = cam.pos.x.get().abs().max(cam.pos.y.get().abs()).max(floor.abs());
-        // Rebase when float spacing can exceed the pattern's cell boundary bias.
-        if extent * m.shader_scale.get().abs().max(1.0) * f32::EPSILON as f64 > 1.234e-4
-            && (m.sk != 0 || m.ti != [0; 5] || m.fx.y.get() > 0.0 || m.rough_var.get() > 0.0) {
-            anchor = V3 { x: cam.pos.x, y: cam.pos.y, z };
-            let height = z - cam.pos.z;
-            ground.projection[2] = height.to_f32();
-            // Project the centre ray before rounding for long, narrow views.
-            if !cam.ortho && cam.aperture.get() == 0.0 && cam.fwd.z.get().abs() > 2.0 * cam.tan_half.get() {
-                let shift = cam.fwd.mul(Real(height.get() / cam.fwd.z.get()));
-                anchor.x = anchor.x + shift.x;
-                anchor.y = anchor.y + shift.y;
-                ground.projection = [shift.x.to_f32(), shift.y.to_f32(), height.to_f32(), cam.fwd.z.to_f32()];
+        let height = z - cam.pos.z;
+        let project = !cam.ortho && cam.aperture.get() == 0.0 && cam.fwd.z.get().abs() > 2.0 * cam.tan_half.get();
+        let parallel = cam.ortho && cam.fwd.z.get().abs() > 1e-12;
+        let shift = if project || parallel { cam.fwd.mul(Real(height.get() / cam.fwd.z.get())) } else { V3::zero() };
+        let centre = cam.pos.add(shift);
+        // Either endpoint can lose the pattern's cell boundary bias in float.
+        let extent = [cam.pos.x, cam.pos.y, centre.x, centre.y].into_iter()
+            .fold(floor.abs(), |a, v| a.max(v.get().abs()));
+        let distant = extent * m.shader_scale.get().abs().max(1.0) * f32::EPSILON as f64 > 1.234e-4;
+        // A grazing projection can span thousands of cells even when its centre is near zero.
+        let cells = cam.ortho_h.get() * m.shader_scale.get();
+        let limit = 1024.0 * cam.fwd.z.get().abs();
+        let split = parallel && match m.sk {
+            super::SH_WOOD => cells * 130.0 > limit, // Include the finest pores.
+            super::SH_CHECKER => cells > limit,
+            super::SH_VORONOI => distant || cells > limit,
+            _ => false,
+        };
+        if (distant || split) && (m.sk != 0 || m.ti != [0; 5] || m.fx.y.get() > 0.0 || m.rough_var.get() > 0.0) {
+            anchor = V3 { z, ..centre };
+            // Parallel rays share the centre shift. Only the pixel offset remains to project.
+            let dz = if parallel { 0.0 } else { height.to_f32() };
+            ground.projection = [shift.x.to_f32(), shift.y.to_f32(), dz, if project { cam.fwd.z.to_f32() } else { 0.0 }];
+            ground.prepare(m, anchor, split);
+            if split {
+                let step = Real(pitch) * m.shader_scale;
+                let axis = |v: V3| split_xy(v.mul(step));
+                ground.pattern[8] = [axis(cam.right), axis(cam.fwd.mul(cam.up.z / cam.fwd.z).sub(cam.up))];
             }
-            ground.prepare(m, anchor);
             if m.sk == super::SH_RIPPLE {
                 // Split the 24-bit significand between screen position and camera steps.
                 let bits = 12_u32.saturating_sub(w.max(h).max(1).ilog2()).max(1);
@@ -686,11 +725,7 @@ pub(super) fn render(
                 // the nearest sixteenth turn in the next four slots.
                 if aperture > 0.0 && !cam.ortho {
                     let radius = Real(0.5 * cam.aperture.get() / cam.focus.get());
-                    let axis = |v: V3| {
-                        let p = v.mul(radius);
-                        let [x, y, ..] = low(p);
-                        [p.x.to_f32(), p.y.to_f32(), x, y]
-                    };
+                    let axis = |v: V3| split_xy(v.mul(radius));
                     for (i, pair) in ground.pattern[4..8].iter_mut().enumerate() {
                         let (s, c) = (i as f64 * std::f64::consts::FRAC_PI_8).sin_cos();
                         *pair = [axis(cam.right.mul(Real(c)).add(cam.up.mul(Real(s)))),
@@ -795,6 +830,14 @@ pub(super) fn render(
         (1.0 + cam.fwd.z.get() / slope) * (h as f64 * 0.5)
     } else { -1.0 };
     pos_low[3] = f32::from_bits((horizon.fract() * 4294967296.0).round() as u32);
+    let mut forward_low = low(cam.fwd);
+    if cam.ortho {
+        forward_low[0] = pitch as f32;
+        forward_low[1] = (pitch - f64::from(forward_low[0])) as f32;
+    }
+    if ctx.ground.is_some() && !cam.ortho && aperture == 0.0 && horizon < 0.0 && ground.phase[3] == 0.0 {
+        forward_low[3] = (floor - cam.pos.z.get()) as f32;
+    }
     let cfg = Config {
         camera: [
             xyz(pos, cam.tan_half.to_f32()),
@@ -819,7 +862,7 @@ pub(super) fn render(
         ],
         image: hdri,
         pos_low,
-        forward_low: low(cam.fwd),
+        forward_low,
         origin: xyz(origin, horizon.floor() as f32),
         ground,
     };

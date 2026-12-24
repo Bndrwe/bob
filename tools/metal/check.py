@@ -377,12 +377,13 @@ render(threads=1,bounces=4,bloom=0,denoise=false)
 """)
 
         # An off-camera part prevents a shared shift for these two tile scales.
-        direct("translated_photo", '(1048576,-1,0),(1048576,0,0),fov=20',
+        photo_mae = direct("translated_photo", '(1048576,-1,0),(1048576,0,0),fov=20',
             'other = box(1,1,1,at=(0,5,0))',
             f'left = box(1,1,2,at=(1048575.5,0.5,0)) | mat(texture="{hdr}",tscale=0.39)',
             f'right = box(1,1,2,at=(1048576.5,0.5,0)) | mat("steel",bump_tex="{hdr}",rough_tex="{hdr}",tscale=0.27,bump=0.8)',
             'sun((0.3,1,0.2),angle=0,strength=3)',
         )
+        check(photo_mae < 0.003, "rounded edge sampled the wrong texture tile")
 
         def reflection(strength):
             return f"""
@@ -457,6 +458,33 @@ render(threads=1,ground=false,bounces=1,bloom=0,denoise=false)
                 'sun((0,1,0),angle=0,strength=3)',
             )
 
+        # At 2^24 cells from the centre, adjacent feature points can round to the same float.
+        for bump in (0, 0.8):
+            direct(f"voronoi_cells_{bump}", '(0,-1,0),(0,0,0),fov=20',
+                f'wall = box(8,1048576,6,at=(0,524288,0)) | mat(shader="voronoi",scale=32,bump={bump},color=(1,0,0),color2=(0,1,0))',
+                'sun((0.2,1,-0.25),angle=0,strength=3)', size="16x12", spp=2,
+            )
+
+        direct("subpixel_voronoi", '(0.8125,-1,0.25),(0.8125,0,0.25),fov=20,ortho=true',
+            'wall = box(8,1,6,at=(0,0.5,0)) | mat(shader="voronoi",scale=16777216,bump=0.8,color=(1,0,0),color2=(0,1,0))',
+            'sun((0.2,1,-0.25),angle=0,strength=3)', size="16x12", spp=2,
+        )
+
+        # A skipped pane must leave both part and ground coordinates on the camera ray.
+        checker = 'shader="checker",scale=32.300001,color=(1,0,0),color2=(0,1,0)'
+        wall = direct("cutout_wall", '(100.25,-1,0.2),(100,0,0),fov=20',
+            'other = box(1,1,1,at=(0,5,0))',
+            'pane = box(2,0.05,2,at=(100,-0.5,0)) | mat(alpha=0)',
+            f'wall = box(4,1,4,at=(100,0.5,0)) | mat({checker})',
+            'sun((0,1,0),angle=0,strength=3)',
+        )
+        floor = direct("cutout_ground", '(10000,-0.1,10000),(0,0,0),fov=0.002',
+            'marker = box(1,1,1,at=(4,4,0.5))',
+            'pane = box(2,2,0.1,at=(5000,0,5000)) | mat(alpha=0)',
+            f'ground({checker})', 'sun((0,0,-1),angle=0,strength=3)', ground=True,
+        )
+        check(max(wall, floor) < 0.1, "cutout shifted the checker pattern")
+
         # Both the face normal and the part centre lose precision in world space.
         direct("rotated_checker", '(65536,-1,0),(65536,0,0),fov=20',
             'wall = box(3.3,1,3.3,at=(65536,0.5,0)) | rot(0,0,76,origin=(65536,0,0)) | mat(shader="checker",scale=128,color=(1,0,0),color2=(0,1,0))',
@@ -468,10 +496,22 @@ render(threads=1,ground=false,bounces=1,bloom=0,denoise=false)
             'sun((0.2,1,-0.25),angle=0,strength=3)',
         )
 
-        direct("translated_finish", '(1048576,-1,0),(1048576,0,0),fov=20',
+        wear = direct("translated_finish", '(1048576,-1,0),(1048576,0,0),fov=20',
             'wall = box(4,1,0.4,at=(1048576,0.5,0)) | mat("steel",roughness=0.14,wear=1,rough_var=1,round=0.075)',
             'sun((0.2,1,0),angle=0,strength=3)',
         )
+        check(wear < 0.1, "unresolved wear changed the finish")
+
+        direct("filtered_marble", '(0,-2,0),(0,0,0),fov=20',
+            'wall = box(8,1,6,at=(0,0.5,0)) | mat(shader="marble",scale=32,bump=0.4,color=(1,0,0),color2=(0,1,0))',
+            'sun((0.2,1,-0.25),angle=0,strength=3)', size="16x12", spp=2,
+        )
+
+        brick = direct("brick_bump", '(0,-2,0),(0,0,0),fov=20',
+            'wall = box(8,1,6,at=(0,0.5,0)) | mat(shader="brick",scale=12,bump=1,color=(1,0,0),color2=(0,1,0))',
+            'sun((1,0.3,-1),angle=0,strength=3)', size="16x12", spp=2,
+        )
+        check(brick < 0.1, "brick tilt changed the bump projection")
 
         # Both sides of the rounded silhouette move if vertices round in world space.
         direct("translated_edges", '(1048576,-1,0),(1048576,0,0),fov=20,aperture=0.1,focus=0.6',
@@ -492,6 +532,38 @@ render(threads=1,ground=false,bounces=1,bloom=0,denoise=false)
                 'sun((0,0,-1),angle=0,strength=3)',
                 ground=True,
             )
+
+        # Distant patterns must retain their phase when the camera moves.
+        def ground_pattern(name, material, camera, z=0, span=1):
+            error = direct(name, camera,
+                f'marker = box({span},{span},{span},at=({4*span},{4*span},{z+span*0.5}))',
+                f'ground({material},scale=7.300001,bump=0.8,color=(1,0,0),color2=(0,1,0))',
+                'sun((0.2,0.7,-0.35),angle=0,strength=3)', ground=True, size="16x12", spp=2,
+            )
+            check(error < 0.1, f"{name} pattern drift")
+
+        glued = 'shader="wood",plank=-0.2'
+        planks = 'shader="wood",plank=0.2'
+        for name, material, camera in [
+            ("brick", 'shader="brick"', "(0,0,3),(9000,-9000,0),fov=0.00001"),
+            ("wood", planks, "(0,0,3),(9000,-9000,0),fov=0.000002"),
+            ("pores", glued, "(0,0,0.087),(9,9,0),fov=0.0001,ortho=true"),
+            ("grain", glued, "(0,0,3),(9000,9000,0),fov=0.0001,ortho=true"),
+            ("translated_grain", glued, "(65536,65536,3),(74536,74536,0),fov=0.0001,ortho=true"),
+            ("planks", planks, "(0,0,3),(9000,9000,0),fov=20,ortho=true"),
+            ("checker", 'shader="checker"', "(0,0,3),(9000,9000,0),fov=20,ortho=true"),
+            ("voronoi", 'shader="voronoi"', "(0,0,3),(9000,9000,0),fov=20,ortho=true"),
+            ("wave", 'shader="wave"', "(0,0,1000),(9000,-9000,0),fov=20,ortho=true"),
+        ]:
+            ground_pattern(f"distant_{name}", material, camera)
+
+        for z, span, camera in [
+            (500, 1, "(0,0,503),(9000,9000,500),fov=20"),
+            (-1048576, 1, "(0,-4194304,-1048573),(9000,-4185304,-1048576),fov=0.0001"),
+            (50, 1, "(0,-9,50.003),(9,0,50),fov=0.0001"),
+            (0, 8192, "(0,0,3),(9,9,0),fov=0.0001"),
+        ]:
+            ground_pattern(f"elevated_wood_{z}", glued, camera + ",ortho=true", z, span)
 
         # A near-horizontal ray loses its subpixel offset when added to the centre ray.
         direct("grazing_checker", '(1048576,-0.1,1000),(0,0,0),fov=0.00001',
@@ -617,7 +689,7 @@ render(threads=1,bounces={bounces},bloom=0,denoise={denoise})
         wall_light("close_spot", '"spot",at=(0,-0.00009,0),look=(0,0,0),angle=110,radius=0,power=1e-6', 0.004)
 
         def sphere(name, material, size="2"):
-            fixture(name, "128x80", 12, f"""
+            return fixture(name, "128x80", 12, f"""
 smooth(40)
 item = sphere(1, segs=64, rings=32, at=(0,0,1)) | mat("steel", roughness=0.25, {material})
 light("area", at=(-2,-3,4), look=(0,0,1), size={size}, power=100)
@@ -625,7 +697,7 @@ world(color=(0.1,0.1,0.1))
 camera((1,-4,3),(0,0,1),fov=32)
 """)
 
-        sphere("rectangle", "aniso=0.95", "(2,0.5)")
+        check(sphere("rectangle", "aniso=0.95", "(2,0.5)") < 0.003, "ground shadow drift")
         for mode in ("spun", "sunburst"):
             sphere(mode, f'aniso=0.95, brush="{mode}"')
         sphere("rough_var", "aniso=0.95, rough_var=1")

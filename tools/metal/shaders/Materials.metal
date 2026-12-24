@@ -28,18 +28,25 @@ inline float mat_hash(long x, long y, long z) {
 }
 
 // Cubically interpolated value noise. xyz are the gradient and w is the value.
-template<bool ripple = false>
+template<bool ripple = false, bool projected = false>
 inline float4 mat_noise(float3 p, constant Lattice *base = nullptr, float2 anchor = float2(0)) {
     long3 origin = 0;
     if (base) {
         float3 hi = base->cell.xyz, lo = base->offset.xyz;
-        if (ripple) {
-            // Scale the rotated anchor by the octave frequency and its rounding error.
+        if (ripple || projected) {
+            // Scale the anchor by the octave frequency and its rounding error.
             hi.xy = rint(anchor * base->cell.w);
             lo.xy = fma(anchor, float2(base->cell.w), -hi.xy) + anchor * base->offset.w;
             hi.xy = clamp(hi.xy, -4.6e18f, 4.6e18f);
         }
         origin = long3(hi);
+        if (projected) {
+            origin += long3(long2(base->cell.xy), 0);
+            lo.xy += base->offset.xy;
+        } else if (!ripple) {
+            // Fibre and pore offsets are already whole cells.
+            origin += long3(long2(clamp(anchor, -4.6e18f, 4.6e18f)), 0);
+        }
         p += lo;
     }
     float3 cell = floor(p);
@@ -67,12 +74,14 @@ inline float4 mat_noise(float3 p, constant Lattice *base = nullptr, float2 ancho
     return float4(6.0f*t*(1.0f-t)*grad, value);
 }
 
-template<bool ripple = false>
-inline float4 mat_fbm(float3 q, uint octaves, constant Lattice *base = nullptr, float2 anchor = float2(0)) {
+template<bool ripple = false, bool projected = false>
+inline float4 mat_fbm(float3 q, uint octaves, constant Lattice *base = nullptr,
+                      float fp = 0.0f, float2 anchor = float2(0)) {
     float4 result = 0.0f;
     float amplitude = 0.5f, frequency = 1.0f;
     for (uint i = 0; i < octaves; ++i) {
-        float4 noise = mat_noise<ripple>(q, base ? base + i : nullptr, anchor);
+        float4 noise = frequency * fp > 2.0f ? float4(0, 0, 0, 0.5f)
+                                            : mat_noise<ripple, projected>(q, base ? base + i : nullptr, anchor);
         result.xyz += noise.xyz * (frequency * amplitude);
         result.w += noise.w * amplitude;
         q = q * 2.03f + float3(1.7f, 9.2f, 3.1f);
@@ -84,12 +93,13 @@ inline float4 mat_fbm(float3 q, uint octaves, constant Lattice *base = nullptr, 
 
 // xyz are the three bump samples, w is the surface sample.
 template<bool bump>
-inline float4 mat_voronoi(float3 p, constant Lattice *base, float step = 0.0f) {
-    long3 cell = long3(clamp(floor(p), -4.6e18f, 4.6e18f));
-    long3 origin = base ? long3(base->cell.xyz) : long3(0);
+inline float4 mat_voronoi(float3 p, long3 origin, float step = 0.0f) {
+    float3 cell = clamp(floor(p), -4.6e18f, 4.6e18f);
+    float3 local = p - cell;
+    float3 offset = (p + step) - p;
     float4 best2 = 1.0f;
     // Step the three hash products along each axis instead of multiplying at every cell.
-    ulong3 first = ulong3(cell + origin) - 1ul;
+    ulong3 first = ulong3(long3(cell)) + ulong3(origin) - 1ul;
     ulong3 hx = HASH_STRIDE * first.x, hy = HASH_STRIDE * first.y, hz = HASH_STRIDE * first.z;
     hx.z += 7ul * HASH_STRIDE.z;
     hy.z += 13ul * HASH_STRIDE.z;
@@ -98,13 +108,12 @@ inline float4 mat_voronoi(float3 p, constant Lattice *base, float step = 0.0f) {
         for (int y = -1; y <= 1; ++y, b += HASH_STRIDE) {
             ulong3 c = hz;
             for (int z = -1; z <= 1; ++z, c += HASH_STRIDE) {
-                long3 relative = cell + long3(x, y, z);
                 float3 jitter = float3(mat_mix(hx.x ^ b.y ^ c.z),
                     mat_mix(b.x ^ c.y ^ hx.z), mat_mix(c.x ^ hx.y ^ b.z));
-                float3 d = (float3(relative) - p) + jitter;
+                float3 d = (float3(x, y, z) - local) + jitter;
                 best2.w = min(best2.w, dot(d, d));
                 if (bump) {
-                    float3 next = (float3(relative) - (p + step)) + jitter;
+                    float3 next = d - offset;
                     float3 dx = float3(next.x, d.yz);
                     float3 dy = float3(d.x, next.y, d.z);
                     float3 dz = float3(d.xy, next.z);
@@ -122,7 +131,60 @@ inline bool mat_mortar(float3 q) {
     return tile.x < 0.06f || fract(q.z) < 0.12f || (tile.y < 0.06f && abs(q.y) > 1e-9f);
 }
 
-inline float mat_pattern(uint kind, float3 q, constant Ground *ground = nullptr, bool far = false) {
+inline float mat_latewood(float f, long origin) {
+    float ring = fract(f);
+    return ring*ring*ring * (1.0f - smoothstep(0.9f, 1.0f, ring))
+        * (0.4f + 0.6f*mat_hash(long(floor(f)) + origin, 5, 9));
+}
+
+template<bool projected>
+inline float mat_wood(float3 q, constant Ground *ground, float fp, float2 whole = float2(0)) {
+    constant Lattice *base = ground ? ground->pattern : nullptr;
+    float2 v(q.y + 3.7f, q.z*1.6f + 2.3f);
+    float r = length(v);
+    long origin = ground ? as_type<long>(base[6].cell.xy) : 0L;
+    if (projected && ground->rings.y != 0.0f) {
+        // Recover the fractional radius from the difference of squared lengths.
+        float4 axis = base[7].offset;
+        float2 hi = float2(axis.x + whole.y, axis.z);
+        // Preserve whole cells lost when the camera and projected row are added.
+        float row = hi.x - axis.x;
+        v.x += (axis.x - (hi.x - row)) + (whole.y - row);
+        v += float2(axis.y, axis.w);
+        float radius = length(hi + v);
+        float n = floor(radius + 0.5f);
+        float a = max(abs(hi.x), abs(hi.y)), b = min(abs(hi.x), abs(hi.y));
+        float bb = b*b;
+        float sum = a+n;
+        float diff = fma(a-n, sum, bb) + fma(b,b,-bb) + (a-n)*(a-(sum-n));
+        r = (diff + dot(v, 2.0f*hi + v)) / max(radius + n, 1e-20f);
+        origin = long(clamp(n*8.0f, 0.0f, 4.6e18f));
+    } else if (projected) {
+        float2 axis = base[7].offset.xy;
+        float centre = axis.x + whole.y;
+        v.x += axis.y;
+        float y = centre + v.x;
+        float side = y < 0.0f ? -1.0f : 1.0f;
+        r = side*v.x + v.y*v.y / (length(float2(y,v.y)) + abs(y));
+        float2 rings = float2(axis.x, whole.y) * (side*8.0f);
+        long2 index = long2(clamp(rings, -4.6e18f, 4.6e18f));
+        origin = index.x + index.y;
+    } else if (ground && ground->rings.z > 0.0f) {
+        // Difference of squared radii keeps narrow rings visible far from the axis.
+        float4 a = ground->rings;
+        r = a.w + dot(v, 2.0f*a.xy + v) / (length(a.xy + v) + a.z);
+    }
+    float grain = fp*0.7f > 2.0f ? 0.5f
+        : mat_fbm<false, projected>(q*float3(0.35f, 0.7f, 0.7f), 3, base, fp*0.7f, whole*float2(0.5f, 1)).w;
+    float late = mat_latewood(8.0f*(r + 0.8f*grain), origin);
+    if (fp > 0.08f) return 0.75f*late + 0.16f;  // the mean of the fibres
+    float fibre = 0.6f*mat_noise(q*float3(0.8f, 24.0f, 24.0f), base ? base+3 : nullptr, whole*float2(0.8f, 24)).w
+        + 0.4f*mat_noise(q*float3(2.0f, 80.0f, 80.0f), base ? base+4 : nullptr, whole*float2(2, 80)).w;
+    float pore = mat_noise(q*float3(7.0f, 130.0f, 130.0f), base ? base+5 : nullptr, whole*float2(7, 130)).w;
+    return saturate(0.75f*late + 0.55f*(fibre - 0.25f) + 0.3f*smoothstep(0.7f, 0.85f, pore));
+}
+
+inline float mat_pattern(uint kind, float3 q, constant Ground *ground = nullptr, float fp = 0.0f) {
     constant Lattice *base = ground ? ground->pattern : nullptr;
     switch (kind) {
         case SH_CHECKER: {
@@ -130,54 +192,48 @@ inline float mat_pattern(uint kind, float3 q, constant Ground *ground = nullptr,
             return 2.0f * fract(0.5f * (cell.x + cell.y + cell.z));
         }
         case SH_MARBLE: {
-            float phase = q.x*0.6f + q.z*0.4f + 6.0f*mat_fbm(q*0.8f, 6, base).w;
+            float phase = q.x*0.6f + q.z*0.4f + 6.0f*mat_fbm(q*0.8f, 6, base, fp*0.8f).w;
             if (ground) phase += ground->phase.x;
             float v = 1.0f - abs(sin(phase));
             float v2 = v*v;
-            return 0.85f*v2*v2*v2 + 0.15f*mat_fbm(q*3.0f, 3, base ? base+6 : nullptr).w;
+            return 0.85f*v2*v2*v2 + 0.15f*mat_fbm(q*3.0f, 3, base ? base+6 : nullptr, fp*3.0f).w;
         }
-        case SH_WOOD: {
-            float2 v(q.y + 3.7f, q.z*1.6f + 2.3f);
-            float r = length(v);
-            if (ground && ground->rings.z > 0.0f) {
-                // Difference of squared radii keeps narrow rings visible far from the axis.
-                float4 a = ground->rings;
-                r = a.w + dot(v, 2.0f*a.xy + v) / (length(a.xy + v) + a.z);
-            }
-            float f = 8.0f*(r + 0.8f*mat_fbm(q*float3(0.35f, 0.7f, 0.7f), 3, base).w);
-            float ring = fract(f);
-            float late = ring*ring*ring * (1.0f - smoothstep(0.9f, 1.0f, ring))
-                * (0.4f + 0.6f*mat_hash(long(floor(f)) + (ground ? as_type<long>(base[6].cell.xy) : 0L), 5, 9));
-            if (far) return 0.75f*late + 0.16f;  // the mean of the fibres
-            float fibre = 0.6f*mat_noise(q*float3(0.8f, 24.0f, 24.0f), base ? base+3 : nullptr).w
-                + 0.4f*mat_noise(q*float3(2.0f, 80.0f, 80.0f), base ? base+4 : nullptr).w;
-            float pore = smoothstep(0.7f, 0.85f, mat_noise(q*float3(7.0f, 130.0f, 130.0f), base ? base+5 : nullptr).w);
-            return saturate(0.75f*late + 0.55f*(fibre - 0.25f) + 0.3f*pore);
-        }
-        case SH_VORONOI: return mat_voronoi<false>(q, base).w;
+        case SH_WOOD: return mat_wood<false>(q, ground, fp);
         case SH_WAVE: return 0.5f + 0.5f*sin(2.0f*(q.x + (ground ? ground->phase.x : 0.0f)
-                                                 + mat_fbm(q*0.5f, 3, base).w));
+                                                 + mat_fbm(q*0.5f, 3, base, fp*0.5f).w));
         case SH_STRIPES: return 2.0f * fract(floor(q.z) * 0.5f);
         default: return 0.0f;
     }
 }
 
 // Staggered floorboards, or for a negative width long boards glued side by side. Return per-board tone
-// and the fraction covered by a joint.
-inline float2 mat_planks(thread float3 &p, float width, float fp, constant Ground *ground) {
+// the fraction covered by a joint and the grain shift.
+inline float4 mat_planks(thread float3 &p, float width, float fp, constant Ground *ground, bool split, float4 view) {
     bool glued = width < 0.0f;
     float w = abs(width), len = w * (glued ? 1e4f : 7.0f);
-    float2 uv = p.xy / float2(len, w);
-    if (ground) uv += ground->boards.offset.xy;
     long2 base = ground ? long2(ground->boards.cell.xy) : long2(0);
+    float2 uv;
+    if (split) {
+        float4 inv = ground->pattern[7].cell;
+        float2 whole = clamp(rint(view.xy * inv.xy), -4.6e18f, 4.6e18f);
+        base.x += long(whole.x);
+        base.y += long(whole.y);
+        uv = fma(view.xy, inv.xy, -whole) + view.xy*inv.zw + view.zw*inv.xy;
+    } else {
+        uv = p.xy / float2(len, w);
+    }
+    if (ground) uv += ground->boards.offset.xy;
     long row = base.y + long(floor(uv.y));
     float u = uv.x + mat_hash(row, 3, 11);
-    float h = mat_hash(base.x + long(floor(u)), row, 5);
+    uint bits = mat_bits(mat_key(base.x + long(floor(u)), row, 5));
+    float h = mat_fraction(bits);
     float fy = fract(uv.y)*w, fx = fract(u)*(len);
     float edge = min(min(fy, w - fy), min(fx, len - fx));
-    p += float3(h*40.0f, fract(h*7.0f)*4.0f, h);
+    float shift = mat_fraction(7u*bits) * 4.0f;
+    p = fma(float3(h, shift, h), float3(40, 1, 1), p);
     float gap = 1.0f - smoothstep(0.0008f, 0.0009f + fp, edge);
-    return glued ? float2(0.88f + 0.24f*h, 0.25f*gap) : float2(0.8f + 0.35f*h, gap);
+    float2 board = glued ? float2(0.88f + 0.24f*h, 0.25f*gap) : float2(0.8f + 0.35f*h, gap);
+    return float4(board, h, shift);
 }
 
 // Another number from 0 to 1 out of the one that mat_hash gave: again() in render.rt.
@@ -422,7 +478,8 @@ inline float4 ripple_view(constant Config &cfg, uint4 screen, uint2 disk, float3
 // Patterns use the part centre or ground anchor. Photos retain their world-space phase.
 inline Mat eval_material(const device RawMat &m, float3 pw, float3 local, float3 p, thread float3 &n,
                          float3 d, float4 view, float fp, float footprint, const device ImageInfo *info,
-                         const device float4 *pixels, thread const Sheet &sheet, float3 origin, constant Ground *ground = nullptr) {
+                         const device float4 *pixels, thread const Sheet &sheet, float3 origin,
+                         constant Ground *ground = nullptr, bool split = false) {
     Mat out;
     out.base = m.color.xyz;
     out.emit = m.emission.xyz;
@@ -434,36 +491,47 @@ inline Mat eval_material(const device RawMat &m, float3 pw, float3 local, float3
     if (kind) {
         constant Lattice *base = ground ? ground->pattern : nullptr;
         float scale = m.secondary.w;
-        float2 board = float2(1.0f, 0.0f);
+        float4 board = float4(1, 0, 0, 0);
         // Wood and marble run along the piece, however it lies.
         bool along = kind == SH_WOOD || kind == SH_MARBLE;
         float3 ax = m.grain.xyz, ay = unit(cross(m.thin.xyz, ax)), az = cross(ax, ay);
         if (along) p = float3(dot(p, ax), dot(p, ay), dot(p, az));
         if (kind == SH_WOOD && m.pattern.z != 0.0f) {
-            board = mat_planks(p, m.pattern.z, fp, ground);
+            board = mat_planks(p, m.pattern.z, fp, ground, split, view);
         }
         // Keep faces on a cell boundary (e.g. the ground plane) in one cell.
         float3 q = p*scale + 1.234e-4f;
+        if (split && kind != SH_WOOD) q.xy = view.zw + 1.234e-4f;
         if (ground && (kind == SH_CHECKER || kind == SH_STRIPES)) q += ground->phase.xyz;
-        if (ground && kind == SH_VORONOI) q += base->offset.xyz;
         float safeScale = max(scale, 1e-3f);
         float e = 0.025f / safeScale;
         float s, stone = 0.0f, far = 0.0f;
         float3 grad = 0.0f, lean = 0.0f;
-        if (kind == SH_VORONOI && bump > 0.0f) {
-            float4 samples = mat_voronoi<true>(q, base, e*scale);
+        long3 cells = 0;
+        if (kind == SH_VORONOI) {
+            if (ground) {
+                cells = long3(base->cell.xyz);
+                if (split) cells += long3(long2(clamp(view.xy, -4.6e18f, 4.6e18f)), 0);
+                q += base->offset.xyz;
+            } else if (bump > 0.0f || any(view.xyz != 0.0f)) {
+                // Add the bias and bump step after removing whole cells so neither rounds away.
+                float3 whole = clamp(floor(p*scale), -4.6e18f, 4.6e18f);
+                cells = long3(whole);
+                q = fma(p, float3(scale), -whole) + view.xyz*scale + 1.234e-4f;
+            }
+            float4 samples = bump > 0.0f ? mat_voronoi<true>(q, cells, e*scale) : mat_voronoi<false>(q, cells);
             s = samples.w;
             grad = samples.xyz;
         } else if (kind == SH_GRADIENT) {
             s = saturate(0.5f + 0.5f*local.z / max(m.tex.w, 1e-9f));
         } else if (kind == SH_NOISE || kind == SH_ALPINE) {
-            float4 noise = mat_fbm(q, 5, base);
+            float4 noise = mat_fbm(q, 5, base, bump > 0.0f ? 0.0f : fp*scale);
             grad = noise.xyz;
             s = noise.w;
         } else if (kind == SH_RIPPLE) {
             s = 0.0f;
             if (bump > 0.0f && n.z != 0.0f) {
-                float2 v = view.xy + view.zw;
+                float2 v = base ? view.xy + view.zw : d.xy + float2(0, 1e-9f);
                 float inv = rsqrt(max(dot(v,v), 1e-30f));
                 float3 f = float3(v * inv, 0);
                 float3 side = float3(-f.y, f.x, 0.0f);
@@ -484,21 +552,30 @@ inline Mat eval_material(const device RawMat &m, float3 pw, float3 local, float3
                     uv.xy += fma(float2(hi.x), x, -u) + fma(float2(hi.y), y, -w) + lo.x*x + lo.y*y;
                     uv.xy += float2(dot(hi,err), 0.25f * dot(hi,float2(-err.y,err.x)));
                 }
-                float3 g = mat_fbm<true>(uv, 4, base, anchor).xyz;
+                float3 g = mat_fbm<true>(uv, 4, base, 0.0f, anchor).xyz;
                 grad = (f*g.x + side*(g.y*0.25f)) * abs(n.z);
             }
+        } else if (kind == SH_WOOD && split) {
+            float2 factors = ground->boards.cell.zw;
+            float2 shift = rint(board.zw*factors + view.zw);
+            // Five pattern units span an integer number of cells in every fibre layer.
+            shift.x = 5.0f*floor((view.x + shift.x)*0.2f + 0.5f) - view.x;
+            float2 tail = board.zw * ground->boards.offset.zw;
+            q.xy = fma(board.zw, factors, -shift) + tail + view.zw + 1.234e-4f;
+            view.xy += shift;
+            s = mat_wood<true>(q, ground, fp*scale, view.xy);
         } else if (kind == SH_BRICK) {
             // A flat face on a joint takes the pattern from half a brick further in (pattern_at).
             q.z = (p.z*scale + 1.234e-4f)*1.6f;
             float3 phase = ground ? ground->phase.xyz : float3(0);
             q += 0.5f * float3(abs(n) > 0.99999f && fract(q + phase) < 2.5e-4f);
-            float4 noise = mat_fbm(q*3.0f, 3, base);
+            float4 noise = mat_fbm(q*3.0f, 3, base, fp*scale*3.0f);
             q += phase;
             grad = noise.xyz * 0.45f;
             stone = 0.15f * noise.w;
             s = mat_mortar(q) ? 1.0f : stone;
         } else {
-            s = mat_pattern(kind, q, ground, fp*scale > 0.08f);
+            s = mat_pattern(kind, q, ground, fp*scale);
         }
         out.base = mix(m.color.xyz, m.secondary.xyz, s) * (board.x * (1.0f - 0.8f*board.y));
         out.rough = mix(out.rough, 0.9f, board.y);
@@ -530,6 +607,8 @@ inline Mat eval_material(const device RawMat &m, float3 pw, float3 local, float3
             out.metallic *= 1.0f - gloss;
             out.rough = mix(out.rough, 0.03f, gloss);
         }
+        // Bob projects the bump onto the surface before the brick tilt.
+        float3 surface = n;
         if (any(lean != 0.0f)) n = unit(n + lean);
         if (kind == SH_MARBLE || kind == SH_WOOD) {
             out.rough = clamp(out.rough + (s - 0.5f)*0.1f, 0.02f, 1.0f);
@@ -550,22 +629,27 @@ inline Mat eval_material(const device RawMat &m, float3 pw, float3 local, float3
                     float value;
                     if (kind == SH_BRICK)
                         value = mat_mortar(sampleP) ? 1.0f : stone + grad[axis]*e*scale;
-                    else if (kind == SH_VORONOI && floor(sampleP[axis]) == floor(q[axis]))
-                        value = grad[axis]; // Same 27 feature points as the surface.
+                    else if (kind == SH_VORONOI)
+                        // The next layer of sites starts two cells from the original cell origin.
+                        value = grad[axis] <= 2.0f - (sampleP[axis] - floor(q[axis]))
+                            ? grad[axis] : mat_voronoi<false>(sampleP, cells).w;
+                    else if (kind == SH_WOOD && split)
+                        value = mat_wood<true>(sampleP, ground, fp*scale, view.xy);
                     else
-                        value = mat_pattern(kind, sampleP, ground);
+                        value = mat_pattern(kind, sampleP, ground, fp*scale);
                     g[axis] = (value - s) / e;
                 }
             }
             if (along) g = ax*g.x + ay*g.y + az*g.z;
-            n = unit(n - (g - n*dot(g, n))*((1.0f - far)*bump*0.02f / safeScale * scale));
+            n = unit(n - (g - surface*dot(g, surface))*((1.0f - far)*bump*0.02f / safeScale * scale));
         }
     }
 
     if (m.grain.w > 1.0f && fp*m.thin.w < 0.3f) mat_finish(m, local, fp, out, n);
     if (m.fx.y > 0.0f) {
         float wear = m.fx.y;
-        float sm = mat_fbm(detail*25.0f + float3(3.1f, 7.7f, 1.3f), 4, ground ? ground->wear : nullptr).w;
+        float sm = fp > 0.1f ? 0.534f : mat_fbm(detail*25.0f + float3(3.1f, 7.7f, 1.3f), 4,
+                                               ground ? ground->wear : nullptr, fp*25.0f).w;
         out.base *= 1.0f - 0.12f*wear*sm;
         out.rough += wear*0.25f*smoothstep(0.4f, 0.8f, sm);
         float fade = saturate(1.0f - fp*500.0f);
@@ -576,7 +660,7 @@ inline Mat eval_material(const device RawMat &m, float3 pw, float3 local, float3
     }
 
     if (m.edge.w > 0.0f) {
-        float variation = mat_fbm(mat_turn * detail * 30.0f, 5, ground ? ground->rough : nullptr).w;
+        float variation = fp > 0.1f ? 0.515f : mat_fbm(mat_turn * detail * 30.0f, 5, ground ? ground->rough : nullptr).w;
         out.rough += m.edge.w * 0.3f * smoothstep(0.3f, 0.85f, variation);
     }
     // Pictures: by the UVs of the surface if it has them, else boxed.
