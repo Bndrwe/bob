@@ -1580,11 +1580,19 @@ fn onb(n: V3) -> (V3, V3) {
 /// series for sine and cosine.
 #[inline(never)]
 fn circle(u: Real, r: Real) -> (Real, Real) {
+    circle_point(u, r, false)
+}
+
+#[inline(always)]
+fn circle_point(u: Real, r: Real, lens: bool) -> (Real, Real) {
     let q = (u * 4.0 + 0.5).to_usize_in();
     let x = (u * 4.0 - q.f64_in()) * (PI * 0.5);
     let s = x * x;
-    let c = r * (1.0 - s * (0.5 - s * (1.0 / 24.0 - s * (1.0 / 720.0 - s * (1.0 / 40320.0)))));
-    let d = r * x * (1.0 - s * (1.0 / 6.0 - s * (1.0 / 120.0 - s * (1.0 / 5040.0 - s * (1.0 / 362880.0)))));
+    // Distant patterns magnify small angular errors in the lens sample.
+    let c8 = if lens { 1.0 / 40320.0 - s * (1.0 / 3628800.0) } else { rl(1.0 / 40320.0) };
+    let s9 = if lens { 1.0 / 362880.0 - s * (1.0 / 39916800.0) } else { rl(1.0 / 362880.0) };
+    let c = r * (1.0 - s * (0.5 - s * (1.0 / 24.0 - s * (1.0 / 720.0 - s * c8))));
+    let d = r * x * (1.0 - s * (1.0 / 6.0 - s * (1.0 / 120.0 - s * (1.0 / 5040.0 - s * s9))));
     let (c, d) = if q % 2 == 0 { (c, d) } else { (-d, c) };
     if q % 4 < 2 { (c, d) } else { (-c, -d) }
 }
@@ -3507,14 +3515,19 @@ impl Cam {
         v3(dot(rel, wide(self.right)) * k, dot(rel, wide(self.up)) * k, k)
     }
 
+    #[inline(always)]
+    fn perspective(&self, px: Real, py: Real, aspect: Real) -> V3 {
+        self.fwd.add(self.right.mul(px * self.tan_half * aspect)).add(self.up.mul(py * self.tan_half))
+    }
+
     /// The ray through (px, py), each -1 to 1 across the frame, from the middle of the lens.
     #[inline(never)]
     fn ray(&self, px: Real, py: Real, aspect: Real) -> (V3, V3) {
-        let across = |k: Real| self.right.mul(px * k * aspect);
         if self.ortho {
-            return (self.pos.add(across(self.ortho_h)).add(self.up.mul(py * self.ortho_h)), self.fwd);
+            let across = self.right.mul(px * self.ortho_h * aspect);
+            return (self.pos.add(across).add(self.up.mul(py * self.ortho_h)), self.fwd);
         }
-        (self.pos, self.fwd.add(across(self.tan_half)).add(self.up.mul(py * self.tan_half)).norm_in())
+        (self.pos, self.perspective(px, py, aspect).norm_in())
     }
 }
 
@@ -5129,14 +5142,17 @@ fn sample(c: &Ctx, cam: &Cam, p: &mut Sum, (w, h, x, y): (usize, usize, usize, u
     rng.start((s & 0xffff_ffff) as u32);
     let px = (x.f64() + rng.f()) / (w.f64()) * 2.0 - 1.0;
     let py = 1.0 - (y.f64() + rng.f()) / (h.f64()) * 2.0;
-    let (mut o, mut d) = cam.ray(px, py, aspect);
-    if cam.aperture > rl(0.0) && !cam.ortho {
-        let fp = cam.pos.add(d.mul(cam.focus / d.dot(cam.fwd)));
+    let (o, d) = if cam.aperture > rl(0.0) && !cam.ortho {
+        // Subtract in camera space before the world position rounds away the lens offset.
+        let d = cam.perspective(px, py, aspect);
+        let fp = d.mul(cam.focus / d.dot(cam.fwd));
         let r = cam.aperture * 0.5 * rng.f().sqrt();
-        let (x, y) = circle(rng.f(), r);
-        o = cam.pos.add(cam.right.mul(x)).add(cam.up.mul(y));
-        d = fp.sub(o).norm();
-    }
+        let (x, y) = circle_point(rng.f(), r, true);
+        let lens = cam.right.mul(x).add(cam.up.mul(y));
+        (cam.pos.add(lens), fp.sub(lens).norm())
+    } else {
+        cam.ray(px, py, aspect)
+    };
     let (l, a, n, z) = trace(c, o, d, rng, st);
     if !c.fall.is_empty() {
         // Where fog hides all, nothing else does.
