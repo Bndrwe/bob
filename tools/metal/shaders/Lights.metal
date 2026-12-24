@@ -68,7 +68,8 @@ inline LightSample sample_light(const device Light &l, float3 p, thread Rng &rng
 // round, with nothing in the way: never 0 where sample_light and the surface could give some.
 inline float light_guess(const device Light &l, float3 p, float3 n, bool round) {
     uint kind = uint(l.pos.w);
-    float bright = l.color.x + l.color.y + l.color.z;
+    float3 c = abs(kind == 2u ? l.le.xyz : l.color.xyz);
+    float bright = c.x + c.y + c.z;
     if (kind == 3u) return bright * l.color.w * (round ? 1.0f : saturate(sqrt(2.0f * l.bitangent.w) - dot(n, l.dir.xyz)));
     float3 d = l.pos.xyz - p;
     float reach = l.tangent.w;
@@ -78,7 +79,7 @@ inline float light_guess(const device Light &l, float3 p, float3 n, bool round) 
         float cosine = -dot(d, l.dir.xyz);
         if (cosine <= 0.0f) return 0.0f;
         reach = 0.5f * length(float2(l.dir.w, l.shape.z));
-        power = (l.le.x + l.le.y + l.le.z) * l.dir.w * l.shape.z * (cosine + 0.1f*reach) / sqrt(dot(d, d) + reach*reach);
+        power = bright * l.dir.w * l.shape.z * (cosine + 0.1f*reach) / sqrt(dot(d, d) + reach*reach);
     }
     float dist2 = max(dot(d, d), 1e-8f) + reach*reach, dist = sqrt(dist2);
     if (kind == 1u) {

@@ -51,6 +51,13 @@ struct Rng {
         idx = reverse_bits(sampleIndex);
         dim = 0u;
     }
+    uint pcg() {
+        ulong old = state;
+        state = old * 6364136223846793005ul + inc;
+        uint x = uint(((old >> 18) ^ old) >> 27);
+        uint r = uint(old >> 59);
+        return (x >> r) | (x << ((32u - r) & 31u));
+    }
     uint draw() {
         uint u;
         if (dim < SOBOL_DIMS) {
@@ -70,11 +77,7 @@ struct Rng {
                 u = reverse_bits(scramble(z, hash32(ps)));
             }
         } else {
-            ulong old = state;
-            state = old * 6364136223846793005ul + inc;
-            uint x = uint(((old >> 18) ^ old) >> 27);
-            uint r = uint(old >> 59);
-            u = (x >> r) | (x << ((32u - r) & 31u));
+            return pcg();
         }
         return u;
     }

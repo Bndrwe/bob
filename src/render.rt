@@ -2369,7 +2369,8 @@ fn sample_light(l: &RLight, p: V3, rng: &mut Rng, out: &mut LightSample) -> bool
 fn share(l: &RLight, at: &Side, p: V3) -> Real {
     let (m, n) = (at.m, at.n);
     let one = |x: Real| clamp(x, rl(0.0), rl(1.0));
-    let sum = |c: V3| c.x + c.y + c.z;
+    // Subtractive lights keep their sign in radiance, never in sampling probabilities.
+    let sum = |c: V3| c.x.abs() + c.y.abs() + c.z.abs();
     let round = m.lam > 1;
     let d = if l.kind == L_SUN { l.dir.neg() } else { l.pos.sub(p) };
     let guess = if l.kind == L_SUN {
@@ -2396,7 +2397,7 @@ fn share(l: &RLight, at: &Side, p: V3) -> Real {
         return guess;
     }
     let wi = d.norm();
-    guess * (1.0 + 3.0 * eval_opaque(at, &wi).0.max_comp() / fmax(n.dot(wi), rl(0.05)))
+    guess * (1.0 + 3.0 * fmax(eval_opaque(at, &wi).0.max_comp(), rl(0.0)) / fmax(n.dot(wi), rl(0.05)))
 }
 
 /// Ray against an area light or sun disk: (distance, radiance, solid-angle pdf).
@@ -2932,7 +2933,7 @@ fn intersect_scene(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack, out: &mu
 /// and then counts for more: how much more, or 0 if it is not. At the first thing the camera sees, all light is
 /// looked for, but not in `fur`, where many strands share a pixel, which hides more.
 fn worth(c: &Ctx, l: V3, bounce: usize, fur: bool, rng: &mut Rng) -> Real {
-    let much = l.max_comp() * c.exp * if fur { 10.0 } else { 20.0 };
+    let much = fmax(l.x.abs(), fmax(l.y.abs(), l.z.abs())) * c.exp * if fur { 10.0 } else { 20.0 };
     if bounce == 0 && !fur || much >= rl(1.0) || c.exp <= rl(0.0) {
         rl(1.0)
     } else {
@@ -3095,7 +3096,7 @@ fn send(c: &Ctx, s: &mut Here, ls: &LightSample, many: Real, rng: &mut Rng, st: 
     let mut more = worth(c, v.mul(many), s.bounce, s.fur, rng);
     if s.bounce == 0 && !s.fur && c.exp > rl(0.0) {
         // Here a lamp is left out at times if the others give far more.
-        let much = v.max_comp() * many;
+        let much = fmax(v.x.abs(), fmax(v.y.abs(), v.z.abs())) * many;
         s.sum += much;
         more = chance_of(much / (0.1 * s.sum + 0.02 / c.exp), rng);
     }
@@ -3423,12 +3424,15 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         let all = c.lights.len();
         let few = m.lam > 1 && bounce > 0 && all <= 4;
         let picks = if all <= 4 { all } else if bounce == 0 { all.min(6) } else { 1 };
-        let (mut sum, mut past, mut from) = (rl(0.0), rl(0.0), 0usize);
+        let (mut sum, mut some, mut from) = (rl(0.0), rl(0.0), 0usize);
         if picks < all {
-            for lt in c.lights.iter() {
+            some = share(c.lights.at(0), &side, sp);
+            sum = some;
+            for lt in c.lights.span(1, all) {
                 sum += share(lt, &side, sp);
             }
         }
+        let mut past = some;
         let mark = if few || picks < all { rng.f() } else { rl(0.0) };
         let mut ls = LightSample::none();
         let mut here = Here { at: &side, ng: sng, p: po, beta, bounce, fur, sum: rl(0.0) };
@@ -3444,16 +3448,12 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             } else if picks < all {
                 // Evenly spread marks, so that two picks are seldom the same.
                 let want = (k.f64_in() + mark) / picks.f64_in() * sum;
-                let mut some = rl(0.0);
-                while from < all {
-                    some = share(c.lights.at(from), &side, sp);
-                    if past + some > want {
-                        break;
-                    }
-                    past += some;
+                while past <= want && from.up() < all {
                     from = from.up();
+                    some = share(c.lights.at(from), &side, sp);
+                    past += some;
                 }
-                if from >= all {
+                if !(past > want) {
                     break;
                 }
                 k = from;
