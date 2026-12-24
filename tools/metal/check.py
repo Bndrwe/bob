@@ -164,7 +164,7 @@ FIELD_EXEMPT = {
     "World.dusk": "only what the shaders work out for each ray, kept",
     "World.hdri": "the HDRI is the last image",
     "World.hdri_rot": "Env.rot",
-    "Ctx.exp": "the cards trace all samples of every pixel",
+    "Ctx.exp": "Metal receives the same exposure separately",
     "Ctx.emit_near": "only a faster way into emit_cdf",
     "Ctx.spots": "the shaders follow every path to its end",
     "Ctx.known": "goes with Ctx.spots",
@@ -329,9 +329,24 @@ photo(threads=1,ground=false,bounces=0,bloom=0,denoise=false,exposure=1,lens=0)
             center = len(alpha) // 2
             solid = gpu[4*center:4*center+3]
             check(not any(gpu[:4]) and alpha[center] == 255 and 128 in alpha, "missing coverage")
-            check(metrics(cpu[3::4], alpha)[0] < 0.01, "incorrect alpha")
+            # CPU two-pass sampling redistributes rays. Compare exact coverage at the same budget.
+            if denoise == "false":
+                fixed = cpu[3::4]
+            check(metrics(fixed, alpha)[0] < 0.01, "incorrect alpha")
             check(all(gpu[4*i:4*i+3] == solid for i, a in enumerate(alpha) if a), "premultiplied edges")
             check(metrics(cpu, gpu)[0] < 0.1, "transparent color mismatch")
+        # A bright, steady half of one block must not hide noise in the other half.
+        block = """
+left = box(4,1,6,at=(-2,0.5,0)) | mat(emissive=(0.8,0.3,0.1),emission=500000)
+right = box(4,1,6,at=(2,0.5,0)) | mat(alpha=0.1,emissive=(0.1,0.1,0.1),emission=1)
+camera((0,-4,0),(0,0,0),fov=36)
+render(threads=1,transparent=true,bounces=0,denoise={},exposure=0)
+"""
+        for mode in ("cpu", "gpu"):
+            clear.write_text(block.format("false" if mode == "cpu" else "true"))
+            render(clear, mode, "8x8", 128)
+        check(rgb(tmp / "cpu.png", "8x8", alpha=True)[3::4] ==
+              rgb(tmp / "gpu.png", "8x8", alpha=True)[3::4], "bright neighbour changed coverage")
         print("PASS straight alpha, sample batches and unfiltered coverage")
 
         # A third box can reorder the BVH and trigger automatic material variation. Keep the wall fixed.
@@ -437,13 +452,25 @@ ground(shader="checker", scale=2)
 camera((0,-3,1.3),(0,0,1),fov=40)
 render(threads=1,bounces=6,bloom=0,denoise=false)
 """)
-        fixture("glass_on_ground", "192x120", 16, """
+        # Bob changes the fallback random stream after the first pass.
+        fixture("second_pass", "16x12", 32, SHADING_CASES["rough_glass"] + "render(threads=1,denoise=true,bloom=0)\n")
+        grazing = fixture("grazing_glass", "24x16", 2, """
+pane = box(6,6,1,z0=-1) | rot(30,0,0,origin=(0,0,0)) | move(0,0,1) | mat("glass",roughness=0.12)
+world(color=(1,1,1))
+camera((0,-3,-0.65),(0,0,1),fov=0.1)
+render(threads=1,ground=false,bounces=1,bloom=0,denoise=false)
+""")
+        check(grazing < 0.1, "grazing ray hit the same pane twice")
+        glass = """
 slab = box(4,4,0.5,z0=0) | mat("glass")
 ground(color=(0.8,0.3,0.1), shader="checker", scale=2)
 world(color=(0.3,0.4,0.7))
 sun((0.2,0.1,-1), strength=3)
 camera((1,-4,4),(0,0,0),fov=36)
-""")
+"""
+        for size, spp in [("24x16", 9), ("192x120", 16)]:
+            fixture("glass_on_ground", size, spp, glass)
+            check(fixture("glass_fixed", size, spp, glass + "render(denoise=false)") < 0.1, "glass sampling mismatch")
         direct("distant_wall", '(1024,-1024,0),(0,0,0),fov=0.01',
             'wall = box(2,1,2,at=(0,0.5,0))',
             'sun((1,1,0),strength=3)', size="64x32", spp=8,
@@ -701,16 +728,18 @@ render(threads=1,bounces={bounces},bloom=0,denoise={denoise})
         wall_light("close_point", '"point",at=(0,-0.00004,0),radius=0,power=1e-6', 0.004)
         wall_light("close_spot", '"spot",at=(0,-0.00009,0),look=(0,0,0),angle=110,radius=0,power=1e-6', 0.004)
 
-        def sphere(name, material, size="2"):
+        def sphere(name, material, size="2", options=""):
             return fixture(name, "128x80", 12, f"""
 smooth(40)
 item = sphere(1, segs=64, rings=32, at=(0,0,1)) | mat("steel", roughness=0.25, {material})
 light("area", at=(-2,-3,4), look=(0,0,1), size={size}, power=100)
 world(color=(0.1,0.1,0.1))
 camera((1,-4,3),(0,0,1),fov=32)
+{options}
 """)
 
-        check(sphere("rectangle", "aniso=0.95", "(2,0.5)") < 0.003, "ground shadow drift")
+        sphere("rectangle", "aniso=0.95", "(2,0.5)")
+        check(sphere("rectangle_fixed", "aniso=0.95", "(2,0.5)", "render(denoise=false)") < 0.003, "ground shadow drift")
         for mode in ("spun", "sunburst"):
             sphere(mode, f'aniso=0.95, brush="{mode}"')
         sphere("rough_var", "aniso=0.95, rough_var=1")

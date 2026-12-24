@@ -28,7 +28,10 @@ This executable selects Metal by default. Use `--gpu` or `--cpu` with `render` o
 The equivalent device flags are `--device metal` and `--device cpu`. With `--gpu` a Metal failure returns an error. Without
 either flag, what Metal cannot render is rendered on the CPU, and a note on standard error says why.
 The render statistics include the backend and device timings. The total elapsed time also
-includes scene evaluation and file I/O.
+includes scene evaluation and file I/O. With denoising, Metal can stop sampling blocks of eight pixels
+early at 8–4095 spp for stills or 16–4095 spp for animation. Metal checks neighbouring
+blocks in parallel. The CPU scans left to right and can also redistribute samples between
+pixels in a second pass. The reported Metal spp is the limit.
 
 ```sh
 target/bob-metal eval --json --scene --out target/scene.glb --render target/scene.png examples/threejs_scene.pipe

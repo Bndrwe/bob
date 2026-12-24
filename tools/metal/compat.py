@@ -254,8 +254,8 @@ fn bob_usage()""" % usage)
             || held.gain <= rl(0.0) && rs.meter && (rs.tonemap <= 2 || rs.tonemap >= 6) {
     %s%s;
         }""" % (head, args))
-        # Reuse Bob's exposure and automatic bloom expressions for Metal.
-        binding("exp", lambda head, value: head + value + """;
+        # Dispatch after Bob has placed the flakes and drops.
+        statement(pattern("ctx.exp ="), lambda head, value: head + value + """;
     if metal {
     %s
         return gpu::render(&ctx, &cam, made.bounds.as_ref().unwrap(), rs, [w, h, spp], exp, bl, nlights, (moment, last));

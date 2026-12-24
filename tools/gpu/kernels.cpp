@@ -79,7 +79,7 @@ struct Job {
     uint2 size;             // of this launch in pixels
     uint2 knobs;
     float4 settings;
-    uint4 batch;            // first sample, samples, left, top: of the flakes how many, samples, 0, top
+    uint4 batch;            // first sample, samples, left, top. Flakes use count, moment, 0, top.
     const void *air;        // the weather, and the depths of the samples
     float *depth;
 };
@@ -130,7 +130,7 @@ ENTRY(bob_trace) EACH_PIXEL(trace_pixels(j.cfg, j.vertices, j.attrs, j.edges, j.
 FN void light_flakes(const Job &j, uint i) {
     Scene sc = {&j.cfg, j.vertices, j.attrs, j.edges, j.materials, j.lights, j.emitters, j.info, j.pixels, j.geometry,
                 (const Air *)j.air};
-    if (i < j.batch.x) light_flake(sc, ((Flake *)j.a)[i], j.batch.y, j.knobs);
+    if (i < j.batch.x) light_flake(sc, ((Flake *)j.a)[i], j.batch.y);
 }
 FN void add_fall(const Job &j, uint2 p) {
     const uint *first = (const uint *)j.b + (p.y / 8u) * ((j.size.x + 7u) / 8u) + p.x / 8u;
@@ -139,7 +139,7 @@ FN void add_fall(const Job &j, uint2 p) {
     j.d[i] = j.knobs.x == 0u ? sum : j.d[i] + sum;
 }
 FN void put_fall(const Job &j, uint i) {
-    j.a[i] = fallen(j.a[i], j.d[i] / float(j.knobs.x), j.cfg.options.w != 0u, float(j.cfg.frame.z));
+    j.a[i] = fallen(j.a[i], j.d[i] / float(j.knobs.x));
 }
 ENTRY(bob_flakes) EACH_ROW(light_flakes(j, p.y * j.size.x + p.x))
 ENTRY(bob_strew) EACH_ROW(add_fall(j, p))
