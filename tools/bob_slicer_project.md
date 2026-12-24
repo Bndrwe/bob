@@ -11,6 +11,16 @@ python3 tools/bob_slicer_project.py flat.3mf project.3mf \
   --settings '{"slots":{"body":1,"trim":2},"modifiers":{"dense_core":85},"layer":0.25,"nozzle":0.5}'
 ```
 
+## From a Bob model
+
+Bob 1.2 writes the input directly. Set `units("mm")` and give each part its colour:
+
+```sh
+printf 'units("mm")\nbody=mat(box(30,30,4),color=(1,0,0))\ntrim=mat(box(10,10,4,at=(0,0,4)),color=(0,0,1))\n' \
+  | bob eval --scene --out flat.3mf -
+python3 tools/bob_slicer_project.py flat.3mf project.3mf --settings '{"slots":{"body":1,"trim":2}}'
+```
+
 - The formatter writes PrusaSlicer MMU model/settings metadata. Slots are consecutive, 1 through
   at most 5. Colours are display hints, not physical material selections. Modifier values specify
   a local infill percentage. The switch and purge estimates assume uniform layer height and do
