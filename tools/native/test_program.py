@@ -51,6 +51,28 @@ class Program(unittest.TestCase):
         self.bob("eval", "a.pipe", "--render", "a b.png", "--size", "64x48", "--spp", "4")
         self.assertEqual((self.dir / "a b.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
+    def test_render_without_parts(self):
+        self.assertIn("no parts to render", self.bob("render", "--out", "empty.png", "-", ok=False))
+        self.assertFalse((self.dir / "empty.png").exists())
+
+        helper = b"_a = box(1,1,1)\n"
+        report = json.loads(self.bob("eval", "--json", "--render", "helper.png", "-", data=helper, ok=False))
+        self.assertFalse(report["ok"])
+        self.assertIn("no parts to render", report["error"])
+        self.assertFalse((self.dir / "helper.png").exists())
+        self.assertEqual(json.loads(self.bob("eval", "--json", "-", data=helper))["parts"], {})
+
+    def test_render_empty_cut(self):
+        src = b"a = box(1)\nb = a | cut(box(2))\n"
+        args = ("eval", "--json", "--render", "cut.png", "--size", "32x16", "--spp", "1")
+        report = json.loads(self.bob(*args, "-", data=src, ok=False))
+        self.assertIn("no parts to render", report["error"])
+        self.assertFalse((self.dir / "cut.png").exists())
+
+        # --scene includes the original box even though the finished part is empty.
+        self.assertTrue(json.loads(self.bob(*args, "--scene", "-", data=src))["ok"])
+        self.assertEqual((self.dir / "cut.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
     def test_encodings(self):
         want = self.bob("eval", self.script("a.pipe"), "--full")
         clean = lambda s: re.sub(r'"(elapsed|eval)_ms":[\d.]+', "", s)
