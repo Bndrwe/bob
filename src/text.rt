@@ -1,9 +1,12 @@
 //! Building strings piece by piece. `format!` writes every argument inline at each call; `cat!`
 //! makes one call for each piece, which keeps the binary small.
 
-use crate::at::{At, StrSpan};
+use crate::at::cold::{At, AtMut, Span, StrSpan};
 use crate::conv::Strict;
 use crate::real::Real;
+use crate::num::{put_digits, put_f64, put_fixed};
+use std::simd::cmp::SimdPartialEq;
+use std::simd::u8x32;
 
 /// A piece is taken by value, so a literal is passed in registers rather than through a static
 /// pointer to it (which would also need a relocation).
@@ -15,6 +18,153 @@ impl<'a> Piece for &'a str {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
         out.push_str(self);
+    }
+}
+
+/// A text of up to 16 ASCII characters as a number: its first is the lowest byte. See `w!`.
+#[derive(Clone, Copy)]
+pub struct Word(pub u128);
+
+pub const fn pack(s: &str) -> u128 {
+    let b = s.as_bytes();
+    assert!(b.len() <= 16);
+    let (mut v, mut i) = (0u128, 0);
+    while i < b.len() && i < 16 {
+        assert!(b[i] != 0 && b[i] < 128);
+        v |= (b[i] as u128) << (i * 8);
+        i += 1;
+    }
+    v
+}
+
+impl Word {
+    #[inline(never)]
+    pub fn text(self) -> String {
+        cat!(self)
+    }
+
+    /// The text, held by `b`: nothing is allocated.
+    #[inline(never)]
+    pub fn on(self, b: &mut [u8; 16]) -> &str {
+        *b = self.0.to_le_bytes();
+        b.get(..self.len()).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
+    }
+
+    /// Whether `s` is this text.
+    #[inline(never)]
+    pub fn is(self, s: &str) -> bool {
+        self.len() == s.len() && self.at(s, 0)
+    }
+
+    /// Whether this text occurs in `s`.
+    #[inline(never)]
+    pub fn within(self, s: &str) -> bool {
+        (0..s.len()).any(|i| self.at(s, i))
+    }
+
+    /// Whether this text stands in `s` at byte `i`.
+    #[inline(never)]
+    fn at(self, s: &str, i: usize) -> bool {
+        (0..self.len()).all(|k| s.as_bytes().get(i.plus(k)) == Some(&self.byte(k)))
+    }
+
+    fn len(self) -> usize {
+        16 - (self.0.leading_zeros() >> 3) as usize
+    }
+
+    fn byte(self, i: usize) -> u8 {
+        (self.0 >> ((i & 15) * 8) as u32 & 255) as u8
+    }
+}
+
+impl Piece for Word {
+    #[inline(never)]
+    fn put_to(self, out: &mut String) {
+        self.on(&mut [0; 16]).put_to(out);
+    }
+}
+
+/// A text made by `t!`: a byte below 128 is a letter, one above stands for two others.
+#[derive(Clone, Copy)]
+pub struct Tight(pub &'static [u8]);
+
+/// The pairs, which tools/text/pairs.py finds: byte 128 + k is those at 2 k and 2 k + 1.
+const PAIRS: &[u8; 256] = b"e t s , : orthiner\x22:ond anara \x85 s\x81leesatensenoitou,\x22almu\x9b\x90edb\x80\x86\x80\x9c\x9ectp\x8d\x8c\x8bf nepesi{\x22exe\x82o postli \x8fivdei\x82o\xa4\x86 \x96\x81\x9d\x82\xa5\xb6amumur ()\x83ro) ada\x81emuncholtr..m\x93\x89\xa8(xe\x8bl \xc6. t= a\x82ghn\xb9\x88 \xa2\x81\xac\x87acilwi\x87g\xd1b--; bocofff\x85geloy \x84\xb7\x89[\xa2t \xb2imkemo\x8a\x80\xbc\xcc\xd9\x88\xeb]a\xa1bie\x83isn\xb8otpares\xa6tawn\x92h\xa7\x8a\xd4t \xa3elf\xd5h\xcf";
+
+/// `s` with its pairs replaced, in the order of the table, and how long that is.
+pub const fn squeeze(s: &str) -> ([u8; 256], usize) {
+    let b = s.as_bytes();
+    assert!(b.len() <= 256);
+    // The bytes so far, how many, and which there have been: most pairs need no look at the text.
+    let (mut a, mut n, mut seen) = ([0u8; 256], 0, [false; 256]);
+    while n < b.len() && n < 256 {
+        assert!(b[n] < 128);
+        a[n] = b[n];
+        seen[b[n] as usize] = true;
+        n += 1;
+    }
+    let mut k = 0;
+    while k < 128 {
+        let (x, y) = (PAIRS[k * 2], PAIRS[k * 2 + 1]);
+        if seen[x as usize] && seen[y as usize] {
+            let mut i = 0;
+            while i < 255 && i + 1 < n && !(a[i] == x && a[i + 1] == y) {
+                i += 1;
+            }
+            let mut to = i;
+            while i < n && i < 256 && to < 256 {
+                a[to] = a[i];
+                if a[i] == x && i < 255 && i + 1 < n && a[i + 1] == y {
+                    a[to] = 128 + k as u8;
+                    seen[128 + k] = true;
+                    i += 1;
+                }
+                i += 1;
+                to += 1;
+            }
+            n = to;
+        }
+        k += 1;
+    }
+    (a, n)
+}
+
+/// The first N bytes.
+pub const fn first<const N: usize>(a: &[u8; 256]) -> [u8; N] {
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N && i < 256 {
+        out[i] = a[i];
+        i += 1;
+    }
+    out
+}
+
+impl Tight {
+    #[inline(never)]
+    pub fn text(self) -> String {
+        cat!(self)
+    }
+}
+
+/// Appends what the byte `b` of a packed text stands for.
+#[inline(never)]
+fn letter(b: u8, out: &mut String) {
+    if b < 128 {
+        out.push(b as char);
+    } else {
+        let k = (b & 127) as usize;
+        letter(PAIRS[k * 2], out);
+        letter(PAIRS[k * 2 + 1], out);
+    }
+}
+
+impl Piece for Tight {
+    #[inline(never)]
+    fn put_to(self, out: &mut String) {
+        for b in self.0 {
+            letter(*b, out);
+        }
     }
 }
 
@@ -34,45 +184,171 @@ impl<'a, 'b> Piece for &'a &'b str {
     }
 }
 
+/// `n` in decimal, as `{}` writes it.
+#[inline(never)]
+pub fn put_u64(n: u64, out: &mut String) {
+    put_digits(n, 1, out);
+}
+
+/// `n` in decimal, with a minus when it is negative.
+#[inline(never)]
+pub fn put_i64(n: i64, out: &mut String) {
+    if n < 0 {
+        out.push('-');
+        put_u64(n.unsigned_abs(), out);
+    } else {
+        put_u64(n as u64, out);
+    }
+}
+
+/// Linux's text for the errors that files and pipes give.
+#[inline(never)]
+fn errno_text(code: i32) -> &'static str {
+    match code {
+        1 => "Operation not permitted",
+        2 => "No such file or directory",
+        5 => "Input/output error",
+        12 => "Cannot allocate memory",
+        13 => "Permission denied",
+        16 => "Device or resource busy",
+        17 => "File exists",
+        20 => "Not a directory",
+        21 => "Is a directory",
+        22 => "Invalid argument",
+        24 => "Too many open files",
+        26 => "Text file busy",
+        27 => "File too large",
+        28 => "No space left on device",
+        30 => "Read-only file system",
+        32 => "Broken pipe",
+        36 => "File name too long",
+        40 => "Too many levels of symbolic links",
+        122 => "Disk quota exceeded",
+        _ => "System error",
+    }
+}
+
+/// The `Display` text of an IO error, without `fmt`.
+/// Linux errors keep their `strerror` text. The library's own messages (a file that is not
+/// UTF-8, a name with a NUL, a short write) are the strings `std` stores for those kinds.
+#[inline(never)]
+fn put_io_error(e: &std::io::Error, out: &mut String) {
+    match e.raw_os_error() {
+        Some(code) => put!(*out, errno_text(code), " (os error ", code, ')'),
+        None => put!(*out, message_text(e.kind())),
+    }
+}
+
+/// `Display` of an IO error that has no Linux number: the message `std` gives that kind on the
+/// paths Bob takes.
+fn message_text(k: std::io::ErrorKind) -> &'static str {
+    match k {
+        std::io::ErrorKind::InvalidData => "stream did not contain valid UTF-8",
+        std::io::ErrorKind::InvalidInput => "file name contained an unexpected NUL byte",
+        std::io::ErrorKind::WriteZero => "failed to write whole buffer",
+        _ => "input or output failed",
+    }
+}
+
+/// A whole number from an optional `+` and ASCII digits, as `parse::<usize>` reads it.
+#[inline(never)]
+pub fn parse_usize(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return None;
+    }
+    let mut i = 0;
+    if *b.at(0) == b'+' {
+        i = 1;
+        if i >= b.len() {
+            return None;
+        }
+    }
+    let mut n = 0usize;
+    while i < b.len() {
+        let c = *b.at(i);
+        if c < b'0' || c > b'9' {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add((c - b'0') as usize)?;
+        i += 1;
+    }
+    Some(n)
+}
+
+/// A signed whole number from optional `+`/`-` and ASCII digits.
+#[inline(never)]
+pub fn parse_i64(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return None;
+    }
+    let (neg, from) = if *b.at(0) == b'-' {
+        (true, 1)
+    } else if *b.at(0) == b'+' {
+        (false, 1)
+    } else {
+        (false, 0)
+    };
+    if from >= b.len() {
+        return None;
+    }
+    // Count down from zero when the sign is minus, so `-9223372036854775808` fits, as
+    // `parse::<i64>` reads it.
+    let mut n = 0i64;
+    let mut i = from;
+    while i < b.len() {
+        let c = *b.at(i);
+        if c < b'0' || c > b'9' {
+            return None;
+        }
+        let d = (c - b'0') as i64;
+        n = n.checked_mul(10)?;
+        n = if neg { n.checked_sub(d)? } else { n.checked_add(d)? };
+        i += 1;
+    }
+    Some(n)
+}
+
 impl Piece for Real {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self.0));
+        put_f64(self.0, out);
     }
 }
 
 impl Piece for f64 {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self));
+        put_f64(self, out);
     }
 }
 
 impl Piece for usize {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self));
+        put_u64(self as u64, out);
     }
 }
 
 impl Piece for u32 {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self));
+        put_u64(self as u64, out);
     }
 }
 
 impl Piece for u64 {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self));
+        put_u64(self, out);
     }
 }
 
 impl Piece for i64 {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self));
+        put_i64(self, out);
     }
 }
 
@@ -110,7 +386,7 @@ impl Piece for char {
 impl<'a> Piece for &'a std::io::Error {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self));
+        put_io_error(self, out);
     }
 }
 
@@ -121,7 +397,7 @@ pub struct Fixed(pub Real, pub usize);
 impl Piece for Fixed {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{:.*}", self.1, self.0.0));
+        put_fixed(self.0.0, self.1, out);
     }
 }
 
@@ -132,6 +408,12 @@ pub fn is(a: &str, b: &str) -> bool {
     a == b
 }
 
+/// The same with the lengths compared in line, for loops over many names.
+#[inline(always)]
+pub fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && is(a, b)
+}
+
 /// Whether `pat` occurs in `hay`. A plain scan, which for the short words Bob looks for is far
 /// smaller than core's two-way search, and finds the same: a match of valid UTF-8 bytes always
 /// starts and ends on character boundaries.
@@ -140,18 +422,80 @@ pub fn has(hay: &str, pat: &str) -> bool {
     find(hay, pat, 0).is_some()
 }
 
+/// Whether `w` is one of the words of `list`.
+#[inline(never)]
+pub fn among(w: &str, list: &str) -> bool {
+    which(w, list) != usize::MAX
+}
+
+/// Which of the words of `list`, split by spaces, `w` is, or `usize::MAX`. A `match` on it is a
+/// third of the size of one on the words, which compares each in line.
+#[inline(never)]
+pub fn which(w: &str, list: &str) -> usize {
+    let (l, w) = (list.as_bytes(), w.as_bytes());
+    let Some(first) = w.first() else { return usize::MAX };
+    // 32 bytes at a time: where words start, and which of them start as `w` does.
+    let (mut i, mut at, mut inside) = (0usize, 0usize, 0u32);
+    while at < l.len() {
+        let v = lanes(l, at);
+        let word = v.simd_ne(u8x32::splat(b' ')).to_bitmask() as u32;
+        let starts = word & !(word << 1 | inside);
+        inside = word >> 31;
+        let mut some = starts & v.simd_eq(u8x32::splat(*first)).to_bitmask() as u32;
+        while some != 0 {
+            let s = at.plus(some.trailing_zeros() as usize);
+            if l.get(s.plus(w.len())).is_none_or(|b| *b == b' ') && stands(w, l, s) && w.iter().all(|b| *b != b' ') {
+                return i.plus((starts & (some & some.wrapping_neg()).wrapping_sub(1)).count_ones() as usize);
+            }
+            some &= some.wrapping_sub(1);
+        }
+        i = i.plus(starts.count_ones() as usize);
+        at = at.plus(32);
+    }
+    usize::MAX
+}
+
+/// Whether `p` stands in `h` at byte `i`.
+#[inline(never)]
+fn stands(p: &[u8], h: &[u8], i: usize) -> bool {
+    h.get(i..i.plus(p.len())).is_some_and(|h| h == p)
+}
+
+/// The 32 bytes from `at` of `l`, with spaces after its end.
+#[inline(never)]
+fn lanes(l: &[u8], at: usize) -> u8x32 {
+    let mut a = [b' '; 32];
+    if let Some(b) = l.get(at..at.plus(32)) {
+        a.copy_from_slice(b);
+    } else if let Some(b) = l.get(at..) {
+        if let Some(a) = a.get_mut(..b.len()) {
+            a.copy_from_slice(b);
+        }
+    }
+    u8x32::from_array(a)
+}
+
 /// Where `pat` first occurs in `hay` at or after byte `from`, by the same plain scan.
 #[inline(never)]
 pub fn find(hay: &str, pat: &str, from: usize) -> Option<usize> {
     let (h, p) = (hay.as_bytes(), pat.as_bytes());
-    let mut i = from;
-    while i <= h.len() {
-        if let Some(t) = h.get(i..) {
-            if t.starts_with(p) {
+    let Some(c) = p.first() else { return if from <= h.len() { Some(from) } else { None } };
+    // Its first byte and, where it has two, its second rule out nearly every place, 32 at a time.
+    let d = p.get(1);
+    let mut at = from;
+    while at < h.len() {
+        let mut some = lanes(h, at).simd_eq(u8x32::splat(*c)).to_bitmask();
+        if let Some(d) = d {
+            some &= lanes(h, at.plus(1)).simd_eq(u8x32::splat(*d)).to_bitmask();
+        }
+        while some != 0 {
+            let i = at.plus(some.trailing_zeros() as usize);
+            if stands(p, h, i) {
                 return Some(i);
             }
+            some &= some.wrapping_sub(1);
         }
-        i = i.plus(1);
+        at = at.plus(32);
     }
     None
 }
@@ -160,6 +504,17 @@ pub fn find(hay: &str, pat: &str, from: usize) -> Option<usize> {
 #[inline(never)]
 pub fn st(s: &str) -> String {
     String::from(s)
+}
+
+/// `s.to_ascii_lowercase()`, by one shared loop rather than core's wider case change.
+#[inline(never)]
+pub fn lower(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        crate::math::calm();
+        out.push(c.to_ascii_lowercase());
+    }
+    out
 }
 
 /// A quoted JSON string: `"`, `\` and control characters escaped, with `.1` newlines and tabs
@@ -210,105 +565,3 @@ impl Piece for Sep {
         }
     }
 }
-
-/// Whether a derived `Debug` writes this character as `\u{...}`: the same answer as core's
-/// `char::is_escaped`, without its 16 KB table of Unicode properties.
-pub fn is_escaped(c: char) -> bool {
-    if c.is_ascii() {
-        return c.is_ascii_control();
-    }
-    let c = c as u32;
-    let mut at = 0x80u32;
-    let mut escaped = false;
-    let mut i = 0;
-    while i < ESCAPE_RUNS.len() {
-        let mut run = (*ESCAPE_RUNS.at(i)) as u32;
-        i += 1;
-        if run >= 0x80 && i < ESCAPE_RUNS.len() {
-            run = (run.minus(0x80)).times(256).plus((*ESCAPE_RUNS.at(i)) as u32);
-            i += 1;
-        }
-        at = at.plus(run);
-        if c < at {
-            return escaped;
-        }
-        escaped = !escaped;
-    }
-    escaped
-}
-
-/// The lengths of the runs of code points from U+0080 up that `is_escaped` answers alike, the
-/// first run not escaped and each next one the opposite of the one before. A length under 128 is
-/// one byte; a longer one is two, 0x80 plus its high bits and then its low byte. Read off
-/// `char::is_escaped` for every code point (a run of 0 joins the runs on either side).
-static ESCAPE_RUNS: [u8; 1898] = [
-    0, 33, 12, 1, 130, 82, 112, 8, 2, 6, 4, 7, 1, 1, 1, 20, 1, 128, 224, 7, 128, 166, 1, 38, 2, 50,
-    2, 3, 46, 1, 1, 1, 2, 1, 2, 1, 9, 27, 4, 6, 17, 10, 11, 1, 1, 46, 21, 16, 1, 101, 8, 1, 6, 2, 2,
-    1, 4, 32, 2, 1, 1, 30, 29, 89, 11, 1, 14, 43, 9, 7, 3, 24, 4, 1, 9, 1, 3, 1, 7, 15, 1, 25, 5, 1,
-    1, 11, 5, 32, 16, 42, 57, 55, 1, 1, 1, 4, 8, 4, 1, 3, 7, 10, 2, 29, 1, 2, 1, 8, 2, 2, 2, 22, 1,
-    7, 1, 1, 3, 4, 3, 1, 1, 2, 6, 2, 2, 2, 1, 1, 13, 2, 1, 3, 4, 24, 5, 1, 1, 6, 4, 2, 2, 22, 1, 7,
-    1, 2, 1, 2, 1, 2, 4, 3, 24, 4, 1, 1, 7, 10, 2, 3, 1, 1, 12, 1, 1, 9, 1, 3, 1, 22, 1, 7, 1, 2, 1,
-    5, 3, 4, 8, 1, 1, 2, 3, 1, 15, 2, 4, 12, 7, 1, 8, 2, 1, 8, 2, 2, 2, 22, 1, 7, 1, 2, 1, 5, 3, 1,
-    2, 1, 6, 2, 2, 2, 15, 2, 1, 3, 4, 18, 11, 1, 1, 6, 3, 3, 1, 4, 3, 2, 1, 1, 1, 2, 3, 2, 3, 3, 3,
-    12, 5, 1, 1, 2, 3, 3, 1, 3, 3, 1, 21, 21, 6, 3, 1, 8, 1, 3, 1, 23, 1, 16, 3, 1, 3, 4, 19, 3, 1,
-    2, 2, 2, 4, 10, 7, 10, 1, 11, 1, 3, 1, 23, 1, 10, 1, 5, 3, 2, 2, 1, 1, 2, 23, 3, 1, 2, 4, 10, 1,
-    3, 14, 11, 1, 3, 1, 41, 2, 1, 1, 2, 5, 3, 1, 3, 1, 2, 4, 3, 1, 10, 4, 26, 2, 2, 1, 18, 3, 24, 1,
-    9, 1, 1, 2, 7, 9, 2, 6, 7, 7, 10, 2, 3, 12, 48, 1, 2, 11, 8, 8, 13, 37, 2, 1, 1, 1, 5, 1, 24, 1,
-    1, 1, 10, 1, 2, 9, 1, 2, 5, 1, 1, 9, 10, 2, 4, 32, 24, 2, 27, 1, 1, 1, 1, 1, 14, 1, 36, 18, 1,
-    5, 1, 2, 5, 49, 8, 1, 6, 1, 13, 37, 45, 4, 1, 6, 1, 2, 2, 2, 25, 2, 4, 3, 16, 4, 13, 1, 2, 2, 6,
-    1, 15, 1, 40, 1, 1, 5, 1, 2, 128, 143, 2, 128, 232, 1, 4, 2, 7, 1, 1, 1, 4, 2, 41, 1, 4, 2, 33,
-    1, 4, 2, 7, 1, 1, 1, 4, 2, 15, 1, 57, 1, 4, 2, 67, 5, 29, 3, 26, 6, 86, 2, 6, 2, 130, 128, 1,
-    28, 3, 89, 7, 18, 13, 19, 3, 2, 9, 18, 14, 13, 1, 3, 15, 52, 2, 1, 7, 8, 1, 2, 11, 9, 3, 10, 6,
-    10, 6, 11, 5, 10, 6, 89, 7, 5, 2, 34, 1, 1, 5, 70, 10, 31, 4, 4, 2, 3, 4, 2, 1, 6, 7, 1, 3, 42,
-    2, 5, 11, 44, 4, 26, 6, 11, 3, 57, 2, 2, 3, 56, 1, 1, 9, 1, 1, 2, 8, 6, 13, 10, 6, 10, 6, 14,
-    86, 48, 10, 4, 3, 8, 1, 29, 9, 12, 2, 32, 4, 2, 6, 56, 1, 1, 2, 3, 1, 1, 13, 48, 8, 2, 5, 15, 3,
-    62, 5, 43, 2, 11, 11, 1, 13, 1, 7, 4, 1, 6, 1, 3, 2, 1, 5, 128, 192, 64, 129, 22, 2, 6, 2, 38,
-    2, 6, 2, 8, 1, 1, 1, 1, 1, 1, 1, 31, 2, 53, 1, 15, 1, 14, 2, 6, 1, 19, 2, 3, 1, 9, 17, 24, 8,
-    47, 17, 2, 2, 27, 1, 13, 3, 34, 62, 128, 140, 4, 130, 154, 22, 11, 21, 135, 20, 2, 129, 121, 3,
-    2, 5, 45, 1, 1, 5, 1, 2, 56, 7, 2, 15, 23, 9, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 33,
-    94, 34, 26, 1, 89, 12, 128, 214, 26, 16, 1, 41, 6, 16, 1, 86, 4, 101, 5, 43, 1, 51, 1, 42, 1,
-    86, 9, 48, 1, 242, 109, 3, 55, 9, 129, 92, 20, 47, 4, 1, 10, 32, 2, 80, 2, 6, 8, 128, 221, 20,
-    17, 1, 3, 1, 4, 1, 25, 2, 5, 4, 10, 6, 56, 8, 68, 10, 12, 24, 13, 1, 38, 8, 25, 11, 1, 12, 30,
-    6, 48, 1, 2, 4, 2, 2, 2, 1, 13, 1, 11, 4, 7, 1, 25, 1, 41, 6, 2, 2, 2, 11, 3, 1, 8, 1, 1, 2, 10,
-    2, 32, 1, 51, 1, 1, 3, 2, 2, 5, 2, 1, 1, 1, 24, 17, 2, 8, 11, 6, 2, 6, 2, 6, 9, 7, 1, 7, 1, 60,
-    4, 117, 1, 2, 1, 4, 3, 10, 6, 171, 164, 12, 23, 4, 49, 161, 4, 129, 110, 2, 106, 38, 7, 12, 5,
-    5, 1, 1, 24, 1, 5, 1, 1, 1, 2, 1, 2, 1, 130, 138, 32, 16, 16, 10, 22, 35, 1, 19, 1, 4, 4, 5, 1,
-    128, 135, 4, 128, 159, 1, 30, 3, 6, 2, 6, 2, 6, 2, 3, 3, 7, 1, 7, 13, 2, 2, 12, 1, 26, 1, 19, 1,
-    2, 1, 15, 2, 14, 34, 123, 5, 3, 4, 45, 3, 88, 1, 13, 3, 1, 47, 45, 128, 131, 29, 3, 49, 16, 27,
-    4, 36, 9, 30, 5, 38, 10, 30, 1, 37, 4, 14, 42, 128, 158, 2, 10, 6, 36, 4, 36, 4, 40, 8, 52, 11,
-    12, 1, 15, 1, 7, 1, 2, 1, 11, 1, 15, 1, 7, 1, 2, 3, 52, 12, 129, 55, 9, 22, 10, 8, 24, 6, 1, 42,
-    1, 9, 69, 6, 2, 1, 1, 44, 1, 2, 3, 1, 2, 23, 1, 72, 8, 9, 48, 19, 1, 2, 5, 33, 3, 27, 5, 27, 38,
-    56, 4, 20, 2, 47, 15, 4, 1, 3, 1, 29, 10, 9, 7, 9, 7, 64, 32, 37, 6, 12, 9, 54, 3, 29, 2, 27, 5,
-    26, 7, 4, 12, 7, 80, 73, 55, 51, 13, 51, 7, 42, 12, 10, 6, 38, 8, 24, 8, 2, 128, 208, 31, 1, 42,
-    3, 1, 2, 2, 16, 6, 8, 9, 39, 40, 8, 22, 11, 9, 22, 18, 4, 4, 38, 28, 20, 23, 9, 1, 1, 54, 15, 7,
-    4, 30, 1, 2, 2, 1, 12, 49, 4, 2, 2, 2, 1, 4, 14, 25, 7, 10, 9, 36, 5, 1, 9, 18, 8, 35, 1, 3, 11,
-    52, 9, 1, 1, 8, 4, 2, 1, 16, 1, 20, 11, 18, 1, 28, 3, 2, 4, 6, 1, 2, 63, 7, 1, 1, 1, 4, 1, 15,
-    1, 11, 6, 47, 1, 3, 13, 10, 8, 2, 1, 8, 2, 2, 2, 22, 1, 7, 1, 2, 1, 5, 3, 1, 1, 1, 1, 4, 2, 2,
-    2, 2, 3, 1, 12, 7, 28, 10, 1, 1, 2, 1, 1, 38, 1, 1, 1, 2, 15, 1, 1, 2, 3, 1, 1, 3, 1, 2, 39, 56,
-    8, 2, 3, 1, 1, 21, 1, 1, 1, 3, 30, 48, 1, 2, 6, 1, 1, 2, 1, 1, 2, 1, 2, 4, 8, 10, 128, 166, 47,
-    1, 2, 6, 4, 2, 1, 2, 27, 36, 51, 8, 2, 1, 1, 2, 4, 11, 10, 6, 13, 19, 43, 1, 1, 1, 2, 8, 2, 6,
-    10, 6, 20, 28, 27, 3, 1, 1, 2, 4, 1, 9, 23, 128, 185, 47, 9, 1, 2, 1, 100, 83, 12, 8, 2, 1, 2,
-    8, 1, 2, 1, 24, 1, 5, 1, 2, 6, 4, 1, 3, 9, 10, 70, 8, 2, 42, 8, 4, 1, 4, 27, 1, 10, 40, 6, 2, 4,
-    8, 9, 1, 6, 2, 3, 46, 13, 1, 2, 9, 13, 73, 7, 10, 87, 1, 3, 1, 1, 1, 88, 34, 14, 10, 6, 9, 1,
-    38, 14, 1, 1, 6, 10, 29, 3, 32, 25, 1, 7, 1, 2, 1, 75, 7, 1, 2, 1, 38, 21, 1, 9, 10, 6, 6, 1, 2,
-    1, 37, 4, 2, 1, 1, 1, 1, 7, 10, 6, 44, 4, 10, 128, 246, 19, 2, 4, 9, 15, 1, 36, 8, 2, 3, 23, 86,
-    1, 15, 50, 13, 131, 155, 102, 111, 1, 5, 11, 128, 196, 138, 76, 99, 13, 132, 48, 17, 6, 25, 143,
-    155, 5, 130, 71, 154, 185, 30, 12, 3, 3, 10, 134, 198, 130, 57, 7, 31, 1, 10, 4, 81, 1, 10, 6,
-    30, 7, 1, 10, 48, 7, 15, 10, 10, 1, 7, 1, 21, 5, 19, 129, 176, 58, 128, 198, 91, 5, 25, 2, 25,
-    44, 75, 5, 56, 11, 13, 64, 4, 14, 5, 9, 156, 214, 41, 32, 97, 115, 161, 253, 4, 1, 7, 1, 2, 1,
-    129, 35, 15, 1, 29, 3, 2, 1, 14, 4, 8, 129, 140, 137, 4, 107, 5, 13, 3, 9, 7, 10, 2, 1, 2, 1,
-    143, 96, 128, 253, 3, 129, 180, 6, 23, 15, 17, 95, 116, 60, 128, 246, 10, 39, 2, 60, 5, 3, 22,
-    2, 7, 30, 4, 61, 21, 66, 3, 1, 122, 20, 12, 20, 12, 87, 9, 25, 128, 135, 85, 1, 71, 1, 2, 2, 1,
-    2, 2, 2, 4, 1, 12, 1, 1, 1, 7, 1, 65, 1, 4, 2, 8, 1, 7, 1, 28, 1, 4, 1, 5, 1, 1, 3, 7, 1, 129,
-    84, 2, 129, 36, 2, 130, 50, 55, 4, 50, 8, 1, 14, 1, 7, 132, 116, 31, 6, 6, 129, 5, 62, 128, 146,
-    45, 10, 7, 2, 10, 4, 2, 129, 64, 30, 18, 44, 4, 10, 5, 1, 129, 208, 28, 4, 10, 128, 214, 30, 2,
-    11, 4, 1, 128, 192, 31, 1, 3, 1, 2, 1, 7, 2, 5, 9, 2, 128, 224, 7, 1, 4, 1, 2, 1, 15, 1, 128,
-    197, 2, 9, 48, 68, 7, 1, 4, 10, 4, 2, 131, 17, 68, 76, 61, 128, 194, 4, 1, 27, 1, 2, 1, 1, 2, 1,
-    1, 10, 1, 4, 1, 1, 1, 1, 6, 1, 4, 1, 1, 1, 1, 1, 1, 3, 1, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 2, 1, 1, 2, 4, 1, 7, 1, 4, 1, 4, 1, 1, 1, 10, 1, 17, 5, 3, 1, 5, 1, 17, 52, 2, 129, 14, 44,
-    4, 100, 12, 15, 2, 15, 1, 15, 1, 37, 10, 128, 174, 56, 29, 13, 44, 4, 9, 7, 2, 14, 6, 128, 154,
-    131, 217, 3, 17, 3, 13, 3, 128, 218, 6, 12, 4, 1, 15, 12, 4, 56, 8, 10, 6, 40, 8, 30, 2, 12, 4,
-    2, 14, 9, 39, 129, 88, 8, 14, 2, 13, 3, 11, 3, 57, 1, 1, 4, 16, 2, 12, 4, 10, 7, 128, 147, 1,
-    103, 132, 5, 255, 255, 0, 166, 225, 32, 145, 30, 2, 150, 142, 2, 157, 49, 15, 130, 110, 137,
-    162, 130, 30, 133, 226, 147, 75, 5, 161, 42,
-];

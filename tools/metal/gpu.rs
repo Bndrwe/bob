@@ -1,6 +1,6 @@
 //! Translate the evaluated Bob scene to the packed buffers in shaders/Shared.metal.
 //! No intermediate files or second interpretation of the .pipe language.
-use super::{Cam, Ctx, Image, Material, RLight, Real, RenderSettings, V3};
+use super::{Cam, Ctx, Image, Material, Place, RLight, Real, RenderSettings, V3};
 use std::ffi::{c_char, c_void};
 use std::mem::size_of_val;
 use std::slice;
@@ -37,13 +37,13 @@ struct Config {
     frame: U4,
     counts: U4,
     options: U4,
-    world: [F4; 7],
+    world: [F4; 8],
     image: U4,
 }
 
 #[repr(C)]
 struct RawMat {
-    fields: [F4; 11],
+    fields: [F4; 13],
     images: U4,
 }
 
@@ -53,6 +53,14 @@ struct Emitter {
     cdf: f32,
     lum: f32,
     pad: f32,
+}
+
+/// The weather, for the build in ../gpu (its air.h).
+#[repr(C)]
+struct Air {
+    wind: F4,
+    more: [f32; 5],
+    marks: [u32; 3],
 }
 
 #[repr(C)]
@@ -70,8 +78,8 @@ struct Timings {
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<Config>() == 256);
-    assert!(std::mem::size_of::<RawMat>() == 192);
+    assert!(std::mem::size_of::<Config>() == 272);
+    assert!(std::mem::size_of::<RawMat>() == 224);
     assert!(std::mem::size_of::<Emitter>() == 16);
 };
 
@@ -92,6 +100,16 @@ extern "C" {
 fn text(buf: &[u8]) -> String {
     let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+/// The name this executable was started as, so `spec`, the help text and `version` name the
+/// command on the PATH: `bob` after tools/install.sh copies it there, `bob-metal` in target/.
+pub fn program() -> String {
+    std::env::args_os()
+        .next()
+        .and_then(|path| std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "bob-metal".to_owned())
 }
 
 pub fn device() -> Result<String, String> {
@@ -115,7 +133,7 @@ fn f4(x: Real, y: Real, z: Real, w: Real) -> F4 {
     [x.to_f32(), y.to_f32(), z.to_f32(), w.to_f32()]
 }
 
-fn material(m: &Material, tex: (V3, Real)) -> RawMat {
+fn material(m: &Material, tex: Place) -> RawMat {
     RawMat {
         fields: [
             xyz(m.color, m.alpha.to_f32()),
@@ -125,12 +143,14 @@ fn material(m: &Material, tex: (V3, Real)) -> RawMat {
             f4(m.clearcoat, m.sheen, m.aniso, m.depth),
             [m.sk as f32, m.bump.to_f32(), m.snow.to_f32(), m.tscale.to_f32()],
             xyz(m.fx, m.sss.to_f32()),
-            xyz(m.edge, 0.0),
+            xyz(m.edge, m.rough_var.to_f32()),
             xyz(tex.0, tex.1.to_f32()),
-            xyz(m.sss_radius, 0.0),
-            xyz(m.sss_color, 0.0),
+            xyz(m.sss_radius, f32::from_bits(m.rest)),
+            xyz(m.sss_color, f32::from_bits(m.ti[3] as u32 | (m.ti[4] as u32) << 16)),
+            xyz(tex.2, m.fin as f32),
+            xyz(tex.3, m.fin_k.to_f32()),
         ],
-        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, 0],
+        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, m.brush as u32],
     }
 }
 
@@ -142,17 +162,17 @@ fn light(l: &RLight) -> [F4; 7] {
         xyz(l.b, l.cos_max.to_f32()),
         xyz(l.color, l.power.to_f32()),
         xyz(l.le, if l.camera { 1.0 } else { 0.0 }),
-        [l.cos_out.to_f32(), l.cos_in.to_f32(), 0.0, 0.0],
+        [l.cos_out.to_f32(), l.cos_in.to_f32(), l.size2.to_f32(), f32::from(l.soft)],
     ]
 }
 
-// Avoid silently turning a small object at a large world offset into a plane.
+// Avoid silently turning a small object at a large world offset into a line. One that only comes out
+// flat was thin already, as a plate turned by a hair, and looks the same.
 pub(super) fn check_bounds(lo: V3, hi: V3) -> Result<(), String> {
     let size = hi.sub(lo);
-    for axis in 0..3 {
-        if size.axis(axis) > size.max_comp() * 1e-9 && lo.axis(axis).to_f32() == hi.axis(axis).to_f32() {
-            return Err("Metal would flatten a mesh at these coordinates. Move the scene closer to the origin or use --cpu.".to_owned());
-        }
+    let lost = (0..3).filter(|&k| size.axis(k) > size.max_comp() * 1e-9 && lo.axis(k).to_f32() == hi.axis(k).to_f32()).count();
+    if lost > 1 {
+        return Err("Metal would flatten a mesh at these coordinates. Move the scene closer to the origin or use --cpu.".to_owned());
     }
     Ok(())
 }
@@ -167,10 +187,13 @@ pub(super) fn render(
     nlights: usize,
 ) -> Result<Image, String> {
     let bounces = u32::try_from(ctx.bounces).map_err(|_| "Metal bounce count exceeds 32 bits".to_owned())?;
+    // Match render.rt: screen-space effects do not apply to a transparent background.
+    let bloom = if ctx.clear { 0.0 } else { bloom.to_f32().min(1.0) };
+    let lens = if ctx.clear { 0.0 } else { rs.lens.to_f32() };
     // A box blur's radius scales with the image height. The total-pixel
     // budget alone permits very thin images with hundreds of thousands of
     // taps per pixel, which would stall a single GPU submission.
-    if bloom.0 > 0.0 && h > 16_384 {
+    if bloom > 0.0 && h > 16_384 {
         return Err("Metal bloom supports heights up to 16384. Set render(bloom=0) or use --cpu.".to_owned());
     }
     let bvh = ctx.bvh;
@@ -207,20 +230,52 @@ pub(super) fn render(
     let mut hdri = [0; 4];
     for (i, img) in ctx.imgs.iter().enumerate() {
         let start = pixels.len();
-        if start.saturating_add(img.px.len()) > u32::MAX as usize {
+        let env = i + 1 == ctx.imgs.len() && !ctx.env.img.is_empty();
+        // Pictures on by UVs have smaller copies behind them, and so has the sky then, which needs none.
+        let px = if env { &img.px[..ctx.env.cdf.len()] } else { &img.px[..] };
+        if start.saturating_add(px.len()) > u32::MAX as usize {
             return Err("Metal texture index exceeds 32 bits".to_owned());
         }
-        let info = [img.w as u32, img.h as u32, start as u32, 0];
+        let info = [img.w as u32, img.h as u32, start as u32, px.len() as u32];
         images.push(info);
-        let env = i + 1 == ctx.imgs.len() && !ctx.env.img.is_empty();
         if env {
             hdri = info;
         }
-        pixels.extend(img.px.iter().enumerate().map(|(j, &p)| xyz(p, if env { ctx.env.cdf[j].to_f32() } else { 0.0 })));
+        pixels.extend(px.iter().enumerate().map(|(j, &p)| xyz(p, if env { ctx.env.cdf[j].to_f32() } else { 0.0 })));
     }
     if ctx.mats.iter().flat_map(|m| m.ti).any(|id| id as usize > images.len()) {
         return Err("missing texture referenced by a material".to_owned());
     }
+    // The pieces of the strands of fur, for the build in ../gpu: Metal gets none. Each is its start and
+    // radius, its way and how much that grows, then in bits the way of the strand at both ends, how
+    // dark it is there, and its material.
+    let mut hair: Vec<[F4; 3]> = Vec::with_capacity(ctx.hair.tris.len());
+    let way = |v: V3| {
+        let [x, y, z, _] = xyz(v, 0.0);
+        let k = 1.0 / (x.abs() + y.abs() + z.abs());
+        let out = (-z * k).max(0.0);
+        let f = |x: f32| ((x * k + out.copysign(x)) * 2047.0 + 2047.5) as u32;
+        f(x) | f(y) << 12
+    };
+    for (t, a) in ctx.hair.tris.iter().zip(&ctx.hair.attrs) {
+        let dark = xyz(a.n2, 0.0).map(|x| (x * 1023.0 + 0.5) as u32);
+        let looks = [way(a.n0) | a.mat << 24, way(a.n1) | (a.mat >> 8) << 24, dark[0] | dark[1] << 10 | dark[2] << 20 | (a.mat >> 16) << 30, a.edge];
+        hair.push([xyz(t.p0, t.e2.x.to_f32()), xyz(t.e1, t.e2.y.to_f32()), looks.map(f32::from_bits)]);
+    }
+    if !hair.is_empty() && materials.len() > 1 << 18 {
+        return Err("Metal supports up to 262144 materials in a scene with fur; use --cpu".to_owned());
+    }
+    let a = &ctx.air;
+    let mut air = Vec::new();
+    if a.lit || a.much > super::rl(0.0) || a.low > super::rl(0.0) || a.wet > super::rl(0.0) {
+        air.push(Air {
+            wind: xyz(a.wind, a.t.to_f32()),
+            more: [a.low.to_f32(), a.wet.to_f32(), a.unit.to_f32(), if ctx.env.img.is_empty() { 2.5 } else { 1.0 }, if a.rain { 0.85 } else { 0.45 }],
+            // Depths of samples take 1 GB at most.
+            marks: [a.lit as u32, materials.len() as u32 - 1, spp.min(64).min((1 << 28) / (w * h)).max(1) as u32],
+        });
+    }
+    let fall = ctx.fall.concat();
     let world = ctx.world;
     let (ground_z, ground_id) = ctx.ground.map_or((0.0, u32::MAX), |(z, id)| (z.to_f32(), id as u32));
     let cfg = Config {
@@ -233,7 +288,7 @@ pub(super) fn render(
         params: [ground_z, ctx.clamp.to_f32(), ctx.pix.to_f32(), ctx.emit_total.to_f32()],
         frame: [w as u32, h as u32, spp as u32, bounces],
         counts: [ground_id, lights.len() as u32, emitters.len() as u32, n as u32],
-        options: [rs.seed as u32, (rs.seed >> 32) as u32, ctx.opaque.iter().all(|&x| x) as u32, 0],
+        options: [rs.seed as u32, (rs.seed >> 32) as u32, ctx.opaque.iter().all(|&x| x) as u32, ctx.clear as u32],
         world: [
             xyz(world.top, world.strength.to_f32()),
             xyz(world.horizon, world.physical.to_f32()),
@@ -241,7 +296,8 @@ pub(super) fn render(
             xyz(world.sun_dir, world.sun_strength.to_f32()),
             xyz(world.glow, world.glow_height.to_f32()),
             xyz(world.fog_color, world.fog_height.to_f32()),
-            [ctx.env.rot.to_f32(), 0.0, 0.0, 0.0],
+            [ctx.env.rot.to_f32(), world.sweep.x.to_f32(), world.sweep.y.to_f32(), world.sweep.z.to_f32()],
+            xyz(world.room, 0.0),
         ],
         image: hdri,
     };
@@ -255,12 +311,15 @@ pub(super) fn render(
         blob(&emitters),
         blob(&images),
         blob(&pixels),
+        blob(&hair),
+        blob(&air),
+        blob(&fall),
     ];
-    let settings = [exposure as f32, rs.tonemap as f32, bloom.to_f32().min(1.0), rs.lens.to_f32()];
+    let settings = [exposure as f32, rs.tonemap as f32, bloom, lens];
     let mut rgba = vec![0u8; w * h * 4];
     let mut timing = Timings { build_ms: 0.0, trace_ms: 0.0, finish_ms: 0.0, name: [0; 128] };
     let mut err = [0; 16384];
-    // SAFETY: all nine buffers are live and contain only contiguous initialized
+    // SAFETY: all twelve buffers are live and contain only contiguous initialized
     // scalar data. Bridge.m copies the inputs, waits for completion and returns
     // exactly width * height RGBA pixels before any of these values can be dropped.
     let status = unsafe {
@@ -279,12 +338,16 @@ pub(super) fn render(
         return Err(format!("Metal: {} (use --cpu for the reference renderer)", text(&err)));
     }
     let mut rgb = Vec::with_capacity(w * h * 3);
+    let mut a = Vec::with_capacity(if ctx.clear { w * h } else { 0 });
     for p in rgba.chunks_exact(4) {
         rgb.extend_from_slice(&p[..3]);
+        if ctx.clear {
+            a.push(p[3]);
+        }
     }
     let stats = format!(
         "render backend=metal {w}x{h} spp={spp} bounces={} tris={n} lights={nlights} device=\"{}\" as={:.3}ms trace={:.3}ms finish={:.3}ms",
         ctx.bounces, text(&timing.name), timing.build_ms, timing.trace_ms, timing.finish_ms
     );
-    Ok(Image { w, h, rgb, a: Vec::new(), stats })
+    Ok(Image { w, h, rgb, a, stats })
 }

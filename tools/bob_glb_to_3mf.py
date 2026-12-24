@@ -44,7 +44,8 @@ def glb(data):
     require(struct.unpack_from("<4sII", data) == (b"glTF", 2, len(data)), "invalid GLB 2.0 header")
     n, kind = struct.unpack_from("<I4s", data, 12)
     end = 20 + n
-    require(kind == b"JSON" and n % 4 == 0 and end + 8 <= len(data), "invalid GLB JSON chunk")
+    require(kind == b"JSON" and n % 4 == 0 and end <= len(data), "invalid GLB JSON chunk")
+    require(end + 8 <= len(data), "no GLB binary chunk (an empty scene has none)")
     size, kind = struct.unpack_from("<I4s", data, end)
     require(kind == b"BIN\0" and size % 4 == 0 and end + 8 + size == len(data),
             "expected one GLB binary chunk")

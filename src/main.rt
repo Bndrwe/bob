@@ -26,18 +26,45 @@ macro_rules! put {
     }};
 }
 
+/// A text of up to 16 bytes as a `Word`, a number in the code. The text itself is not in the program,
+/// where each one takes 16 bytes or more: so this is for the short ones.
+macro_rules! w {
+    ($text:literal) => {{
+        // A constant number: one of the type `Word` would be written out as data.
+        const W: u128 = crate::text::pack($text);
+        crate::text::Word(W)
+    }};
+}
+
+/// A longer text, packed with `text::PAIRS`: for messages, of which there are many and that are
+/// seldom written. It is a piece for `cat!` and `put!`, and `t!("...").text()` is a `String`.
+macro_rules! t {
+    ($text:literal) => {{
+        const S: ([u8; 256], usize) = crate::text::squeeze($text);
+        const B: [u8; S.1] = crate::text::first(&S.0);
+        crate::text::Tight(&B)
+    }};
+}
+
+mod anim;
 mod at;
 mod conv;
 mod cli;
 mod csg;
+mod decimate;
 mod export;
+mod inset;
 mod lang;
 mod math;
 mod mesh;
+mod num;
+mod packed;
 mod ops;
 mod real;
 mod render;
+mod rig;
 mod text;
+mod uv;
 
 #[unconfined]
 fn main() {
