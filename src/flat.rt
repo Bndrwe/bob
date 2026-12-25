@@ -149,6 +149,33 @@ pub fn region(a: &Loops, b: &Loops, rule: u8) -> Loops {
     discard(ends);
     discard(ids);
     sort_dedup(&mut keys);
+    // Drop pieces that lead nowhere: a crossing can leave a dead end when the piece
+    // after it is inside on both sides, and the loop would stop there.
+    loop {
+        let mut tos: Vec<u64> = Vec::new();
+        for k in &keys {
+            tos.put(*k & 0xffff_ffff);
+        }
+        sort_dedup(&mut tos);
+        let mut keep: Vec<u64> = Vec::new();
+        let mut gone = false;
+        for k in &keys {
+            let (from, to) = (*k >> 32, *k & 0xffff_ffff);
+            let out = keys.partition_point(|x| *x < to << 32);
+            let has_out = out < keys.len() && (*keys.at(out) >> 32) == to;
+            let has_in = tos.binary_search(&from).is_ok();
+            if has_out && has_in {
+                keep.put(*k);
+            } else {
+                gone = true;
+            }
+        }
+        discard(tos);
+        if !gone {
+            break;
+        }
+        discard(std::mem::replace(&mut keys, keep));
+    }
     // Round from piece to piece; where several meet, along the edge of the same inside.
     let mut res = Vec::new();
     let mut used = filled(keys.len(), false);

@@ -52,6 +52,9 @@ AREAS = [
     ("rect2d(4, 4) | offset2d(-1)", 4),
     ('rect2d(4, 4) | offset2d(1, join="round", segs=8)', 32 + c32),
     ("offset2d([(0, 0), (4, 0), (4, 2), (2, 2), (2, 4), (0, 4)], 0.5)", 12 + 16 * 0.5 + 4 * 0.25),
+    # A point a hair above the line between its neighbours used to split the offset outline in two (issue 199).
+    ("[(0, 0), (0.025, 0.00001), (0.05, 0), (0.05, 1), (0, 1)] | offset2d(0.13, join=round)", 0.3754880),
+    ("[(-1.516, -0.191), (-1.497, -0.16), (-1.486, -0.142), (-0.783, 0.14)] | offset2d(0.13, join=round)", 0.2747500),
     ("rect2d(4, 4) | cut2d(rect2d(2, 2))", 12),
     ("rect2d(4, 4) | cut2d(rect2d(2, 2)) | union2d(rect2d(1, 1))", 13),
     ("rect2d(4, 4) | cut2d(rect2d(9, 1))", 12),
