@@ -86,6 +86,12 @@ for s in ["box(1, 1, 1) | smooth_add(box(1, 1, 1), 0)", "box(1, 1, 1) | smooth_a
     j = run("p = " + s)
     check(not j["ok"] and "smooth" in j["error"], "%s: %s" % (s, j.get("error", "no error")))
 
+# A voxel_size under 1/128 of the longest side is raised to that, and says so (issue 200).
+for size, warns in [(0.002, True), (0.05, False)]:
+    j = run("p = box(1) | smooth_add(sphere(0.6), 0.1, voxel_size=%g, at=(0.5, 0, 0.5))" % size)
+    w = " ".join(j.get("warnings", []))
+    check(("voxel_size is too fine, 1/128 of the part is used" in w) == warns, "voxel_size=%g: warnings %r" % (size, w))
+
 for seed in range(int(sys.argv[1]) if len(sys.argv) > 1 else 20):
     r = random.Random(seed)
 
