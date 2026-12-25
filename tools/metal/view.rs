@@ -468,7 +468,7 @@ fn inputs(src: &str) -> Vec<PathBuf> {
     let mut v = Vec::new();
     for s in src.split('"').skip(1).step_by(2) {
         let l = s.to_ascii_lowercase();
-        if [".hdr", ".obj", ".stl"].iter().any(|x| l.ends_with(x)) {
+        if [".hdr", ".png", ".obj", ".stl"].iter().any(|x| l.ends_with(x)) {
             v.push(PathBuf::from(s));
         }
     }

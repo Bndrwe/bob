@@ -916,6 +916,7 @@ struct Mat {
     asp: Real,  // anisotropy: alpha along the brush frame's t is a / asp, along b a * asp
     bt: V3,     // brush: the rough direction t before projection, zero = the default frame
     lam: u8, // 1: plain Lambert (where a subsurface walk leaves the surface), 2: a strand (see `strand`), 3: a flake or a drop
+    sss_scale: Real, // 1 - ink coverage, attenuating substrate subsurface scattering under opaque ink
 }
 
 /// Floor boards `w` wide along x, 7 times as long, rows staggered: each board shifts the grain
@@ -1063,11 +1064,10 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
         rough += m.rough_var * 0.3 * smooth_step(rl(0.3), rl(0.85), fbm(turn(pw.sub(tex.0)).mul(rl(30.0)), 5));
     }
     let mut coat = m.clearcoat;
-    if m.ti != [0; 5] {
+    if m.ti != [0; 6] {
         (base, rough, nn, coat) = photo(m, imgs, pw, nn, base, rough, uv, &mut emit);
     }
-    (
-        Mat {
+    let mut out = Mat {
             base,
             metallic: clamp(metallic, rl(0.0), rl(1.0)),
             rough: clamp(rough, rl(0.02), rl(1.0)),
@@ -1087,9 +1087,34 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
                 if m.brush == 1 { r } else if m.brush == 2 { vf(0.0, 0.0, 1.0).cross(r) } else { V3::zero() }
             },
             lam: 0,
-        },
-        nn,
-    )
+            sss_scale: rl(1.0),
+    };
+    // Straight-RGBA ink overlay: alpha=0 keeps substrate, alpha=1 is opaque non-metallic satin ink
+    // (roughness 0.35, f0 0.04). Clearcoat/normal stay on top so varnish and relief coexist.
+    if m.ti[5] > 0 && uv[0].z > rl(0.0) {
+        let (pm, ia) = crate::uv::sheet_rgba(imgs.at((m.ti[5] as usize).minus(1)), uv, V3::zero());
+        let a = clamp(ia, rl(0.0), rl(1.0));
+        if a > rl(1e-6) {
+            let keep = 1.0 - a;
+            if m.ink_color.x >= rl(0.0) {
+                out.base = out.base.mul(keep).add(m.ink_color.mul(a));
+            } else {
+                let pm_c = v3(clamp(pm.x, rl(0.0), a), clamp(pm.y, rl(0.0), a), clamp(pm.z, rl(0.0), a));
+                out.base = out.base.mul(keep).add(pm_c);
+            }
+            out.metallic *= keep;
+            out.rough = out.rough * keep + 0.35 * a;
+            out.transmission *= keep;
+            out.ior = out.ior * keep + 1.5 * a;
+            out.f0 = out.f0 * keep + 0.04 * a;
+            out.sheen *= keep;
+            out.edge = out.edge.mul(keep);
+            out.asp = out.asp * keep + a;
+            out.emit = out.emit.mul(keep);
+            out.sss_scale = keep;
+        }
+    }
+    (out, nn)
 }
 
 /// Another number from 0 to 1 out of the one that `hash` gave.
@@ -2145,6 +2170,7 @@ impl<'a> Ctx<'a> {
             asp: rl(1.0),
             bt: s.ng,
             lam: if flying { 3 } else { 2 },
+            sss_scale: rl(1.0),
         }
     }
 }
@@ -2293,7 +2319,7 @@ fn sample_emitter(c: &Ctx, p: V3, rng: &mut Rng) -> Option<(V3, Real, V3, Real)>
     let pdf = (*c.emit_lum.at(lo)) * dist2 / (c.emit_total * cos_l);
     let mi = (*c.bvh.attrs.at(k)).mat as usize;
     let mt = &(*c.mats.at(mi));
-    let plain = mt.ti[0] == 0 && (mt.sk == 0 || (mt.sk != SH_WINDOWS && mt.lit <= rl(0.0)));
+    let plain = mt.ti[0] == 0 && mt.ti[5] == 0 && (mt.sk == 0 || (mt.sk != SH_WINDOWS && mt.lit <= rl(0.0)));
     let le = if plain { le } else { c.material(mi, q, ng, (k, r1 * (1.0 - r2), r1 * r2), wi, rl(1e3), rl(0.0)).0.emit };
     Some((wi, dist * (1.0 - 1e-5), le, pdf))
 }
@@ -2645,7 +2671,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         if raw.sss > rl(0.0) && s.front && raw.sss_radius.max_comp() > travel * c.pix * 4.0 {
             // Subsurface, where a pixel is fine enough to show it: half the time the light goes in and walks (weight 2 x the diffuse
             // share), else the surface keeps only its gloss and the non-subsurface diffuse.
-            let sw = clamp(raw.sss, rl(0.0), rl(1.0)) * (1.0 - m.metallic);
+            let sw = clamp(raw.sss, rl(0.0), rl(1.0)) * (1.0 - m.metallic) * m.sss_scale;
             if rng.f() < 0.5 * sw {
                 let alb = if raw.sss_color.max_comp() > rl(0.0) { raw.sss_color } else { m.base };
                 match walk(c, raw, alb, s.p, s.ng, n, wo, m.ior, rng, st) {
@@ -3664,7 +3690,7 @@ fn rest_records(mt: &mut Material, idx: &Vec<u32>, vs: &Vec<V3>, eb: u32, edges:
 #[inline(never)]
 
 fn uv_records(mt: &mut Material, uv: &Vec<V3>, eb: u32, edges: &mut Vec<V3>) -> u32 {
-    if mt.ti == [0; 5] || uv.is_empty() {
+    if mt.ti == [0; 6] || uv.is_empty() {
         return eb;
     }
     mt.tscale = rl(-uv.len().f64());
@@ -3993,7 +4019,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
         world.horizon = V3::splat(rl(if own { 0.55 } else { 0.38 }));
         world.bottom = world.horizon;
         let g = &rs.ground_mat;
-        if g.sk == 0 && g.color.x == rl(0.6) && g.ti == [0; 5] {
+        if g.sk == 0 && g.color.x == rl(0.6) && g.ti == [0; 6] {
             world.sweep = lo.add(hi).mul(rl(0.5));
             world.sweep.z = hi.sub(lo).len() * 0.5;
             // White things stand out from the floor.

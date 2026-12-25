@@ -70,7 +70,8 @@ inline LightSample emissive_sample(const thread Scene &sc, float3 p, thread Rng 
     float pdf = e.lum * dsq / (total * co);
     const device RawMat &raw = sc.materials[as_type<uint>(sc.attrs[e.tri].n0.w)];
     float3 le = raw.emission.xyz;
-    if (raw.pattern.x != 0.0f || raw.images.x > 0) {
+    uint ink = as_type<uint>(raw.sssColor.w) >> 24;
+    if (raw.pattern.x != 0.0f || raw.images.x > 0 || ink > 0u) {
         float3 n = ng;
         le = material_at(sc, raw, q, n, e.tri, wi, 1000.0f, 0.0f).emit;
     }
@@ -125,7 +126,7 @@ inline float3 sample_diffuse(float3 n, thread Rng &rng) {
 inline bool scatter(const thread Scene &sc, const device RawMat &raw, thread Mat &m,
                     thread Hit &s, thread float3 &n, thread float3 &wo,
                     thread float3 &beta, thread Rng &rng) {
-    float weight = saturate(raw.fx.w) * (1.0f - m.metallic);
+    float weight = saturate(raw.fx.w) * (1.0f - m.metallic) * m.sss_scale;
     if (rng.f() >= 0.5f * weight) {
         m.base *= 1.0f - weight;
         beta /= 1.0f - 0.5f * weight;
