@@ -263,6 +263,45 @@ inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const 
     return n > 1.0f ? mix(c, mat_around(im, pixels, mat_smaller(copy), uv), saturate(n - 1.0f)) : c;
 }
 
+inline float4 mat_pixel4(ImageInfo im, const device float4 *pixels, uint3 copy, float x, float y) {
+    uint i = copy.x + (uint(y) % copy.z) * copy.y + uint(x) % copy.y;
+    return pixels[im.offset + min(i, max(im.length, 1u) - 1u)];
+}
+
+inline float4 mat_lerp4(float4 a, float4 b, float t) {
+    return float4(mix(a.xyz, b.xyz, t), mix(a.w, b.w, t));
+}
+
+inline float4 mat_around4(ImageInfo im, const device float4 *pixels, uint3 copy, float2 uv) {
+    float x = fract(uv.x) * float(copy.y) + float(copy.y) - 0.5f;
+    float y = (1.0f - fract(uv.y)) * float(copy.z) + float(copy.z) - 0.5f;
+    float4 c0 = mat_lerp4(mat_pixel4(im, pixels, copy, x, y), mat_pixel4(im, pixels, copy, x + 1.0f, y), fract(x));
+    float4 c1 = mat_lerp4(mat_pixel4(im, pixels, copy, x, y + 1.0f), mat_pixel4(im, pixels, copy, x + 1.0f, y + 1.0f), fract(x));
+    return mat_lerp4(c0, c1, fract(y));
+}
+
+inline float4 mat_sheet4(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
+    if (!im.width || !im.height || !im.length) return float4(0.0f);
+    float2 uv = sheet.at.xy + float2(dot(offset, sheet.u) / float(im.width), dot(offset, sheet.v) / float(im.height));
+    if (!isfinite(uv.x) || !isfinite(uv.y)) return float4(0.0f);
+    float n = sheet.at.z * float(max(im.width, im.height));
+    uint3 copy = uint3(0u, im.width, im.height);
+    for (; n >= 2.0f && copy.x < im.length; n *= 0.5f) copy = mat_smaller(copy);
+    float4 c = mat_around4(im, pixels, copy, uv);
+    return n > 1.0f ? mat_lerp4(c, mat_around4(im, pixels, mat_smaller(copy), uv), saturate(n - 1.0f)) : c;
+}
+
+inline float mat_lin_srgb(float x) {
+    return x <= 0.04045f ? x / 12.92f : pow((x + 0.055f) / 1.055f, 2.4f);
+}
+
+inline float3 mat_unpack_ink_color(uint packed) {
+    float r = float((packed >> 2) & 1023u) * (1.0f / 1023.0f);
+    float g = float((packed >> 12) & 1023u) * (1.0f / 1023.0f);
+    float b = float((packed >> 22) & 1023u) * (1.0f / 1023.0f);
+    return float3(mat_lin_srgb(r), mat_lin_srgb(g), mat_lin_srgb(b));
+}
+
 // Match turn() in render.rt. The transpose maps noise gradients back to the part.
 constant float3x3 mat_turn = float3x3(float3(0.0f, -0.8f, -0.6f),
                                      float3(0.8f, 0.36f, -0.48f),
@@ -429,7 +468,8 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     float tile = m.pattern.w < 0.0f ? 1.0f : max(m.pattern.w, 1e-3f);
     bool laid = sheet.at.z > 0.0f;
 #define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sheet, offset) : mat_photo(info[(i)-1u], pixels, pw, offset, n, tile))
-    uint more = as_type<uint>(m.sssColor.w), coat = more & 0xffffu, tilt = more >> 16;
+    uint more = as_type<uint>(m.sssColor.w), coat = more & 0xffu, tilt = (more >> 16) & 0xffu, ink = more >> 24;
+    bool has_ink_color = (more & 0x100u) != 0u;
     if (m.images.x > 0) {
         float3 c = LOOK(m.images.x, float3(0.0f));
         out.base = c * m.color.xyz;
@@ -464,8 +504,35 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     out.edge = m.edge.xyz;
     out.asp = sqrt(1.0f - 0.9f*saturate(m.finish.z));
     // Spun grooves are circular, sunburst grooves radial. Roughness runs across them.
-    out.bt = m.images.w == 1u ? float3(local.x, local.y, 0.0f) :
-             m.images.w == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f);
+    uint brush = m.images.w & 3u;
+    out.bt = brush == 1u ? float3(local.x, local.y, 0.0f) :
+             brush == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f);
+    out.sss_scale = 1.0f;
     out.lam = false;
+    // Straight-RGBA ink overlay: alpha=0 keeps substrate, alpha=1 is opaque non-metallic satin ink
+    // (roughness 0.35, f0 0.04). Clearcoat/normal stay on top so varnish and relief coexist.
+    if (ink > 0u && laid) {
+        float4 rgba = mat_sheet4(info[ink - 1u], pixels, sheet, float3(0.0f));
+        float a = clamp(rgba.w, 0.0f, 1.0f);
+        if (a > 1e-6f) {
+            float keep = 1.0f - a;
+            if (has_ink_color) {
+                out.base = out.base * keep + mat_unpack_ink_color(m.images.w) * a;
+            } else {
+                float3 pm_c = clamp(rgba.xyz, float3(0.0f), float3(a));
+                out.base = out.base * keep + pm_c;
+            }
+            out.metallic *= keep;
+            out.rough = out.rough * keep + 0.35f * a;
+            out.transmission *= keep;
+            out.ior = out.ior * keep + 1.5f * a;
+            out.f0 = out.f0 * keep + 0.04f * a;
+            out.sheen *= keep;
+            out.edge *= keep;
+            out.asp = out.asp * keep + a;
+            out.emit *= keep;
+            out.sss_scale = keep;
+        }
+    }
     return out;
 }

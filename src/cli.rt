@@ -6,7 +6,7 @@ use crate::lang::*;
 use crate::math::*;
 use crate::mesh::*;
 use crate::num::parse_f64;
-use crate::uv::{self, byte, decode_png, shrink};
+use crate::uv::{self, byte, decode_png, decode_png_rgba, shrink};
 use crate::text::{fail, Fail, Words, find, has, is, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
 use crate::{export, files, read, render};
 use crate::conv::{Strict, ToF64, ToUsize};
@@ -551,14 +551,30 @@ fn load_images(sc: &mut Scene) -> Result<(), Fail> {
     let small = sc.uv_maps();
     for (i, f) in sc.tex.iter().enumerate() {
         if !f.is_empty() {
+            let slot = i.up();
+            let env = slot == sc.tex.len();
+            let is_ink = |m: &Material| m.ti[5] as usize == slot;
+            let is_other = |m: &Material| m.ti[0] as usize == slot || m.ti[1] as usize == slot || m.ti[2] as usize == slot || m.ti[3] as usize == slot || m.ti[4] as usize == slot;
+            let ink = sc.parts.iter().any(|p| is_ink(&p.1.mat)) || is_ink(&sc.render.ground_mat);
+            let other = env || sc.parts.iter().any(|p| is_other(&p.1.mat)) || is_other(&sc.render.ground_mat);
+            if ink && other {
+                return Err(words!(m!("can't reuse the same picture "), f, m!(" for ink_tex= and another map role")));
+            }
             let d = read_bytes("can't read the picture ", f)?;
-            let png = d.starts_with(b"\x89PNG");
-            let color = |m: &Material| m.ti[0] as usize == i.up();
-            let got = if png { decode_png(&d, sc.parts.iter().any(|p| color(&p.1.mat)) || color(&sc.render.ground_mat)) } else { decode_hdr(&d) };
-            let Some((w, h, px)) = got else {
-                return Err(words!(m!("can't read the picture "), f, m!(": not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)")));
+            let mut im = if ink {
+                let Some((w, h, px, alpha)) = decode_png_rgba(&d, true) else {
+                    return Err(words!(m!("can't read the ink picture "), f, m!(": expected a valid straight RGBA PNG of 8 or 16 bits (not interlaced)")));
+                };
+                Img { w, h, px, alpha }
+            } else {
+                let png = d.starts_with(b"\x89PNG");
+                let color = |m: &Material| m.ti[0] as usize == slot;
+                let got = if png { decode_png(&d, sc.parts.iter().any(|p| color(&p.1.mat)) || color(&sc.render.ground_mat)) } else { decode_hdr(&d) };
+                let Some((w, h, px)) = got else {
+                    return Err(words!(m!("can't read the picture "), f, m!(": not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)")));
+                };
+                Img { w, h, px, alpha: Vec::new() }
             };
-            let mut im = Img { w, h, px };
             if small {
                 shrink(&mut im);
             }
@@ -662,7 +678,17 @@ fn prepare_frame(it: &mut Interp, src: &str, o: &Opts, at: Real, n: usize, fps: 
         let (tex, images) = (std::mem::take(&mut it.scene.tex), std::mem::take(&mut it.scene.images));
         eval_loaded(it, src, o, at, n, fps).map_err(|e| words!(w!("frame "), at.to_usize(), w!(": "), e))?;
         let sc = &mut it.scene;
-        if same && !images.is_empty() && tex.len() == sc.tex.len().plus(1) && sc.tex.iter().chain([&sc.world.hdri]).zip(tex.iter()).all(|(a, b)| is(a, b)) {
+        let same_roles = same
+            && !images.is_empty()
+            && tex.len() == sc.tex.len().plus(1)
+            && sc.tex.iter().chain([&sc.world.hdri]).zip(tex.iter()).all(|(a, b)| is(a, b))
+            && images.iter().enumerate().all(|(i, im)| {
+                let slot = i.up();
+                let is_ink = |m: &Material| m.ti[5] as usize == slot;
+                let ink = sc.parts.iter().any(|p| is_ink(&p.1.mat)) || is_ink(&sc.render.ground_mat);
+                !im.alpha.is_empty() == ink
+            });
+        if same_roles {
             sc.tex = tex;
             sc.images = images;
         }
@@ -1065,6 +1091,9 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let mut warns = if o.quiet { found } else { warnings(sc, found) };
     if sc.has_coat_map() && o.outs.iter().any(|p| ends_with_ci(p, ".glb")) {
         warns.put(t!("GLB export omits clearcoat_tex").text());
+    }
+    if sc.has_ink_map() && o.outs.iter().any(|p| ends_with_ci(p, ".glb")) {
+        warns.put(t!("GLB export omits ink_tex (render only)").text());
     }
     if !o.outs.is_empty() && picked(sc, &chosen).iter().any(|p| p.1.mat.fur().is_some()) {
         warns.put(t!("fur() shows in renders only: the file has the part without its strands").text());

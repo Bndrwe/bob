@@ -478,7 +478,7 @@ pub fn write(parts: &Vec<(&str, &Mesh)>, sc: &Scene, takes: &Vec<Take>, spans: &
         // Use the same safe-to-share placements as GLB. Keep world-space
         // geometry for animated parts, shape targets and box-projected maps.
         let copy = if bound || !t.path.is_empty() || tracks.at(i).has_shapes() ||
-            (part.mat.ti != [0; 5] && part.mat.uv().is_empty()) {
+            (part.mat.ti != [0; 6] && part.mat.uv().is_empty()) {
             None
         } else {
             instances.and_then(|v| v.placements.at(i).as_ref())
@@ -514,7 +514,7 @@ pub fn write(parts: &Vec<(&str, &Mesh)>, sc: &Scene, takes: &Vec<Take>, spans: &
         let geo = f.reserve();
         // Bob's box projection uses the image width as one tile on either axis.
         // Prefer the colour map for the aspect if the maps disagree.
-        let ti = mesh.mat.ti.iter().find(|ti| **ti != 0).copied().unwrap_or(0);
+        let ti = mesh.mat.ti.iter().take(5).find(|ti| **ti != 0).copied().unwrap_or(0);
         let aspect = images.iter().find(|entry| entry.0 == ti).map_or(rl(1.0), |entry| rl(entry.2.w.f64()) / entry.2.h.max(1).f64());
         let fans = geometry(&mut f, geo, name, mesh, pivot, cm, aspect);
         f.link(geo, id, "");

@@ -426,19 +426,178 @@ pub fn smaller((at, w, h): (usize, usize, usize)) -> (usize, usize, usize) {
     (at.plus(w.times(h)), (w / 2).max(1), (h / 2).max(1))
 }
 
+/// A straight RGBA PNG picture (color type 6, 8 or 16 bits a channel, not interlaced), premultiplied
+/// by alpha on load so transparent pixels cannot bleed into filters or mipmaps. `srgb` converts RGB
+/// from sRGB to linear light; alpha always remains linear.
+pub fn decode_png_rgba(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>, Vec<Real>)> {
+    if b.len() < 33 || b.get(..8) != Some(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    if be(b, 8) != 13 || be(b, 12) != 0x49484452 {
+        return None;
+    }
+    let (w, h, depth, kind) = (be(b, 16), be(b, 20), byte(b, 24), byte(b, 25));
+    let (comp, filt, inter) = (byte(b, 26), byte(b, 27), byte(b, 28));
+    if w == 0 || h == 0 || kind != 6 || (depth != 8 && depth != 16) || comp != 0 || filt != 0 || inter != 0 {
+        return None;
+    }
+    let size = depth / 8;
+    let bpp = size.times(4);
+    let npix = w.checked_mul(h)?;
+    if npix > (1 << 25) {
+        return None;
+    }
+    let row = w.checked_mul(bpp)?.checked_add(1)?;
+    let total = row.checked_mul(h)?;
+    let mut z: Vec<u8> = Vec::new();
+    let (mut has_idat, mut seen_iend, mut i) = (false, false, 8usize);
+    while i < b.len() {
+        if i.checked_add(12).map_or(true, |end| end > b.len()) {
+            return None;
+        }
+        let (n, tag) = (be(b, i), be(b, i.plus(4)));
+        let start = i.plus(8);
+        if n > b.len().minus(start).saturating_sub(4) {
+            return None;
+        }
+        if tag == 0x74524e53 {
+            // tRNS is invalid for color type 6 (RGBA).
+            return None;
+        }
+        if tag == 0x49444154 {
+            has_idat = true;
+            for k in 0..n {
+                z.put(byte(b, start.plus(k)) as u8);
+            }
+        }
+        i = start.plus(n).plus(4);
+        if tag == 0x49454e44 {
+            seen_iend = true;
+            break;
+        }
+    }
+    if !has_idat || !seen_iend || z.len() < 6 {
+        discard(z);
+        return None;
+    }
+    let (cmf, flg) = (byte(&z, 0), byte(&z, 1));
+    if (cmf & 15) != 8 || (cmf >> 4) > 7 || cmf.times(256).plus(flg) % 31 != 0 || (flg & 32) != 0 {
+        discard(z);
+        return None;
+    }
+    let mut d = inflate(&z, total);
+    let mut ok = d.len() == total && adler(&d) as usize == be(&z, z.len().minus(4));
+    if ok {
+        let mut y = 0usize;
+        while y < h {
+            if byte(&d, y.times(row)) > 4 {
+                ok = false;
+                break;
+            }
+            y = y.up();
+        }
+    }
+    let mut px: Vec<V3> = Vec::new();
+    let mut alpha: Vec<Real> = Vec::new();
+    if ok {
+        unfilter(&mut d, row, bpp);
+        px = room(npix);
+        alpha = room(npix);
+        for p in 0..npix {
+            let at = row.times(p.over(w)).plus(1).plus(p.modulo(w).times(bpp));
+            let ch = |off: usize| -> Real {
+                if size == 1 {
+                    rl(byte(&d, off).f64()) / 255.0
+                } else {
+                    rl(byte(&d, off).times(256).plus(byte(&d, off.plus(1))).f64()) / 65535.0
+                }
+            };
+            let a = clamp(ch(at.plus(size.times(3))), rl(0.0), rl(1.0));
+            if a <= rl(0.0) {
+                px.put(V3::zero());
+                alpha.put(rl(0.0));
+            } else {
+                let c = v3(ch(at), ch(at.plus(size)), ch(at.plus(size.times(2))));
+                let c = if srgb { crate::lang::lin(c) } else { c };
+                px.put(c.mul(a));
+                alpha.put(a);
+            }
+        }
+    }
+    discard(d);
+    discard(z);
+    if ok { Some((w, h, px, alpha)) } else { None }
+}
+
 /// Adds ever smaller copies to a picture, each half the size of the last, which keep far away
-/// surfaces from shimmering.
+/// surfaces from shimmering. Ink maps average premultiplied RGB and alpha together.
 pub fn shrink(im: &mut Img) {
     let mut from = (0usize, im.w, im.h);
+    let has_a = !im.alpha.is_empty();
     while from.1.max(from.2) > 1 {
         let to = smaller(from);
         for i in 0..to.1.times(to.2) {
             // Between four pixels, a lookup gives their mean.
-            let c = around(im, from, (rl(i.modulo(to.1).f64()) + 0.5) / rl(to.1.f64()), -((rl(i.over(to.1).f64()) + 0.5) / rl(to.2.f64())));
-            im.px.put(c);
+            let (u, v) = ((rl(i.modulo(to.1).f64()) + 0.5) / rl(to.1.f64()), -((rl(i.over(to.1).f64()) + 0.5) / rl(to.2.f64())));
+            if has_a {
+                let (c, a) = around_rgba(im, from, u, v);
+                im.px.put(c);
+                im.alpha.put(a);
+            } else {
+                im.px.put(around(im, from, u, v));
+            }
         }
         from = to;
     }
+}
+
+/// Lookup of a repeating premultiplied RGBA picture at `uv` (see `Ctx::uv`), v up, moved by `off`
+/// texels. Returns `(premultiplied_rgb, alpha)`; non-finite UVs return zeros.
+pub fn sheet_rgba(im: &Img, uv: &[V3; 3], off: V3) -> (V3, Real) {
+    if im.px.is_empty() || im.alpha.is_empty() || im.w == 0 || im.h == 0 {
+        return (V3::zero(), rl(0.0));
+    }
+    let (w, h) = (rl(im.w.f64()), rl(im.h.f64()));
+    let (u, v) = (uv[0].x + off.dot(uv[1]) / w, uv[0].y + off.dot(uv[2]) / h);
+    if !u.is_finite() || !v.is_finite() {
+        return (V3::zero(), rl(0.0));
+    }
+    let mut n = uv[0].z * fmax(w, h);
+    let mut at = (0usize, im.w, im.h);
+    while n >= rl(2.0) && at.0 < im.px.len() {
+        at = smaller(at);
+        n = n * 0.5;
+    }
+    let (c0, a0) = around_rgba(im, at, u, v);
+    if n > rl(1.0) {
+        let (c1, a1) = around_rgba(im, smaller(at), u, v);
+        let t = clamp(n - 1.0, rl(0.0), rl(1.0));
+        (c0.lerp(c1, t), a0 + (a1 - a0) * t)
+    } else {
+        (c0, a0)
+    }
+}
+
+#[inline(never)]
+fn around_rgba(im: &Img, at: (usize, usize, usize), u: Real, v: Real) -> (V3, Real) {
+    let (w, h) = (rl(at.1.f64()), rl(at.2.f64()));
+    let (x, y) = ((u - u.floor()) * w + w - 0.5, (v.floor() + 1.0 - v) * h + h - 0.5);
+    let (s, t, x1, y1) = (x - x.floor(), y - y.floor(), x + 1.0, y + 1.0);
+    let (c00, a00) = pixel_rgba(im, at, x, y);
+    let (c10, a10) = pixel_rgba(im, at, x1, y);
+    let (c01, a01) = pixel_rgba(im, at, x, y1);
+    let (c11, a11) = pixel_rgba(im, at, x1, y1);
+    let c = c00.lerp(c10, s).lerp(c01.lerp(c11, s), t);
+    let a0 = a00 + (a10 - a00) * s;
+    let a1 = a01 + (a11 - a01) * s;
+    (c, a0 + (a1 - a0) * t)
+}
+
+#[inline(never)]
+fn pixel_rgba(im: &Img, (at, w, h): (usize, usize, usize), x: Real, y: Real) -> (V3, Real) {
+    let i = at.plus(y.to_usize().modulo(h).times(w)).plus(x.to_usize().modulo(w));
+    let j = i.min(im.px.len().saturating_sub(1));
+    (get(&im.px, j), im.alpha.get(j).copied().unwrap_or(rl(0.0)))
 }
 
 /// Lookup of a repeating picture at `uv` (see `Ctx::uv`), v up, moved by `off` texels: between the two

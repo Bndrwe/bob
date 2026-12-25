@@ -42,7 +42,7 @@ target/bob-metal view examples/material_spheres.pipe
 ```
 
 `view` opens a window that renders the script with the same Metal path tracer, so it shows
-what a final render gives. Saving the script, or a `.hdr`, `.obj` or `.stl` file it names,
+what a final render gives. Saving the script, or a `.hdr`, `.png`, `.obj` or `.stl` file it names,
 evaluates it again within about 30 ms and keeps the camera where it was. Errors and warnings
 appear over the image. While the camera moves, the window lowers resolution and samples to
 hold about 30 fps on the current machine and scene. When it stops, short passes at full
@@ -64,7 +64,7 @@ lights, texture data and geometry directly to Metal. There is no GLB round trip.
 
 Metal builds a triangle acceleration structure, traces paths, samples direct lighting and handles
 glass, subsurface scattering, procedural materials, photo textures (boxed or by OBJ UVs with mipmaps,
-including `normal_tex` and `clearcoat_tex`) and HDR environments. The GPU
+including `normal_tex`, `clearcoat_tex` and straight-RGBA `ink_tex` with optional `ink_color`) and HDR environments. The GPU
 also runs the guided denoiser, bloom, lens effects and tone mapping. Samples are accumulated in
 batches and large frames are split into tiles. Glass and alpha surfaces use transmissive shadow
 rays. Motion blur (`shutter > 0`) runs on the CPU.

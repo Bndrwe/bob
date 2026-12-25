@@ -133,7 +133,21 @@ fn f4(x: Real, y: Real, z: Real, w: Real) -> F4 {
     [x.to_f32(), y.to_f32(), z.to_f32(), w.to_f32()]
 }
 
+fn srgb_10bit(v: V3) -> u32 {
+    let enc = |x: Real| -> u32 {
+        let s = super::srgb(x.max(super::rl(0.0))).to_f32().clamp(0.0, 1.0);
+        ((s * 1023.0 + 0.5) as u32).min(1023)
+    };
+    (enc(v.x) << 2) | (enc(v.y) << 12) | (enc(v.z) << 22)
+}
+
 fn material(m: &Material, tex: Place) -> RawMat {
+    let has_ink_color = m.ink_color.x >= super::rl(0.0);
+    let more = m.ti[3] as u32
+        | (u32::from(has_ink_color) << 8)
+        | ((m.ti[4] as u32) << 16)
+        | ((m.ti[5] as u32) << 24);
+    let brush_ink = (m.brush as u32 & 3) | if has_ink_color { srgb_10bit(m.ink_color) } else { 0 };
     RawMat {
         fields: [
             xyz(m.color, m.alpha.to_f32()),
@@ -146,11 +160,11 @@ fn material(m: &Material, tex: Place) -> RawMat {
             xyz(m.edge, m.rough_var.to_f32()),
             xyz(tex.0, tex.1.to_f32()),
             xyz(m.sss_radius, f32::from_bits(m.rest)),
-            xyz(m.sss_color, f32::from_bits(m.ti[3] as u32 | (m.ti[4] as u32) << 16)),
+            xyz(m.sss_color, f32::from_bits(more)),
             xyz(tex.2, m.fin as f32),
             xyz(tex.3, m.fin_k.to_f32()),
         ],
-        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, m.brush as u32],
+        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, brush_ink],
     }
 }
 
@@ -235,6 +249,13 @@ pub(super) fn render(
     for (i, img) in ctx.imgs.iter().enumerate() {
         let start = pixels.len();
         let env = i + 1 == ctx.imgs.len() && !ctx.env.img.is_empty();
+        let has_alpha = !img.alpha.is_empty();
+        if env && has_alpha {
+            return Err("environment image cannot be used as ink_tex".to_owned());
+        }
+        if has_alpha && img.alpha.len() != img.px.len() {
+            return Err("incomplete ink texture alpha buffer".to_owned());
+        }
         // Pictures on by UVs have smaller copies behind them, and so has the sky then, which needs none.
         let px = if env { &img.px[..ctx.env.cdf.len()] } else { &img.px[..] };
         if start.saturating_add(px.len()) > u32::MAX as usize {
@@ -245,10 +266,18 @@ pub(super) fn render(
         if env {
             hdri = info;
         }
-        pixels.extend(px.iter().enumerate().map(|(j, &p)| xyz(p, if env { ctx.env.cdf[j].to_f32() } else { 0.0 })));
+        pixels.extend(px.iter().enumerate().map(|(j, &p)| {
+            xyz(p, if env { ctx.env.cdf[j].to_f32() } else if has_alpha { img.alpha[j].to_f32() } else { 0.0 })
+        }));
     }
     if ctx.mats.iter().flat_map(|m| m.ti).any(|id| id as usize > images.len()) {
         return Err("missing texture referenced by a material".to_owned());
+    }
+    if ctx.mats.iter().any(|m| m.ti[5] > 0 && ctx.imgs[m.ti[5] as usize - 1].alpha.is_empty()) {
+        return Err("ink_tex slot is missing its alpha channel".to_owned());
+    }
+    if ctx.mats.iter().any(|m| m.ti[5] > 0 && m.transmission > super::rl(0.0)) {
+        return Err("ink_tex is not supported with transmission>0".to_owned());
     }
     // The pieces of the strands of fur, for the build in ../gpu: Metal gets none. Each is its start and
     // radius, its way and how much that grows, then in bits the way of the strand at both ends, how

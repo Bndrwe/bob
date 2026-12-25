@@ -1130,7 +1130,7 @@ impl Scene {
     /// Whether a part has pictures on it by its own UVs.
     #[inline(never)]
     pub fn uv_maps(&self) -> bool {
-        self.parts.iter().any(|p| !p.1.mat.uv().is_empty() && p.1.mat.ti != [0; 5])
+        self.parts.iter().any(|p| !p.1.mat.uv().is_empty() && p.1.mat.ti != [0; 6])
     }
 
     /// Whether a part has a coat of fur.
@@ -1142,6 +1142,11 @@ impl Scene {
     #[inline(never)]
     pub fn has_coat_map(&self) -> bool {
         self.parts.iter().any(|p| p.1.mat.ti[3] > 0) || self.render.ground_mat.ti[3] > 0
+    }
+
+    #[inline(never)]
+    pub fn has_ink_map(&self) -> bool {
+        self.parts.iter().any(|p| p.1.mat.ti[5] > 0) || self.render.ground_mat.ti[5] > 0
     }
 
     /// Whether no other part was made from part `name` (so it shows in renders).
@@ -3910,7 +3915,7 @@ impl Interp {
                 }
                 // Sculta's faces= paints only some faces; Bob has one material a part.
                 // Which picture has which number depends on what came before.
-                self.timed = self.timed || m.mat.ti != [0; 5];
+                self.timed = self.timed || m.mat.ti != [0; 6];
                 if a.kw(w!("faces")).is_some() {
                     self.note(words!(t!("mat(faces=) is not supported: the material covers the whole part")));
                 }
@@ -4382,7 +4387,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
     };
     m.sss_color = a.col(99, w!("sss_color"), m.sss_color);
     // A photo replaces the procedural pattern, untinted unless color= is given.
-    let ti = [tex_arg(a, w!("texture"), tex, m.ti[0]), tex_arg(a, w!("rough_tex"), tex, m.ti[1]), tex_arg(a, w!("bump_tex"), tex, m.ti[2]), m.ti[3], m.ti[4]];
+    let ti = [tex_arg(a, w!("texture"), tex, m.ti[0]), tex_arg(a, w!("rough_tex"), tex, m.ti[1]), tex_arg(a, w!("bump_tex"), tex, m.ti[2]), m.ti[3], m.ti[4], m.ti[5]];
     if ti != m.ti {
         m.set_shader("");
         if a.kw(w!("color")).is_none() {
@@ -4390,9 +4395,50 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
         }
         m.ti = ti;
     }
-    // A coat mask or a normal map leaves the underlying colour and procedural shader intact.
+    // A coat mask, normal map or ink map leaves the underlying colour and procedural shader intact.
     m.ti[3] = tex_arg(a, w!("clearcoat_tex"), tex, m.ti[3]);
     m.ti[4] = tex_arg(a, w!("normal_tex"), tex, m.ti[4]);
+    if let Some(v) = a.kw(w!("ink_tex")) {
+        match v {
+            Value::Str(f) if !nth(f, 0).is_empty() => m.ti[5] = tex_arg(a, w!("ink_tex"), tex, m.ti[5]),
+            _ => return Err(m!("mat: ink_tex= expects a non-empty PNG path string").fail()),
+        }
+    }
+    if let Some(v) = a.kw(w!("ink_color")) {
+        if m.ti[5] == 0 {
+            return Err(m!("mat: ink_color= requires ink_tex=").fail());
+        }
+        let srgb = match v {
+            Value::Str(s) => {
+                let b = s.as_bytes();
+                if b.len() != 7 || b.first().copied() != Some(b'#') {
+                    return Err(m!("mat: ink_color must be (r,g,b) or \"#rrggbb\"").fail());
+                }
+                let (Some(d1), Some(d2), Some(d3), Some(d4), Some(d5), Some(d6)) = (b.get(1), b.get(2), b.get(3), b.get(4), b.get(5), b.get(6)) else {
+                    return Err(m!("mat: ink_color must be (r,g,b) or \"#rrggbb\"").fail());
+                };
+                let (r0, r1, g0, g1, u0, u1) = match (hexd(*d1), hexd(*d2), hexd(*d3), hexd(*d4), hexd(*d5), hexd(*d6)) {
+                    (Some(r0), Some(r1), Some(g0), Some(g1), Some(u0), Some(u1)) => (r0, r1, g0, g1, u0, u1),
+                    _ => return Err(m!("mat: ink_color must be (r,g,b) or \"#rrggbb\"").fail()),
+                };
+                let h = |x: usize, y: usize| rl(x.f64()) * 16.0 + rl(y.f64());
+                v3(h(r0, r1), h(g0, g1), h(u0, u1)).mul(rl(1.0 / 255.0))
+            }
+            Value::List(xs) if xs.len() == 3 => match (xs.get(0), xs.get(1), xs.get(2)) {
+                (Some(Value::Num(x)), Some(Value::Num(y)), Some(Value::Num(z))) => v3(*x, *y, *z),
+                _ => return Err(m!("mat: ink_color must be (r,g,b) or \"#rrggbb\"").fail()),
+            },
+            _ => return Err(m!("mat: ink_color must be (r,g,b) or \"#rrggbb\"").fail()),
+        };
+        if !srgb.x.is_finite() || !srgb.y.is_finite() || !srgb.z.is_finite()
+            || srgb.x < rl(0.0) || srgb.x > rl(1.0)
+            || srgb.y < rl(0.0) || srgb.y > rl(1.0)
+            || srgb.z < rl(0.0) || srgb.z > rl(1.0)
+        {
+            return Err(m!("mat: ink_color components must be finite numbers between 0 and 1").fail());
+        }
+        m.ink_color = lin(srgb);
+    }
     m.tscale = fmax(a.num(99, w!("tscale"), m.tscale), rl(1e-3));
     // Pictures go on by the part's UVs, if it has them, unless told otherwise.
     let uv = a.boolean(99, w!("uv"), a.kw(w!("tscale")).is_none());
@@ -4401,6 +4447,12 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
     }
     if m.uv().is_empty() && (m.ti[4] > 0 || (uv && a.kw(w!("uv")).is_some())) {
         return Err(m!("mat: normal_tex= and uv=true need a part with UVs: load an OBJ that has vt lines").fail());
+    }
+    if m.ti[5] > 0 && m.uv().is_empty() {
+        return Err(m!("mat: ink_tex= needs a part with UVs and uv=true: load an OBJ with vt lines or call unwrap() first").fail());
+    }
+    if m.ti[5] > 0 && m.transmission > rl(0.0) {
+        return Err(m!("mat: ink_tex= is not supported with transmission>0").fail());
     }
     Ok(known || !a.kw.is_empty())
 }

@@ -37,6 +37,7 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
  clearcoat_tex= replaces clearcoat with boxed linear luminance (0..1, not in GLB)
  texture="f.hdr"|"f.png", rough_tex=, bump_tex=, tscale=tile m: photo maps boxed on in world space (tools/totex.py makes them); color= tints, emissive= lights the picture (signs, screens)
   An OBJ with UVs has them on by its UVs, and in the GLB, also normal_tex= (OpenGL, bump= strength); tscale= or uv=false boxes them on. PNG colour is sRGB, the rest linear
+ ink_tex="plate.png", uv=true: straight RGBA PNG ink overlay on OBJ UVs or after unwrap() (alpha 0 keeps substrate, 1 is opaque non-metallic satin ink, distinct from alpha= cutout; clearcoat/normal stay on top; not exported to GLB or FBX). Optional ink_color=(r,g,b)|"#rrggbb" replaces PNG RGB and uses only alpha
  round=m: edges shade as if rounded by m (render(round=) for all); by default a little, 0: sharp
  wear=0..1 smudges (presets are a little uneven and fabric is woven; wear=0: spotless); dirt=0..1 grime in crevices; aniso=0..1 brushed metal, brush=spun|sunburst grooves round|out from the vertical axis; rough_var=0..1 uneven gloss; edge=(r,g,b) metal grazing tint; plank=m wood boards m wide; vary=0..1 how much copies and alike pieces of a join differ (3 or more; 0: not)
 part | fur(length=m, density=1, thick=m, lift=0.5, clump=0.5, curl=0, jitter=0.4, lie=(0,0,-1), color=, tip=): hair, grass, carpet or plush on all of the part, after mat() and best last. fur() alone suits the size of the part; thick= is at the root

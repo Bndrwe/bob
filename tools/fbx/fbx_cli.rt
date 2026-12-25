@@ -62,7 +62,7 @@ fn fbx_images(sc: &Scene, chosen: &Vec<usize>) -> Result<Vec<(u8, bool, Img)>, F
     let mut images: Vec<(u8, bool, Img)> = Vec::new();
     for j in chosen {
         let mt = &sc.parts.at(*j).1.mat;
-        for (i, ti) in mt.ti.iter().enumerate() {
+        for (i, ti) in mt.ti.iter().take(5).enumerate() {
             let color = i == 0;
             if *ti == 0 || images.iter().any(|entry| entry.0 == *ti && entry.1 == color) {
                 continue;
@@ -73,7 +73,7 @@ fn fbx_images(sc: &Scene, chosen: &Vec<usize>) -> Result<Vec<(u8, bool, Img)>, F
             let Some((w, h, px)) = got else {
                 return Err(fail(cat!("FBX: expected a PNG or Radiance HDR image: ", path)));
             };
-            images.put((*ti, color, Img { w, h, px }));
+            images.put((*ti, color, Img { w, h, px, alpha: Vec::new() }));
         }
     }
     Ok(images)
@@ -220,6 +220,9 @@ fn fbx_file(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize,
     fbx_film(it, chosen, src, o, n, fps, &mut takes, &spans, &mut rec)?;
     fbx_variants(&it.scene, chosen, src, o, &takes, &mut rec)?;
     let images = fbx_images(&it.scene, chosen)?;
+    if it.scene.has_ink_map() {
+        once(&mut it.scene.warn, st("FBX export omits ink_tex (render only)"));
+    }
     let data = crate::fbx::write(&picked(&it.scene, chosen), &it.scene, &takes, &mut spans, &rec, fps, &images)?;
     for c in &spans {
         // A GLB of the same run tells of them itself.
