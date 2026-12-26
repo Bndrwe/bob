@@ -358,6 +358,38 @@ def run_engine(binary, path):
     return d
 
 
+def retry_statements(lines):
+    """Only retry simple assignments and defs with complete, leading-pipe lines."""
+    by_line, calls = {}, {}
+    # Sculta's reserved constants could reappear when dropping a helper's callers.
+    names = {"true", "True", "false", "False", "pi", "PI"}
+    group = None
+    for i, line in enumerate(lines):
+        # Mask strings before looking for comments or statement separators.
+        code = re.sub(r"""'[^']*'|"[^"]*"|#.*""", lambda m: "" if m[0].startswith("#") else "0", line).strip()
+        if not code:
+            continue
+        if re.search(r"""[;'"]|[|+*/=-]$|^\+""", code):
+            return {}, {}
+        if any(code.count(a) != code.count(b) for a, b in ("()", "[]", "{}")):
+            return {}, {}
+        if not code.startswith("|"):
+            group = None
+            head = re.match(r"def\s+(\w+)\s*\(|(\w+)\s*=(?!=)", code)
+            if head:
+                name = head[1] or head[2]
+                if name in names:  # Removing a reassignment could expose the previous value.
+                    return {}, {}
+                names.add(name)
+                group = ("def " + name if head[1] else name, [])
+        for pipe, call in re.findall(r"\|\s*(\w+)|\b(\w+)\s*\(", code):
+            calls.setdefault("def " + (pipe or call), []).append(group)
+        if group:
+            group[1].append(i)
+            by_line[i] = group
+    return by_line, calls
+
+
 def run_script(src, sculta=True, bob=True):
     with tempfile.NamedTemporaryFile("w", suffix=".pipe", delete=False) as f:
         f.write(src)
@@ -365,11 +397,9 @@ def run_script(src, sculta=True, bob=True):
     try:
         b = run_engine(BOB, path) if bob else None
         s = run_engine(SCULTA, path) if sculta and HAVE_SCULTA else None
-        # Sculta aborts the whole script on an empty boolean result (or other
-        # per-line invariant errors); drop that line and retry so the other
-        # parts can still be compared.
-        lines = src.splitlines()
-        # name -> "empty" | "skip" | "invalid" (ill-formed geometry) | "dep" (depends on a dropped part)
+        # Sculta can abort on a single part. Never leave its pipes on another part.
+        lines = src.split("\n")
+        statements = None
         dropped = {}
         for _ in range(8):
             if not s or s.get("ok") or s.get("crash"):
@@ -378,25 +408,49 @@ def run_script(src, sculta=True, bob=True):
             if not m:
                 break
             ln = int(m.group(1)) - 1
-            if not (0 <= ln < len(lines)) or lines[ln].startswith("#"):
-                break
+            if statements is None:
+                statements, calls = retry_statements(lines)
             err = str(s.get("error", ""))
-            name = lines[ln].split("=")[0].strip()
+            if ln not in statements or lines[ln].startswith("#") or "cannot assign to built-in" in err:
+                s["incomplete"] = f"unsafe retry at line {ln + 1}"
+                break
+            name, indices = statements[ln]
+            # A call could silently resolve to a Sculta built-in after removing a def.
+            users = [g for g in calls.get(name, ()) if g is not statements[ln]]
+            if any(not g or g[0].startswith("def ") for g in users):
+                s["incomplete"] = f"ambiguous uses of {name}"
+                break
             um = re.search(r"unknown identifier '([^']+)'", err)
             if um:
-                dropped[name] = "invalid" if dropped.get(um.group(1)) == "invalid" else "dep"
+                # Preserve inherited exclusions on assignments, but do not create
+                # new ones when attributing an error on a pipe to its owner.
+                inherited = ln == indices[0] and dropped.get(um.group(1)) == "invalid"
+                dropped[name] = "invalid" if inherited else "dep"
             elif "empty result" in err:
-                dropped[name] = "empty"
+                # Only a named result is a reference for the whole part, not an empty operand.
+                final = err.startswith(f"line {ln + 1}: invariant violation on '{name}': empty result")
+                dropped[name] = "empty" if final and ln == indices[0] else "unsupported"
             elif "matched 0 edges" in err or "found no flat top" in err:
                 dropped[name] = "skip"  # Sculta refuses a no-op; Bob treats it as identity
+            elif (ln != indices[0] or name.startswith("def ") or "unsupported" in err or
+                  "unknown function" in err or "unknown keyword argument" in err):
+                dropped[name] = "unsupported"
             else:
                 dropped[name] = "invalid"
                 if os.environ.get("FUZZ_DEBUG"):
                     print("sculta rejected:", err[:160], file=sys.stderr)
-            lines[ln] = "# dropped: " + lines[ln]
+            for key, rows in [statements[ln], *users]:
+                if key != name and key in dropped:
+                    continue
+                dropped.setdefault(key, "dep")
+                for i in rows:
+                    lines[i] = "# dropped: " + lines[i]
             with open(path, "w") as f:
-                f.write("\n".join(lines) + "\n")
+                f.write("\n".join(lines))
             s = run_engine(SCULTA, path)
+        else:
+            if not s.get("ok"):
+                s["incomplete"] = "retry limit: " + str(s.get("error", ""))
         if s is not None and dropped:
             s["dropped"] = dropped
     finally:
@@ -404,7 +458,7 @@ def run_script(src, sculta=True, bob=True):
     return b, s
 
 
-def check(b, s, only=None, loose=()):
+def check(b, s, only=None, loose=(), compared=None):
     """Returns a list of (kind, part, detail). `only` restricts to one (kind, part).
     `loose`: base part names whose Sculta volume comparison is skipped (their
     tree contains shell, whose offset construction legitimately differs)."""
@@ -429,6 +483,8 @@ def check(b, s, only=None, loose=()):
     sp = s.get("parts", {}) if sok else {}
     for name, p in bp.items():
         if want("sculta", name) and dropped.get(name) == "empty" and sok:
+            if compared is not None:
+                compared.add(name)
             ref = max([abs(v["volume"]) for v in bp.values()] + [1e-300])
             if p["volume"] > 1e-3 * ref:
                 fails.append(("sculta", name, f"bob v={p['volume']:.6g} c={p['components']} | sculta: empty result"))
@@ -436,6 +492,8 @@ def check(b, s, only=None, loose=()):
             fails.append(("wt", name, f"watertight={p['watertight']} nm={p.get('non_manifold_edges')} b={p.get('boundary_edges')}"))
         q = sp.get(name)
         if want("sculta", name) and q and q.get("watertight") and q.get("consistent_winding", True):
+            if compared is not None:
+                compared.add(name)
             dv = abs(p["volume"] - q["volume"]) / max(abs(q["volume"]), 1e-300)
             if q["volume"] == 0 and p["volume"] == 0:
                 dv = 0
@@ -849,8 +907,9 @@ def check_normals(src):
     return [] if worst < 3e-3 else [("normals", "*", f"normal off by {worst:.4f}")]
 
 
-def check_file(path):
-    src = open(path).read()
+def check_file(path, coverage=None):
+    with open(path) as f:
+        src = f.read()
     m = re.search(r"^# check: (\S+) (\S+)", src, re.M)
     if not m:
         return None
@@ -872,9 +931,33 @@ def check_file(path):
     lm = re.search(r"^# loose: (.*)$", src, re.M)
     loose = set(lm.group(1).split()) if lm else set()
     b, s = run_script(src)
-    if kind == "all":
-        return check(b, s, loose=loose)
-    return check(b, s, only=(kind, part if kind != "crash" else None), loose=loose)
+    only = None if kind == "all" else (kind, part if kind != "crash" else None)
+    # A crash repro also relies on Sculta if Bob returned an ordinary error.
+    needs_ref = kind in ("all", "sculta") or (kind == "crash" and not b.get("ok") and not b.get("crash"))
+    if coverage is None or s is None or not needs_ref:
+        return check(b, s, only, loose)
+
+    # Count checks that ran, not merely names in the response. Keep coverage
+    # separate from failures: the minimizer only understands actual failures.
+    compared = set()
+    fails = check(b, s, only, loose, compared)
+    requested = set(b.get("parts", {})) if kind == "all" else {part}
+    missing = requested - compared
+    dropped = s.get("dropped", {})
+    if not s.get("ok") or not b.get("ok"):
+        tag = "INCOMPLETE"
+        why = s.get("incomplete") or s.get("error") or b.get("error") or "evaluation failed"
+    elif missing or not requested:
+        tag = "PARTIAL" if compared else "SKIP"
+        reason = "approximate" if s.get("boolean_approximate") else "no usable reference"
+        labels = {"dep": "dependency", "skip": "no-op", "invalid": "rejected"}
+        reasons = {n: labels.get(r, r) for n, r in dropped.items()}
+        why = ", ".join(f"{n} ({reasons.get(n, reason)})" for n in sorted(missing)) or "no parts"
+    else:
+        return fails
+    print(f"{os.path.basename(path)}: Sculta compared {len(compared)}/{len(requested)}; {why}", file=sys.stderr)
+    coverage.update(tag=tag, required=kind == "sculta" or tag == "INCOMPLETE")
+    return fails
 
 
 # ---------------------------------------------------------------- handmade cases
@@ -987,7 +1070,13 @@ def main():
     if args.cmd == "check":
         bad = 0
         for f in args.files:
-            res = check_file(f)
+            coverage = {}
+            res = check_file(f, coverage)
+            if coverage and not res:
+                print(f"{coverage['tag']:5} {os.path.basename(f)}")
+                if coverage["required"] or args.expect == "fail":
+                    bad += 1
+                continue
             failing = bool(res)
             tag = "FAIL" if failing else "PASS"
             if (args.expect == "fail") != failing:
