@@ -323,7 +323,7 @@ def test_batch(c, d):
     check(not r["result"]["isError"] and body(r).startswith("2/2 ok")
           and all(os.path.isfile(os.path.join(d, "many", name + "." + ext)) for name in ("cup", "plate") for ext in formats),
           "batch: several scripts, several formats")
-    # The temporary scripts live on the volume of cwd. Check how that volume treats case.
+    # Check both the export-volume probe (with out_dir) and temporary-script staging (without out_dir).
     out = os.path.join(d, "cases")
     os.mkdir(out)
     r = c.call("eval", {"scripts": {"Frame": "red = box(1)", "frame": "blue = box(3)"}, "cwd": d, "out_dir": "cases"})
@@ -334,6 +334,14 @@ def test_batch(c, d):
         rows = [json.loads(line) for line in body(r).splitlines()[1:]]
         check(not r["result"]["isError"] and [list(row["parts"]) for row in rows] == [["red"], ["blue"]]
               and sorted(os.listdir(out)) == ["Frame.glb", "frame.glb"], "batch: distinct names keep both scripts")
+    r = c.call("eval", {"scripts": {"Frame": "red = box(1)", "frame": "blue = box(3)"}, "cwd": d})
+    if os.path.exists(os.path.join(d, "CASES")):
+        check(r["result"]["isError"] and "same file as another script" in body(r),
+              "batch: refuse colliding temporary scripts without out_dir")
+    else:
+        rows = [json.loads(line) for line in body(r).splitlines()[1:]]
+        check(not r["result"]["isError"] and [list(row["parts"]) for row in rows] == [["red"], ["blue"]],
+              "batch: distinct temporary scripts without out_dir keep both scripts")
     check(not [f for f in os.listdir(d) if f.startswith(".bob-batch-")], "batch: leaves no temporary scripts")
     r = c.call("eval", {"script": sized, "sets": [{"depth": 1}], "cwd": d})
     check(r["result"]["isError"] and "no top-level" in body(r), "batch: an unknown variable is an error")
