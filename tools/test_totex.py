@@ -145,6 +145,15 @@ class TextureTests(unittest.TestCase):
                         got += n
         self.assertEqual(pos, len(body))
 
+    def test_max_keeps_short_horizontal_textures_in_proportion(self):
+        for size, want in [((128, 8), (32, 2)), ((128, 16), (32, 4)),
+                           ((128, 2), (32, 2)), ((8, 128), (8, 32))]:
+            with self.subTest(size=size):
+                im = Image.new("RGB", size, "red")
+                im.paste("blue", (0, im.height // 2, im.width, im.height))
+                self.assertEqual(self.convert(im, "--max", "32"),
+                                 self.convert(im.resize(want, Image.LANCZOS)))
+
     def test_main_fixes_sides_too_small_for_radiance(self):
         w, h, body = self.convert(Image.new("RGB", (4, 1), (255, 255, 255)))
         self.assertEqual((w, h), (8, 2))
