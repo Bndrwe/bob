@@ -32,18 +32,7 @@ impl Clone for Poly {
 impl Poly {
     #[inline(never)]
     fn from_pts(v: Vec<V3>) -> Option<Poly> {
-        // Newell normal for robustness.
-        let mut n = V3::zero();
-        let k = v.len();
-        let mut i = 0;
-        while i < k {
-            let a = v[i];
-            let b = v[(i + 1) % k];
-            n.x += (a.y - b.y) * (a.z + b.z);
-            n.y += (a.z - b.z) * (a.x + b.x);
-            n.z += (a.x - b.x) * (a.y + b.y);
-            i += 1;
-        }
+        let n = ring_normal(v.len(), |i| *v.at(i));
         if n.len() < rl(1e-20) {
             return None;
         }
@@ -52,7 +41,7 @@ impl Poly {
     }
     #[inline(never)]
     fn flip(&mut self) {
-        self.v.reverse();
+        back(&mut self.v);
         self.n = self.n.neg();
         self.w = -self.w;
     }
@@ -74,9 +63,9 @@ const SPANNING: u8 = 3;
 fn middle(v: &Vec<V3>) -> V3 {
     let mut c = V3::zero();
     for p in v {
-        c = c.add(*p);
+        c = c.add_far(p);
     }
-    c.mul(rl(1.0) / v.len().f64_in())
+    c.mul(rl(1.0) / v.len().f64())
 }
 
 /// Splits `p` by the plane, pushing pieces into the four lists.
@@ -94,7 +83,7 @@ fn split(
     let mut types: Vec<u8> = room(k);
     let mut i = 0;
     while i < k {
-        let t = pl.n.dot(p.v[i]) - pl.w;
+        let t = pl.n.dot_far(&p.v[i]) - pl.w;
         let ty = if t < -eps {
             BACK
         } else if t > eps {
@@ -104,10 +93,10 @@ fn split(
         };
         ptype |= ty;
         types.put(ty);
-        i += 1;
+        i = i.up();
     }
     if ptype == COPLANAR {
-        if pl.n.dot(p.n) > rl(0.0) {
+        if pl.n.dot_far(&p.n) > rl(0.0) {
             cof.put(p);
         } else {
             cob.put(p);
@@ -133,12 +122,12 @@ fn split(
                 b.put(vi);
             }
             if (ti | tj) == SPANNING {
-                let t = (pl.w - pl.n.dot(vi)) / pl.n.dot(vj.sub(vi));
+                let t = (pl.w - pl.n.dot_far(&vi)) / pl.n.dot_far(&vj.sub(vi));
                 let v = vi.lerp(vj, t);
                 f.put(v);
                 b.put(v);
             }
-            i += 1;
+            i = i.up();
         }
         if f.len() >= 3 {
             front.put(Poly { v: f, n: p.n, w: p.w, id: p.id, tag: p.tag });
@@ -147,27 +136,28 @@ fn split(
             back.put(Poly { v: b, n: p.n, w: p.w, id: p.id, tag: p.tag });
         }
     }
+    free!(types);
 }
 
 #[derive(Drop)]
 struct Node {
     plane: Option<Plane>,
-    front: usize, // 0 = none (index 0 is never a child)
-    back: usize,
+    /// The nodes in front and behind; 0 = none (index 0 is never a child).
+    sides: [usize; 2],
     polys: Vec<Poly>,
+    /// The box of all polygons here and below; without end until compute_boxes().
+    bx: (V3, V3),
 }
 
 #[derive(Drop)]
 struct Bsp {
     nodes: Vec<Node>,
-    /// Bounding box of all polygons in each node's subtree.
-    boxes: Vec<(V3, V3)>,
 }
 
 impl Bsp {
     fn new(polys: Vec<Poly>) -> Bsp {
-        let mut b = Bsp { nodes: Vec::new(), boxes: Vec::new() };
-        b.nodes.put(Node { plane: None, front: 0, back: 0, polys: Vec::new() });
+        let mut b = Bsp { nodes: Vec::new() };
+        b.new_node();
         b.build(0, polys);
         b.compute_boxes();
         b
@@ -175,31 +165,23 @@ impl Bsp {
 
     #[inline(never)]
     fn compute_boxes(&mut self) {
-        let n = self.nodes.len();
-        self.boxes = filled(n, (V3::splat(rl(1e300)), V3::splat(rl(-1e300))));
         // Children always have larger indices than their parent.
-        let mut i = n;
+        let mut i = self.nodes.len();
         while i > 0 {
             i -= 1;
             let mut lo = V3::splat(rl(1e300));
             let mut hi = V3::splat(rl(-1e300));
             for p in &(*self.nodes.at(i)).polys {
-                for v in &p.v {
-                    lo = lo.min(*v);
-                    hi = hi.max(*v);
+                let b = poly_box(p);
+                (lo, hi) = (lo.min(b.0), hi.max(b.1));
+            }
+            for k in self.nodes.at(i).sides {
+                if k != 0 {
+                    let b = self.nodes.at(k).bx;
+                    (lo, hi) = (lo.min(b.0), hi.max(b.1));
                 }
             }
-            let f = (*self.nodes.at(i)).front;
-            let b = (*self.nodes.at(i)).back;
-            if f != 0 {
-                lo = lo.min((*self.boxes.at(f)).0);
-                hi = hi.max((*self.boxes.at(f)).1);
-            }
-            if b != 0 {
-                lo = lo.min((*self.boxes.at(b)).0);
-                hi = hi.max((*self.boxes.at(b)).1);
-            }
-            (*self.boxes.at_mut(i)) = (lo, hi);
+            self.nodes.at_mut(i).bx = (lo, hi);
         }
     }
 
@@ -211,25 +193,33 @@ impl Bsp {
                 Some(pl) => pl,
                 None => return true,
             };
-            let d = pl.n.dot(p) - pl.w;
-            if d >= rl(0.0) {
-                if node.front == 0 {
-                    return true;
-                }
-                id = node.front;
-            } else {
-                if node.back == 0 {
-                    return false;
-                }
-                id = node.back;
+            let front = pl.n.dot(p) - pl.w >= rl(0.0);
+            id = if front { node.sides[0] } else { node.sides[1] };
+            if id == 0 {
+                return front;
             }
         }
     }
 
     #[inline(never)]
     fn new_node(&mut self) -> usize {
-        self.nodes.put(Node { plane: None, front: 0, back: 0, polys: Vec::new() });
+        self.nodes.put(Node { plane: None, sides: [0; 2], polys: Vec::new(), bx: (V3::splat(rl(-1e300)), V3::splat(rl(1e300))) });
         self.nodes.len() - 1
+    }
+
+    /// Gives `polys` as work to the node in front of node id or behind it, made if there is none.
+    fn grow(&mut self, id: usize, front: bool, polys: Vec<Poly>, work: &mut Vec<(usize, Vec<Poly>)>) {
+        if polys.is_empty() {
+            discard(polys);
+            return;
+        }
+        let k = usize::from(!front);
+        let mut side = *self.nodes.at(id).sides.at(k);
+        if side == 0 {
+            side = self.new_node();
+            *self.nodes.at_mut(id).sides.at_mut(k) = side;
+        }
+        work.put((side, polys));
     }
 
     fn build(&mut self, root: usize, polys: Vec<Poly>) {
@@ -268,25 +258,10 @@ impl Bsp {
             }
             pour(cof, &mut (*self.nodes.at_mut(id)).polys);
             pour(cob, &mut (*self.nodes.at_mut(id)).polys);
-            if !fr.is_empty() {
-                if (*self.nodes.at(id)).front == 0 {
-                    let n = self.new_node();
-                    (*self.nodes.at_mut(id)).front = n;
-                }
-                work.put(((*self.nodes.at(id)).front, fr));
-            } else {
-                discard(fr);
-            }
-            if !bk.is_empty() {
-                if (*self.nodes.at(id)).back == 0 {
-                    let n = self.new_node();
-                    (*self.nodes.at_mut(id)).back = n;
-                }
-                work.put(((*self.nodes.at(id)).back, bk));
-            } else {
-                discard(bk);
-            }
+            self.grow(id, true, fr, &mut work);
+            self.grow(id, false, bk, &mut work);
         }
+        free!(work);
     }
 
     #[inline(never)]
@@ -300,9 +275,7 @@ impl Bsp {
                 pl.n = pl.n.neg();
                 pl.w = -pl.w;
             }
-            let t = node.front;
-            node.front = node.back;
-            node.back = t;
+            node.sides = [node.sides[1], node.sides[0]];
         }
     }
 
@@ -311,7 +284,7 @@ impl Bsp {
         let mut out = Vec::new();
         let mut work: Vec<(usize, Vec<Poly>)> = vec![(id, polys)];
         while let Some((nid, ps)) = work.pop() {
-            let node = &(*self.nodes.at(nid));
+            let node = &(*self.nodes.far(nid));
             let pl = match node.plane.as_ref() {
                 Some(p) => Plane { n: p.n, w: p.w },
                 None => {
@@ -323,7 +296,7 @@ impl Bsp {
             let mut bk = Vec::new();
             let mut cof = Vec::new();
             let mut cob = Vec::new();
-            let (blo, bhi) = if nid < self.boxes.len() { self.boxes[nid] } else { (V3::splat(rl(-1e300)), V3::splat(rl(1e300))) };
+            let (blo, bhi) = self.nodes.far(nid).bx;
             let pad = 1e-6 * (1.0 + bhi.sub(blo).len().min(rl(1e6)));
             for p in ps {
                 // A polygon away from every surface in this subtree is wholly
@@ -333,7 +306,7 @@ impl Bsp {
                     if self.point_outside(nid, middle(&p.v)) {
                         out.put(p);
                     } else {
-                        discard(p);
+                        let_go(p);
                     }
                     continue;
                 }
@@ -341,27 +314,19 @@ impl Bsp {
             }
             pour(cof, &mut fr);
             pour(cob, &mut bk);
-            if node.front != 0 {
-                work.put((node.front, fr));
+            if node.sides[0] != 0 {
+                work.put((node.sides[0], fr));
             } else {
                 pour(fr, &mut out);
             }
-            if node.back != 0 {
-                work.put((node.back, bk));
+            if node.sides[1] != 0 {
+                work.put((node.sides[1], bk));
             } else {
-                discard(bk);
+                free!(bk);
             }
         }
+        free!(work);
         out
-    }
-
-    fn clip_to(&mut self, other: &Bsp) {
-        let mut i = 0;
-        while i < self.nodes.len() {
-            let ps = std::mem::take(&mut self.nodes[i].polys);
-            self.nodes[i].polys = other.clip_polys(0, ps);
-            i += 1;
-        }
     }
 
     fn all(&self) -> Vec<Poly> {
@@ -376,35 +341,48 @@ impl Bsp {
 }
 
 /// Convex polygons of a mesh, each with the index of its face.
+///
+/// The corners of a warped quad, as in the wall of a loft, are in no one plane: cut in the plane between
+/// them it does not meet the faces beside it. So it goes as the two triangles it is drawn as, tagged HALF
+/// for from_polys to join again.
 #[inline(never)]
 fn to_polys(m: &Mesh) -> Vec<(Poly, usize)> {
-    let mut out = Vec::with_capacity(m.faces.len());
+    let mut out = Vec::new();
     let mut single = Mesh::new();
+    let ws = splits(m);
     let mut fi = 0;
     while fi < m.faces.len() {
         let f = &m.faces[fi];
-        if f.len() > 3 && !face_is_convex(m, f) {
+        let w = *ws.at(fi);
+        if w == 1 || w == 2 {
+            let (a, b) = quad_halves(f, w);
+            for t in [a, b] {
+                let v = corners_of(&m.verts, t);
+                if let Some(mut p) = Poly::from_pts(v) {
+                    p.tag = HALF;
+                    out.put((p, fi));
+                }
+            }
+        } else if f.len() > 3 && !face_is_convex(m, f) {
             // BSP splitting assumes convex polygons.
             single.verts.clear();
-            discard(std::mem::take(&mut single.faces));
+            empty(&mut single.faces);
             for i in f {
                 single.verts.put((*m.verts.at(*i as usize)));
             }
             let mut idx = Vec::new();
-            let mut i = 0;
-            while i < f.len() {
+            for i in 0..f.len() {
                 idx.put(i.u32_in());
-                i += 1;
             }
             single.faces.put(idx);
-            let (vs, ts) = single.tri_mesh();
+            let (mut vs, ts) = single.tri_mesh();
             for t in ts {
-                let v = vec![(*vs.at((*t.at(0)) as usize)), (*vs.at((*t.at(1)) as usize)), (*vs.at((*t.at(2)) as usize))];
+                let v = corners_of(&vs, t);
                 if let Some(p) = Poly::from_pts(v) {
                     out.put((p, fi));
                 }
             }
-            discard(vs);
+            free!(vs);
         } else {
             let mut v = room(f.len());
             for i in f {
@@ -416,30 +394,144 @@ fn to_polys(m: &Mesh) -> Vec<(Poly, usize)> {
         }
         fi += 1;
     }
-    discard(single);
+    let_go(single);
+    discard(ws);
     out
 }
 
+/// Mesh `m`, whose triangles are `tris`, cut by the planes that make `n` (rounded up) equal layers of
+/// the box from `lo` on with the size `sz` across x, y and z. Its faces are triangles then. If a face is
+/// warped or too small to have a direction, each triangle is cut into `pieces` x `pieces` instead.
+#[inline(never)]
+pub fn cut_cells(m: &Mesh, tris: &(Vec<V3>, Vec<[u32; 3]>), pieces: usize, lo: V3, sz: V3, n: V3) -> BoxMesh {
+    let eps = rl(1e-9) * (lo.len() + sz.len() + rl(1.0));
+    let mut all = Vec::new();
+    // The triangles of the faces that are not in `all`, and more for each warped face.
+    let mut left = 0;
+    if pieces > 1 {
+        for f in &m.faces {
+            left = left.plus(f.len().minus(2).plus(warped_quad(m, f)));
+        }
+        let mut ps = to_polys(m);
+        while let Some((p, _)) = ps.pop() {
+            left = left.plus(2).minus(p.v.len());
+            all.put(p);
+        }
+    }
+    if all.is_empty() || left != 0 {
+        return crate::ops::deform_grid(m, &tris.0, &tris.1, pieces, eps);
+    }
+    // How many layers there are to a length of 1.
+    let per = v3(n.x.ceil() / sz.x, n.y.ceil() / sz.y, n.z.ceil() / sz.z);
+    for a in 0..3 {
+        let dir = crate::ops::put(V3::zero(), a, rl(1.0));
+        let (from, thick) = (dir.dot_far(&lo), 1.0 / dir.dot_far(&per));
+        let mut done = Vec::new();
+        let mut rest = Vec::new();
+        while let Some(p) = all.pop() {
+            let (low, top) = poly_box(&p);
+            // Only by the planes that go through it.
+            let mut k = ((dir.dot_far(&low) - from) / thick).to_usize();
+            rest.put(p);
+            loop {
+                calm();
+                k = k.plus(1);
+                let w = from + thick * k.f64();
+                if !(w < dir.dot_far(&top) - eps) {
+                    break;
+                }
+                if let Some(p) = rest.pop() {
+                    cut(&Plane { n: dir, w }, p, &mut rest, &mut done, eps);
+                }
+            }
+            if let Some(p) = rest.pop() {
+                done.put(p);
+            }
+        }
+        pour(done, &mut all);
+        free!(rest);
+    }
+    for p in all.iter_mut() {
+        // Those with four corners are halved one way and the other in turn, like the squares of a chessboard:
+        // what one is too full by after the bend the next is too flat by.
+        let at = middle(&p.v).sub(lo);
+        let sum = ((at.x * per.x).floor() + (at.y * per.y).floor() + (at.z * per.z).floor()) * 0.5;
+        if sum.floor() != sum {
+            // Each corner a place back.
+            for i in 1..p.v.len() {
+                p.v.swap(i.minus(1), i);
+            }
+        }
+    }
+    let t = from_polys(all, &m.mat, m.smooth, eps, Vec::new()).tri_mesh();
+    let mut o = m.dup();
+    renew(&mut o.verts, t.0);
+    empty(&mut o.faces);
+    for t in &t.1 {
+        o.tri(*t.at(0), *t.at(1), *t.at(2));
+    }
+    discard(t.1);
+    o
+}
+
 /// Welded at 1e-7 of `d`, or of its own size if `d` is 0. The corners start with `seed`,
-/// which keep their places, as a weld keeps the first of close corners.
+/// which keep their places, as a weld keeps the first of close corners. Two HALF triangles that
+/// the cut left whole, and that no corner was put in, are the quad they were made from again.
 fn from_polys(polys: Vec<Poly>, mat: &Material, smooth: Real, eps: Real, seed: Vec<V3>) -> BoxMesh {
     let mut m = Mesh::new();
     m.verts = seed;
     *m.mat = mat.clone();
     m.smooth = smooth;
-    for p in polys {
+    // The halves go first: what follows keeps the faces in order.
+    let mut rest = room(polys.len());
+    for p in &polys {
+        let half = p.tag == HALF;
         let mut f = room(p.v.len());
-        for v in p.v {
-            f.put(m.add_vert(v));
+        for v in &p.v {
+            f.put(m.add_vert(*v));
         }
-        m.faces.put(f);
+        if half { m.faces.put(f); } else { rest.put(f); }
+    }
+    discard(polys);
+    let halves = m.faces.len();
+    for f in &mut rest {
+        m.faces.put(std::mem::take(f));
     }
     if eps > rl(0.0) && eps.is_finite() {
         weld(&mut m, eps);
     } else {
         cleanup(&mut m);
     }
+    if halves > 1 {
+        join_halves(&mut m, halves);
+    }
     m
+}
+
+/// Joins each two of the first `n` faces, one after the other, that are the triangles tri_mesh makes of
+/// one warped quad.
+fn join_halves(m: &mut Mesh, n: usize) {
+    let faces = std::mem::take(&mut m.faces);
+    let mut out: Vec<Vec<u32>> = room(faces.len());
+    let mut i = 0;
+    for f in faces {
+        i = i.up();
+        if i <= n && f.len() == 3 {
+            if let Some(q) = out.last_mut() {
+                // Turned over, the second half has its third corner first.
+                let d = if q.len() != 3 { 3 } else if q[0] == f[0] && q[2] == f[1] { 2 } else if q[0] == f[1] && q[2] == f[2] { 0 } else { 3 };
+                if d < 3 {
+                    q.put(f[d]);
+                    if warped_quad(m, q) == 1 {
+                        continue;
+                    }
+                    q.truncate(3);
+                }
+            }
+        }
+        out.put(f);
+    }
+    m.faces = out;
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -533,10 +625,9 @@ fn buckets((n, m): (usize, usize), nn: usize, r: &Vec<Cells>) -> (Vec<usize>, Ve
             i += 1;
         }
         if pass == 0 {
-            let mut c = 0;
-            while c < nn {
+            for c in 0..nn {
+                calm();
                 (*start.at_mut(c.plus(1))) = (*start.at(c.plus(1))).plus((*start.at(c)));
-                c += 1;
             }
             idx = filled32((*start.at(nn)), 0);
         } else {
@@ -563,7 +654,7 @@ pub struct Grid {
     /// Boxes that meet cell c: idx[start[c]..start[c + 1]].
     start: Vec<usize>,
     idx: Vec<u32>,
-    boxes: Vec<(V3, V3)>,
+    pub boxes: Vec<(V3, V3)>,
     /// The last query that looked at each box, and that query's number.
     seen: Vec<u32>,
     turn: u32,
@@ -604,7 +695,7 @@ impl Grid {
         let (start, idx) = buckets((n.0, n.1), n.0.times(n.1).times(n.2), &r);
         g.start = start;
         g.idx = idx;
-        discard(r);
+        free!(r);
         g
     }
     #[inline(never)]
@@ -618,7 +709,7 @@ impl Grid {
 #[inline(never)]
 fn pierces(u: V3, v: V3, t: &(V3, V3, V3), eps: Real) -> bool {
     let (p, q, r) = (*t);
-    let n = q.sub(p).cross(r.sub(p));
+    let n = tri_normal(p, q, r);
     let l = n.len();
     let n = n.mul(rl(1.0) / l);
     let (d, f) = (u.sub(p).dot(n), v.sub(p).dot(n));
@@ -627,9 +718,22 @@ fn pierces(u: V3, v: V3, t: &(V3, V3, V3), eps: Real) -> bool {
     }
     let x = u.lerp(v, d / (d - f));
     // Which side of an edge x is on, in units of length.
-    let on = |a: V3, b: V3| b.sub(a).cross(x.sub(a)).dot(n) > -eps * b.sub(a).len();
+    let on = |a: V3, b: V3| tri_normal(a, b, x).dot(n) > -eps * b.sub(a).len();
     // Nothing crosses a triangle without an area.
     l > eps * (q.sub(p).len() + r.sub(p).len()) && on(p, q) && on(q, r) && on(r, p)
+}
+
+/// The normal of a triangle as pierces() has it: not a number without an area.
+pub fn unit_normal(t: &(V3, V3, V3)) -> V3 {
+    let n = tri_normal(t.0, t.1, t.2);
+    n.mul(rl(1.0) / n.len())
+}
+
+/// Whether triangle a has corners on both sides of the plane through p, by more than eps.
+#[inline(never)]
+pub fn parts(a: &(V3, V3, V3), p: V3, n: V3, eps: Real) -> bool {
+    let (x, y, z) = (a.0.sub(p).dot(n), a.1.sub(p).dot(n), a.2.sub(p).dot(n));
+    fmin(x, fmin(y, z)) < -eps && fmax(x, fmax(y, z)) > eps
 }
 
 /// Whether an edge of triangle a passes through triangle b.
@@ -647,7 +751,7 @@ pub fn crossings(ts: &Vec<(V3, V3, V3)>, eps: Real) -> Vec<usize> {
         keys.put(fkey(lo.x));
         boxes.put((lo, a.max(*b).max(*c)));
     }
-    let ord = sort_order(&keys);
+    let mut ord = sort_order(&keys);
     let mut out: Vec<usize> = Vec::new();
     let mut a = 0;
     while a < ord.len() {
@@ -668,9 +772,7 @@ pub fn crossings(ts: &Vec<(V3, V3, V3)>, eps: Real) -> Vec<usize> {
             b = b.up();
         }
     }
-    discard(boxes);
-    discard(ord);
-    discard(keys);
+    free!(boxes, ord, keys);
     out
 }
 
@@ -681,9 +783,9 @@ pub fn tri_list(m: &Mesh) -> Vec<(V3, V3, V3)> {
 /// tris_near of a mesh.
 #[inline(never)]
 pub fn tris_in(m: &Mesh, lo: V3, hi: V3, pad: Real) -> Vec<(V3, V3, V3)> {
-    let t = m.tri_mesh();
+    let mut t = m.tri_mesh();
     let out = tris_near(&t, lo, hi, pad);
-    discard(t);
+    free!(t);
     out
 }
 
@@ -691,9 +793,9 @@ pub fn tris_in(m: &Mesh, lo: V3, hi: V3, pad: Real) -> Vec<(V3, V3, V3)> {
 #[inline(never)]
 pub fn tris_near((vs, ts): &(Vec<V3>, Vec<[u32; 3]>), lo: V3, hi: V3, pad: Real) -> Vec<(V3, V3, V3)> {
     let all = pad >= rl(1e300);
-    let mut out = room(if all { ts.len() } else { 0 });
+    let mut out = Vec::new();
     for t in ts {
-        let (a, b, c) = ((*vs.at((*t.at(0)) as usize)), (*vs.at((*t.at(1)) as usize)), (*vs.at((*t.at(2)) as usize)));
+        let [a, b, c] = t.map(|i| *vs.at(i as usize));
         if all || boxes_overlap(a.min(b).min(c), a.max(b).max(c), lo, hi, pad) {
             out.push((a, b, c));
         }
@@ -705,7 +807,7 @@ pub fn tris_near((vs, ts): &(Vec<V3>, Vec<[u32; 3]>), lo: V3, hi: V3, pad: Real)
 /// endpoints and coplanar edges are not transverse crossings.
 #[inline(never)]
 pub fn pierced(m: &Mesh) -> bool {
-    let tris = tri_list(m);
+    let mut tris = tri_list(m);
     let mut boxes = room(tris.len());
     for (a, b, c) in &tris {
         boxes.put(tri_box(*a, *b, *c));
@@ -720,25 +822,28 @@ pub fn pierced(m: &Mesh) -> bool {
             grid.query(p.min(q), p.max(q), rl(0.0), &mut near);
             for id in &near {
                 let (x, y, z) = *tris.at(*id as usize);
-                let n = y.sub(x).cross(z.sub(x));
+                let n = tri_normal(x, y, z);
                 let denom = d.dot(n);
                 if denom.abs() <= rl(1e-10) * d.len() * n.len() { continue; }
                 let t = x.sub(p).dot(n) / denom;
-                if t > rl(1e-9) && t < rl(1.0 - 1e-9) && point_in_tri(p.add(d.mul(t)), x, y, z, n) {
+                if t > rl(1e-9) && t < rl(1.0 - 1e-9) && near_tri(p.add(d.mul(t)), x, y, z, n, rl(0.0)) {
                     hit = true;
                     break;
                 }
             }
         }
     }
-    discard(tris);
-    discard(grid);
+    free!(tris);
+    let_go(grid);
+    free!(near);
     hit
 }
 
 /// The outside of a closed surface that passes through itself: its faces are cut where they cross,
 /// and only the pieces stay that have the solid behind them and none in front. What the surface
 /// runs around inside out, as where two offset walls have passed each other, is not solid.
+/// One face stays where two lie on each other.
+#[inline(never)]
 pub fn untangle(m: &Mesh) -> BoxMesh {
     let (lo, hi) = m.bbox();
     // The tolerances of local_polys.
@@ -750,7 +855,7 @@ pub fn untangle(m: &Mesh) -> BoxMesh {
     let (mut ps, _, boxes) = both(&t, &Mesh::new());
     let mut grid = Grid::new(boxes.clone());
     let ray = RayGrid::new(&t, lo, hi);
-    discard(t);
+    let_go(t);
     let mut out: Vec<Poly> = Vec::new();
     let mut near: Vec<u32> = Vec::new();
     let mut i = 0;
@@ -760,25 +865,33 @@ pub fn untangle(m: &Mesh) -> BoxMesh {
         grid.query(b.0, b.1, eps, &mut near);
         let mut crossing: Vec<&Poly> = Vec::new();
         for j in &near {
+            calm();
             let j = *j as usize;
             if j != i && may_cross(p, &b, &ps.at(j).0, boxes.at(j), eps) {
                 crossing.put(&ps.far(j).0);
             }
         }
-        for f in split_local(p.clone(), &crossing, eps, seps) {
-            let c = centroid(&f);
-            let d = f.n.mul(eps * 10.0);
-            if ray.wound(c.sub(d)) && !ray.wound(c.add(d)) {
-                out.put(f);
+        let mut parts = split_local(p.clone(), &crossing, eps, seps);
+        for f in &parts {
+            let c = centroid(f);
+            let d = f.n.mul_far(eps * 10.0);
+            let mut keep = ray.wound(c.sub(d)) && !ray.wound(c.add(d));
+            for j in &near {
+                let q = &ps.at(*j as usize).0;
+                keep = keep && !((*j as usize) < i && (q.n.dot(c) - q.w).abs() < eps && pt_in_convex(c, &q.v, q.n, rl(0.0)));
+            }
+            if keep {
+                out.put(f.clone());
             }
         }
-        discard(crossing);
+        free!(parts, crossing);
         i = i.up();
     }
-    discard(near);
-    discard(ray);
-    discard(grid);
+    free!(near);
+    let_go(ray);
+    let_go(grid);
     let out = merge_fragments(out, &mut ps, true);
+    free!(ps);
     from_polys(out, &m.mat, m.smooth, rl(0.0), Vec::new())
 }
 
@@ -795,25 +908,21 @@ fn classify(m: &Mesh, polys: &[(Poly, usize)], other_grid: &mut Grid, ray: &RayG
         let (lo, hi) = poly_box(&polys[i].0);
         other_grid.candidates(lo, hi, pad, &mut near);
         if !near.is_empty() {
-            (*cand.at_mut(i)) = true;
-            (*face_cand.at_mut((*polys.at(i)).1)) = true;
+            (*cand.far_mut(i)) = true;
+            (*face_cand.far_mut((*polys.at(i)).1)) = true;
         }
         i = i.up();
     }
-    discard(near);
+    free!(near);
     // Components of non-candidate faces share one inside/outside answer.
     let nv = m.verts.len();
-    let mut parent: Vec<usize> = iota(nv);
+    let mut parent = iota32(nv.u32());
     let mut fi = 0;
     while fi < m.faces.len() {
         if !(*face_cand.at(fi)) {
             let f = &m.faces[fi];
-            let r0 = find(&mut parent, (*f.at(0)) as usize);
             for v in f.iter().skip(1) {
-                let r = find(&mut parent, *v as usize);
-                if r != r0 {
-                    (*parent.at_mut(r)) = r0;
-                }
+                fuse(&mut parent, *v as usize, (*f.at(0)) as usize);
             }
         }
         fi = fi.up();
@@ -826,14 +935,13 @@ fn classify(m: &Mesh, polys: &[(Poly, usize)], other_grid: &mut Grid, ray: &RayG
             let f = &(*m.faces.at((*polys.at(i)).1));
             let r = find(&mut parent, (*f.at(0)) as usize);
             if (*comp_state.at(r)) == 0 {
-                (*comp_state.at_mut(r)) = if ray.inside(middle(&polys[i].0.v)) { 1 } else { 2 };
+                (*comp_state.far_mut(r)) = if ray.inside(middle(&polys[i].0.v)) { 1 } else { 2 };
             }
-            (*ins.at_mut(i)) = (*comp_state.at(r)) == 1;
+            (*ins.far_mut(i)) = (*comp_state.at(r)) == 1;
         }
         i = i.up();
     }
-    discard(comp_state);
-    discard(face_cand);
+    free!(comp_state, face_cand, parent);
     (cand, ins)
 }
 
@@ -851,12 +959,12 @@ fn flip_all(ps: Vec<Poly>) -> Vec<Poly> {
 #[inline(never)]
 pub fn bisect(m: &Mesh, n: V3, w: Real) -> Option<BoxMesh> {
     let (lo, hi) = m.bbox();
-    let size = hi.sub(lo).len();
+    let size = hi.sub_far(&lo).len();
     let eps = size * 1e-9;
-    if !m.verts.iter().any(|v| n.dot(*v) > w + eps) {
+    if !m.verts.iter().any(|v| n.dot_far(v) > w + eps) {
         return Some(m.dup());
     }
-    if !m.verts.iter().any(|v| n.dot(*v) < w - eps) {
+    if !m.verts.iter().any(|v| n.dot_far(v) < w - eps) {
         return Some(Mesh::new());
     }
     // Construct the cap near the origin. Products of distant coordinates
@@ -864,19 +972,18 @@ pub fn bisect(m: &Mesh, n: V3, w: Real) -> Option<BoxMesh> {
     let shift = lo.len() > size * 256.0;
     let mut local = split_warped(m);
     if shift { local.transform(&Mat::translate(lo.neg())); }
-    let w = if shift { w - n.dot(lo) } else { w };
+    let w = if shift { w - n.dot_far(&lo) } else { w };
     let plane = Plane { n, w };
     let mut back = Vec::new();
     let mut same = Vec::new();
     let mut front = Vec::new();
     let mut opp = Vec::new();
     let polys = to_polys(&local);
-    discard(local);
+    let_go(local);
     for (p, _) in polys {
         split(&plane, p, &mut same, &mut opp, &mut front, &mut back, eps);
     }
-    discard(front);
-    discard(opp);
+    free!(front, opp);
     pour(same, &mut back);
     let mut edges = Vec::new();
     let mut touches = Vec::new();
@@ -885,9 +992,9 @@ pub fn bisect(m: &Mesh, n: V3, w: Real) -> Option<BoxMesh> {
         while i < p.v.len() {
             let a = p.v[i];
             let b = p.v[(i + 1) % p.v.len()];
-            if (n.dot(a) - w).abs() <= eps {
+            if (n.dot_far(&a) - w).abs() <= eps {
                 touches.put(a);
-                if (n.dot(b) - w).abs() <= eps {
+                if (n.dot_far(&b) - w).abs() <= eps {
                     edges.put((b, a));
                     touches.put(a.lerp(b, rl(0.5)));
                 }
@@ -914,7 +1021,7 @@ pub fn bisect(m: &Mesh, n: V3, w: Real) -> Option<BoxMesh> {
             None => fails = is_watertight(m),
         }
     }
-    discard(touches);
+    free!(touches);
     let mut out = from_polys(back, &m.mat, m.smooth, join, Vec::new());
     fix_tjunctions(&mut out, join);
     if shift { out.transform(&Mat::translate(lo)); }
@@ -936,9 +1043,44 @@ pub fn boolean_in(mut a: BoxMesh, b: &Mesh, op: Op) -> BoxMesh {
     if r.is_ok() {
         return a;
     }
-    let o = boolean_try(&a, b, op, true);
-    discard(a);
+    let mut o = boolean_try(&a, b, op, true);
+    // Not closed: one of them can pass through itself, such as a join() of parts that overlap.
+    if !is_watertight(&o) && is_watertight(&a) && is_watertight(b) {
+        let mut clean = boolean_try(&untangle(&a), &untangle(b), op, false);
+        drop_dust(&mut clean);
+        if is_watertight(&clean) && !clean.faces.is_empty() {
+            replace_by(&mut o, clean);
+        }
+    }
+    let_go(a);
+    drop_unused(&mut o);
     o
+}
+
+/// Takes away the pieces and the bubbles that have less than a millionth of the volume: where a
+/// surface passes through itself in a groove, as an offset thread does, it leaves some.
+fn drop_dust(m: &mut Mesh) {
+    let (vs, ts) = m.tri_mesh();
+    let mut of = shells_of(ts.as_flattened(), vs.len());
+    let mut size = filled(vs.len(), rl(0.0));
+    let (o, _) = m.bbox();
+    let mut all = rl(0.0);
+    for [a, b, c] in &ts {
+        let v = vs.at(*a as usize).sub(o).dot(tri_normal(o, *vs.at(*b as usize), *vs.at(*c as usize)));
+        *size.at_mut(find(&mut of, *a as usize)) += v;
+        all += v;
+    }
+    for f in m.faces.iter_mut() {
+        calm();
+        if size.at(find(&mut of, *f.at(0) as usize)).abs() < 1e-6 * all {
+            f.clear();
+        }
+    }
+    discard(vs);
+    discard(ts);
+    free!(of);
+    discard(size);
+    drop_small(m);
 }
 
 /// boolean_near; new faces that do not close up are tried again with `sides`, where the tool ends
@@ -955,7 +1097,7 @@ fn near_or_moved(a: &mut Mesh, b: &Mesh, op: Op) -> Result<(), bool> {
     while r == Err(true) && s < 2e-3 * e {
         let t = b.transformed(&Mat::translate(vf(0.31, 0.57, 0.76).mul(s)));
         r = boolean_near(a, &t, &[&t], op, false, false);
-        discard(t);
+        let_go(t);
         s *= 10.0;
     }
     r
@@ -976,10 +1118,15 @@ pub fn boolean_near(a: &mut Mesh, b: &Mesh, tools: &[&Mesh], op: Op, same: bool,
     let scale = 1.0 + ahi.sub(alo).len() + bhi.sub(blo).len();
     let mut outer = filled(nv, false);
     let (mut p, ray) = near_split(a, tools, (blo, bhi), 1e-6 * scale, ahi.sub(alo).max(V3::splat(rl(1e-9))).len(), &mut outer, same).ok_or(false)?;
-    p.verts = std::mem::take(&mut a.verts);
-    let polys = local_polys(&p, b, op, &ray, scale, false, sides, &mut false);
-    a.verts = std::mem::take(&mut p.verts);
-    discard(ray);
+    renew(&mut p.verts, std::mem::take(&mut a.verts));
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    let mut ok = open_dir(&p.faces, &mut y);
+    let mut pairs = filled(y.len(), 0u64);
+    let was = pieces(&p.faces, nv, &y, &mut pairs);
+    // Near a whole piece `same_shape` fails: that happens to several tools, and seldom to one.
+    let polys = if tools.len() > 1 && distinct(&pairs) < was.1 { Vec::new() } else { local_polys(&p, b, op, &ray, scale, false, sides, &mut false) };
+    renew(&mut a.verts, std::mem::take(&mut p.verts));
+    let_go(ray);
     // The corners of p on faces that stay go first in r, so that the weld keeps them in
     // place; the others leave holes.
     let mut seed: Vec<u32> = Vec::new();
@@ -1001,53 +1148,48 @@ pub fn boolean_near(a: &mut Mesh, b: &Mesh, tools: &[&Mesh], op: Op, same: bool,
         }
     }
     discard(outer);
-    discard(seen);
+    free!(seen);
     let d = if op == Op::Union { ahi.max(bhi).sub(alo.min(blo)) } else { ahi.sub(alo) };
     let eps = 1e-7 * d.len();
     let mut r = from_polys(polys, &a.mat, a.smooth, eps, sv);
-    let (mut x, mut y) = (Vec::new(), Vec::new());
-    let mut ok = open_dir(&p.faces, &mut y);
     if same {
         // The open edges of p must stay as they are.
         let mut at: Vec<u32> = filled32(nv, u32::MAX);
-        let mut i = 0;
-        while i < seed.len() {
-            (*at.at_mut((*seed.at(i)) as usize)) = i.u32_in();
-            i = i.up();
+        for (i, v) in seed.iter().enumerate() {
+            calm();
+            *at.at_mut(*v as usize) = i.u32_in();
         }
         let mut skip: Vec<u64> = Vec::new();
         for e in &y {
             let (i, j) = ((*at.at((*e >> 32) as usize)), (*at.at((*e & 0xffff_ffff) as usize)));
-            skip.put(pkey(i.min(j), i.max(j)));
+            skip.put(ekey(i, j));
         }
         discard(at);
         sort_keys(&mut skip);
         thread_edges(&mut r, eps, Some(&skip));
-        discard(skip);
+        free!(skip);
     } else {
         fix_tjunctions(&mut r, eps);
     }
-    r.pivot = a.pivot.clone();
+    let loose = drop_flat(&mut r, eps);
     // The seeds keep their index; the other corners fill the holes, then go at the end.
     let k = seed.len();
     // With `same`, cut into triangles too: those of two faces can have an edge in common.
     ok = ok && r.verts.len() >= k && (!same || open_dir(&tri_copy(&r).faces, &mut Vec::new()));
     let mut map: Vec<u32> = room(r.verts.len());
     let mut n = nv;
-    let mut j = 0;
-    while j < r.verts.len() {
+    for (j, p) in r.verts.iter().enumerate() {
         map.put(if j < k {
-            ok = ok && (*r.verts.at(j)) == (*a.verts.at((*seed.at(j)) as usize));
-            (*seed.at(j))
+            ok = ok && *p == *a.verts.at(*seed.at(j) as usize);
+            *seed.at(j)
         } else if let Some(h) = holes.pop() {
             h
         } else {
             n = n.up();
             n.minus(1).u32_in()
         });
-        j = j.up();
     }
-    discard(seed);
+    free!(seed);
     for f in r.faces.iter_mut() {
         for v in f.iter_mut() {
             *v = (*map.at(*v as usize));
@@ -1055,38 +1197,35 @@ pub fn boolean_near(a: &mut Mesh, b: &Mesh, tools: &[&Mesh], op: Op, same: bool,
     }
     // r must meet the rest of `a` as p did.
     ok = ok && open_dir(&r.faces, &mut x) && x.len() == y.len();
-    let mut j = 0;
-    while ok && j < x.len() {
-        ok = (*x.at(j)) == (*y.at(j));
-        j = j.up();
+    for j in 0..x.len() {
+        calm();
+        ok = ok && *x.at(j) == *y.at(j);
     }
-    discard(y);
+    free!(y);
     let closes = ok;
-    ok = ok && (!same || same_shape(&r.faces, &p.faces, n, &x));
+    ok = ok && (!same || same_shape(&r.faces, n, &x, was, &mut pairs));
     if ok {
         while a.verts.len() < n {
             a.verts.put(V3::zero());
         }
-        let mut j = 0;
-        while j < map.len() {
+        for j in 0..map.len() {
             calm();
-            (*a.verts.at_mut((*map.at(j)) as usize)) = (*r.verts.at(j));
-            j = j.up();
+            *a.verts.at_mut(*map.at(j) as usize) = *r.verts.at(j);
         }
     }
-    discard(map);
+    free!(map);
     // r's faces, or p's back.
     let src = if ok { &mut r.faces } else { &mut p.faces };
     while let Some(f) = src.pop() {
         a.faces.put(f);
     }
-    if ok && !holes.is_empty() {
+    if ok && (loose || !holes.is_empty()) {
         drop_unused(a);
     }
-    discard(holes);
-    discard(p);
-    discard(r);
-    discard(x);
+    free!(holes);
+    let_go(p);
+    let_go(r);
+    free!(x, pairs);
     if ok { Ok(()) } else { Err(!closes) }
 }
 
@@ -1178,8 +1317,8 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
     }
     let mut p = Mesh::new();
     let mut w = 0;
-    let mut fi = 0;
-    while fi < nf {
+    for fi in 0..nf {
+        calm();
         let f = a.faces.at(fi);
         let mut stay = !(*close.at(fi));
         for v in f {
@@ -1192,11 +1331,11 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
             a.faces.swap(fi, w);
             w = w.up();
         }
-        fi = fi.up();
     }
     while a.faces.len() > w {
         p.faces.put(a.faces.pop().unwrap());
     }
+    free!(code, grown);
     Some((p, RayGrid::of(t, lo, hi, s)))
 }
 
@@ -1228,7 +1367,7 @@ pub fn drop_unused(m: &mut Mesh) {
             *v = (*used.at(*v as usize));
         }
     }
-    discard(used);
+    free!(used);
 }
 
 /// Puts in `o` the directed edges of `fs` that no face runs the other way, sorted; false if an
@@ -1264,20 +1403,26 @@ fn open_dir(fs: &Vec<Vec<u32>>, o: &mut Vec<u64>) -> bool {
             o.put(if e & 1 == 0 { a << 32 | b } else { b << 32 | a });
         }
     }
-    discard(k);
+    free!(k);
     sort_keys(o);
     true
 }
 
-/// Whether two sets of faces with the same open edges `x` have as many holes and tunnels, and
-/// join the same of those edges to one piece, with no piece apart from them.
-fn same_shape(a: &Vec<Vec<u32>>, b: &Vec<Vec<u32>>, nv: usize, x: &Vec<u64>) -> bool {
-    let mut pairs = x.clone();
-    let i = pieces(a, nv, x, &mut pairs);
-    let j = pieces(b, nv, x, &mut pairs);
-    // One piece of `a` to each of `b`: as many pairs as pieces.
-    sort_dedup(&mut pairs);
-    i == j && i.1 == pairs.len()
+/// Whether the faces `a` with the open edges `x` have as many holes and tunnels as others with the same,
+/// of which `pieces` gave `j` and `pairs`, and join the same of those edges to one piece, with no piece
+/// apart from them.
+fn same_shape(a: &Vec<Vec<u32>>, nv: usize, x: &Vec<u64>, j: (i64, usize), pairs: &mut Vec<u64>) -> bool {
+    let i = pieces(a, nv, x, pairs);
+    // One piece of `a` to each of the others: as many pairs as pieces.
+    i == j && i.1 == distinct(pairs)
+}
+
+/// How many different numbers `v` has.
+#[inline(never)]
+fn distinct(v: &Vec<u64>) -> usize {
+    let mut v = v.clone();
+    sort_dedup(&mut v);
+    v.len()
 }
 
 /// Twice the vertices less the edges plus the faces, but for the open edges, and the number of
@@ -1285,57 +1430,57 @@ fn same_shape(a: &Vec<Vec<u32>>, b: &Vec<Vec<u32>>, nv: usize, x: &Vec<u64>) -> 
 #[inline(never)]
 fn pieces(fs: &Vec<Vec<u32>>, nv: usize, x: &Vec<u64>, pairs: &mut Vec<u64>) -> (i64, usize) {
     let (mut chi, mut n) = (0i64, 0usize);
-    let mut p: Vec<usize> = filled(nv, usize::MAX);
+    let mut p = filled32(nv, u32::MAX);
     for f in fs {
         chi = chi.plus(2);
         let mut r = usize::MAX;
         for v in f {
             chi = chi.minus(1);
             let v = *v as usize;
-            if (*p.at(v)) == usize::MAX {
-                (*p.at_mut(v)) = v;
+            if (*p.at(v)) == u32::MAX {
+                (*p.at_mut(v)) = v.u32_in();
                 chi = chi.plus(2);
                 n = n.plus(1);
             }
-            let q = find(&mut p, v);
-            if r != usize::MAX && q != r {
-                (*p.at_mut(r)) = q;
+            if r != usize::MAX && fuse(&mut p, r, v) {
                 n = n.minus(1);
             }
-            r = q;
+            r = v;
         }
     }
     for (e, i) in x.iter().zip(pairs.iter_mut()) {
         *i = *i << 32 | find(&mut p, (*e >> 32) as usize) as u64;
     }
+    free!(p);
     (chi, n)
 }
 
-fn boolean_try(a: &Mesh, b: &Mesh, op: Op, retry: bool) -> BoxMesh {
+/// The boolean by all faces of both. The corners that split_kept drops stay in the list, unused.
+pub fn boolean_try(a: &Mesh, b: &Mesh, op: Op, retry: bool) -> BoxMesh {
     let (mut r, closed) = boolean_checked(a, b, op);
-    split_nonmanifold(&mut r);
+    split_kept(&mut r);
     if retry && !closed && !is_watertight(&r) && is_watertight(a) && is_watertight(b) {
         // Before moving the tool, try joining cut endpoints at the scale
         // of the parts. The usual tolerance can erase a short cap segment
         // on a tiny extrusion while the wall keeps its matching edge.
         let mut local = boolean_regions(a, b, op, true, false, &mut false);
         if is_watertight(&local) {
-            split_nonmanifold(&mut local);
-            discard(r);
+            split_kept(&mut local);
+            let_go(r);
             return local;
         }
-        discard(local);
+        let_go(local);
         // Last, rather than leave a hole: the tool nudged by 1e-5 of its size, which breaks exact
         // coincidences such as a bent tube and its mirror image crossing on the mirror plane.
         let (lo, hi) = b.bbox();
         let nudged = b.transformed(&Mat::translate(vf(0.31, 0.57, 0.76).mul(1e-5 * hi.sub(lo).len())));
         let n = boolean_try(a, &nudged, op, false);
-        discard(nudged);
+        let_go(nudged);
         if is_watertight(&n) {
-            discard(r);
+            let_go(r);
             return n;
         }
-        discard(n);
+        let_go(n);
     }
     r
 }
@@ -1354,7 +1499,7 @@ fn boolean_checked(a: &Mesh, b: &Mesh, op: Op) -> (BoxMesh, bool) {
         return (local, c);
     }
     // Closed, but for edges or corners where the solid only touches itself.
-    split_nonmanifold(&mut local);
+    split_kept(&mut local);
     if is_watertight(&local) {
         return (local, true);
     }
@@ -1362,38 +1507,39 @@ fn boolean_checked(a: &Mesh, b: &Mesh, op: Op) -> (BoxMesh, bool) {
     if flush {
         let r = boolean_regions(a, b, op, false, true, &mut flush);
         if is_watertight(&r) {
-            discard(local);
+            let_go(local);
             return (r, true);
         }
-        discard(r);
+        let_go(r);
     }
     // Long polygons that cross at grazing angles can leave cracks that their
     // triangles don't.
     if has_polygons(a) || has_polygons(b) {
         let (ta, tb) = (tri_copy(a), tri_copy(b));
         let r = boolean_local(&ta, &tb, op);
-        discard(ta);
-        discard(tb);
+        let_go(ta);
+        let_go(tb);
         if is_watertight(&r) {
-            discard(local);
+            let_go(local);
             return (r, true);
         }
-        discard(r);
+        let_go(r);
     }
     let bsp = boolean_impl(a, b, op);
     let c = is_watertight(&bsp);
     // Neither is closed: keep the one with fewer open edges.
     if !c && open_edges(&local) < open_edges(&bsp) {
-        discard(bsp);
+        let_go(bsp);
         return (local, false);
     }
-    discard(local);
+    let_go(local);
     (bsp, c)
 }
 
 #[inline(never)]
 fn has_polygons(m: &Mesh) -> bool {
     for f in &m.faces {
+        calm();
         if f.len() > 3 {
             return true;
         }
@@ -1403,14 +1549,14 @@ fn has_polygons(m: &Mesh) -> bool {
 
 /// The mesh with each face cut into triangles.
 fn tri_copy(m: &Mesh) -> BoxMesh {
-    let (vs, ts) = m.tri_mesh();
+    let (vs, mut ts) = m.tri_mesh();
     let mut o = m.dup();
     o.verts = vs;
     o.faces = room(ts.len());
     for t in &ts {
         o.tri(t[0], t[1], t[2]);
     }
-    discard(ts);
+    free!(ts);
     o
 }
 
@@ -1430,7 +1576,7 @@ fn both(a: &Mesh, b: &Mesh) -> (Vec<(Poly, usize)>, usize, Vec<(V3, V3)>) {
     }
     let mut boxes: Vec<(V3, V3)> = room(ps.len());
     for p in ps.iter_mut() {
-        p.0.id = boxes.len().u32_in();
+        p.0.id = boxes.len().u32();
         boxes.put(poly_box(&p.0));
     }
     (ps, na, boxes)
@@ -1440,7 +1586,7 @@ fn both(a: &Mesh, b: &Mesh) -> (Vec<(Poly, usize)>, usize, Vec<(V3, V3)>) {
 /// outside if not `inner`, go to `out`, turned over if `flip`.
 #[inline(never)]
 fn sort_out(ps: &[(Poly, usize)], cand: &Vec<bool>, ins: &Vec<bool>, inner: bool, flip: bool, out: &mut Vec<Poly>) -> (Vec<Poly>, Vec<Poly>) {
-    let mut all: Vec<Poly> = room(ps.len());
+    let mut all: Vec<Poly> = Vec::new();
     let mut c: Vec<Poly> = Vec::new();
     let mut i = 0;
     for (p, _) in ps {
@@ -1454,7 +1600,7 @@ fn sort_out(ps: &[(Poly, usize)], cand: &Vec<bool>, ins: &Vec<bool>, inner: bool
             }
             out.put(p);
         } else {
-            discard(p);
+            let_go(p);
         }
         i = i.up();
     }
@@ -1477,7 +1623,7 @@ fn boolean_impl(a: &Mesh, b: &Mesh, op: Op) -> BoxMesh {
             return a.dup();
         } else {
             let mut m = Mesh::new();
-            m.mat = a.mat.clone();
+            replace_by(&mut m.mat, a.mat.clone());
             return m;
         }
     }
@@ -1485,24 +1631,22 @@ fn boolean_impl(a: &Mesh, b: &Mesh, op: Op) -> BoxMesh {
     let (blo, bhi) = b.bbox();
     let scale = 1.0 + ahi.sub(alo).len() + bhi.sub(blo).len();
     let pad = 1e-6 * scale;
-    let (mut originals, na, boxes) = both(a, b);
+    let (mut originals, na, mut boxes) = both(a, b);
     let mut grid_a = Grid::new(boxes.span(0, na).to_vec());
     let mut grid_b = Grid::new(boxes.span(na, boxes.len()).to_vec());
-    discard(boxes);
+    free!(boxes);
     let (pa, pb) = (originals.span(0, na), originals.span(na, originals.len()));
     let rays = RayGrid::new(b, alo, ahi);
-    let (cand_a, in_a) = classify(a, pa, &mut grid_b, &rays, pad);
-    discard(rays);
+    let (mut cand_a, mut in_a) = classify(a, pa, &mut grid_b, &rays, pad);
+    let_go(rays);
     let rays = RayGrid::new(a, blo, bhi);
-    let (cand_b, in_b) = classify(b, pb, &mut grid_a, &rays, pad);
-    discard(rays);
+    let (mut cand_b, mut in_b) = classify(b, pb, &mut grid_a, &rays, pad);
+    let_go(rays);
     let mut out: Vec<Poly> = Vec::new();
     let (all_a, ca) = sort_out(pa, &cand_a, &in_a, op == Op::Intersect, false, &mut out);
-    discard(cand_a);
-    discard(in_a);
+    free!(cand_a, in_a);
     let (all_b, cb) = sort_out(pb, &cand_b, &in_b, op != Op::Union, op == Op::Subtract, &mut out);
-    discard(cand_b);
-    discard(in_b);
+    free!(cand_b, in_b);
     if !ca.is_empty() || !cb.is_empty() {
         let mut ta = Bsp::new(all_a);
         let mut tb = Bsp::new(all_b);
@@ -1517,11 +1661,18 @@ fn boolean_impl(a: &Mesh, b: &Mesh, op: Op) -> BoxMesh {
         let b1 = ta.clip_polys(0, cb);
         let b2 = ta.clip_polys(0, flip_all(b1));
         pour(if op == Op::Subtract { b2 } else { flip_all(b2) }, &mut out);
+        let_go(ta);
+        let_go(tb);
+    } else {
+        discard(all_a);
+        discard(all_b);
+        discard(ca);
+        discard(cb);
     }
     let merged = merge_fragments(out, &mut originals, false);
     let mut r = from_polys(merged, &a.mat, a.smooth, rl(0.0), Vec::new());
-    r.pivot = a.pivot.clone();
-    discard(na);
+    renew(&mut r.pivot, a.pivot.clone());
+    free!(originals);
     r
 }
 
@@ -1542,12 +1693,14 @@ fn merge_fragments(ps: Vec<Poly>, originals: &mut Vec<(Poly, usize)>, general: b
     }
     let mut done = filled(n, false);
     let mut groups: Vec<Vec<Poly>> = vec![Vec::new(); n];
-    let mut out = room(ps.len());
+    let mut out = Vec::new();
     for p in ps {
         let id = p.id as usize;
         if id < n && (*count.at(id)) > 1 {
             let orig_area = poly_area(&(*originals.at(id)).0);
-            if ((*area.at(id)) - orig_area).abs() <= rl(1e-9) * fmax(orig_area, rl(1e-12)) + 1e-15 {
+            if (*area.at(id) - orig_area).abs() > rl(1e-9) * fmax(orig_area, rl(1e-12)) + 1e-15 {
+                groups.at_mut(id).put(p);
+            } else {
                 if !(*done.at(id)) {
                     (*done.at_mut(id)) = true;
                     let mut q = (*originals.at(id)).0.clone();
@@ -1556,21 +1709,17 @@ fn merge_fragments(ps: Vec<Poly>, originals: &mut Vec<(Poly, usize)>, general: b
                     }
                     out.put(q);
                 }
-                discard(p);
-                continue;
+                let_go(p);
             }
-            (*groups.at_mut(id)).put(p);
-            continue;
-        }
-        if p.v.is_empty() {
+        } else if p.v.is_empty() {
             let mut q = std::mem::replace(&mut originals.at_mut(id).0, p);
             if (*originals.at(id)).0.tag == ON_OPP {
                 q.flip();
             }
             out.put(q);
-            continue;
+        } else {
+            out.put(p);
         }
-        out.put(p);
     }
     discard(area);
     discard(count);
@@ -1607,28 +1756,20 @@ fn merge_group(g: &Vec<Poly>, general: bool) -> Option<Vec<Vec<V3>>> {
     weld(&mut m, eps);
     fix_tjunctions(&mut m, eps);
     let loops = boundary_loops(&m)?;
-    discard(m);
+    let_go(m);
     let n0 = (*g.at(0)).n;
-    if loops.len() == 1 {
-        let (d, convex) = lone_loop(&loops[0], n0);
-        if d < rl(0.5) {
-            discard(loops);
-            return None;
-        }
+    let (d, convex) = if loops.len() == 1 { lone_loop(&loops[0], n0) } else { (rl(1.0), false) };
+    if !(d < rl(0.5)) {
         // BSP clipping needs convex polygons (collinear points allowed).
         if convex {
             return Some(loops);
         }
-        if !general {
-            discard(loops);
-            return None;
+        if general {
+            return triangulate_loops(loops, n0, eps);
         }
     }
-    if !general {
-        discard(loops);
-        return None;
-    }
-    triangulate_loops(loops, n0, eps)
+    discard(loops);
+    None
 }
 
 /// Cancel opposite edges and walk the unpaired ones in face order.
@@ -1643,63 +1784,45 @@ pub fn boundary_loops(m: &Mesh) -> Option<Vec<Vec<V3>>> {
             i = i.up();
         }
     }
-    let mut keyed: Vec<(u32, u32, usize)> = room(edges.len());
-    let mut i = 0;
-    while i < edges.len() {
-        let (a, b) = edges[i];
-        keyed.put(if a < b { (a, b, i) } else { (b, a, i) });
-        i = i.up();
+    let mut keys: Vec<u64> = room(edges.len());
+    for (a, b) in &edges {
+        keys.put(ekey(*a, *b));
     }
-    {
-        let mut ks: Vec<u64> = room(keyed.len());
-        for x in &keyed {
-            ks.put(pkey(x.0, x.1));
-        }
-        let ord = sort_order(&ks);
-        let mut s: Vec<(u32, u32, usize)> = room(keyed.len());
-        for i in &ord {
-            s.put((*keyed.at(*i)));
-        }
-        discard(ord);
-        keyed = s;
-    }
+    let mut ord = sort_order(&keys);
+    let forward = |e: usize| edges.at(e).0 < edges.at(e).1;
     let mut alive = filled(edges.len(), true);
     let mut i = 0;
-    while i < keyed.len() {
+    while i < ord.len() {
         let mut j = i;
-        while j < keyed.len() && keyed[j].0 == keyed[i].0 && keyed[j].1 == keyed[i].1 {
+        let mut ahead = 0;
+        while j < ord.len() && *keys.at(*ord.at(j)) == *keys.at(*ord.at(i)) {
+            if forward(*ord.at(j)) {
+                ahead = ahead.up();
+            }
             j = j.up();
         }
-        // Cancel forward/backward pairs inside the run.
-        let mut fwd: Vec<usize> = Vec::new();
-        let mut bwd: Vec<usize> = Vec::new();
-        let mut k = i;
-        while k < j {
-            let e = (*keyed.at(k)).2;
-            if (*edges.at(e)).0 < (*edges.at(e)).1 {
-                fwd.put(e);
-            } else {
-                bwd.put(e);
+        // Cancel forward/backward pairs inside the run, the last first.
+        let pairs = ahead.min(j.minus(i).minus(ahead));
+        let mut left = (pairs, pairs);
+        for k in (i..j).rev() {
+            calm();
+            let e = *ord.at(k);
+            let n = if forward(e) { &mut left.0 } else { &mut left.1 };
+            if *n > 0 {
+                *n = n.minus(1);
+                *alive.at_mut(e) = false;
             }
-            k = k.up();
         }
-        while !fwd.is_empty() && !bwd.is_empty() {
-            (*alive.at_mut(fwd.pop().unwrap())) = false;
-            (*alive.at_mut(bwd.pop().unwrap())) = false;
-        }
-        discard(fwd);
-        discard(bwd);
         i = j;
     }
-    discard(keyed);
+    free!(keys, ord);
     let mut rest: Vec<(u32, u32)> = Vec::new();
     for (i, e) in edges.iter().enumerate() {
         if *alive.at(i) {
             rest.put(*e);
         }
     }
-    discard(edges);
-    discard(alive);
+    free!(edges, alive);
     if rest.len() < 3 {
         return None;
     }
@@ -1709,22 +1832,23 @@ pub fn boundary_loops(m: &Mesh) -> Option<Vec<Vec<V3>>> {
     for (a, b) in &rest {
         calm();
         if (*next.at(*a as usize)) != u32::MAX {
-            discard(next);
+            free!(next);
             return None;
         }
         (*next.at_mut(*a as usize)) = *b;
     }
-    let loops = walk_loops(&rest, &next, &m.verts)?;
-    discard(next);
+    let mut loops = walk_loops(&rest, &next, &m.verts)?;
+    free!(next);
     let mut total = 0usize;
     for l in &loops {
         calm();
         total = total.plus(l.len());
     }
     if total != rest.len() {
-        discard(loops);
+        free!(loops);
         return None;
     }
+    free!(rest);
     Some(loops)
 }
 
@@ -1748,28 +1872,43 @@ pub fn cap_openings(m: &Mesh, tris: &mut Vec<(V3, V3, V3)>) -> bool {
     true
 }
 
+/// Puts n corners of `poly`, from the i-th on and round it, into `out`.
+#[inline(never)]
+fn round_from(poly: &Vec<usize>, i: usize, n: usize, out: &mut Vec<usize>) {
+    for j in i..i.plus(n) {
+        out.put(*poly.at(j.modulo(poly.len())));
+    }
+}
+
+/// The side of `poly` from a to b.
+#[inline(never)]
+fn side_of(poly: &Vec<usize>, a: usize, b: usize) -> Option<usize> {
+    for i in 0..poly.len() {
+        if *poly.far(i) == a && *poly.far(i.up().modulo(poly.len())) == b {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// Hertel-Mehlhorn: drop triangulation diagonals while pieces stay convex.
 #[inline(never)]
 fn convex_merge(tris: Vec<Vec<usize>>, pts: &Vec<(Real, Real)>) -> Vec<Vec<usize>> {
     let mut polys = tris;
     let np = polys.len();
-    let mut alive = filled(np, true);
-    let mut owner: Vec<usize> = iota(np);
+    // The polygon that each one went into, itself for those left.
+    let mut owner = iota32(np.u32());
     // Edges shared by exactly two triangles, in edge-key order.
     let mut ks: Vec<u64> = room(np.times(3));
-    let mut i = 0;
-    while i < np {
-        let t = &polys[i];
-        let mut k = 0;
-        while k < 3 {
-            let a = (*t.at(k)).u32_in();
-            let b = (*t.at((k + 1) % 3)).u32_in();
-            ks.put(if a < b { pkey(a, b) } else { pkey(b, a) });
-            k = k.up();
+    for t in &polys {
+        let mut a = *t.at(2);
+        for b in t {
+            calm();
+            ks.put(ekey(a.u32_in(), b.u32_in()));
+            a = *b;
         }
-        i = i.up();
     }
-    let ord = sort_order(&ks);
+    let mut ord = sort_order(&ks);
     let tol = rl(1e-12);
     let mut i = 0;
     while i < ord.len() {
@@ -1783,56 +1922,27 @@ fn convex_merge(tris: Vec<Vec<usize>>, pts: &Vec<(Real, Real)>) -> Vec<Vec<usize
         if !two {
             continue;
         }
-        let (e, p0, q0) = (((k >> 32) as usize, (k & 0xffff_ffff) as usize), *ord.at(first) / 3, *ord.at(first.up()) / 3);
-        let mut p = p0;
-        while (*owner.at(p)) != p {
-            p = (*owner.at(p));
-        }
-        let mut q = q0;
-        while (*owner.at(q)) != q {
-            q = (*owner.at(q));
-        }
-        if p == q || !(*alive.at(p)) || !(*alive.at(q)) {
+        let (a, b) = ((k >> 32) as usize, (k & 0xffff_ffff) as usize);
+        let p = find(&mut owner, *ord.at(first) / 3);
+        let q = find(&mut owner, *ord.at(first.up()) / 3);
+        if p == q {
             continue;
         }
         // Orient: P holds a->b, Q holds b->a.
-        let find_dir = |poly: &Vec<usize>, a: usize, b: usize| -> Option<usize> {
-            let k = poly.len();
-            let mut i = 0;
-            while i < k {
-                if (*poly.at(i)) == a && (*poly.at((i.plus(1)).modulo(k))) == b {
-                    return Some(i);
-                }
-                i = i.up();
-            }
-            None
-        };
-        let (a, b) = e;
-        let (a, b, pi) = match find_dir(&(*polys.at(p)), a, b) {
+        let (a, b, pi) = match side_of(polys.at(p), a, b) {
             Some(i) => (a, b, i),
-            None => match find_dir(&(*polys.at(p)), b, a) {
+            None => match side_of(polys.at(p), b, a) {
                 Some(i) => (b, a, i),
                 None => continue,
             },
         };
-        let qi = match find_dir(&(*polys.at(q)), b, a) {
-            Some(i) => i,
-            None => continue,
-        };
+        let Some(qi) = side_of(polys.at(q), b, a) else { continue };
         let pk = (*polys.at(p)).len();
         let qk = (*polys.at(q)).len();
         // P rotated to start at b and end at a; Q rotated to start at a and end at b.
         let mut merged: Vec<usize> = room(pk.plus(qk).minus(2));
-        let mut j = 0;
-        while j < pk {
-            merged.put((*(*polys.at(p)).at((pi + 1 + j) % pk)));
-            j = j.up();
-        }
-        let mut j = 2;
-        while j < qk {
-            merged.put((*(*polys.at(q)).at((qi + j) % qk)));
-            j = j.up();
-        }
+        round_from(polys.at(p), pi.up(), pk, &mut merged);
+        round_from(polys.at(q), qi.plus(2), qk.minus(2), &mut merged);
         // Convexity at a and b.
         let m = merged.len();
         let ia = pk.minus(1);
@@ -1845,25 +1955,20 @@ fn convex_merge(tris: Vec<Vec<usize>>, pts: &Vec<(Real, Real)>) -> Vec<Vec<usize
             cross2(pv, c, nx) >= -tol * scale
         };
         if !(ok_at(ia) && ok_at(ib)) {
-            discard(merged);
+            free!(merged);
             continue;
         }
-        discard(std::mem::replace(polys.at_mut(p), merged));
-        (*alive.at_mut(q)) = false;
-        (*owner.at_mut(q)) = p;
+        renew(polys.at_mut(p), merged);
+        *owner.at_mut(q) = p.u32();
     }
-    discard(ks);
-    discard(ord);
-    discard(owner);
+    free!(ks, ord);
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < np {
-        if (*alive.at(i)) {
+    for i in 0..np {
+        if *owner.at(i) as usize == i {
             out.put(std::mem::take(polys.at_mut(i)));
         }
-        i = i.up();
     }
-    discard(alive);
+    free!(owner);
     discard(polys);
     out
 }
@@ -1941,17 +2046,7 @@ fn ring_is_convex(ring3: &Vec<V3>) -> bool {
 #[inline(never)]
 fn ring_shape(r: &Vec<V3>) -> (V3, bool) {
     let k = r.len();
-    let mut n = V3::zero();
-    let mut i = 0;
-    while i < k {
-        let a = (*r.at(i));
-        let b = (*r.at((i + 1) % k));
-        n.x += (a.y - b.y) * (a.z + b.z);
-        n.y += (a.z - b.z) * (a.x + b.x);
-        n.z += (a.x - b.x) * (a.y + b.y);
-        i = i.up();
-    }
-    let n = n.norm_in();
+    let n = ring_normal(k, |i| *r.at(i)).norm_in();
     let mut i = 0;
     while i < k {
         let a = (*r.at(i));
@@ -1982,13 +2077,13 @@ fn ear_clip(ring2: &Vec<(Real, Real)>, tol: Real) -> Option<Vec<Vec<usize>>> {
     if r.len() > 3 || ps.len() > 100003 {
         return None;
     }
-    discard(ps);
+    free!(ps);
     let mut out: Vec<Vec<usize>> = Vec::new();
     for t in &tris {
         calm();
         out.put(vec![t[0] as usize, t[1] as usize, t[2] as usize]);
     }
-    discard(tris);
+    free!(tris);
     out.put(r);
     Some(out)
 }
@@ -2049,13 +2144,12 @@ fn bridge_pick(ring2: &Vec<(Real, Real)>, hp: (Real, Real), loops2: &Vec<Vec<(Re
     while t < k {
         let j = if t < 12 {
             let mut m = (rl(f64::INFINITY), usize::MAX);
-            let mut i = 0;
-            while i < k {
+            for i in 0..k {
                 let x = far(*ring2.at(i));
                 if x < m.0 && (x > last.0 || (x == last.0 && i > last.1)) {
+                    calm();
                     m = (x, i);
                 }
-                i += 1;
             }
             last = m;
             if m.1 == usize::MAX {
@@ -2068,8 +2162,8 @@ fn bridge_pick(ring2: &Vec<(Real, Real)>, hp: (Real, Real), loops2: &Vec<Vec<(Re
                 for q in ring2 {
                     ks.put(fkey(far(*q)));
                 }
-                ord = sort_order(&ks);
-                discard(ks);
+                renew(&mut ord, sort_order(&ks));
+                free!(ks);
             }
             (*ord.at(t))
         };
@@ -2093,7 +2187,7 @@ fn bridge_pick(ring2: &Vec<(Real, Real)>, hp: (Real, Real), loops2: &Vec<Vec<(Re
         }
         return j;
     }
-    discard(ord);
+    free!(ord);
     usize::MAX
 }
 
@@ -2101,10 +2195,8 @@ fn bridge_pick(ring2: &Vec<(Real, Real)>, hp: (Real, Real), loops2: &Vec<Vec<(Re
 #[inline(never)]
 fn splice<T: Copy>(ring: &mut Vec<T>, pick: usize, hole: &Vec<T>, hv: usize) {
     let more = hole.len().plus(2);
-    let mut t = 0;
-    while t < more {
+    for t in 0..more {
         ring.put(*ring.at(pick));
-        t = t.plus(1);
     }
     let mut j = ring.len();
     while j > pick.plus(more) {
@@ -2118,10 +2210,10 @@ fn splice<T: Copy>(ring: &mut Vec<T>, pick: usize, hole: &Vec<T>, hv: usize) {
     }
 }
 
-pub fn triangulate_loops(loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<Vec<Vec<V3>>> {
+pub fn triangulate_loops(mut loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<Vec<Vec<V3>>> {
     // Drop collinear vertices.
     let mut loops3: Vec<Vec<V3>> = Vec::new();
-    for l in loops {
+    for l in &loops {
         let k = l.len();
         let mut o: Vec<V3> = room(k);
         let mut i = 0;
@@ -2135,10 +2227,10 @@ pub fn triangulate_loops(loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<Vec<V
             }
             i = i.up();
         }
-        discard(l);
         if o.len() >= 3 { loops3.put(o) } else { discard(o) }
     }
-    let mut loops2: Vec<Vec<(Real, Real)>> = room(loops3.len());
+    free!(loops);
+    let mut loops2: Vec<Vec<(Real, Real)>> = Vec::new();
     let mut boxes: Vec<(V3, V3)> = room(loops3.len());
     for l in &loops3 {
         let mut flat = room(l.len());
@@ -2198,12 +2290,10 @@ pub fn triangulate_loops(loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<Vec<V
         // come, a grid of holes can end in a ring that has no ear.
         let maxx = |l: &Vec<(Real, Real)>| -> (usize, Real) {
             let mut bi = 0;
-            let mut j = 1;
-            while j < l.len() {
+            for j in 1..l.len() {
                 if (*l.at(j)).0 > (*l.at(bi)).0 {
                     bi = j;
                 }
-                j = j.up();
             }
             (bi, (*l.at(bi)).0)
         };
@@ -2220,6 +2310,7 @@ pub fn triangulate_loops(loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<Vec<V
                 s.put((*hs.at(*i)));
             }
             hs = s;
+            free!(ks);
         }
         let mut hi = 0;
         while ok && hi < hs.len() {
@@ -2256,15 +2347,9 @@ pub fn triangulate_loops(loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<Vec<V
             }
             result.put(l);
         }
-        discard(ring3);
-        discard(ring2);
-        discard(hs);
+        free!(ring3, ring2, hs);
     }
-    discard(outers);
-    discard(holes);
-    discard(assigned);
-    discard(loops3);
-    discard(loops2);
+    free!(outers, holes, assigned, loops3, loops2, boxes);
     if ok { Some(result) } else { None }
 }
 
@@ -2275,63 +2360,63 @@ pub fn triangulate_loops(loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<Vec<V
 /// fan of faces around a vertex its own copy of the vertex, so such pieces
 /// become separate closed shells. Only applied when every edge is balanced
 /// (as many a->b as b->a half-edges); open or inconsistent meshes are left as is.
+/// Then drops the corners that are none.
 pub fn split_nonmanifold(m: &mut Mesh) {
-    let mut orig: Option<BoxMesh> = None;
-    if !split_fans(m, true, &mut orig) {
-        return;
+    if split_kept(m) {
+        drop_unused(m);
     }
+}
+
+/// split_nonmanifold, but the places of the corners it drops stay in the list; gives whether any do.
+#[inline(never)]
+fn split_kept(m: &mut Mesh) -> bool {
+    let (lo, hi) = m.bbox();
+    let eps = 1e-7 * hi.sub(lo).len();
+    let mut orig: Option<BoxMesh> = None;
+    while !split_fans(m, true, eps, &mut orig) {}
     // Pairing faces by the solid between them can disagree with how the fans
     // at the edge's ends connect; keep whichever split leaves fewer open edges.
     if let Some(mut o) = orig {
-        split_fans(&mut o, false, &mut None);
+        split_fans(&mut o, false, eps, &mut None);
         if open_edges(&o) < open_edges(m) {
             std::mem::swap(m, &mut o);
         }
-        discard(o);
+        let_go(o);
     }
+    drop_flat(m, eps)
 }
 
 /// Gives each fan of faces around a vertex its own copy of the vertex. With
 /// `radial`, faces around a non-manifold edge are first paired by the solid
 /// between them (see pair_radial), and `orig` keeps the mesh as it was.
-/// Returns whether there was such an edge.
-fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<BoxMesh>) -> bool {
-    // Corners in face order. Corner c sits at vertex cv[c]; its directed edge
-    // runs to the vertex of the next corner of its face, cnext[c].
-    let mut cv: Vec<u32> = Vec::new();
-    let mut cnext: Vec<usize> = Vec::new();
+/// False if it only closed such edges that were hardly any longer than the weld distance, where the
+/// angles of the faces say nothing: it is to be called again then.
+fn split_fans(m: &mut Mesh, radial: bool, eps: Real, orig: &mut Option<BoxMesh>) -> bool {
+    // Corners in face order. For each the vertex it sits at and the next corner of its face, to
+    // whose vertex its directed edge runs.
+    let mut cv: Vec<(u32, u32)> = Vec::new();
     let mut corners: Vec<(usize, usize)> = Vec::new();
     let mut keys: Vec<u64> = Vec::new();
     for (fi, f) in m.faces.iter().enumerate() {
         let k = f.len();
         let base = cv.len();
-        let mut i = 0;
-        while i < k {
-            let a = f[i];
-            let b = f[(i + 1) % k];
-            cv.put(a);
-            cnext.put(base.plus((i + 1) % k));
+        for i in 0..k {
+            let next = (i + 1) % k;
+            cv.put((f[i], base.plus(next).u32()));
             corners.put((fi, i));
-            keys.put(if a < b { pkey(a, b) } else { pkey(b, a) });
-            i += 1;
+            keys.put(pkey(f[i].min(f[next]), f[i].max(f[next])));
         }
     }
     let nc = keys.len();
-    let mut parent: Vec<usize> = iota(nc);
-    fn unite(p: &mut Vec<usize>, a: usize, b: usize) {
-        let ra = crate::mesh::root(p, a);
-        let rb = crate::mesh::root(p, b);
-        if ra != rb {
-            (*p.at_mut(ra)) = rb;
-        }
-    }
+    let mut parent = iota32(nc.u32());
     // Corners grouped by undirected edge. Every edge must be balanced (as many
     // a->b as b->a); otherwise the mesh is open or inconsistently wound, and
     // not ours to fix. dcount[c]: how many corners run c's directed edge.
-    let ord = sort_order(&keys);
+    let mut ord = sort_order(&keys);
     let mut dcount: Vec<usize> = filled(nc, 0);
     let mut joins: Vec<(usize, usize)> = Vec::new();
-    let mut nonman = false;
+    let (mut nonman, mut even) = (false, true);
+    let mut short: Vec<u64> = Vec::new();
     let mut i = 0;
     while i < nc {
         let key = (*keys.at((*ord.at(i))));
@@ -2343,13 +2428,11 @@ fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<BoxMesh>) -> bool {
         if (key >> 32) == (key & 0xFFFF_FFFF) {
             // A loop a->a is its own reverse.
             let run = e.minus(i);
-            let mut j = i;
-            while j < e {
+            for j in i..e {
                 (*dcount.at_mut((*ord.at(j)))) = run;
-                j = j.plus(1);
             }
             if run == 1 {
-                joins.put((c0, (*cnext.at(c0))));
+                joins.put((c0, cv.at(c0).1 as usize));
             } else {
                 nonman = true;
             }
@@ -2357,61 +2440,78 @@ fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<BoxMesh>) -> bool {
             let mut fw = 0usize;
             let mut cf = 0usize;
             let mut cb = 0usize;
-            let mut j = i;
-            while j < e {
-                let c = (*ord.at(j));
-                if (*cv.at(c)) as u64 == (key >> 32) {
+            for j in i..e {
+                let c = *ord.at(j);
+                if cv.at(c).0 as u64 == (key >> 32) {
                     fw = fw.plus(1);
                     cf = c;
                 } else {
                     cb = c;
                 }
-                j = j.plus(1);
             }
-            let bw = e.minus(i).minus(fw);
-            if fw != bw {
-                discard(cv);
-                discard(cnext);
-                discard(corners);
-                discard(keys);
-                discard(parent);
-                return false;
+            if fw != e.minus(i).minus(fw) {
+                even = false;
+                break;
             }
-            let mut j = i;
-            while j < e {
-                (*dcount.at_mut((*ord.at(j)))) = fw;
-                j = j.plus(1);
+            for j in i..e {
+                *dcount.at_mut(*ord.at(j)) = fw;
             }
             // A manifold edge (one a->b, one b->a): the corner at a leaving
             // along a->b and the corner at a entered along b->a lie in the same
             // fan, and likewise at b.
             if fw == 1 {
-                joins.put((cf, (*cnext.at(cb))));
-                joins.put((cb, (*cnext.at(cf))));
+                joins.put((cf, cv.at(cb).1 as usize));
+                joins.put((cb, cv.at(cf).1 as usize));
             } else {
                 nonman = true;
+                if radial && next_to(m, (key >> 32) as u32, (key & 0xffff_ffff) as u32, eps * eps * 64.0) {
+                    short.put(key);
+                }
             }
         }
         i = e;
     }
-    discard(keys);
-    discard(ord);
+    free!(keys, ord);
+    if !even || !short.is_empty() {
+        free!(cv, corners, parent, joins, dcount);
+        for k in short.iter().filter(|_| even) {
+            let (a, b) = ((*k >> 32) as u32, (*k & 0xffff_ffff) as u32);
+            for f in m.faces.iter_mut() {
+                calm();
+                let mut last = *f.at(f.len().minus(1));
+                if last == b { last = a; }
+                let mut n = 0;
+                let mut j = 0;
+                while j < f.len() {
+                    let v = if *f.at(j) == b { a } else { *f.at(j) };
+                    *f.at_mut(n) = v;
+                    n = if v == last { n } else { n.plus(1) };
+                    last = v;
+                    j = j.plus(1);
+                }
+                f.truncate(n);
+            }
+            drop_small(m);
+        }
+        free!(short);
+        return !even;
+    }
     if nonman && radial {
-        *orig = Some(m.dup());
-        pair_radial(m, &dcount, &corners, &mut parent);
+        renew(orig, Some(m.dup()));
+        pair_radial(m, &dcount, &corners, &cv, &mut parent);
     }
-    discard(dcount);
+    free!(dcount);
     for (a, b) in &joins {
-        unite(&mut parent, *a, *b);
+        fuse(&mut parent, *a, *b);
     }
-    discard(joins);
+    free!(joins);
     // One vertex copy per (vertex, fan root), made in the order of the corners that first need it.
     let mut first_root: Vec<usize> = filled(m.verts.len(), usize::MAX);
     let mut need: Vec<usize> = Vec::new();
     let mut keys: Vec<u64> = Vec::new();
-    let mut ci = 0;
-    while ci < nc {
-        let v = (*cv.at(ci));
+    for ci in 0..nc {
+        calm();
+        let v = cv.at(ci).0;
         let r = find(&mut parent, ci);
         if (*first_root.at(v as usize)) == usize::MAX {
             (*first_root.at_mut(v as usize)) = r;
@@ -2419,9 +2519,8 @@ fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<BoxMesh>) -> bool {
             need.put(ci);
             keys.put(((v as u64) << 32) | (r as u64));
         }
-        ci += 1;
     }
-    discard(parent);
+    free!(parent);
     discard(first_root);
     // Corners with the same key run together, in corner order, so the first of each run comes
     // first among them.
@@ -2436,30 +2535,24 @@ fn split_fans(m: &mut Mesh, radial: bool, orig: &mut Option<BoxMesh>) -> bool {
             i += 1;
         }
     }
-    discard(keys);
+    free!(keys);
     discard(ord);
-    let mut copy: Vec<usize> = filled(need.len(), 0);
-    let mut j = 0;
-    while j < need.len() {
-        let ci = (*need.at(j));
-        let l = (*lead.at(j));
+    // From here on `lead` has the copies of those that are done.
+    for (j, ci) in need.iter().enumerate() {
+        let l = *lead.at(j);
         let nv = if l == j {
-            let p = (*m.verts.at((*cv.at(ci)) as usize));
+            let p = *m.verts.at(cv.at(*ci).0 as usize);
             m.add_vert(p)
         } else {
-            (*copy.at(l)).u32_in()
+            lead.at(l).u32_in()
         };
-        (*copy.at_mut(j)) = nv as usize;
-        let (fi, i) = (*corners.at(ci));
-        (*(*m.faces.at_mut(fi)).at_mut(i)) = nv;
-        j += 1;
+        *lead.at_mut(j) = nv as usize;
+        let (fi, i) = *corners.at(*ci);
+        *m.faces.at_mut(fi).at_mut(i) = nv;
     }
-    discard(cv);
-    discard(corners);
-    discard(need);
+    free!(cv, corners, need);
     discard(lead);
-    discard(copy);
-    nonman
+    true
 }
 
 /// Around each non-manifold edge, pairs every face that runs a->b with the
@@ -2481,27 +2574,15 @@ fn key_range(sk: &Vec<u64>, k: u64) -> (usize, usize) {
     (lo, hi)
 }
 
-fn pair_radial(m: &Mesh, dcount: &Vec<usize>, corners: &Vec<(usize, usize)>, parent: &mut Vec<usize>) {
-    let mut start: Vec<usize> = room(m.faces.len());
-    let mut acc = 0usize;
-    for f in &m.faces {
-        start.put(acc);
-        acc = acc.plus(f.len());
-    }
+fn pair_radial(m: &Mesh, dcount: &Vec<usize>, corners: &Vec<(usize, usize)>, cv: &Vec<(u32, u32)>, parent: &mut Vec<u32>) {
     // Corners leaving along a non-manifold directed edge, sorted by edge.
     let mut keys: Vec<u64> = Vec::new();
     let mut cis: Vec<usize> = Vec::new();
-    let mut ci = 0;
-    while ci < corners.len() {
-        let (fi, i) = (*corners.at(ci));
-        let f = &(*m.faces.at(fi));
-        let a = (*f.at(i));
-        let b = (*f.at((i.plus(1)).modulo(f.len())));
-        if (*dcount.at(ci)) > 1 {
-            keys.put(pkey(a, b));
+    for (ci, (v, next)) in cv.iter().enumerate() {
+        if *dcount.at(ci) > 1 {
+            keys.put(pkey(*v, cv.at(*next as usize).0));
             cis.put(ci);
         }
-        ci = ci.plus(1);
     }
     let ord = sort_order(&keys);
     let mut sk: Vec<u64> = room(ord.len());
@@ -2510,8 +2591,7 @@ fn pair_radial(m: &Mesh, dcount: &Vec<usize>, corners: &Vec<(usize, usize)>, par
         sk.put((*keys.at(*j)));
         sc.put((*cis.at(*j)));
     }
-    discard(keys);
-    discard(cis);
+    free!(keys, cis);
     let mut r = 0;
     while r < sk.len() {
         let (f0, f1) = key_range(&sk, (*sk.at(r)));
@@ -2538,7 +2618,7 @@ fn pair_radial(m: &Mesh, dcount: &Vec<usize>, corners: &Vec<(usize, usize)>, par
             // Direction from the edge into the face.
             let t = if is_fwd { n.cross(d) } else { d.cross(n) };
             ks.put(fkey(t.dot(w).atan2(t.dot(u))));
-            cs.put((c, is_fwd));
+            cs.push((c, is_fwd));
             j = j.plus(1);
         }
         let ord = sort_order(&ks);
@@ -2552,40 +2632,24 @@ fn pair_radial(m: &Mesh, dcount: &Vec<usize>, corners: &Vec<(usize, usize)>, par
             ok = (*cs.at(p)).1 != (*cs.at(q)).1 && (*ks.at(p)) != (*ks.at(q));
             j = j.plus(1);
         }
-        discard(ks);
+        free!(ks);
         let mut j = 0;
         while ok && j < nn {
             let (cf, is_fwd) = (*cs.at((*ord.at(j))));
             if is_fwd {
                 // The solid lies on the side of decreasing angle.
                 let (cg, _) = (*cs.at((*ord.at((j.plus(nn).minus(1)).modulo(nn)))));
-                let (ff, fi_) = (*corners.at(cf));
-                let (gf, gi) = (*corners.at(cg));
-                // F: a at fi_, b at fi_+1. G: b at gi, a at gi+1. Join the corners at a, then at b.
-                let fs = (*start.at(ff));
-                let gs = (*start.at(gf));
-                let mut x = fs.plus(fi_);
-                let mut y = gs.plus((gi.plus(1)).modulo((*m.faces.at(gf)).len()));
-                let mut s2 = 0;
-                while s2 < 2 {
-                    let rx = crate::mesh::root(parent, x);
-                    let ry = crate::mesh::root(parent, y);
-                    if rx != ry {
-                        (*parent.at_mut(rx)) = ry;
-                    }
-                    x = fs.plus((fi_.plus(1)).modulo((*m.faces.at(ff)).len()));
-                    y = gs.plus(gi);
-                    s2 = s2.plus(1);
-                }
+                // Join the corners at a, where this face starts and the other ends, then those at b.
+                fuse(parent, cf, cv.at(cg).1 as usize);
+                fuse(parent, cv.at(cf).1 as usize, cg);
             }
             j = j.plus(1);
         }
         discard(ord);
+        free!(cs);
     }
-    discard(start);
     discard(ord);
-    discard(sk);
-    discard(sc);
+    free!(sk, sc);
 }
 
 #[inline(never)]
@@ -2606,6 +2670,139 @@ fn cleanup_at(m: &mut Mesh, diag: Real) {
     // fix_tjunctions only threads existing vertices into edges, so a second
     // weld would change nothing.
     fix_tjunctions(m, eps);
+}
+
+/// Takes the corners out of `m` that are none: on the line between their neighbours, to 2 eps, or no
+/// farther than 8 eps from one of these, with only the two faces on each side of it. Both of those could cut one off as an ear, and four
+/// triangles would then meet in one edge. Their vertices stay, unused; gives whether there are any.
+#[inline(never)]
+fn drop_flat(m: &mut Mesh, eps: Real) -> bool {
+    // How many corners each vertex is, and the first: its face, and those before and after it.
+    // Then the other face, in place of the corner before, which that face has after.
+    let mut seen: Vec<[u32; 4]> = filled(m.verts.len(), [0; 4]);
+    let mut two: Vec<u32> = Vec::new();
+    // The faces that go through a corner twice.
+    let mut again: Vec<u32> = Vec::new();
+    let mut fi = 0u32;
+    for f in &m.faces {
+        let mut a = f.last().copied().unwrap_or(0);
+        let mut j = 0;
+        while j < f.len() {
+            calm();
+            let v = *f.at(j);
+            j = j.plus(1);
+            let c = *f.at(if j < f.len() { j } else { 0 });
+            let s = seen.at_mut(v as usize);
+            if s[0] != 0 && s[if s[0] == 2 { 2 } else { 1 }] == fi {
+                again.put(fi);
+            }
+            if s[0] == 0 {
+                *s = [1, fi, a, c];
+            } else if s[0] == 1 && a == s[3] && c == s[2] && a != c {
+                *s = [2, s[1], fi, c];
+                two.put(v);
+            } else {
+                *s = [3, fi, 0, 0];
+            }
+            a = v;
+        }
+        fi = fi.plus(1);
+    }
+    let near = eps * eps * 64.0;
+    let mut some = false;
+    for v in &two {
+        calm();
+        let s = *seen.at(*v as usize);
+        let (p, q) = (m.faces.at(s[1] as usize), m.faces.at(s[2] as usize));
+        if s[0] != 2 || p.len() < 3 || q.len() < 3 || p.len().plus(q.len()) < 7 {
+            continue;
+        }
+        // As these are now, without those taken out.
+        let mut i = 0;
+        while i.plus(1) < p.len() && *p.at(i) != *v {
+            i = i.up();
+        }
+        let at = |v: u32| *m.verts.at(v as usize);
+        let (a, c) = (around(p, i.plus(p.len()).minus(1)), around(p, i.up()));
+        if crate::flat::along(at(a), at(c), at(*v), eps * 2.0) >= rl(0.0) || next_to(m, a, *v, near) || next_to(m, c, *v, near) {
+            let mut k = 1;
+            while k < 3 {
+                let f = m.faces.at_mut(*s.at(k) as usize);
+                k = k.up();
+                let mut n = 0;
+                let mut j = 0;
+                while j < f.len() {
+                    let x = *f.at(j);
+                    *f.at_mut(n) = x;
+                    n = if x == *v { n } else { n.up() };
+                    j = j.up();
+                }
+                f.truncate(n);
+            }
+            some = true;
+        }
+    }
+    free!(seen, two);
+    // A small loop of a face, that starts and ends in one corner, is a face of its own.
+    for i in &again {
+        let mut f = std::mem::take(m.faces.at_mut(*i as usize));
+        // From the end of a longer side on, which is in no such loop.
+        let mut k = 1;
+        while k < f.len() && next_to(m, *f.at(k.minus(1)), *f.at(k), near) {
+            k = k.up();
+        }
+        let mut g: Vec<u32> = Vec::new();
+        let mut j = 0;
+        while j < f.len() {
+            let v = around(&f, k.plus(j));
+            j = j.up();
+            // Back to where it was here last, if all since then is near.
+            let mut i = g.len();
+            while i > 0 && next_to(m, *g.at(i.minus(1)), v, near) {
+                i = i.minus(1);
+                if *g.at(i) == v {
+                    let mut own = room(g.len().minus(i));
+                    for v in g.span(i, g.len()) {
+                        own.put(*v);
+                    }
+                    m.faces.put(own);
+                    g.truncate(i);
+                    some = true;
+                    break;
+                }
+            }
+            g.put(v);
+        }
+        free!(f);
+        renew(&mut *m.faces.at_mut(*i as usize), g);
+    }
+    free!(again);
+    if some {
+        // Without triangles that lay on the other face.
+        drop_small(m);
+    }
+    some
+}
+
+/// Takes the faces away that have fewer than three corners left.
+#[inline(never)]
+fn drop_small(m: &mut Mesh) {
+    for f in std::mem::take(&mut m.faces) {
+        calm();
+        if f.len() < 3 { discard(f) } else { m.faces.put(f) }
+    }
+}
+
+/// Whether the square of the way from vertex a to b is at most `near`.
+#[inline(never)]
+fn next_to(m: &Mesh, a: u32, b: u32, near: Real) -> bool {
+    m.verts.at(a as usize).sub(*m.verts.at(b as usize)).len2() <= near
+}
+
+/// The corner i of face f, counted on from the last to the first.
+#[inline(never)]
+fn around(f: &Vec<u32>, i: usize) -> u32 {
+    *f.at(if i < f.len() { i } else { i.minus(f.len()) })
 }
 
 /// Inserts every vertex that lies on the interior of a face edge into that edge.
@@ -2638,7 +2835,7 @@ fn passes(a: Real, d: Real, k: i64, h: Real, far: Real, t: (Real, Real)) -> (Rea
     if d.abs() < rl(1e-150) {
         return t;
     }
-    let lo = rl(k.f64_in()) * h - a;
+    let lo = rl(k.f64()) * h - a;
     let (u, v) = ((lo - far) / d, (lo + h + far) / d);
     (fmax(t.0, fmin(u, v)), fmin(t.1, fmax(u, v)))
 }
@@ -2653,18 +2850,17 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
     }
     // Cell size: about the mean edge length, so an edge spans few cells.
     let mut total = rl(0.0);
-    let mut count = 0usize;
+    // Corners in face order; corner c's edge runs from its vertex to the next.
+    let mut ends: Vec<(u32, u32)> = Vec::new();
     for f in &m.faces {
         let k = f.len();
-        let mut i = 0;
-        while i < k {
-            let a = (*m.verts.at((*f.at(i)) as usize));
-            i += 1;
-            total += (*m.verts.at((*f.at(if i < k { i } else { 0 })) as usize)).sub(a).len();
+        for i in 0..k {
+            let (a, b) = (f[i], *f.at(if i.up() < k { i.up() } else { 0 }));
+            total += m.verts.at(b as usize).sub(*m.verts.at(a as usize)).len();
+            ends.put((a, b));
         }
-        count = count.plus(k);
     }
-    let mut h = fmax(total / fmax(rl(count.f64_in()), rl(1.0)), eps * 16.0);
+    let mut h = fmax(total / fmax(rl(ends.len().f64_in()), rl(1.0)), eps * 16.0);
     // Long diagonals of a triangulated cap can put hundreds of rim points
     // in one cell. Bound the cell size without making long edges span too many.
     if n > 1024 {
@@ -2678,34 +2874,20 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
         grid.insert((*m.verts.at(i)), i.u32_in());
     }
     let verts = &m.verts;
-    // Corners in face order; corner c's edge runs from its vertex to the next.
     // Both directions of an edge see the same candidate vertices, so the
     // corners are grouped by undirected edge and the grid is searched once.
-    let mut ca: Vec<u32> = Vec::new();
-    let mut cb: Vec<u32> = Vec::new();
     let mut keys: Vec<u64> = Vec::new();
-    for f in &m.faces {
-        let k = f.len();
-        let mut e = 0;
-        while e < k {
-            let ia = f[e];
-            let ib = f[(e + 1) % k];
-            ca.put(ia);
-            cb.put(ib);
-            keys.put(if ia < ib { pkey(ia, ib) } else { pkey(ib, ia) });
-            e += 1;
-        }
+    for (a, b) in &ends {
+        keys.put(pkey((*a).min(*b), (*a).max(*b)));
     }
     let nc = keys.len();
-    let ord = sort_order(&keys);
-    // Hits of corner c: hitv[hs[c]..hs[c] + hl[c]], in order along the edge.
-    let mut hs: Vec<usize> = filled(nc, 0);
-    let mut hl: Vec<usize> = filled(nc, 0);
+    let mut ord = sort_order(&keys);
+    // Hits of corner c, in order along the edge: from where in hitv, and how many.
+    let mut at: Vec<(u32, u32)> = filled(nc, (0, 0));
     let mut hitv: Vec<u32> = Vec::new();
     let mut cand: Vec<u32> = Vec::new();
-    let mut hits: Vec<(Real, u32)> = Vec::new();
+    let mut hits: Vec<u32> = Vec::new();
     let mut ks: Vec<u64> = Vec::new();
-    let mut s: Vec<(Real, u32)> = Vec::new();
     let mut r = 0;
     while r < nc {
         let key = (*keys.at((*ord.at(r))));
@@ -2713,7 +2895,7 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
         while re < nc && (*keys.at((*ord.at(re)))) == key {
             re = re.plus(1);
         }
-        if skip.is_some_and(|s| if re.minus(r) == 1 { s.binary_search(&key).is_ok() } else { re.minus(r) == 2 && (*ca.at((*ord.at(r)))) == (*cb.at((*ord.at(r.plus(1))))) }) {
+        if skip.is_some_and(|s| if re.minus(r) == 1 { s.binary_search(&key).is_ok() } else { re.minus(r) == 2 && ends.at(*ord.at(r)).0 == ends.at(*ord.at(r.plus(1))).1 }) {
             r = re;
             continue;
         }
@@ -2722,8 +2904,7 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
         while q < re {
             calm();
             let c = (*ord.at(q));
-            let ia = (*ca.at(c));
-            let ib = (*cb.at(c));
+            let (ia, ib) = *ends.at(c);
             let a = (*verts.at(ia as usize));
             let b = (*verts.at(ib as usize));
             let d = b.sub(a);
@@ -2767,26 +2948,25 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
                             }
                             while z <= last {
                                 near_box(&grid, (x, y, z), verts, ia, ib, flo, fhi, &mut cand);
-                                z = z.plus(1);
+                                z = z.up();
                             }
                             y = y.plus(1);
                         }
                         x = x.plus(1);
                     }
                 } else {
-                    let mut vi = 0u32;
-                    while (vi as usize) < n {
+                    for vi in 0..n.u32() {
                         calm();
                         if vi != ia && vi != ib {
                             cand.put(vi);
                         }
-                        vi = vi.plus(1);
                     }
                 }
                 shared = finite;
             }
             if l2 > eps * eps {
                 hits.clear();
+                ks.clear();
                 for vi in &cand {
                     calm();
                     let vi = *vi;
@@ -2794,40 +2974,27 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
                     let t = p.sub(a).dot(d) / l2;
                     if t > rl(1e-9) && t < rl(1.0) - 1e-9 {
                         let proj = a.add(d.mul(t));
-                        if proj.sub(p).len2() <= eps * eps * 4.0 {
-                            hits.put((t, vi));
+                        // Of a triangle as small as that only the longest side gets a corner: with
+                        // one in each it would go round twice, and twice as often in the next step.
+                        let h2 = proj.sub(p).len2();
+                        if h2 <= eps * eps * 4.0 && h2 < l2 * fmin(t * (2.0 - t), 1.0 - t * t) {
+                            hits.put(vi);
+                            ks.put(fkey(t));
                         }
                     }
                 }
-                if hits.len() > 1 {
-                    ks.clear();
-                    for h in &hits {
-                        ks.put(fkey(h.0));
+                *at.at_mut(c) = (hitv.len().u32_in(), hits.len().u32_in());
+                if !hits.is_empty() {
+                    for i in &sort_order(&ks) {
+                        hitv.put(*hits.at(*i));
                     }
-                    let ord = sort_order(&ks);
-                    s.clear();
-                    for i in &ord {
-                        s.put((*hits.at(*i)));
-                    }
-                    discard(ord);
-                    std::mem::swap(&mut hits, &mut s);
-                }
-                (*hs.at_mut(c)) = hitv.len();
-                (*hl.at_mut(c)) = hits.len();
-                for h in &hits {
-                    hitv.put(h.1);
                 }
             }
             q = q.plus(1);
         }
         r = re;
     }
-    discard(ca);
-    discard(cb);
-    discard(keys);
-    discard(ord);
-    discard(cand);
-    discard(ks);
+    free!(ends, keys, ord, cand, ks);
     let mut new_faces: Vec<Vec<u32>> = room(m.faces.len());
     let mut c = 0usize;
     // The last face each vertex was seen in, to tell a face that repeats one.
@@ -2838,7 +3005,7 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
         turn = turn.plus(1);
         let mut plain = k >= 3;
         for v in &f {
-            plain = plain && (*seen.at(*v as usize)) != turn && (*hl.at(c)) == 0;
+            plain = plain && (*seen.at(*v as usize)) != turn && at.at(c).1 == 0;
             (*seen.at_mut(*v as usize)) = turn;
             c = c.plus(1);
         }
@@ -2849,21 +3016,17 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
         }
         c = c.minus(k);
         let mut nf: Vec<u32> = room(k + 2);
-        let mut e = 0;
-        while e < k {
-            nf.put(f[e]);
-            let s0 = (*hs.at(c));
-            let mut h = 0;
-            while h < (*hl.at(c)) {
+        for v in &f {
+            nf.put(*v);
+            let (from, n) = *at.at(c);
+            for h in from..from.plus(n) {
                 calm();
-                let v = (*hitv.at(s0.plus(h)));
+                let v = *hitv.at(h as usize);
                 if *nf.last().unwrap() != v {
                     nf.put(v);
                 }
-                h = h.plus(1);
             }
-            c = c.plus(1);
-            e += 1;
+            c = c.up();
         }
         discard(f);
         turn = turn.plus(1);
@@ -2884,16 +3047,12 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
             calm();
             let k = nf.len();
             let mut cut = (0, k);
-            let mut i = 0;
-            while i < k {
-                let mut j = i.plus(1);
-                while j < k {
-                    if j.minus(i) < cut.1.minus(cut.0) && (*nf.at(j)) == (*nf.at((i.plus(1)).modulo(k))) && (*nf.at((j.plus(1)).modulo(k))) == (*nf.at(i)) {
+            for i in 0..k {
+                for j in i.up()..k {
+                    if j.minus(i) < cut.1.minus(cut.0) && *nf.at(j) == *nf.at(i.up().modulo(k)) && *nf.at(j.up().modulo(k)) == *nf.at(i) {
                         cut = (i, j);
                     }
-                    j = j.plus(1);
                 }
-                i = i.plus(1);
             }
             if cut.1 == k {
                 break;
@@ -2920,14 +3079,10 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
             new_faces.put(nf);
         }
     }
-    discard(hs);
-    discard(hl);
-    discard(hitv);
-    discard(seen);
+    free!(at, hitv, seen);
     m.faces = new_faces;
-    discard(grid);
-    discard(hits);
-    discard(s);
+    let_go(grid);
+    free!(hits);
 }
 
 /// Whether the boxes of up to 1024 parts, none with UVs, are all apart.
@@ -2946,7 +3101,14 @@ fn all_apart(parts: &Vec<BoxMesh>) -> bool {
         }
         boxes.put((l, h));
     }
+    free!(boxes);
     true
+}
+
+/// The corners of triangle `t` in a list of their own.
+#[inline(never)]
+fn corners_of(vs: &Vec<V3>, t: [u32; 3]) -> Vec<V3> {
+    vec![*vs.at(t[0] as usize), *vs.at(t[1] as usize), *vs.at(t[2] as usize)]
 }
 
 /// Union of many meshes, done as a balanced tree of pairwise unions. Parts that are all apart
@@ -2956,20 +3118,21 @@ pub fn union_all(mut parts: Vec<BoxMesh>) -> BoxMesh {
         return Mesh::new();
     }
     if parts.len() > 2 && all_apart(&parts) {
-        let mut all = parts.remove(0);
-        for p in parts.iter_mut() {
+        let mut all = Mesh::new();
+        std::mem::swap(&mut all, parts.at_mut(0));
+        for p in parts.iter_mut().skip(1) {
             all.take(p);
         }
         return all;
     }
     while parts.len() > 1 {
-        let mut next = room(parts.len() / 2 + 1);
+        let mut next = Vec::new();
         parts.reverse();
         while let Some(a) = parts.pop() {
             next.put(match parts.pop() {
                 Some(b) => {
                     let r = boolean_in(a, &b, Op::Union);
-                    discard(b);
+                    let_go(b);
                     r
                 }
                 None => a,
@@ -3005,7 +3168,7 @@ pub fn at_once(m: &Mesh, steps: &Vec<Step>) -> Option<BoxMesh> {
             while i > 0 {
                 i = i.minus(1);
                 let apart = !tools.iter().any(|(r, _, a, b)| *r == i && boxes_overlap(l, h, *a, *b, 1e-6 * (1.0 + h.sub(l).len() + b.sub(*a).len())));
-                if *ops.at(i) == *op as u8 {
+                if *ops.far(i) == *op as u8 {
                     if apart {
                         to = i;
                     }
@@ -3040,13 +3203,13 @@ pub fn at_once(m: &Mesh, steps: &Vec<Step>) -> Option<BoxMesh> {
             // With `sides`: without, a face that a tool ends flush with would be cut by the planes
             // of all the tools.
             let mut o = boolean_regions(&r, &all, op, false, true, &mut false);
-            discard(all);
+            let_go(all);
             split_nonmanifold(&mut o);
             closed = is_watertight(&o);
             if closed {
                 std::mem::swap(&mut r, &mut o);
             }
-            discard(o);
+            let_go(o);
         }
         // One by one where that does not close, and where boolean_near takes them.
         if !closed {
@@ -3061,6 +3224,7 @@ pub fn at_once(m: &Mesh, steps: &Vec<Step>) -> Option<BoxMesh> {
             return None;
         }
     }
+    free!(ops);
     Some(r)
 }
 
@@ -3146,7 +3310,7 @@ impl RayGrid {
             cells.put((at(a), at(b)));
         }
         let (start, idx) = buckets(n, n.0.times(n.1), &cells);
-        discard(cells);
+        free!(cells);
         Box::new(RayGrid { tris, lo, cy, cz, n, start, idx, off: (3.1415926e-10 * s, 2.7182818e-10 * s) })
     }
 
@@ -3216,11 +3380,15 @@ pub fn cell_of(v: Real, lo: Real, c: Real, n: usize) -> usize {
 const ON_NONE: u8 = 0;
 const ON_SAME: u8 = 1;
 const ON_OPP: u8 = 2;
+/// Not of split_local: a triangle that is half of a warped quad.
+const HALF: u8 = 3;
 
 /// Moves the polygons of `from` to the end of `to`.
 #[inline(never)]
-fn pour(mut from: Vec<Poly>, to: &mut Vec<Poly>) {
-    to.append(&mut from);
+fn pour(from: Vec<Poly>, to: &mut Vec<Poly>) {
+    for p in from {
+        to.put(p);
+    }
 }
 
 /// `split`, with a polygon in the plane counted as in front.
@@ -3318,7 +3486,7 @@ fn split_local(mut p: Poly, others: &Vec<&Poly>, eps: Real, seps: Real) -> Vec<P
             }
         }
     }
-    let mut out: Vec<Poly> = room(frags.len());
+    let mut out: Vec<Poly> = Vec::new();
     let mut at = 0;
     while at != usize::MAX {
         let f = frags.at_mut(at);
@@ -3327,52 +3495,42 @@ fn split_local(mut p: Poly, others: &Vec<&Poly>, eps: Real, seps: Real) -> Vec<P
             out.put(std::mem::replace(&mut f.0, Poly { v: Vec::new(), n: V3::zero(), w: rl(0.0), id: 0, tag: 0 }));
         }
     }
+    free!(frags);
     out
 }
 
 /// Whether two convex polygons may cross: boxes overlap and each spans or
 /// touches the other's plane.
-#[inline]
+#[inline(never)]
 fn may_cross(p: &Poly, pb: &(V3, V3), q: &Poly, qb: &(V3, V3), eps: Real) -> bool {
     if !boxes_overlap(pb.0, pb.1, qb.0, qb.1, eps) {
         return false;
     }
-    let side = |poly: &Poly, n: V3, w: Real| -> (bool, bool) {
-        let mut f = false;
-        let mut b = false;
+    // Whether all of a face is on one side of a plane, and how many of its corners are on it.
+    let side = |poly: &Poly, n: V3, w: Real| -> (bool, usize) {
+        let (mut front, mut behind, mut on) = (false, false, 0);
         for v in &poly.v {
             let d = n.dot(*v) - w;
             if d > eps {
-                f = true;
+                front = true;
             } else if d < -eps {
-                b = true;
+                behind = true;
+            } else {
+                on = on.plus(1);
+            }
+            if front && behind {
+                break;
             }
         }
-        (f, b)
+        (front != behind, on)
     };
-    let (f1, b1) = side(p, q.n, q.w);
-    if (f1 && !b1) || (b1 && !f1) {
+    if side(p, q.n, q.w).0 {
         return false;
     }
     // q may touch p's plane along an edge (a vertex ring lying exactly in
     // the plane); that edge still cuts p, so only reject strict separation.
-    let mut f2 = false;
-    let mut b2 = false;
-    let mut on2 = 0;
-    for v in &q.v {
-        let d = p.n.dot(*v) - p.w;
-        if d > eps {
-            f2 = true;
-        } else if d < -eps {
-            b2 = true;
-        } else {
-            on2 = on2.plus(1);
-        }
-    }
-    if on2 < 2 && ((f2 && !b2) || (b2 && !f2)) {
-        return false;
-    }
-    true
+    let (apart, on) = side(q, p.n, p.w);
+    on >= 2 || !apart
 }
 
 fn centroid(p: &Poly) -> V3 {
@@ -3383,21 +3541,22 @@ fn centroid(p: &Poly) -> V3 {
     let mut i = 1;
     while i.plus(1) < k {
         let a = p.v[0];
-        let b = (*p.v.at(i));
-        let d = (*p.v.at(i.plus(1)));
-        let ar = b.sub(a).cross(d.sub(a)).len();
-        c = c.add(a.add(b).add(d).mul(ar / 3.0));
+        let b = (*p.v.far(i));
+        let d = (*p.v.far(i.plus(1)));
+        let ar = tri_normal(a, b, d).len();
+        c = c.add(a.add(b).add(d).mul_far(ar / 3.0));
         aw += ar;
-        i = i.up();
+        i = i.plus(1);
     }
     if aw > rl(0.0) {
-        c.mul(1.0 / aw)
+        c.mul_far(1.0 / aw)
     } else {
         let mut s = V3::zero();
         for v in &p.v {
+            calm();
             s = s.add(*v);
         }
-        s.mul(rl(1.0) / k.f64())
+        s.mul_far(rl(1.0) / k.f64())
     }
 }
 
@@ -3419,9 +3578,9 @@ fn boolean_regions(a: &Mesh, b: &Mesh, op: Op, relative: bool, sides: bool, flus
     let scale = 1.0 + ahi.sub(alo).len() + bhi.sub(blo).len();
     let rays = RayGrid::new(a, blo, bhi);
     let polys = local_polys(a, b, op, &rays, scale, relative, sides, flush);
-    discard(rays);
+    let_go(rays);
     let mut r = from_polys(polys, &a.mat, a.smooth, rl(0.0), Vec::new());
-    r.pivot = a.pivot.clone();
+    renew(&mut r.pivot, a.pivot.clone());
     r
 }
 
@@ -3455,7 +3614,7 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
     // with the parts, or small parts (a 3 cm tube) leave cracks where they cross.
     let seps = EPS * fmin(rl(1.0), size);
     // merge_fragments looks the polygons up by id.
-    let (mut ps, na, boxes) = both(a, b);
+    let (mut ps, na, mut boxes) = both(a, b);
     // a's vertices may be those of a much larger mesh.
     let (abox, bbox) = (a.bbox(), b.bbox());
     let ray_b = RayGrid::new(b, abox.0, abox.1);
@@ -3470,7 +3629,7 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
         let (keep_same, keep_opp) = (!of_b && op != Op::Subtract, !of_b && op == Op::Subtract);
         let flip = of_b && op == Op::Subtract;
         let (blo, bhi) = if of_b { bbox } else { abox };
-        let (mut grid, ids) = reach(&boxes, olo, oend, blo, bhi, pad);
+        let (mut grid, mut ids) = reach(&boxes, olo, oend, blo, bhi, pad);
         while i < end {
             let p = &(*ps.at(i)).0;
             let pbx = (*boxes.at(i));
@@ -3506,7 +3665,7 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
                     parts.put(Poly { v, n: p.n, w: p.w, id: u32::MAX, tag: ON_NONE });
                 }
             } else {
-                parts = split_local(p.clone(), &crossing, eps, seps);
+                renew(&mut parts, split_local(p.clone(), &crossing, eps, seps));
                 parts.retain(|f| match f.tag {
                     ON_SAME => keep_same,
                     ON_OPP => keep_opp,
@@ -3520,12 +3679,11 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
             }
             pour(parts, &mut out);
         }
-        discard(grid);
+        let_go(grid);
+        free!(ids);
     }
-    discard(crossing);
-    discard(near);
-    discard(boxes);
-    discard(ray_b);
+    free!(crossing, near, boxes);
+    let_go(ray_b);
     merge_fragments(out, &mut ps, true)
 }
 
@@ -3567,7 +3725,7 @@ impl Grid {
         out.clear();
         if self.turn == u32::MAX {
             self.turn = 0;
-            self.seen = filled32(self.boxes.len(), 0);
+            renew(&mut self.seen, filled32(self.boxes.len(), 0));
         }
         self.turn = self.turn.plus(1);
         if !boxes_overlap(lo, hi, self.lo, self.lo.add(self.size), pad) {
@@ -3634,7 +3792,7 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
     let np = p.n;
     let k = p.v.len();
     // Outward edge normals of p (in its plane).
-    let mut en: Vec<(V3, Real)> = room(k);
+    let mut en: Vec<(V3, Real)> = Vec::new();
     let mut i = 0;
     while i < k {
         let a = p.v[i];
@@ -3676,7 +3834,7 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
                 cands.put(if fwd { (a, b) } else { (b, a) });
                 j += 1;
             }
-            discard(ds);
+            free!(ds);
             continue;
         }
         // Perturb p's plane upward: on-plane vertices count as below.
@@ -3700,14 +3858,14 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
             j += 1;
         }
         let n = pts.len();
-        discard(ds);
+        free!(ds);
         if n != 2 {
-            discard(pts);
+            free!(pts);
             continue;
         }
         let s0 = pts[0];
         let s1 = pts[1];
-        discard(pts);
+        free!(pts);
         let dir = q.n.cross(np);
         let dir = if keep_outside { dir } else { dir.neg() };
         cands.put(if s1.sub(s0).dot(dir) < rl(0.0) { (s1, s0) } else { (s0, s1) });
@@ -3775,90 +3933,87 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
         }
         if runs { &mut along } else { &mut segs }.put((a, b));
     }
-    discard(cands);
+    free!(cands);
     *flush = *flush || !along.is_empty() || !caps.is_empty();
-    if !along.is_empty() && !sides {
-        return None;
-    }
     // Whether p is kept at c: what holds for a face of the other solid in p's plane there, or
     // where c is just above that plane, as the vertices on it count as below.
     let kept = |c: V3| match caps.iter().find(|q| pt_in_convex(c, &q.v, q.n, rl(0.0))) {
         Some(q) => if q.n.dot(np) > rl(0.0) { keep_same } else { keep_opp },
         None => ray.inside(c.add(np.mul(eps * 2.0))) != keep_outside,
     };
-    if segs.is_empty() {
-        let keep = if sides { kept(centroid(p)) } else { match cover { Some(keep) => keep, None => ray.inside(centroid(p)) != keep_outside } };
-        return Some(if keep { vec![p.v.clone()] } else { Vec::new() });
-    }
-    // Directed edges: kept pieces of p's boundary, plus the segments.
-    let mut edges: Vec<(V3, V3)> = segs;
-    // With `sides`, whether the piece before was kept; None after a point where that may change.
-    let mut last: Option<bool> = None;
-    let mut e = 0;
-    while e < k {
-        let a = p.v[e];
-        let b = p.v[(e + 1) % k];
-        {
-            let l0 = &(*ins.at(e));
-            let mut ks: Vec<u64> = room(l0.len());
-            for x in l0 {
-                ks.put(fkey(x.0));
-            }
-            let ord = sort_order(&ks);
-            discard(ks);
-            let mut s: Vec<(Real, V3)> = room(l0.len());
-            for i in &ord {
-                s.put((*l0.at(*i)));
-            }
-            discard(ord);
-            discard(std::mem::replace(&mut (*ins.at_mut(e)), s));
-        }
-        let l = &mut (*ins.at_mut(e));
-        let mut prev = a;
-        let mut idx = 0;
-        let mut done = false;
-        while !done {
-            calm();
-            let nxt = if idx < l.len() { l[idx].1 } else { b };
-            if idx >= l.len() {
-                done = true;
-            }
-            idx = idx.plus(1);
-            if nxt.sub(prev).len() <= tol {
-                last = if done { last } else { None };
-                continue;
-            }
-            let mid = prev.add(nxt).mul(rl(0.5));
-            // Where segments run along p's edge, those that run its way keep it.
-            let mut way = rl(0.0);
-            for (s, t) in &along {
-                let d = t.sub(*s);
-                if mid.sub(*s).cross(d).len2() <= tol * tol * d.len2() && mid.sub(*s).dot(mid.sub(*t)) < rl(0.0) {
-                    way = way + if d.dot(b.sub(a)) > rl(0.0) { rl(1.0) } else { rl(-1.0) };
+    let found = if !along.is_empty() && !sides {
+        None
+    } else if segs.is_empty() {
+        let keep = match cover { Some(keep) if !sides => keep, _ => kept(centroid(p)) };
+        Some(if keep { vec![p.v.clone()] } else { Vec::new() })
+    } else {
+        // Directed edges: kept pieces of p's boundary, plus the segments.
+        let mut edges = std::mem::take(&mut segs);
+        // With `sides`, whether the piece before was kept; None after a point where that may change.
+        let mut last: Option<bool> = None;
+        let mut e = 0;
+        while e < k {
+            let a = p.v[e];
+            let b = p.v[(e + 1) % k];
+            {
+                let l0 = &(*ins.at(e));
+                let mut ks: Vec<u64> = room(l0.len());
+                for x in l0 {
+                    ks.put(fkey(x.0));
                 }
+                let ord = sort_order(&ks);
+                free!(ks);
+                let mut s: Vec<(Real, V3)> = Vec::new();
+                for i in &ord {
+                    s.put((*l0.at(*i)));
+                }
+                renew(&mut (*ins.at_mut(e)), s);
             }
-            let keep = if way != rl(0.0) {
-                way > rl(0.0)
-            } else if let Some(k) = last {
-                k
-            } else if sides {
-                kept(mid.sub((*en.at(e)).0.mul(tol * 2.0)))
-            } else {
-                ray.inside(mid) != keep_outside
-            };
-            if keep {
-                edges.put((prev, nxt));
+            let l = &mut (*ins.at_mut(e));
+            let mut prev = a;
+            let mut idx = 0;
+            let mut done = false;
+            while !done {
+                calm();
+                let nxt = if idx < l.len() { l[idx].1 } else { b };
+                if idx >= l.len() {
+                    done = true;
+                }
+                idx = idx.plus(1);
+                if nxt.sub(prev).len() <= tol {
+                    last = if done { last } else { None };
+                    continue;
+                }
+                let mid = prev.add(nxt).mul(rl(0.5));
+                // Where segments run along p's edge, those that run its way keep it.
+                let mut way = rl(0.0);
+                for (s, t) in &along {
+                    let d = t.sub(*s);
+                    if mid.sub(*s).cross(d).len2() <= tol * tol * d.len2() && mid.sub(*s).dot(mid.sub(*t)) < rl(0.0) {
+                        way = way + if d.dot(b.sub(a)) > rl(0.0) { rl(1.0) } else { rl(-1.0) };
+                    }
+                }
+                let keep = if way != rl(0.0) {
+                    way > rl(0.0)
+                } else if let Some(k) = last {
+                    k
+                } else if sides {
+                    kept(mid.sub((*en.at(e)).0.mul(tol * 2.0)))
+                } else {
+                    ray.inside(mid) != keep_outside
+                };
+                if keep {
+                    edges.put((prev, nxt));
+                }
+                last = if sides && done { Some(keep) } else { None };
+                prev = nxt;
             }
-            last = if sides && done { Some(keep) } else { None };
-            prev = nxt;
+            e += 1;
         }
-        e += 1;
-    }
-    discard(along);
-    discard(caps);
-    discard(ins);
-    discard(en);
-    chain_region(edges, np, eps, tol, sides)
+        chain_region(edges, np, eps, tol, true)
+    };
+    free!(segs, along, caps, ins, en);
+    found
 }
 
 /// The loops that the directed edges of a face's kept region make, welded at `tol`, as
@@ -3880,38 +4035,27 @@ fn chain_region(edges: Vec<(V3, V3)>, np: V3, eps: Real, tol: Real, pinch: bool)
         }
         i.u32_in()
     };
-    let mut de0: Vec<(u32, u32)> = room(edges.len());
+    let mut ks: Vec<u64> = Vec::new();
     for (a, b) in &edges {
         let ia = id_of(*a, &mut pts, &mut grid);
         let ib = id_of(*b, &mut pts, &mut grid);
         if ia != ib {
-            de0.put((ia, ib));
+            ks.put(pkey(ia, ib));
         }
     }
     discard(edges);
-    discard(grid);
+    let_go(grid);
     // Coplanar boundaries can repeat a crossing segment (drop duplicates) or
     // oppose it (both cancel).
-    {
-        let mut ks: Vec<u64> = room(de0.len());
-        for x in &de0 {
-            ks.put(pkey(x.0, x.1));
-        }
-        sort_dedup(&mut ks);
-        de0.clear();
-        for k in &ks {
-            de0.put(((*k >> 32).u32_in(), (*k & 0xffff_ffff) as u32));
-        }
-        discard(ks);
-    }
-    let mut de: Vec<(u32, u32)> = room(de0.len());
-    for e in &de0 {
+    sort_dedup(&mut ks);
+    let mut de: Vec<(u32, u32)> = Vec::new();
+    for k in &ks {
         calm();
-        if de0.binary_search(&(e.1, e.0)).is_err() {
-            de.put(*e);
+        if ks.binary_search(&k.rotate_left(32)).is_err() {
+            de.put(((*k >> 32) as u32, (*k & 0xffff_ffff) as u32));
         }
     }
-    discard(de0);
+    free!(ks);
     if pinch {
         part_pinches(&mut de, &mut pts, np);
     }
@@ -3928,12 +4072,10 @@ fn chain_region(edges: Vec<(V3, V3)>, np: V3, eps: Real, tol: Real, pinch: bool)
         calm();
         simple = simple && (*indeg.at(*a as usize)) == 1;
     }
-    discard(indeg);
+    free!(indeg);
     let loops = if simple { walk_loops(&de, &next, &pts) } else { None };
-    discard(pts);
-    discard(de);
-    discard(next);
-    let mut loops = loops?;
+    free!(pts, de, next);
+    let loops = loops?;
     if loops.len() == 1 && loops[0].len() >= 3 {
         let (d, convex) = lone_loop(&loops[0], np);
         if d > rl(0.5) && convex {
@@ -3947,10 +4089,20 @@ fn chain_region(edges: Vec<(V3, V3)>, np: V3, eps: Real, tol: Real, pinch: bool)
 /// edge out that bounds the same corner of the region at the left of the edges.
 #[inline(never)]
 fn part_pinches(de: &mut Vec<(u32, u32)>, pts: &mut Vec<V3>, n: V3) {
+    let mut leave = filled32(pts.len(), 0);
+    for e in de.iter() {
+        calm();
+        let c = leave.at_mut(e.0 as usize);
+        *c = c.plus(1);
+    }
     let mut i = 0;
     while i < de.len() {
+        calm();
         let (a, v) = (*de.at(i));
         i = i.plus(1);
+        if *leave.at(v as usize) < 2 {
+            continue;
+        }
         let p = (*pts.at(v as usize));
         let u = (*pts.at(a as usize)).sub(p);
         let (mut best, mut out, mut outs) = (rl(0.0), 0, 0);
@@ -3976,6 +4128,7 @@ fn part_pinches(de: &mut Vec<(u32, u32)>, pts: &mut Vec<V3>, n: V3) {
             (*de.at_mut(i.minus(1))).1 = c;
         }
     }
+    free!(leave);
 }
 
 /// The loops that following `next` from the start of each edge makes, as points of `pts`; None
@@ -3985,6 +4138,7 @@ fn walk_loops(edges: &Vec<(u32, u32)>, next: &Vec<u32>, pts: &Vec<V3>) -> Option
     let mut used = filled(pts.len(), false);
     let mut loops: Vec<Vec<V3>> = Vec::new();
     for (a, _) in edges {
+        calm();
         if (*used.at(*a as usize)) {
             continue;
         }
@@ -4004,7 +4158,7 @@ fn walk_loops(edges: &Vec<(u32, u32)>, next: &Vec<u32>, pts: &Vec<V3>) -> Option
         }
         loops.put(l);
     }
-    discard(used);
+    free!(used);
     Some(loops)
 }
 

@@ -187,7 +187,7 @@ struct Path {
     bool guide, opaque;
     bool missed;        // nothing but a transparent background in this sample
 #ifdef BOB_FUR
-    bool fur, coat;     // the last thing met was a strand, and the first
+    bool fur;           // the last thing met was a strand
     uint more;          // strands met: light coats are light by what goes from strand to strand
 #endif
 #ifdef BOB_AIR
@@ -207,7 +207,7 @@ inline void path_start(thread Path &path, float3 o, float3 d) {
     path.guide = true;
     path.opaque = path.missed = false;
 #ifdef BOB_FUR
-    path.fur = path.coat = false;
+    path.fur = false;
     path.more = 0u;
 #endif
 #ifdef BOB_AIR
@@ -365,10 +365,11 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
     if (guide && (!mirror || bounce >= 3)) {
         albedo = tint*m.base;
         normal = n;
-        guide = false;
 #ifdef BOB_FUR
-        path.coat = s.strand;
+        // Of a strand how far off it is, in pixels, as that tells it from others, and a mark no normal has.
+        if (s.strand) normal = float3(log(travel) / cfg.params.z, 0.0f, 100.0f);
 #endif
+        guide = false;
     }
     if (max3(m.emit) > 0.0f && s.front && !counted) {
         float w = 1.0f;
@@ -592,9 +593,6 @@ inline void add_sample(const thread Path &path, thread Output &sum, thread uint 
     if (!all(isfinite(albedo))) albedo = 0.0f;
     if (!all(isfinite(normal))) normal = 0.0f;
     sum.color.xyz += c;
-#ifdef BOB_FUR
-    if (path.coat) sum.color.w += 1.0f;
-#endif
     sum.squares.xyz += float3(dot(c,c), dot(albedo,albedo), dot(normal,normal));
     sum.albedo.xyz += albedo;
     sum.normal.xyz += normal;

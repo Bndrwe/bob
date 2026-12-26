@@ -23,6 +23,26 @@ pub const fn vf(x: f64, y: f64, z: f64) -> V3 {
     V3 { x: Real(x), y: Real(y), z: Real(z) }
 }
 
+/// The normal of the triangle a b c, as long as twice its area, by a call.
+#[inline(never)]
+pub fn tri_normal(a: V3, b: V3, c: V3) -> V3 {
+    b.sub(a).cross(c.sub(a))
+}
+
+/// Newell's normal of a ring of `n` points, as long as twice its area.
+#[inline(always)]
+pub fn ring_normal(n: usize, at: impl Fn(usize) -> V3 + Copy + Unconditional) -> V3 {
+    let mut sum = V3::zero();
+    for i in 0..n {
+        let a = at(i);
+        let b = at(if i.plus(1) < n { i.plus(1) } else { 0 });
+        sum.x += (a.y - b.y) * (a.z + b.z);
+        sum.y += (a.z - b.z) * (a.x + b.x);
+        sum.z += (a.x - b.x) * (a.y + b.y);
+    }
+    sum
+}
+
 impl V3 {
     pub fn zero() -> V3 {
         vf(0.0, 0.0, 0.0)
@@ -60,6 +80,27 @@ impl V3 {
     }
     pub fn len(self) -> Real {
         self.len2().sqrt()
+    }
+    // The same by a call that takes places, for code that seldom runs: some 40 bytes less at each.
+    #[inline(never)]
+    pub fn add_far(&self, o: &V3) -> V3 {
+        self.add(*o)
+    }
+    #[inline(never)]
+    pub fn sub_far(&self, o: &V3) -> V3 {
+        self.sub(*o)
+    }
+    #[inline(never)]
+    pub fn mul_far(&self, s: Real) -> V3 {
+        self.mul(s)
+    }
+    #[inline(never)]
+    pub fn dot_far(&self, o: &V3) -> Real {
+        self.dot(*o)
+    }
+    #[inline(never)]
+    pub fn cross_far(&self, o: &V3) -> V3 {
+        self.cross(*o)
     }
     /// How far `self` is from `o`, by a call.
     #[inline(never)]
@@ -210,6 +251,7 @@ impl Mat {
         }
         Mat { m: out }
     }
+    /// Written out, not by way of `vector`: this is for each point of a part that moves.
     pub fn point(&self, p: V3) -> V3 {
         let m = &self.m;
         v3(
@@ -365,28 +407,65 @@ pub fn pkey(a: u32, b: u32) -> u64 {
     ((a as u64) << 32) | b as u64
 }
 
+/// The key of the edge between a and b, whichever way it runs.
+#[inline(never)]
+pub fn ekey(a: u32, b: u32) -> u64 {
+    pkey(a.min(b), a.max(b))
+}
+
 /// 0, 1, ..., n - 1, as `(0..n).collect()` gives them, without the iterator's generic code.
 #[inline(never)]
 pub fn iota(n: usize) -> Vec<usize> {
     let mut v = room(n);
     let mut i = 0;
-    // Eight at a time by one call, which the compiler does not unroll.
-    while i < n && n.minus(i) >= 8 {
-        v.extend_from_slice(&[i, i.plus(1), i.plus(2), i.plus(3), i.plus(4), i.plus(5), i.plus(6), i.plus(7)]);
-        i = i.plus(8);
-    }
-    while i < n {
-        v.push(i);
-        i = i.up();
+    while i < n && v.push_within_capacity(i).is_ok() {
+        calm();
+        i = i.plus(1);
     }
     v
 }
 
-/// Drops `x` here, out of line: a call takes some 10 bytes, and the free that a vector inlines at
-/// the end of its scope 50 (one of vectors, 200).
+/// `reverse`, out of line and one by one: that one takes 350 bytes wherever it is.
 #[inline(never)]
-pub fn discard<T: Drop>(x: T) {
+pub fn back<T>(v: &mut Vec<T>) {
+    let mut i = 0;
+    let mut j = v.len();
+    while i.plus(1) < j {
+        j = j.minus(1);
+        v.swap(i, j);
+        i = i.up();
+    }
+}
+
+/// Drops `x` here, out of line: a call takes some 10 bytes, and the free that a vector inlines at
+/// the end of its scope 50 (one of vectors, 200). See `free!`, too, and `let_go`.
+#[inline(always)]
+pub fn discard<T: Default + Drop>(mut x: T) {
+    free!(x);
+}
+
+/// The same for what has no empty state, or is a single word.
+#[inline(never)]
+pub fn let_go<T: Drop>(x: T) {
     let _ = x;
+}
+
+/// See `free!`.
+#[inline(never)]
+pub fn empty<T: Default + Drop>(x: &mut T) {
+    let _ = std::mem::take(x);
+}
+
+/// `*place = x`, with the old value freed out of line.
+#[inline(always)]
+pub fn renew<T: Default + Drop>(place: &mut T, x: T) {
+    discard(std::mem::replace(place, x));
+}
+
+/// The same for what has no empty state, or is a single word.
+#[inline(always)]
+pub fn replace_by<T: Drop>(place: &mut T, x: T) {
+    let_go(std::mem::replace(place, x));
 }
 
 /// `push`, out of line: inlined, the growing of the vector costs some 100 bytes at each of its many
@@ -405,6 +484,16 @@ impl<T> Put<T> for Vec<T> {
     fn put(&mut self, x: T) {
         self.push(x);
     }
+}
+
+/// `v.remove(i)`, by single steps: what copies any length at once takes 500 bytes.
+#[inline(never)]
+pub fn cut_out<T>(v: &mut Vec<T>, i: usize) -> Option<T> {
+    for i in i.up()..v.len() {
+        calm();
+        v.swap(i.minus(1), i);
+    }
+    v.pop()
 }
 
 /// `vec![x]`, by a call.
@@ -455,10 +544,8 @@ pub fn filled32(n: usize, v: u32) -> Vec<u32> {
 #[inline(never)]
 pub fn iota32(n: u32) -> Vec<u32> {
     let mut v = room(n as usize);
-    let mut i = 0;
-    while i < n {
+    for i in 0..n {
         v.put(i);
-        i = i.up();
     }
     v
 }
@@ -505,7 +592,7 @@ fn radix(v: &mut Vec<u64>, t: &mut Vec<u64>, mut from: u32, bits: u32) {
             (*t.at_mut(*p as usize)) = *k;
             *p = (*p).plus(1);
         }
-        discard(count);
+        free!(count);
         std::mem::swap(v, t);
         from = from.plus(width);
         left = left.minus(1);
@@ -539,8 +626,7 @@ pub fn sort_order(keys: &Vec<u64>) -> Vec<usize> {
     let n = keys.len();
     let mut idx = iota(n);
     if n <= 32 {
-        let mut i = 1;
-        while i < n {
+        for i in 1..n {
             let x = (*idx.at(i));
             let kx = (*keys.at(x));
             let mut j = i;
@@ -549,7 +635,6 @@ pub fn sort_order(keys: &Vec<u64>) -> Vec<usize> {
                 j -= 1;
             }
             (*idx.at_mut(j)) = x;
-            i += 1;
         }
         return idx;
     }
@@ -563,8 +648,7 @@ pub fn sort_order(keys: &Vec<u64>) -> Vec<usize> {
     if !one {
         order_by(keys, (s1, b1), (0, 32), false, &mut idx, &mut v, &mut t);
     }
-    discard(v);
-    discard(t);
+    free!(v, t);
     idx
 }
 
@@ -573,8 +657,7 @@ pub fn sort_order(keys: &Vec<u64>) -> Vec<usize> {
 pub fn sort_keys(v: &mut Vec<u64>) {
     let n = v.len();
     if n <= 32 {
-        let mut i = 1;
-        while i < n {
+        for i in 1..n {
             let x = (*v.at(i));
             let mut j = i;
             while j > 0 && (*v.at(j - 1)) > x {
@@ -582,7 +665,6 @@ pub fn sort_keys(v: &mut Vec<u64>) {
                 j -= 1;
             }
             (*v.at_mut(j)) = x;
-            i += 1;
         }
         return;
     }
@@ -591,7 +673,7 @@ pub fn sort_keys(v: &mut Vec<u64>) {
     for (from, bits) in varying(v) {
         radix(v, &mut t, from, bits);
     }
-    discard(t);
+    free!(t);
 }
 
 /// Sort and dedup u64 keys in place.
@@ -624,11 +706,11 @@ pub fn sort_dedup_u32(v: &mut Vec<u32>) {
         for k in &ks {
             v.put((*k).u32_in());
         }
-        discard(ks);
+        free!(ks);
         return;
     }
-    let mut i = 1;
-    while i < n {
+    for i in 1..n {
+        calm();
         let x = (*v.at(i));
         let mut j = i;
         while j > 0 && (*v.at(j - 1)) > x {
@@ -636,9 +718,19 @@ pub fn sort_dedup_u32(v: &mut Vec<u32>) {
             j -= 1;
         }
         (*v.at_mut(j)) = x;
-        i = i.up();
     }
-    v.dedup();
+    let mut n = 0;
+    let mut i = 0;
+    while i < v.len() {
+        calm();
+        let x = *v.at(i);
+        if n == 0 || *v.at(n.minus(1)) != x {
+            *v.at_mut(n) = x;
+            n = n.plus(1);
+        }
+        i = i.plus(1);
+    }
+    v.truncate(n);
 }
 
 /// Does nothing, by a call: a loop with it is not unrolled or widened.

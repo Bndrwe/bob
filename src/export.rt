@@ -15,32 +15,40 @@ use crate::text::{fail, Fail, is, same as same_text, lower, st, trim, Piece, Quo
 #[derive(Drop)]
 pub struct Shaded {
     pub pos: Vec<V3>,
+    /// From `shade`, of each corner of the triangles; from `weld`, of each of `pos`, as `uv` is.
     pub nrm: Vec<V3>,
-    /// From `shade`, the vertex of the mesh that each of `pos` was, three to a triangle; from `weld`,
-    /// the corners of the triangles in `pos`.
+    /// The corners of the triangles in `pos`.
     pub idx: Vec<u32>,
-    /// (u, v, 1) of each vertex, zero where there is none; empty for a part without UVs.
+    /// (u, v, 1), zero where there is none; empty for a part without UVs.
     pub uv: Vec<V3>,
     /// From `shade`, the first corner with the same vertex and the same normal; empty for a part
     /// without smooth edges.
-    pub fan: Vec<usize>,
+    pub fan: Vec<u32>,
+}
+
+impl Shaded {
+    /// Where corner `c` of the triangles is.
+    #[inline(always)]
+    pub fn at(&self, c: usize) -> V3 {
+        *self.pos.at(*self.idx.at(c) as usize)
+    }
 }
 
 /// The cosine between faces that are taken to lie in one plane.
 const LEVEL: Real = rl(0.99999);
 
 /// Two triangles across an edge: their corners at one end of it, then those at the other.
-type Bent = [usize; 4];
+type Bent = [u32; 4];
 
-/// Which triangles are part of a bend (1): a flat stretch of them (`root`) meets others at up to the
+/// Which triangles are part of a bend: a flat stretch of them (`root`) meets others at up to the
 /// crease angle on two sides or more, as the faces round a cylinder do. The two halves of a shallow
-/// roof, which have just the ridge between them, are none (0), so it stays an edge.
-fn bends(root: &mut Vec<usize>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<usize> {
+/// roof, which have just the ridge between them, are none, so it stays an edge.
+fn bends(root: &mut Vec<u32>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<bool> {
     // The normal across the first bent edge of each stretch; one that faces another way is a second.
     let mut first = filled(n.len(), V3::zero());
-    let mut out = filled(n.len(), 0usize);
+    let mut out = filled(n.len(), false);
     for e in bent {
-        let (x, y) = (e[0] / 3, e[1] / 3);
+        let (x, y) = (e[0] as usize / 3, e[1] as usize / 3);
         for (x, y) in [(x, y), (y, x)] {
             let r = find(root, x);
             let m = *n.at(y);
@@ -48,7 +56,7 @@ fn bends(root: &mut Vec<usize>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<usize> {
             if f.len2() <= rl(0.0) {
                 *f = m;
             } else if f.dot(m) <= LEVEL {
-                *out.at_mut(r) = 1;
+                *out.at_mut(r) = true;
             }
         }
     }
@@ -57,29 +65,24 @@ fn bends(root: &mut Vec<usize>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<usize> {
 }
 
 pub fn shade(m: &Mesh) -> Box<Shaded> {
-    let (vs, ts) = m.tri_mesh();
-    let mut fnorm: Vec<V3> = room(ts.len());
-    let mut farea: Vec<Real> = room(ts.len());
-    for t in &ts {
-        let a = (*vs.at((*t.at(0)) as usize));
-        let b = (*vs.at((*t.at(1)) as usize));
-        let c = (*vs.at((*t.at(2)) as usize));
-        let n = b.sub(a).cross(c.sub(a));
-        farea.put(n.len());
-        fnorm.put(n.norm_in());
-    }
-    let mut out = Box::new(Shaded { pos: room(ts.len().times(3)), nrm: room(ts.len().times(3)), idx: room(ts.len().times(3)), uv: m.uvs(), fan: Vec::new() });
+    // UVs and weights are for the triangles as they are.
+    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() { m.even_mesh() } else { m.tri_mesh() };
     let nt = ts.len();
-    let mut i = 0;
-    while i < nt {
-        let mut c = 0;
-        while c < 3 {
-            out.pos.put((*vs.at((*(*ts.at(i)).at(c)) as usize)));
-            out.nrm.put((*fnorm.at(i)));
-            out.idx.put(*(*ts.at(i)).at(c));
-            c = c.plus(1);
+    let mut fnorm: Vec<V3> = room(nt);
+    let mut farea: Vec<Real> = room(nt);
+    let mut out = Box::new(Shaded { pos: vs, nrm: room(nt.times(3)), idx: room(nt.times(3)), uv: m.uvs(), fan: Vec::new() });
+    for t in &ts {
+        let at = |c: usize| *out.pos.at(t[c % 3] as usize);
+        let a = at(0);
+        let n = at(1).sub(a).cross(at(2).sub(a));
+        farea.put(n.len());
+        let n = n.norm();
+        fnorm.put(n);
+        for i in t {
+            calm();
+            out.nrm.put(n);
+            out.idx.put(*i);
         }
-        i = i.plus(1);
     }
     let crease = m.crease();
     if crease <= rl(0.0) {
@@ -87,38 +90,36 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
     }
     // Vertex -> its corners.
     let nc = nt.times(3);
-    let mut start = filled(vs.len() + 1, 0usize);
+    let nv = out.pos.len();
+    let mut start = filled32(nv.up(), 0);
     for v in &out.idx {
         let v = (*v as usize).plus(1);
         *start.at_mut(v) = start.at(v).plus(1);
     }
     let mut i = 0;
-    while i < vs.len() {
+    while i < nv {
         (*start.at_mut(i.plus(1))) = (*start.at_mut(i.plus(1))).plus((*start.at(i)));
         i += 1;
     }
     let mut fill = start.clone();
-    let mut inc = filled(nc, 0usize);
-    let mut c = 0;
-    while c < nc {
+    let mut inc = filled32(nc, 0);
+    for c in 0..nc {
+        calm();
         let f = fill.at_mut(*out.idx.at(c) as usize);
-        *inc.at_mut(*f) = c;
+        *inc.at_mut(*f as usize) = c.u32_in();
         *f = f.plus(1);
-        c = c.plus(1);
     }
     // Corners at a vertex have one normal where a walk across edges whose faces meet within the
     // smoothing angle joins them, so a crease splits the fan consistently all along it; each face
-    // counts by its area times its angle at the vertex, so a quad split into two triangles weighs
-    // the same whichever diagonal the vertex is on.
+    // counts by its area times its angle at the vertex, however it is divided.
     let cos_t = deg(crease).cos();
     let auto = m.smooth == rl(0.0);
-    let mut fan = iota(nc);
-    let mut flat = if auto { iota(nt) } else { Vec::new() };
+    let mut fan = iota32(nc.u32());
+    let mut flat = iota32(nt.u32());
     let mut bent: Vec<Bent> = Vec::new();
     // Each edge once, from the first of its triangles: the corners of a vertex are in order.
-    let mut fill = start.clone();
-    let mut x = 0;
-    while x < nt {
+    renew(&mut fill, start.clone());
+    for x in 0..nt {
         let o = x.times(3);
         for (p, q) in [(o, o.plus(1)), (o.plus(1), o.plus(2)), (o.plus(2), o)] {
             let (a, b) = (*out.idx.at(p) as usize, *out.idx.at(q));
@@ -126,7 +127,7 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
             *fill.at_mut(a) = k;
             let end = *start.at(a.plus(1));
             while k < end {
-                let r = *inc.at(k);
+                let r = *inc.at(k as usize) as usize;
                 k = k.plus(1);
                 let y = r / 3;
                 let t = ts.at(y);
@@ -136,7 +137,7 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
                 }
                 let e = [p, r, q, y.times(3).plus(s)];
                 let c = fnorm.at(x).dot(*fnorm.at(y));
-                if auto && c > LEVEL {
+                if c > LEVEL {
                     unite(&mut flat, x, y);
                 }
                 if *farea.at(x) <= rl(1e-300) || *farea.at(y) <= rl(1e-300) || c >= cos_t && (!auto || c > LEVEL) {
@@ -144,59 +145,64 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
                     unite(&mut fan, e[2], e[3]);
                 }
                 if auto && c >= cos_t && c <= LEVEL {
-                    bent.push(e);
+                    bent.push([p.u32_in(), r.u32_in(), q.u32_in(), e[3].u32_in()]);
                 }
             }
         }
-        x = x.plus(1);
     }
-    discard(fill);
+    free!(fill);
     discard(inc);
     if !bent.is_empty() {
         let bend = bends(&mut flat, &fnorm, &bent);
         for e in &bent {
+            let e = e.map(|i| i as usize);
             let (x, y) = (find(&mut flat, e[0] / 3), find(&mut flat, e[1] / 3));
-            if bend.at(x).plus(*bend.at(y)) > 0 {
+            if *bend.at(x) || *bend.at(y) {
                 unite(&mut fan, e[0], e[1]);
                 unite(&mut fan, e[2], e[3]);
             }
         }
         discard(bend);
     }
-    discard(flat);
+    // A flat stretch counts whole, so that it stays flat up to the bevels round it.
+    for t in 0..nt {
+        let r = find(&mut flat, t);
+        if r != t {
+            *farea.at_mut(r) = *farea.at(r) + *farea.at(t);
+        }
+    }
     // A corner on its own keeps the normal of its triangle.
     let mut c = 0;
     while c < nc {
         let r = find(&mut fan, c);
         if r < c {
-            *fan.at_mut(c) = r;
-            *out.nrm.at_mut(r) = V3::zero();
+            *fan.at_mut(c) = r.u32_in();
             *out.nrm.at_mut(c) = V3::zero();
+            *out.nrm.at_mut(r) = V3::zero();
         }
         c = c.plus(1);
     }
-    let mut c = 0;
-    while c < nc {
-        let r = *fan.at(c);
+    for c in 0..nc {
+        calm();
+        let r = *fan.at(c) as usize;
         let t = c / 3;
         if r < c || *out.nrm.at(c) == V3::zero() {
             let i = c.modulo(3);
             let o = t.times(3);
-            let p = *out.pos.at(c);
-            let e1 = out.pos.at(o.plus(i.plus(1).modulo(3))).sub(p);
-            let e2 = out.pos.at(o.plus(i.plus(2).modulo(3))).sub(p);
-            let w = *farea.at(t);
-            *out.nrm.at_mut(r) = out.nrm.at(r).add(fnorm.at(t).mul(w * w.atan2(e1.dot(e2))));
+            let p = out.at(c);
+            let e1 = out.at(o.plus(i.plus(1).modulo(3))).sub(p);
+            let e2 = out.at(o.plus(i.plus(2).modulo(3))).sub(p);
+            let w = *farea.at(find(&mut flat, t)) * e1.cross(e2).len().atan2(e1.dot(e2));
+            *out.nrm.at_mut(r) = out.nrm.at(r).add(fnorm.at(t).mul(w));
         }
-        c = c.plus(1);
     }
-    let mut c = 0;
-    while c < nc {
-        let r = *fan.at(c);
-        *out.nrm.at_mut(c) = if r < c { *out.nrm.at(r) } else { out.nrm.at(c).norm_in() };
-        c = c.plus(1);
+    for c in 0..nc {
+        calm();
+        let r = *fan.at(c) as usize;
+        *out.nrm.at_mut(c) = if r < c { *out.nrm.at(r) } else { out.nrm.at(c).norm() };
     }
     out.fan = fan;
+    free!(flat, bent, start);
     out
 }
 
@@ -253,7 +259,7 @@ fn tex_path<'a>(scene: Option<&'a Scene>, ti: u8) -> &'a str {
 /// bones may move them apart. It is empty for other parts.
 #[inline(never)]
 pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
-    let n = sh.pos.len();
+    let n = sh.idx.len();
     let mut cap = 64;
     while cap < n {
         cap = cap.times(2);
@@ -266,14 +272,14 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
     while i < n {
         // The same as an earlier corner in all but its UVs.
         if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty()) {
-            if r < i {
-                let c = *out.idx.at(r);
+            if (r as usize) < i {
+                let c = *out.idx.at(r as usize);
                 out.idx.put(c);
                 i += 1;
                 continue;
             }
         }
-        let (p, q, t) = (canon((*sh.pos.at(i))), snap_nrm((*sh.nrm.at(i))), sh.uv.get(i));
+        let (p, q, t) = (canon(sh.at(i)), snap_nrm((*sh.nrm.at(i))), sh.uv.get(i));
         let mut k = mix(mix(0, p), q);
         if let Some(t) = t {
             k = mix(k, *t);
@@ -306,8 +312,7 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
         out.idx.put(c);
         i += 1;
     }
-    discard(last);
-    discard(before);
+    free!(last, before);
     out
 }
 
@@ -347,11 +352,12 @@ fn uses(all: &mut Vec<&'static str>, name: &'static str) {
 pub fn stl(parts: &Vec<&Mesh>) -> Vec<u8> {
     let mut tris: Vec<(V3, V3, V3)> = Vec::new();
     for m in parts {
-        let (vs, ts) = m.stl_mesh();
+        let (mut vs, ts) = m.stl_mesh();
         for t in ts {
-            tris.put(((*vs.at((*t.at(0)) as usize)), (*vs.at((*t.at(1)) as usize)), (*vs.at((*t.at(2)) as usize))));
+            let [a, b, c] = tri_points(&vs, &t);
+            tris.put((a, b, c));
         }
-        discard(vs);
+        free!(vs);
     }
     let mut b: Vec<u8> = room(tris.len().times(50).plus(84));
     let header = b"bob binary stl";
@@ -362,7 +368,6 @@ pub fn stl(parts: &Vec<&Mesh>) -> Vec<u8> {
     }
     push_u32(&mut b, tris.len().u32());
     for (a, bb, c) in tris {
-        calm();
         let n = bb.sub(a).cross(c.sub(a)).norm();
         push_f32(&mut b, n.x);
         push_f32(&mut b, n.y);
@@ -479,7 +484,7 @@ pub fn solid(kind: &str, name: &str, m: &Mesh, why: &mut String) {
 #[inline(never)]
 pub fn zip(files: &str, small: bool) -> Vec<u8> {
     let (mut out, mut dir) = (Vec::new(), Vec::new());
-    let table = crc_table();
+    let mut table = crc_table();
     let (mut n, mut i) = (0u32, 0);
     while i < files.len() {
         let cut = |i: usize| crate::text::find(files, "\u{1}", i).unwrap_or(files.len());
@@ -489,7 +494,7 @@ pub fn zip(files: &str, small: bool) -> Vec<u8> {
         i = b.up();
         // Data that is not packed starts at a multiple of 64 bytes, as USDZ wants it.
         let pad = if small { 0 } else { 98usize.minus(out.len().plus(name.len()) & 63) & 63 | 64 };
-        let packed = if small { deflate(data) } else { Vec::new() };
+        let mut packed = if small { deflate(data) } else { Vec::new() };
         let z: &[u8] = if small { &packed } else { data };
         let (at, from) = (out.len().u32(), dir.len());
         add(&mut dir, b"PK\x01\x02\x14\0\x14\0\0\0");
@@ -514,14 +519,15 @@ pub fn zip(files: &str, small: bool) -> Vec<u8> {
             discard(gap);
         }
         add(&mut out, z);
+        free!(packed);
     }
-    discard(table);
+    free!(table);
     let at = out.len().u32();
     add(&mut out, &dir);
     add(&mut out, b"PK\x05\x06\0\0\0\0");
     push_u32(&mut out, n.times(65537));
     push_u32(&mut out, dir.len().u32());
-    discard(dir);
+    free!(dir);
     push_u32(&mut out, at);
     add(&mut out, &[0; 2]);
     out
@@ -574,15 +580,32 @@ impl<'a> Piece for Jfs<'a> {
     }
 }
 
+/// The three numbers of a colour or a point: `[x,y,z]`.
+impl<'a> Piece for &'a V3 {
+    #[inline(never)]
+    fn put_to(self, out: &mut String) {
+        put!(*out, '[', Jfs(&[self.x, self.y, self.z]), ']');
+    }
+}
+
 /// A point as a glTF translation: `[x,y,z]`, Y up.
 #[derive(Clone, Copy)]
 struct Yup(V3);
 
 impl Piece for Yup {
+    fn put_to(self, out: &mut String) {
+        put!(*out, &yup(self.0));
+    }
+}
+
+/// The place and the turn of a node at the first that looks along the second.
+#[derive(Clone, Copy)]
+struct Looks(V3, V3);
+
+impl Piece for Looks {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let q = yup(self.0);
-        put!(*out, '[', Jfs(&[q.x, q.y, q.z]), ']');
+        put!(*out, ",\"translation\":", Yup(self.0), ",\"rotation\":[", Jfs(&quat_look(yup(self.1))), ']');
     }
 }
 
@@ -702,11 +725,71 @@ fn level(x: Real, light: bool) -> u8 {
 fn picture(im: &Img, k: u32, bin: &mut Vec<u8>) {
     let mut px: Vec<u8> = Vec::new();
     for i in 0..im.w.times(im.h).times(3) {
-        let c = im.px.at(i / 3);
+        let c = im.at(i / 3);
         let x = if k != 1 { c.axis(i % 3) } else if i % 3 == 1 { c.lum() } else { rl(1.0) };
         px.put(level(x, k == 0));
     }
     add(bin, &png(im.w, im.h, 3, &px));
+    free!(px);
+}
+
+/// The JSON of a material; `pics` and `ext_used` take the pictures and extensions it needs.
+#[inline(never)]
+fn material(mt: &Material, scene: Option<&Scene>, pics: &mut Vec<u32>, ext_used: &mut Vec<&'static str>) -> String {
+    // Pictures on by UVs go into the file. The boxed ones are named in extras.
+    let sheet = !mt.uv().is_empty();
+    let mut ext = String::new();
+    if mt.emission_strength != rl(1.0) && mt.emissive.max_comp() > rl(0.0) {
+        put!(ext, t!("\"KHR_materials_emissive_strength\":{\"emissiveStrength\":"), Jf(mt.emission_strength), '}');
+        uses(ext_used, "KHR_materials_emissive_strength");
+    }
+    if mt.transmission > rl(0.0) {
+        put!(ext, Sep, t!("\"KHR_materials_transmission\":{\"transmissionFactor\":"), Jf(mt.transmission), t!("},\"KHR_materials_ior\":{\"ior\":"), Jf(mt.ior), '}');
+        uses(ext_used, "KHR_materials_transmission");
+        uses(ext_used, "KHR_materials_ior");
+    }
+    if mt.clearcoat > rl(0.0) {
+        put!(ext, Sep, t!("\"KHR_materials_clearcoat\":{\"clearcoatFactor\":"), Jf(mt.clearcoat), t!(",\"clearcoatRoughnessFactor\":0.05}"));
+        uses(ext_used, "KHR_materials_clearcoat");
+    }
+    if mt.sheen > rl(0.0) {
+        put!(ext, Sep, t!("\"KHR_materials_sheen\":{\"sheenColorFactor\":"), &mt.color.mul(mt.sheen), t!(",\"sheenRoughnessFactor\":0.5}"));
+        uses(ext_used, "KHR_materials_sheen");
+    }
+    let base = mean_color(mt);
+    let alpha = normalized_factor(mt.alpha);
+    let mut mat = String::new();
+    put!(mat, "{\"name\":", Quoted(&mt.name, false), ',');
+    sheets(mt, sheet && scene.map_or(false, |s| !s.images.is_empty()), pics, &mut mat);
+    put!(mat, t!("\"baseColorFactor\":["),
+        Jfs(&[normalized_factor(base.x), normalized_factor(base.y), normalized_factor(base.z), alpha]),
+        "],\"metallicFactor\":", Jf(normalized_factor(mt.metallic)), ",\"roughnessFactor\":", Jf(if sheet && mt.ti[1] > 0 { rl(1.0) } else { normalized_factor(mt.roughness) }),
+        "},\"emissiveFactor\":", &mt.emissive.max(V3::zero()).min(V3::splat(rl(1.0))),
+        if alpha < rl(1.0) { ",\"alphaMode\":\"BLEND\"" } else { "" });
+    if !ext.is_empty() {
+        put!(mat, ",\"extensions\":{", ext, '}');
+    }
+    let boxed = |k: usize| tex_path(scene, if sheet { 0 } else { *mt.ti.at(k) });
+    let some = (0..3).any(|k| !boxed(k).is_empty());
+    if !mt.shader.is_empty() || some {
+        put!(mat, w!(",\"extras\":{"));
+        if !mt.shader.is_empty() {
+            put!(mat, "\"bob_shader\":", Quoted(&mt.shader, false), ",\"bob_color\":", &mt.color, ",\"bob_color2\":", &mt.color2, ",\"bob_scale\":", Jf(mt.shader_scale.abs()));
+        }
+        if some {
+            put!(mat, Sep, "\"bob_tscale\":", Jf(mt.tscale));
+            for (k, name) in [w!("texture"), w!("rough_tex"), w!("bump_tex")].iter().enumerate() {
+                calm();
+                if !boxed(k).is_empty() {
+                    put!(mat, ",\"bob_", *name, "\":", Quoted(boxed(k), false));
+                }
+            }
+        }
+        put!(mat, '}');
+    }
+    put!(mat, '}');
+    free!(ext);
+    mat
 }
 
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
@@ -728,7 +811,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         Some(sc) => sc.glb_instances.as_ref(),
         None => None,
     };
-    let mut emitted: Vec<Option<usize>> = filled(groups.map_or(0, |g| g.groups), None);
+    // The mesh of each group of copies; usize::MAX until it is written.
+    let mut emitted = filled(groups.map_or(0, |g| g.groups), usize::MAX);
     let mut ext_used: Vec<&'static str> = Vec::new();
     // Each still part without UVs, the vertices that its points in the file are, and the place there of
     // its normals: a copy of it set down elsewhere has only the points of its own.
@@ -745,6 +829,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
     let mut movers: Vec<Mover> = Vec::new();
     // The pictures in the file (see `sheets`).
     let mut pics: Vec<u32> = Vec::new();
+    // Metres, which glTF counts in, in one unit of the script.
+    let metres = scene.map_or(rl(1.0), |s| unit_mm(&s.units) * 0.001);
     for (name, part) in parts {
         calm();
         let take = takes.iter().find(|t| !t.poses.is_empty() && same_text(&t.name, name));
@@ -766,15 +852,13 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             movers.put((pi, pivot, base_p, &t.path));
         }
         let mut pv = pivot;
-        put!(nodes, Sep);
-        put!(nodes, "{\"name\":", Quoted(name, false));
+        put!(nodes, Sep, "{\"name\":", Quoted(name, false));
         let shift = pivot.sub(base_p);
         if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
             put!(nodes, ",\"translation\":", Yup(shift));
         }
         if g.is_empty() {
-            put!(node_ids, Sep);
-            put!(node_ids, pi);
+            put!(node_ids, Sep, pi);
         } else {
             grouped.push((g, pi));
         }
@@ -795,7 +879,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             grp = Some(copy.group);
         }
         pi = pi.plus(1);
-        if let Some(index) = grp.and_then(|gi| *emitted.at(gi)) {
+        if let Some(index) = grp.map(|gi| *emitted.at(gi)).filter(|i| *i < usize::MAX) {
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
@@ -808,7 +892,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             continue;
         }
         if let Some(gi) = grp {
-            *emitted.at_mut(gi) = Some(mi);
+            *emitted.at_mut(gi) = mi;
         }
         put!(nodes, ",\"mesh\":", mi);
         if let Some(t) = take {
@@ -839,14 +923,14 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             }
         }
         // min / max as stored: rounding to f32 keeps the order, so round the f64 extremes.
-        let f = |v: V3| -> V3 { v3(rl(crate::cli::wide_f32(v.x.to_f32().to_bits())), rl(crate::cli::wide_f32(v.y.to_f32().to_bits())), rl(crate::cli::wide_f32(v.z.to_f32().to_bits()))) };
+        let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
         let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
         for p in &sh.pos {
             let p = yup(p.sub(pv));
             lo = lo.min(p);
             hi = hi.max(p);
         }
-        let (lo, hi) = (f(lo), f(hi));
+        let (lo, hi) = (v3(f(lo.x), f(lo.y), f(lo.z)), v3(f(hi.x), f(hi.y), f(hi.z)));
         // Positions.
         let off_p = bin.len();
         push_points(&mut bin, &sh.pos, pv);
@@ -870,9 +954,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             bin.put(0);
         }
         let (near, kind) = (",\"target\":34962", ",\"type\":\"VEC3\"");
-        let range = cat!(kind, ",\"min\":[", Jfs(&[lo.x, lo.y, lo.z]), "],\"max\":[", Jfs(&[hi.x, hi.y, hi.z]), ']');
+        let mut range = cat!(kind, ",\"min\":", &lo, ",\"max\":", &hi);
         table(&mut views, &mut accessors, n_view, off_p, len_p, sh.pos.len(), "5126", near, &range);
-        discard(range);
+        free!(range);
         if own {
             table(&mut views, &mut accessors, n_view.plus(1), off_n, len_n, sh.nrm.len(), "5126", near, kind);
             table(&mut views, &mut accessors, n_view.plus(2), off_i, len_i, sh.idx.len(), if short { "5123" } else { "5125" }, ",\"target\":34963", ",\"type\":\"SCALAR\"");
@@ -886,79 +970,14 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             push_uvs(&mut bin, &sh.uv);
             table(&mut views, &mut accessors, n_view.plus(more), at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
         }
-        let mt = &m.mat;
-        // Pictures on by UVs go into the file. The boxed ones are named in extras.
-        let sheet = !mt.uv().is_empty();
-        let mut ext = String::new();
-        if mt.emission_strength != rl(1.0) && mt.emissive.max_comp() > rl(0.0) {
-            put!(ext, t!("\"KHR_materials_emissive_strength\":{\"emissiveStrength\":"), Jf(mt.emission_strength), '}');
-            uses(&mut ext_used, "KHR_materials_emissive_strength");
-        }
-        if mt.transmission > rl(0.0) {
-            put!(ext, Sep);
-            put!(ext, t!("\"KHR_materials_transmission\":{\"transmissionFactor\":"), Jf(mt.transmission), t!("},\"KHR_materials_ior\":{\"ior\":"), Jf(mt.ior), '}');
-            uses(&mut ext_used, "KHR_materials_transmission");
-            uses(&mut ext_used, "KHR_materials_ior");
-        }
-        if mt.clearcoat > rl(0.0) {
-            put!(ext, Sep);
-            put!(ext, t!("\"KHR_materials_clearcoat\":{\"clearcoatFactor\":"), Jf(mt.clearcoat), t!(",\"clearcoatRoughnessFactor\":0.05}"));
-            uses(&mut ext_used, "KHR_materials_clearcoat");
-        }
-        if mt.sheen > rl(0.0) {
-            put!(ext, Sep);
-            put!(ext, t!("\"KHR_materials_sheen\":{\"sheenColorFactor\":["), Jfs(&[mt.color.x * mt.sheen, mt.color.y * mt.sheen, mt.color.z * mt.sheen]), t!("],\"sheenRoughnessFactor\":0.5}"));
-            uses(&mut ext_used, "KHR_materials_sheen");
-        }
-        let base = mean_color(mt);
-        let alpha = normalized_factor(mt.alpha);
-        let mut mat = String::new();
-        put!(mat, "{\"name\":", Quoted(&mt.name, false), ',');
-        sheets(mt, sheet && scene.map_or(false, |s| !s.images.is_empty()), &mut pics, &mut mat);
-        put!(mat, t!("\"baseColorFactor\":["),
-            Jfs(&[normalized_factor(base.x), normalized_factor(base.y), normalized_factor(base.z), alpha]),
-            "],\"metallicFactor\":", Jf(normalized_factor(mt.metallic)), ",\"roughnessFactor\":", Jf(if sheet && mt.ti[1] > 0 { rl(1.0) } else { normalized_factor(mt.roughness) }),
-            "},\"emissiveFactor\":[", Jfs(&[clamp(mt.emissive.x, rl(0.0), rl(1.0)), clamp(mt.emissive.y, rl(0.0), rl(1.0)), clamp(mt.emissive.z, rl(0.0), rl(1.0))]), ']',
-            if alpha < rl(1.0) { ",\"alphaMode\":\"BLEND\"" } else { "" });
-        if !ext.is_empty() {
-            put!(mat, ",\"extensions\":{", ext, '}');
-        }
-        let boxed = |k: usize| tex_path(scene, if sheet { 0 } else { *mt.ti.at(k) });
-        let (tp0, tp1, tp2) = (boxed(0), boxed(1), boxed(2));
-        if !mt.shader.is_empty() || !tp0.is_empty() || !tp1.is_empty() || !tp2.is_empty() {
-            put!(mat, w!(",\"extras\":{"));
-            if !mt.shader.is_empty() {
-                put!(mat, "\"bob_shader\":", Quoted(&mt.shader, false), ",\"bob_color\":[", Jfs(&[mt.color.x, mt.color.y, mt.color.z]), "],\"bob_color2\":[", Jfs(&[mt.color2.x, mt.color2.y, mt.color2.z]), "],\"bob_scale\":", Jf(mt.shader_scale.abs()));
-            }
-            if !tp0.is_empty() || !tp1.is_empty() || !tp2.is_empty() {
-                if !mt.shader.is_empty() {
-                    put!(mat, ',');
-                }
-                put!(mat, "\"bob_tscale\":", Jf(mt.tscale));
-                if !tp0.is_empty() {
-                    put!(mat, ",\"bob_texture\":", Quoted(tp0, false));
-                }
-                if !tp1.is_empty() {
-                    put!(mat, w!(",\"bob_rough_tex\""), ':', Quoted(tp1, false));
-                }
-                if !tp2.is_empty() {
-                    put!(mat, ",\"bob_bump_tex\":", Quoted(tp2, false));
-                }
-            }
-            put!(mat, '}');
-        }
-        put!(mat, '}');
+        let mat = material(&m.mat, scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
-        let mut mat_i = 0;
-        while mat_i < mat_keys.len() && !is(mat_keys[mat_i].as_str(), mat.as_str()) {
-            mat_i += 1;
-        }
+        let mat_i = mat_keys.iter().position(|k| is(k, &mat)).unwrap_or(mat_keys.len());
         if mat_i == mat_keys.len() {
             put!(materials, Sep, mat);
             mat_keys.put(mat);
         }
-        put!(meshes, Sep);
-        put!(meshes, "{\"name\":", Quoted(name, false), t!(",\"primitives\":[{\"attributes\":{\"POSITION\":"), n_acc, ",\"NORMAL\":", n_nrm);
+        put!(meshes, Sep, "{\"name\":", Quoted(name, false), t!(",\"primitives\":[{\"attributes\":{\"POSITION\":"), n_acc, ",\"NORMAL\":", n_nrm);
         if take.is_some() {
             put!(meshes, w!(",\"JOINTS_0\":"), n_acc.plus(3), ",\"WEIGHTS_0\":", n_acc.plus(4));
         }
@@ -969,6 +988,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         n_acc = n_acc.plus(more).plus(if sh.uv.is_empty() { 0 } else { 1 });
         n_view = n_acc;
         mi = mi.plus(1);
+        free!(src);
     }
     // Lights and camera.
     let mut lights_json = String::new();
@@ -994,20 +1014,18 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             put!(lights_json, Sep);
             // Units stay consistent with the sun (strength in W/m2 written
             // as-is): point and spot intensity is P / 4pi per steradian, so a
-            // viewer with physically based lights keeps Bob's light balance.
+            // viewer with physically based lights keeps Bob's light balance, also
+            // where a unit is not a metre and all distances change.
             let area = lt == L_AREA;
-            let intensity = if lt == L_SUN { l.power } else if area { l.power / (2.0 * PI) } else { l.power / (4.0 * PI) };
+            let intensity = if lt == L_SUN { l.power } else { l.power * metres * metres / if area { 2.0 * PI } else { 4.0 * PI } };
             let (inner, outer) = if area { (rl(0.0), rl(1.5707)) } else { (deg(l.angle * 0.5) * (1.0 - l.blend), fmin(deg(l.angle * 0.5), rl(1.5707))) };
-            put!(lights_json, w!("{\"name\":\""), l.kind, '_', li, w!("\",\"type\":\""), ty, w!("\",\"color\":["), Jfs(&[l.color.x, l.color.y, l.color.z]), "],\"intensity\":", Jf(intensity));
+            put!(lights_json, w!("{\"name\":\""), l.kind, '_', li, w!("\",\"type\":\""), ty, w!("\",\"color\":"), &l.color, ",\"intensity\":", Jf(intensity));
             if lt == L_SPOT || area {
                 put!(lights_json, t!(",\"spot\":{\"innerConeAngle\":"), Jf(rl(inner.get())), t!(",\"outerConeAngle\":"), Jf(rl(outer.get())), '}');
             }
             put!(lights_json, '}');
-            let q = quat_look(yup(l.dir));
-            let p = yup(l.pos);
-            put!(nodes, Sep, "{\"name\":\"light_", li, w!("\",\"translation\":"), '[', Jfs(&[p.x, p.y, p.z]), "],\"rotation\":[", Jfs(&[q[0], q[1], q[2], q[3]]), t!("],\"extensions\":{\"KHR_lights_punctual\":{\"light\":"), li, w!("}}}"));
-            let sep = if node_ids.is_empty() { "" } else { "," };
-            put!(node_ids, sep, node_count);
+            put!(nodes, Sep, "{\"name\":\"light_", li, '"', Looks(l.pos, l.dir), t!(",\"extensions\":{\"KHR_lights_punctual\":{\"light\":"), li, w!("}}}"));
+            put!(node_ids, Sep, node_count);
             node_count = node_count.plus(1);
             li = li.plus(1);
         }
@@ -1017,14 +1035,11 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         if sc.camera.set {
             let c = &sc.camera;
             cams = cat!(t!("\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":"), Jf(deg(c.fov)), t!(",\"znear\":0.01,\"aspectRatio\":"), Jf(rl(sc.render.width.f64()) / sc.render.height.f64()), w!("}}],"));
-            let q = quat_look(yup(c.target.sub(c.pos).norm()));
-            let p = yup(c.pos);
             if let Some(t) = takes.last() {
                 movers.put((node_count, V3::zero(), V3::zero(), &t.path));
             }
-            put!(nodes, Sep, t!("{\"name\":\"camera\",\"camera\":0,\"translation\":["), Jfs(&[p.x, p.y, p.z]), "],\"rotation\":[", Jfs(&[q[0], q[1], q[2], q[3]]), w!("]}"));
-            let sep = if node_ids.is_empty() { "" } else { "," };
-            put!(node_ids, sep, node_count);
+            put!(nodes, Sep, t!("{\"name\":\"camera\",\"camera\":0"), Looks(c.pos, c.target.sub(c.pos).norm()), '}');
+            put!(node_ids, Sep, node_count);
             node_count = node_count.plus(1);
         }
     }
@@ -1047,31 +1062,34 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         let mut kids = String::new();
         for (h, n) in &grouped {
             if is(h, g) {
-                put!(kids, Sep);
-                put!(kids, *n);
+                put!(kids, Sep, *n);
             }
         }
         for (i, p) in paths.iter().enumerate() {
             if is(parent(p), g) {
-                put!(kids, Sep);
-                put!(kids, node_count.plus(i));
+                put!(kids, Sep, node_count.plus(i));
             }
         }
         put!(nodes, w!(",{\"name\":"), Quoted(seg, false), ",\"translation\":", Yup(origin(tags, g).sub(origin(tags, up))), ",\"children\":[", kids, w!("]}"));
         if up.is_empty() {
-            put!(node_ids, Sep);
-            put!(node_ids, node_count.plus(j));
+            put!(node_ids, Sep, node_count.plus(j));
         }
+        free!(kids);
     }
     let rigs = skeletons(&skins, &movers, spans, fps, node_count.plus(paths.len()), &mut n_acc, &mut bin, &mut views, &mut accessors, &mut nodes, &mut node_ids);
+    if metres != rl(1.0) && !node_ids.is_empty() {
+        // One node above all others: points, pivots, bones and clips stay as the script has them.
+        put!(nodes, t!(",{\"name\":\"units\",\"scale\":"), &V3::splat(metres), ",\"children\":[", node_ids, w!("]}"));
+        node_ids.clear();
+        put!(node_ids, skins.iter().fold(node_count.plus(paths.len()), |n, t| n.up().plus(t.pose(0).bones.len().times(2))));
+    }
     let images = pictures(scene, &pics, n_acc, &mut bin, &mut views);
     while bin.len() % 4 != 0 {
         bin.put(0);
     }
     let mut ext_list = String::new();
     for e in &ext_used {
-        put!(ext_list, Sep);
-        put!(ext_list, Quoted(e, false));
+        put!(ext_list, Sep, Quoted(e, false));
     }
     let mut json = t!("{\"asset\":{\"version\":\"2.0\",\"generator\":\"bob\"},").text();
     if !ext_list.is_empty() {
@@ -1097,7 +1115,11 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
     }
     put!(json, '}');
     discard(rigs);
-    discard(ext_list);
+    free!(ext_list);
+    discard(emitted);
+    discard(images);
+    free!(pics, skins, node_ids, nodes, lights_json, known, ext_used, materials, views, accessors, meshes);
+    free!(paths);
     glb_container(json.into_bytes(), bin)
 }
 
@@ -1119,7 +1141,7 @@ type Mover<'a> = (usize, V3, V3, &'a Vec<Moved>);
 impl Take {
     #[inline(never)]
     fn pose(&self, f: usize) -> &Rig {
-        rig_of(self.poses.at(f)).expect("a take holds skeletons")
+        rig_of(self.poses.far(f)).expect("a take holds skeletons")
     }
 
     /// The vertex of each corner of the rest shape, as shade() has them.
@@ -1196,6 +1218,7 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
         let mut bones = String::new();
         let at = bin.len();
         for i in 0..n.times(2) {
+            calm();
             let half = i >= n;
             let b = rig.get(i.modulo(n));
             let me = top.up().plus(i);
@@ -1220,12 +1243,14 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
                 put!(bones, ",\"children\":[", under, ']');
             }
             put!(bones, '}');
+            free!(under);
         }
         put!(*nodes, t!(",{\"name\":\"skeleton\",\"children\":["), kids, w!("]}"), bones);
         table(views, accessors, *n_acc, at, bin.len().minus(at), n.times(2), "5126,\"type\":\"MAT4\"", "", "");
         put!(out, Sep, w!("{\"skeleton\":"), top, t!(",\"inverseBindMatrices\":"), *n_acc, w!(",\"joints\":["), joints, w!("]}"));
         *n_acc = n_acc.up();
         top = top.up().plus(n.times(2));
+        free!(kids, joints, bones);
     }
     if !out.is_empty() {
         out = cat!(w!(",\"skins\":["), out, ']');
@@ -1240,7 +1265,11 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
             // Only what moves is in the animation: turns, and shifts of joints.
             for i in 0..n.times(4) {
                 let (k, path) = (i / 2, i % 2);
-                curve(&mut clip, span, k.modulo(n) == rig.base(), top.up().plus(k), path, track(rig, k, path), &|f| track(t.pose(f), k, path), n_acc, bin, views, accessors);
+                let mut q = Vec::new();
+                for f in 0..span.n {
+                    q.put(track(t.pose(span.at.plus(f)), k, path));
+                }
+                curve(&mut clip, span, k.modulo(n) == rig.base(), top.up().plus(k), path, track(rig, k, path), q, n_acc, bin, views, accessors);
             }
             top = top.up().plus(n.times(2));
         }
@@ -1248,11 +1277,15 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
             for what in 0..if path.is_empty() { 0 } else { 3 } {
                 calm();
                 let at = |f: usize| {
-                    let m = path.at(f);
+                    let m = path.far(f);
                     let v = if what == 0 { yup(m.q.v) } else if what == 1 { yup(m.of(*origin).sub(*above)) } else { v3(m.s.x, m.s.z, m.s.y) };
                     [v.x, v.y, v.z, m.q.w]
                 };
-                curve(&mut clip, span, false, *node, what, at(0), &at, n_acc, bin, views, accessors);
+                let mut q = Vec::new();
+                for f in 0..span.n {
+                    q.put(at(span.at.plus(f)));
+                }
+                curve(&mut clip, span, false, *node, what, at(0), q, n_acc, bin, views, accessors);
             }
         }
         if !clip.samplers.is_empty() {
@@ -1267,7 +1300,7 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
     if !clips.is_empty() {
         put!(out, ",\"animations\":[", clips, ']');
     }
-    discard(clips);
+    free!(clips);
     out
 }
 
@@ -1282,19 +1315,18 @@ struct Film {
     samplers: String,
 }
 
-/// Animates the rotation (`path` 0), translation (1) or scale (2) of a node, which is `at` each frame
+/// Animates the rotation (`path` 0), translation (1) or scale (2) of a node, which is `q` in the frames
 /// and else rests at `home`, if it moves. A `free` one need not end where it starts. Keys that lie between their neighbours are left out.
 #[inline(never)]
-fn curve(c: &mut Film, span: &mut Clip, free: bool, node: usize, path: usize, home: [Real; 4], at: &(dyn Fn(usize) -> [Real; 4] + Unconditional), n_acc: &mut usize, bin: &mut Vec<u8>, views: &mut String, accessors: &mut String) {
+fn curve(c: &mut Film, span: &mut Clip, free: bool, node: usize, path: usize, home: [Real; 4], mut q: Vec<[Real; 4]>, n_acc: &mut usize, bin: &mut Vec<u8>, views: &mut String, accessors: &mut String) {
     let n = 4usize.minus(path.min(1));
-    let mut q: Vec<[Real; 4]> = Vec::new();
-    for f in 0..span.n {
+    let mut near = home;
+    for p in q.iter_mut() {
         // Of the two quaternions of a turn, the one near that before.
-        let mut p = at(span.at.plus(f));
-        if path == 0 && apart(&p, q.last().unwrap_or(&home), rl(-1.0), 4) < apart(&p, q.last().unwrap_or(&home), rl(1.0), 4) {
-            p = [-p[0], -p[1], -p[2], -p[3]];
+        if path == 0 && apart(p, &near, rl(-1.0), 4) < apart(p, &near, rl(1.0), 4) {
+            *p = [-p[0], -p[1], -p[2], -p[3]];
         }
-        q.put(p);
+        near = *p;
     }
     let end = span.n.minus(1);
     if span.loops && !free {
@@ -1308,12 +1340,14 @@ fn curve(c: &mut Film, span: &mut Clip, free: bool, node: usize, path: usize, ho
     let mut keys = vec![0];
     let mut still = true;
     for p in &q {
+        calm();
         still = still && apart(p, q.at(0), rl(1.0), n) < rl(1e-9);
     }
     if still && apart(&home, q.at(0), rl(1.0), n) < rl(1e-9) {
         return;
     }
     for f in 1..if still { 1 } else { span.n } {
+        calm();
         // A key at f is needed if a line from the last key to f + 1 misses a frame between.
         let k = *keys.at(keys.len().minus(1));
         let mut ok = f < end;
@@ -1406,7 +1440,7 @@ fn track(rig: &Rig, i: usize, path: usize) -> [Real; 4] {
     let b = rig.get(i.modulo(n));
     let from = if b.up == rig::ROOT { V3::zero() } else { rig.get(b.up).head };
     let q = if i < n { b.q } else { b.q.half() };
-    let v = yup(if path == 0 { q.v } else { b.head.add(b.mv).sub(from) });
+    let v = yup(if path == 0 { q.v } else { b.head.add(b.mv).sub_far(&from) });
     [v.x, v.y, v.z, if path == 0 { q.w } else { rl(0.0) }]
 }
 
@@ -1473,8 +1507,7 @@ pub fn quat_of(x: V3, y: V3, z: V3) -> [Real; 4] {
 #[inline(never)]
 fn crc_table() -> Vec<u32> {
     let mut t = room(256);
-    let mut n = 0u32;
-    while n < 256 {
+    for n in 0u32..256 {
         let mut c = n;
         let mut k = 0;
         while k < 8 {
@@ -1482,7 +1515,6 @@ fn crc_table() -> Vec<u32> {
             k = k.up();
         }
         t.put(c);
-        n = n.up();
     }
     t
 }
@@ -1490,7 +1522,6 @@ fn crc_table() -> Vec<u32> {
 fn crc(t: &Vec<u32>, data: &[u8]) -> u32 {
     let mut c = 0xFFFFFFFFu32;
     for b in data {
-        calm();
         c = (*t.at(((c ^ (*b as u32)) & 255) as usize)) ^ (c >> 8);
     }
     c ^ 0xFFFFFFFF
@@ -1622,7 +1653,7 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
             i += 1;
         }
     }
-    discard(prev);
+    free!(prev);
     lit(&mut w, 256);
     w.flush();
     w.out
@@ -1644,24 +1675,21 @@ pub fn adler(data: &[u8]) -> u32 {
 pub fn png(w: usize, h: usize, channels: usize, px: &Vec<u8>) -> Vec<u8> {
     let mut raw: Vec<u8> = room((w.times(channels).plus(1)).times(h));
     let stride = w.times(channels);
-    let mut y = 0;
-    while y < h {
+    for y in 0..h {
         // Paeth filter is usually best for renders; use Sub for speed and size.
         raw.put(1);
         let row = px.span(y.times(stride), (y.plus(1)).times(stride));
-        let mut x = 0;
-        while x < stride {
+        for x in 0..stride {
+            calm();
             let left = if x >= channels { (*row.at(x - channels)) } else { 0 };
             raw.put((*row.at(x)).wrapping_sub(left));
-            x += 1;
         }
-        y += 1;
     }
     let mut z = vec![0x78, 0x01];
     add(&mut z, &deflate(&raw));
     push_be(&mut z, adler(&raw));
-    discard(raw);
-    let t = crc_table();
+    free!(raw);
+    let mut t = crc_table();
     let mut out: Vec<u8> = vec![137, 80, 78, 71, 13, 10, 26, 10];
     let mut ihdr = Vec::new();
     add(&mut ihdr, b"IHDR");
@@ -1677,14 +1705,13 @@ pub fn png(w: usize, h: usize, channels: usize, px: &Vec<u8>) -> Vec<u8> {
         add(&mut d, b"IDAT");
         add(&mut d, &z);
         d
-    }, b"IEND".to_vec()] {
+    }, vec![b'I', b'E', b'N', b'D']] {
         push_be(&mut out, (chunk.len().minus(4)).u32());
         let c = crc(&t, &chunk);
         add(&mut out, &chunk);
         push_be(&mut out, c);
     }
-    discard(z);
-    discard(t);
+    free!(z, t);
     out
 }
 
@@ -1755,10 +1782,8 @@ pub fn gif(w: usize, h: usize, fps: usize, px: &Vec<u8>, k: usize) -> Vec<u8> {
     if k == 0 {
         add(&mut out, b"GIF89a");
         add(&mut out, &[w0, w1, h0, h1, 0xf7, 0, 0]);
-        let mut i = 0usize;
-        while i < 256 {
+        for i in 0..256 {
             add(&mut out, &[((i / 42).min(5) * 51) as u8, (i / 6 % 7 * 85 / 2) as u8, (i % 6 * 51) as u8]);
-            i += 1;
         }
         add(&mut out, b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00");
     }

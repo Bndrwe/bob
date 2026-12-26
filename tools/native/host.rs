@@ -9,11 +9,14 @@ pub fn start(run: fn()) {
         eprintln!("bob stopped: {}", what.unwrap_or("panic"));
         std::process::exit(101);
     }));
-    system::check();
+    #[cfg(all(target_feature = "avx2", target_os = "macos"))]
+    processor::check();
     run();
 }
 
 pub use system::{cores, place};
+#[cfg(windows)]
+pub use system::memory;
 
 /// The arguments, with the scripts that a pattern such as `*.pipe` or `parts\*.pipe` stands for: the shells of
 /// Windows pass it on as it is. One that fits nothing stays, so that the error names it.
@@ -69,41 +72,84 @@ pub fn text(b: Vec<u8>) -> std::io::Result<String> {
 
 #[cfg(not(windows))]
 mod system {
-    pub fn check() {
-        #[cfg(target_arch = "x86_64")]
-        super::check_x86();
-    }
-
     pub fn cores() -> usize {
         std::thread::available_parallelism().map_or(4, |n| n.get())
     }
 
-    pub fn place(_: usize) {}
+    pub fn place() {}
 }
 
 /// The program is compiled for processors with AVX2, as Bob's Linux file is: every one from Intel since 2013 and
-/// AMD since 2015, but for a few small ones.
-#[cfg(target_arch = "x86_64")]
-fn check_x86() {
+/// AMD since 2015, but for a few small ones. Those without it have a program of their own: `noavx` in build.py.
+/// Rust's library is compiled so as well, down to what runs before `main` and what prints a line. So this runs before
+/// all of it, and asks the system itself.
+#[cfg(target_feature = "avx2")]
+mod processor {
     use std::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
+
+    #[cfg(not(target_os = "macos"))]
+    #[used]
+    #[cfg_attr(windows, link_section = ".CRT$XCU")]
+    #[cfg_attr(not(windows), link_section = ".init_array")]
+    static FIRST: extern "C" fn() = check;
+
     #[target_feature(enable = "xsave")]
     unsafe fn saved() -> u64 {
         _xgetbv(0)
     }
-    // AVX, FMA and OSXSAVE; AVX2, BMI1 and BMI2; the system keeps the wide registers.
-    let ok = {
+
+    pub extern "C" fn check() {
+        // AVX, FMA and OSXSAVE; AVX2, BMI1 and BMI2; the system keeps the wide registers.
         let (a, b) = (__cpuid(1).ecx, if __cpuid(0).eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 });
-        a >> 27 & a >> 28 & a >> 12 & b >> 5 & b >> 3 & b >> 8 & 1 == 1 && unsafe { saved() } & 6 == 6
-    };
-    if !ok {
-        eprintln!("error: Bob needs a processor with AVX2 (Intel from 2013, AMD from 2015)");
-        std::process::exit(1);
+        // SAFETY: OSXSAVE is there when that is called.
+        if !(a >> 27 & a >> 28 & a >> 12 & b >> 5 & b >> 3 & b >> 8 & 1 == 1 && unsafe { saved() } & 6 == 6) {
+            stop();
+        }
+    }
+
+    #[cfg(windows)]
+    const WORDS: &str = "error: this program needs a processor with AVX2 (Intel from 2013, AMD from 2015)\n\
+                         For this one take bob-windows-x86_64-noavx.exe from https://github.com/bndrwe/bob/releases/latest\n";
+    #[cfg(target_os = "linux")]
+    const WORDS: &str = "error: this program needs a processor with AVX2 (Intel from 2013, AMD from 2015)\n\
+                         For this one take bob-linux-x86_64-noavx from https://github.com/bndrwe/bob/releases/latest\n";
+    #[cfg(target_os = "macos")]
+    const WORDS: &str = "error: this program needs a processor with AVX2\n";
+
+    #[cfg(windows)]
+    fn stop() -> ! {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(which: u32) -> *mut u8;
+            fn WriteFile(file: *mut u8, from: *const u8, n: u32, done: *mut u32, over: *mut u8) -> i32;
+            fn ExitProcess(code: u32) -> !;
+        }
+        // SAFETY: the text and `n` live through the call.
+        unsafe {
+            let mut n = 0;
+            WriteFile(GetStdHandle(-12i32 as u32), WORDS.as_ptr(), WORDS.len() as u32, &mut n, std::ptr::null_mut());
+            ExitProcess(1)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn stop() -> ! {
+        extern "C" {
+            fn write(file: i32, from: *const u8, n: usize) -> isize;
+            fn _exit(code: i32) -> !;
+        }
+        // SAFETY: the text lives through the call.
+        unsafe {
+            write(2, WORDS.as_ptr(), WORDS.len());
+            _exit(1)
+        }
     }
 }
 
 #[cfg(windows)]
 mod system {
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[repr(C)]
     struct Affinity {
@@ -117,11 +163,10 @@ mod system {
         fn GetActiveProcessorGroupCount() -> u16;
         fn GetActiveProcessorCount(group: u16) -> u32;
         fn GetCurrentThread() -> *mut c_void;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GlobalMemoryStatusEx(to: *mut u64) -> i32;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, to: *mut usize, size: u32) -> i32;
         fn SetThreadGroupAffinity(thread: *mut c_void, to: *const Affinity, was: *mut Affinity) -> i32;
-    }
-
-    pub fn check() {
-        super::check_x86();
     }
 
     /// Windows keeps processors in groups of up to 64, and a program starts in one of them.
@@ -132,8 +177,24 @@ mod system {
         if groups > 1 { all.max(here) } else { here }
     }
 
-    /// Puts the calling thread, the `k`th of its kind, in one of the groups, each taking as many as it has processors.
-    pub fn place(k: usize) {
+    /// The memory that is free, and the most that the program has had, in KB.
+    pub fn memory() -> (usize, usize) {
+        let mut all = [0u64; 8]; // MEMORYSTATUSEX: its size, then in bytes; the third is what is free
+        let mut own = [0usize; 9]; // PROCESS_MEMORY_COUNTERS: its size, then the most is the second
+        all[0] = 64;
+        own[0] = 72;
+        // SAFETY: both structures are as large as they say, and neither call keeps a pointer.
+        unsafe {
+            GlobalMemoryStatusEx(all.as_mut_ptr());
+            K32GetProcessMemoryInfo(GetCurrentProcess(), own.as_mut_ptr(), 72);
+        }
+        (all[2] as usize / 1024, own[1] / 1024)
+    }
+
+    /// Puts the calling thread in one of the groups, each taking as many as it has processors.
+    pub fn place() {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let k = COUNT.fetch_add(1, Ordering::Relaxed);
         // SAFETY: `to` lives through the call, which keeps no pointer.
         unsafe {
             let groups = GetActiveProcessorGroupCount();
@@ -155,10 +216,11 @@ mod system {
 }
 
 /// Memory. A model is many small lists that come and go, for which the heap of the system takes several times
-/// as long as the rest of the work. Blocks of up to 32 KB come from lists of free ones by size here, in a set
-/// that a thread shares only with others of its number modulo 64; larger blocks are the system's.
-#[cfg(windows)]
-mod memory {
+/// as long as the rest of the work (Windows; musl, on which the Linux program without AVX stands, a quarter longer).
+/// Blocks of up to 32 KB come from lists of free ones by size here, in a set that a thread shares only with others
+/// of its number modulo 64; larger blocks are the system's.
+#[cfg(any(windows, target_env = "musl"))]
+mod heap {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::UnsafeCell;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -184,9 +246,27 @@ mod memory {
 
     static SETS: [Lists; 64] = [const { Lists { busy: AtomicBool::new(false), of: UnsafeCell::new(Free { first: [std::ptr::null_mut(); 41], at: std::ptr::null_mut(), left: 0 }) } }; 64];
 
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentThreadId() -> u32;
+    #[cfg(windows)]
+    fn number() -> usize {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThreadId() -> u32;
+        }
+        // SAFETY: the call has no conditions. Threads of Windows are numbered by fours.
+        (unsafe { GetCurrentThreadId() } / 4) as usize
+    }
+
+    #[cfg(not(windows))]
+    fn number() -> usize {
+        use std::sync::atomic::AtomicUsize;
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        thread_local!(static MINE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        MINE.with(|m| {
+            if m.get() == 0 {
+                m.set(NEXT.fetch_add(1, Ordering::Relaxed));
+            }
+            m.get()
+        })
     }
 
     /// The number of the smallest size that holds `n` bytes, and that size: 16 to 64 in steps of 16, then four sizes
@@ -203,8 +283,7 @@ mod memory {
     }
 
     fn with<R>(f: impl FnOnce(&mut Free) -> R) -> R {
-        // SAFETY: the call has no conditions. Threads of Windows are numbered by fours.
-        let set = &SETS[(unsafe { GetCurrentThreadId() } / 4 % 64) as usize];
+        let set = &SETS[number() % 64];
         while set.busy.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             std::thread::yield_now();
         }

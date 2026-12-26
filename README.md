@@ -5,7 +5,7 @@
 </picture>
 </h1>
 
-**A 3D modeling, lighting and rendering engine for AI agents.** One 1.25 MB file, no dependencies.
+**A 3D modeling, lighting and rendering engine for AI agents.** One small file, no dependencies.
 
 > **Bob is built for AI agents.** You tell your agent what you want; it writes a short Bob script,
 > reads the checks Bob sends back, fixes its own mistakes and hands you the model, picture or video.
@@ -15,23 +15,26 @@
 line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
 
-- **Small:** one static binary of 1,253,449 bytes, no dependencies.
-- **Fast:** on Bob's 31-part benchmark set, up to 626x faster than Blender (265x on average) and
-  up to 2.8x faster than Sculta 0.5.0 (2.0x on average) ([numbers and limits](#benchmarks)). Long scripts
-  stay fast: a plate with 160 cuts, one after another, builds in 0.055 s.
+- **Small:** one static binary of 1,273,785 bytes, no dependencies.
+- **Fast:** on Bob's 31-part benchmark set, up to 564x faster than Blender (258x on average) and
+  up to 2.9x faster than Sculta 0.5.1 (1.9x on average) ([numbers and limits](#benchmarks)). Long scripts
+  stay fast: a plate with 160 cuts, one after another, builds in about 0.05 s.
 - **Photoreal:** a CPU path tracer with HDRI and physical skies, real metals, glass, subsurface
   scattering, photo textures, depth of field and lens effects. One line, `photo()`, puts the subject
   in a room with window light and a camera lens.
+- **Or fast:** ask your agent to "render fast" and Bob draws the picture instead of ray tracing it (`--fast`), for
+  drafts, quick looks and long videos.
 - **Fur, weather and buildings:** `fur()` grows hair, grass or plush on any part, `snow()`, `rain()`,
   `fog()` and `wind()` fill the air, and
   `mat("windows")` puts lit rooms behind the glass of a whole street of houses.
 - **Moving characters:** skeletons, walk cycles, hair and straps that swing, and GLB files with
   named clips for game engines.
-- **Made for agents:** the core language fits on one screen (`bob spec`, about 1,000 tokens), and
-  every part comes back with compact checks an agent can read (closed solid, holes, volume, size,
+- **Made for agents:** the core language fits on one screen (`bob spec`, about 1,200 tokens), the
+  rest comes a name at a time (`bob spec gear`), and every part comes back with compact checks an agent can read (closed solid, holes, volume, size,
   parts that almost touch), so it can see and fix its own mistakes. Errors give the line, the
-  column and the fix, and `--preview` checks a scene without a full render. Batch runs build many models or variants in one call; through MCP, 20 variants of one
-  part cost about 70% fewer tokens per model than 20 separate calls. Works from the shell or as an
+  column and the fix, and `--preview` checks a scene without a full render. Through MCP a
+  script is sent once and after that only its changes. Batch runs build many models or variants in one call: 20 variants
+  of one part cost less than half the tokens per model of 20 calls with the whole script ([bench/tokens.py](bench/tokens.py)). Works from the shell or as an
   [MCP server](tools/mcp/README.md).
 
 ![Bob against Sculta and Blender](bench/results/figures/summary.png)
@@ -86,6 +89,8 @@ One solid part with one hole through it (`g=1`, the handle loop). Then Bob rende
 **See it live.** `bob-live scene.pipe` opens the scene in a live window on Windows, Linux and macOS
 and updates it on every save;
 `--lan` shows it on your phone too ([live preview](tools/live/README.md)).
+`bob-live scene.pipe --page scene.html` writes the view as one file you can send to anyone; it opens
+in any browser, with nothing to install.
 
 **5. Change it by asking.** "Make the mug blue and the handle thicker." The agent edits the script
 and Bob rebuilds it, usually in well under a second. To edit by hand, open the GLB in Blender; Bob's add-on
@@ -110,7 +115,8 @@ Each system gets one small program of its own that needs nothing beside it, chec
 SHA256SUMS: 64-bit Linux, Windows (`bob.exe`) and macOS, with [Metal](tools/metal/README.md) on Apple
 Silicon. The Linux file is the one that is proved. The others are [the same sources](tools/native/README.md)
 compiled with rustc, and experimental until people have used them. GitHub's machines build and test them for each
-release, and only a program that gives the same models as the Linux file, byte for byte, is put on it. Where
+release, and only a program that gives the same models as the Linux file, byte for byte, is put on it. Processors
+without AVX2 get such a program too, on Linux and Windows: the installers look at the processor. Where
 there is none that runs, the installers go back to the Linux file, in WSL on Windows and in Docker on a Mac. They
 also save `skills/bob/SKILL.md` as a Claude Code skill; for other agents, put it wherever the agent reads its
 instructions.
@@ -120,7 +126,7 @@ and needs only the card's driver, or on Linux with an AMD card ROCm's HIP librar
 ([Windows](tools/gpu/README.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3/bob-gpu-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.1/bob-gpu-linux-x86_64
 chmod +x ~/.local/bin/bob-gpu
 bob-gpu devices                             # the cards that it can use
 bob-gpu render --out house.png house.pipe
@@ -135,7 +141,7 @@ For FBX files with rigs, clips and blend shapes there is `bob-fbx`, a program of
 ([Windows and macOS](docs/FBX.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3/bob-fbx-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.1/bob-fbx-linux-x86_64
 chmod +x ~/.local/bin/bob-fbx
 bob-fbx eval --scene --out scene.fbx scene.pipe
 ```
@@ -149,6 +155,8 @@ curl -LO https://github.com/bndrwe/bob/releases/latest/download/bob-linux-x86_64
 curl -LO https://github.com/bndrwe/bob/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS && chmod +x bob-linux-x86_64
 ```
+
+If it stops with "Illegal instruction", the processor has no AVX2: take `bob-linux-x86_64-noavx` instead.
 
 </details>
 
@@ -170,7 +178,7 @@ render(size=(1280,720), spp=64)
 
 ```sh
 bob eval --json --out plate.glb --render plate.png plate.pipe
-bob spec        # the language; bob spec all for every topic
+bob spec        # the language; bob spec gear for one name, bob spec all for every topic
 ```
 
 `panel = box(1) | inset(top, 0.1, depth=-0.2)` recesses the top face with a 0.1-wide border.
@@ -226,6 +234,8 @@ More scenes are in [examples/](examples).
   with a BVH and denoiser on every core, depth of field, bloom, lens effects and AgX or ACES tone
   mapping. `--size 1920x1080` or `render(size=(3840,2160))`
   sets the image size, up to 8192x4096 pixels in all.
+  `--fast` or `render(fast=true)` draws instead of tracing, on the CPU: shadows, reflections of the sky and
+  lamps, glass and fur, without motion blur, lens blur, snow and rain (a warning says when a scene has them).
   `render(transparent=true)` writes an RGBA PNG for compositing: no ground or sky
   backdrop, while the sky still lights the model. There are GPU builds: [bob-gpu](tools/gpu/README.md), a
   separate download for NVIDIA cards on Linux and Windows, and for AMD cards (experimental, so far run on one, on Linux). Also experimental: [Metal](tools/metal/README.md) for Apple Silicon and
@@ -312,27 +322,27 @@ and set each part's origin to its centre or base.
 mean over 31 parts; the chess pawn is left out because Blender's script for it uses no boolean, so
 it is not the same job. Every engine starts, builds the part and saves a GLB.
 
-| | Bob | Sculta 0.5.0 | Blender 4.0.2 |
+| | Bob | Sculta 0.5.1 | Blender 4.0.2 |
 |---|---|---|---|
-| Whole run (start, build, save GLB) | 2.36 ms | 4.68 ms (2.0x slower) | 626 ms (265x slower) |
-| Modeling step only | 0.95 ms | 1.77 ms (1.9x slower) | 29.0 ms (31x slower) |
-| Peak memory | 1.86 MB | 7.97 MB (4.3x more) | 222 MB (120x more) |
-| Cold start | 0.85 ms | 1.53 ms | 413 ms |
-| Program size | 1.25 MB | 7.18 MB | 149 MB, plus 466 MB of libraries |
+| Whole run (start, build, save GLB) | 2.44 ms | 4.75 ms (1.9x slower) | 630 ms (258x slower) |
+| Modeling step only | 0.94 ms | 1.83 ms (2.0x slower) | 29.0 ms (31x slower) |
+| Peak memory | 1.76 MB | 8.04 MB (4.6x more) | 222 MB (126x more) |
+| Cold start | 1.06 ms | 1.73 ms | 452 ms |
+| Program size | 1.27 MB | 7.28 MB | 149 MB, plus 466 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 
-Bob is faster than Sculta on all 31 parts (1.2x to 2.8x) and faster than Blender on every part's
-whole run (83x to 626x). The machine is shared, so single-part ratios carry some noise. These are
+Bob is faster than Sculta on all 31 parts (1.4x to 2.9x) and faster than Blender on every part's
+whole run (83x to 564x). The machine is shared, so single-part ratios carry some noise. These are
 Bob's own test parts, small and quick to build, so Blender's startup time dominates its numbers.
 
-The same scripts, unchanged, on Bob and on Sculta 0.5.0, from start to saved GLB (geometric mean):
+The same scripts, unchanged, on Bob and on Sculta 0.5.1, from start to saved GLB (geometric mean):
 
 | | Bob is faster by | Faster on |
 |---|---|---|
-| Sculta's own cut tests | 2.3x | 8 of 8 |
-| Sculta's 100 larger models, up to 30 parts each | 1.7x | 90 of 100 |
-| Scripts that grow: cuts, joins, spheres, loops | 2.1x | 17 of 18 |
+| Sculta's own cut tests | 2.1x | 8 of 8 |
+| Sculta's 100 larger models, up to 30 parts each | 1.9x | 100 of 100 |
+| Scripts that grow: cuts, joins, spheres, loops | 2.1x | 18 of 18 |
 
 A 400-point outline bevels in about 0.01 s, a plate with four 64-sided holes and `bevel(all)` builds
 in about 0.03 s with exact rims, and a 384x192 sphere with 268 crater cuts in about 1.1 s.
@@ -345,8 +355,9 @@ Prerequisites are in [bench/README.md](bench/README.md).
 
 ## Compatibility
 
-- **Runs on:** 64-bit Linux, Windows and macOS 13 or later, on Intel and AMD processors from about 2013 on
-  (AVX2) and on Apple Silicon. The programs for Windows and macOS are built and tested on GitHub's machines and
+- **Runs on:** 64-bit Linux, Windows 10 or later and macOS 13 or later, on every 64-bit Intel and AMD processor and
+  on Apple Silicon. Those without AVX2 (most before 2013, and cheap ones long after) have a slower program of their
+  own on Linux and Windows, which is not the proved one. The programs for Windows and macOS are built and tested on GitHub's machines and
   experimental until people have used them ([details](tools/native/README.md)).
 - **Renders on:** the CPU, on every core. Or a graphics card, with [`bob-gpu`](tools/gpu/README.md), a separate download: NVIDIA on Linux and
   Windows, AMD experimental. Experimental builds:

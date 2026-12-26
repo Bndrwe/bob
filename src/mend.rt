@@ -5,6 +5,7 @@ use crate::at::{At, AtMut};
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
 use crate::csg::*;
 use crate::inset::picked;
+use crate::lang::rand;
 use crate::math::*;
 use crate::mesh::*;
 use crate::ops::{longest_edge, add_face, deform_grid, face_sides, runs};
@@ -15,9 +16,9 @@ use crate::render::fbm;
 /// it the same way.
 #[inline(never)]
 fn beside(m: &Mesh, near: &mut Vec<Vec<u32>>) -> Vec<u8> {
-    let all = face_sides(m);
+    let mut all = face_sides(m);
     let mut kind = filled(m.faces.len(), 0u8);
-    discard(std::mem::replace(near, lists(m.faces.len())));
+    renew(near, lists(m.faces.len()));
     let mut i = 0;
     while i < all.len() {
         let from = i;
@@ -27,7 +28,7 @@ fn beside(m: &Mesh, near: &mut Vec<Vec<u32>>) -> Vec<u8> {
         }
         let k = i.minus(from).min(3);
         for j in from..i {
-            let c = kind.far_mut(all.at(j).2);
+            let c = kind.far_mut(all.far(j).2);
             *c = *c | 1 << (k.minus(1) & 3) as u8;
         }
         if k == 2 {
@@ -37,7 +38,7 @@ fn beside(m: &Mesh, near: &mut Vec<Vec<u32>>) -> Vec<u8> {
             near.far_mut(g).put(f.times(2).plus(same).u32());
         }
     }
-    discard(all);
+    free!(all);
     kind
 }
 
@@ -66,22 +67,23 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
         }
         last = *keys.far(*i);
     }
-    discard(keys);
+    free!(keys);
     fix_tjunctions(m, tol);
     let mut near = Vec::new();
     loop {
         // This drops the faces without points.
         weld(m, tol);
-        let kind = beside(m, &mut near);
+        let mut kind = beside(m, &mut near);
         let mut fins = false;
         for (f, k) in m.faces.iter_mut().zip(&kind) {
+            calm();
             // An open edge, and one of more than two faces or none that it shares.
             if *k & 5 == 5 || *k == 1 {
                 f.clear();
                 fins = true;
             }
         }
-        discard(kind);
+        free!(kind);
         if !fins {
             break;
         }
@@ -90,17 +92,17 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
     let mut way = filled(if wind { near.len() } else { 0 }, 0u8);
     for f in 0..way.len() {
         let mut piece = Vec::new();
-        if *way.at(f) == 0 {
+        if *way.far(f) == 0 {
             *way.far_mut(f) = 1;
             piece.put(f.u32());
         }
         let (mut i, mut over) = (0, 0usize);
         while i < piece.len() {
-            let a = *piece.at(i) as usize;
-            i = i.up();
-            over = over.plus((*way.at(a) == 2) as usize);
-            for b in near.at(a) {
-                let turned = (*b & 1 == 1) == (*way.at(a) == 1);
+            let a = *piece.far(i) as usize;
+            i = i.plus(1);
+            over = over.plus((*way.far(a) == 2) as usize);
+            for b in near.far(a) {
+                let turned = (*b & 1 == 1) == (*way.far(a) == 1);
                 let w = way.far_mut((*b / 2) as usize);
                 if *w == 0 {
                     *w = if turned { 2 } else { 1 };
@@ -111,14 +113,14 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
         let turn = if over.times(2) > piece.len() { 1 } else { 2 };
         for b in &piece {
             if *way.far(*b as usize) == turn {
-                m.faces.far_mut(*b as usize).reverse();
+                back(m.faces.far_mut(*b as usize));
             }
         }
-        discard(piece);
+        free!(piece);
     }
-    discard(way);
+    free!(way);
     if fill {
-        let loops = boundary_loops(m).unwrap_or(Vec::new());
+        let mut loops = boundary_loops(m).unwrap_or(Vec::new());
         for l in &loops {
             // The other way round than the faces beside it.
             let mut r = room(l.len());
@@ -127,9 +129,9 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
                 r.put(*v);
             }
             add_face(m, &r);
-            discard(r);
+            free!(r);
         }
-        discard(loops);
+        free!(loops);
         weld(m, tol);
         fix_tjunctions(m, tol);
     }
@@ -143,7 +145,7 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
 /// 1 / `scale` has it. With `n`, edges are first cut to no more than an n-th of the size.
 #[inline(never)]
 pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n: usize) -> BoxMesh {
-    let t = m.tri_mesh();
+    let mut t = m.tri_mesh();
     let (lo, hi) = m.bbox();
     let mut o = m;
     if n > 0 {
@@ -152,21 +154,20 @@ pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n:
         let most = (rl(200000.0) / t.1.len().f64()).sqrt();
         o = deform_grid(&o, &t.0, &t.1, clamp(k, rl(1.0), most.max(rl(1.0))).to_usize(), lo.to(hi) * 1e-9);
     }
-    discard(t);
+    free!(t);
     let mut normals = filled(o.verts.len(), V3::zero());
     for f in &o.faces {
         let d = o.face_normal(f);
         for v in f {
-            calm();
             let c = normals.at_mut(*v as usize);
-            *c = c.add(d);
+            *c = c.add_far(&d);
         }
     }
     o.hold();
     for (p, d) in o.verts.iter_mut().zip(&normals) {
-        *p = p.add(d.norm().mul(by * (noise(p.mul(scale), seed, octaves) * 2.0 - 1.0)));
+        *p = p.add_far(&d.norm().mul_far(by * (noise(p.mul_far(scale), seed, octaves) * 2.0 - 1.0)));
     }
-    discard(normals);
+    free!(normals);
     o.drape(None);
     o
 }
@@ -178,15 +179,16 @@ pub fn noise(p: V3, seed: Real, octaves: usize) -> Real {
 }
 
 /// `n` places on the faces of m that `sel` picks (all with ""), as many everywhere by area; none if it
-/// picks no face. `rand` gives numbers from 0 to 1.
+/// picks no face.
 #[inline(never)]
-pub fn scatter(m: &Mesh, n: usize, sel: &str, rand: &(dyn Fn(usize) -> Real + Unconditional)) -> Vec<V3> {
-    let ts = tri_list(m);
+pub fn scatter(m: &Mesh, n: usize, sel: &str, seed: Real) -> Vec<V3> {
+    let rand = |i: usize| rand(rl(i.f64()), seed);
+    let mut ts = tri_list(m);
     // The picked area up to each triangle's end.
     let mut ends = Vec::new();
     let (mut area, mut last) = (rl(0.0), 0);
     for (i, t) in ts.iter().enumerate() {
-        let d = t.1.sub(t.0).cross(t.2.sub(t.0));
+        let d = tri_normal(t.0, t.1, t.2);
         if picked(sel, d.norm()) && d.len() > rl(0.0) {
             area = area + d.len();
             last = i;
@@ -204,7 +206,6 @@ pub fn scatter(m: &Mesh, n: usize, sel: &str, rand: &(dyn Fn(usize) -> Real + Un
         let (r, s) = (rand(i.times(3).plus(1)).sqrt(), rand(i.times(3).plus(2)));
         out.put(a.mul(1.0 - r).add(b.mul(r * (1.0 - s))).add(c.mul(r * s)));
     }
-    discard(ts);
-    discard(ends);
+    free!(ts, ends);
     out
 }
