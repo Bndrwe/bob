@@ -556,6 +556,9 @@ impl Bvh {
     /// opaque triangle as soon as one is found and otherwise multiplies the
     /// transmittance of every see-through triangle into `tr` (order-free).
     fn traverse(&self, o: V3, d: V3, tmax: Real, shadow: Option<(&Vec<bool>, &Vec<Material>)>, tr: &mut V3, stack: &mut Stack) -> Option<Hit> {
+        if self.tris.is_empty() {
+            return None;
+        }
         let mut ray = Ray::new(o, d, tmax);
         stack[0] = (0, -1.0);
         let mut at = [f64x4::splat(0.0); 3];
@@ -3816,17 +3819,28 @@ fn two_passes(ctx: &Ctx, cam: &Cam, seed: u64, w: usize, h: usize, spp: usize, a
     out
 }
 
+/// Snow or rain can start or stop while the shutter is open. Dry moments hide nothing.
+fn dry(rows: &mut Rows, w: usize, n: usize) {
+    for r in rows.iter_mut() {
+        r.resize(w.times(13), 0.0f32);
+        r.resize(w.times(14), rl(n.f64()).to_f32());
+        r.resize(w.times(20).plus(8), 0.0f32);
+    }
+}
+
 /// Adds the row `o` of the moments before to the row `r`, and scales the sum by `k`; the last time, the
 /// colours of a transparent picture by what the moments cover (`Ctx::part`).
 #[inline(never)]
-fn blend(r: &mut Vec<f32>, o: &Vec<f32>, w: usize, k: Real) {
+fn blend(r: &mut Vec<f32>, o: &Vec<f32>, w: usize, k: Real, spp: Real) {
     let (at, mut i) = (w.times(12), 0);
+    let alpha = if k < rl(1.0) { k * 255.0 / spp } else { k };
     while i < o.len() {
         let j = at.plus(i.modulo(w));
         let sum = |i: usize| rl(f64::from(*r.at(i))) + f64::from(*o.at(i));
-        let k = if i < at && k < rl(1.0) && o.len() > at.plus(w) && sum(j) > rl(0.0) { 1.0 / sum(j) } else { k };
+        let k = if i < at && k < rl(1.0) && o.len() > at.plus(w) && sum(j) > rl(0.0) { spp / sum(j) } else { k };
         // The variance of a mean falls once more.
-        let k = if i.over(w).modulo(4) == 3 { k * k } else { k };
+        let plane = i.over(w);
+        let k = if plane == 12 { alpha } else if plane.modulo(4) == 3 { k * k } else { k };
         let x = (sum(i) * k).to_f32();
         *r.at_mut(i) = x;
         i = i.plus(1);
@@ -4316,9 +4330,16 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn(std::time::Instant
         };
         renew(&mut rows, traced);
     }
+    let falls = !ctx.fall.is_empty();
+    let fell = !sum.is_empty() && sum.at(0).len() == w.times(20).plus(8);
+    if falls && !fell {
+        dry(sum, w, moment);
+    } else if fell && !falls {
+        dry(&mut rows, w, 1);
+    }
     for (r, o) in rows.iter_mut().zip(sum.iter()) {
         // The last makes it the mean of the moments.
-        blend(r, o, w, if last { rl(1.0) / moment.plus(1).f64() } else { rl(1.0) });
+        blend(r, o, w, if last { rl(1.0) / moment.plus(1).f64() } else { rl(1.0) }, rl(spp.f64()));
     }
     if !last {
         std::mem::swap(sum, &mut rows);
@@ -4331,15 +4352,16 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn(std::time::Instant
     let h = if last { h } else { 0 };
     let mut a: Vec<u8> = Vec::new();
     if rs.transparent {
+        let scale = if rs.fast { 255.0 } else { 1.0 };
         for r in &rows {
             calm();
             for v in r.span(w.times(12), w.times(13)) {
-                a.put(byte(rl(f64::from(*v)) * 255.0 + 0.5));
+                a.put(byte(rl(f64::from(*v)) * scale + 0.5));
             }
         }
     }
     let mut fall = Vec::new();
-    if h > 0 && sc.air.much > rl(0.0) && !rs.fast {
+    if h > 0 && (falls || fell) {
         // What falls is not noise.
         for r in rows.iter() {
             let mut q = filled(w.times(5), 0.0f32);
@@ -4362,10 +4384,11 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn(std::time::Instant
                 let mut all = rl(1.0);
                 if let Some(v) = a.get_mut(y.times(w).plus(x)) {
                     // Over nothing it is there on its own.
-                    let had = rl(f64::from(*v)) / 255.0;
-                    all = 1.0 - (1.0 - had) * by;
-                    by = by * had;
-                    *v = byte(all * 255.0 + 0.5);
+                    let had = rl(f64::from(*v));
+                    let alpha = 255.0 - (255.0 - had) * by;
+                    all = alpha * (1.0 / 255.0);
+                    by = by * had * (1.0 / 255.0);
+                    *v = byte(alpha + 0.5);
                 }
                 c = c.mul(by).add(pixel(q, x, w)).mul(1.0 / fmax(all, rl(1e-9)));
             }
@@ -4442,13 +4465,13 @@ fn byte(x: Real) -> u8 {
 /// one ray through every pixel centre: the first mesh hit counts, glass included, with no lens,
 /// shading or transmission. An enabled ground plane can hide a part but is not a part.
 #[inline(never)]
-pub fn visibility(sc: &Scene) -> Visibility {
+pub fn visibility(sc: &Scene, include_helpers: bool, held: &Held) -> Visibility {
     let rs = &sc.render;
     let w = if rs.width < 8 { 8 } else { rs.width };
     let h = if rs.height < 8 { 8 } else { rs.height };
     let n = sc.parts.len();
     // Render only the parts a render shows; if none are shown, all are.
-    let any = sc.parts.iter().any(|p| sc.shown(&p.0));
+    let any = !include_helpers && sc.parts.iter().any(|p| sc.shown(&p.0));
     let mut tris: Vec<Tri> = Vec::new();
     let mut attrs: Vec<TriAttr> = Vec::new();
     let mut lo = V3::splat(rl(1e300));
@@ -4458,7 +4481,9 @@ pub fn visibility(sc: &Scene) -> Visibility {
             add_tris(&shade(m), i.u32(), u32::MAX, &mut tris, &mut attrs, &mut lo, &mut hi);
         }
     }
-    if tris.is_empty() {
+    if held.hi.x >= held.lo.x {
+        (lo, hi) = (held.lo, held.hi);
+    } else if tris.is_empty() {
         lo = V3::splat(rl(-1.0));
         hi = V3::splat(rl(1.0));
     }
@@ -4480,7 +4505,9 @@ pub fn visibility(sc: &Scene) -> Visibility {
                     if d.z.abs() > rl(1e-12) {
                         let tg = (gz - o.z) / d.z;
                         if tg > rl(1e-7) && tg < hit.t * rl(1.0 + 1e-7) {
-                            seen = false;
+                            // At contact a front face hides the ground, as in intersect_scene.
+                            let tri = bvh.tris.at(hit.tri);
+                            seen = tg >= hit.t * (1.0 - 1e-7) && tri.e1.cross(tri.e2).norm_in().dot(d) < rl(0.0);
                         }
                     }
                 }
@@ -5018,11 +5045,13 @@ fn sample(c: &Ctx, cam: &Cam, p: &mut Sum, (w, h, x, y): (usize, usize, usize, u
     let py = 1.0 - (y.f64() + rng.f()) / (h.f64()) * 2.0;
     let (mut o, mut d) = cam.ray(px, py, aspect);
     if cam.aperture > rl(0.0) && !cam.ortho {
-        let fp = cam.pos.add(d.mul(cam.focus / d.dot(cam.fwd)));
+        // Keep the focus and lens offsets relative to the camera, even far from the origin.
+        let fp = d.mul(cam.focus / d.dot(cam.fwd));
         let r = cam.aperture * 0.5 * rng.f().sqrt();
         let (x, y) = circle(rng.f(), r);
-        o = cam.pos.add(cam.right.mul(x)).add(cam.up.mul(y));
-        d = fp.sub(o).norm();
+        let offset = cam.right.mul(x).add(cam.up.mul(y));
+        o = cam.pos.add(offset);
+        d = fp.sub(offset).norm();
     }
     let (l, a, n, z) = trace(c, o, d, rng, st);
     if !c.fall.is_empty() {
@@ -5128,7 +5157,9 @@ fn render_row(ctx_ref: &Ctx, cam_ref: &Cam, seed: u64, w: usize, h: usize, spp: 
         put(4, p.aa, of(p.l2.y, p.aa));
         put(8, p.an, of(p.l2.z, p.an));
         if ctx_ref.clear {
-            (*rc.at_mut(x.plus(w.times(12)))) = part.to_f32();
+            // Keep shutter coverage in sample units until the final blend.
+            let scale = if ctx_ref.part { rl(spp.f64_in()) } else { rl(255.0) };
+            (*rc.at_mut(x.plus(w.times(12)))) = (part * scale).to_f32();
         }
     }
     if falls {

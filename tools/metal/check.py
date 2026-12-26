@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from statistics import median
 
-png_read = runpy.run_path("tools/mcp/bob-mcp.py")["png_read"]
+mcp = runpy.run_path("tools/mcp/bob-mcp.py")
 SPHERES = Path("examples/material_spheres.pipe")
 ISSUE_34 = """
 bevelled = box(4,2,0.4) | bevel(vertical,0.3,segs=6)
@@ -116,7 +116,7 @@ def check(ok, message):
 
 def rgb(path, size, *, alpha=False):
     expected = 4 if alpha else 3
-    w, h, channels, _, rows = png_read(path.read_bytes())
+    w, h, channels, _, rows = mcp["png_read"](path.read_bytes())
     pixels = b"".join(rows)
     check(f"{w}x{h}" == size and channels == expected and len(pixels) == w*h*channels, f"invalid image {path}")
     return pixels
@@ -157,6 +157,7 @@ FIELD_EXEMPT = {
     "Ctx.emit_tri": "the shaders find emitters from emit_cdf",
     "Ctx.emit_le": "the shaders read emission from the material",
     "Ctx.exp": "the cards trace all samples of every pixel",
+    "Ctx.few": "minimum sample count for CPU adaptive sampling",
     "Ctx.emit_near": "only a faster way into emit_cdf",
     "Ctx.emit_ng": "the shaders take normals from the triangle",
     "Ctx.part": "how the CPU adds up the moments of motion blur",
@@ -164,6 +165,7 @@ FIELD_EXEMPT = {
     "Env.h": "the HDRI image's own height",
     "Env.img": "the HDRI is the last image",
     "Env.k": "World.strength",
+    "Env.from": "only a faster way into Env.cdf",
 }
 # Fields Metal does not handle yet. Each pending entry is reported and does not fail.
 FIELD_PENDING = {
@@ -290,22 +292,70 @@ def main():
             p = parts[name]
             check(p["watertight"] and p["components"] == 1 and p["genus"] == genus, f"#34 {name}: {p}")
         compare(SPHERES, "480x270", 16, repeat=True)
-        # 82 spp crosses the 64-sample batch boundary. Denoising must preserve coverage.
+        # A sky ray must be independent of the camera's absolute position.
+        sky = tmp / "lens_sky.pipe"
+        images = []
+        for x in (0, 2**50):
+            sky.write_text(f"""
+p = box(1, at=(0,-9,0))
+world(physical=1,sun=(-0.4,0.6,0.5))
+camera(({x},-1,0),({x},0,0),aperture=0.25,focus=1)
+render(ground=false,denoise=false,bloom=0,threads=1)
+""")
+            render(sky, "cpu", "17x11", 4)
+            images.append(rgb(tmp / "cpu.png", "17x11"))
+        check(images[0] == images[1] and max(images[0]) > min(images[0]), "lens direction lost at distance")
+
+        # 10 spp exercises half-byte ties, 82 crosses the 64-sample batch boundary.
         clear = tmp / "transparent.pipe"
-        for denoise in ("false", "true"):
+        for denoise, spp in (("false", 10), ("false", 82), ("true", 82)):
             clear.write_text(TRANSPARENT + f"render(denoise={denoise})\n")
-            render(clear, "cpu", "109x73", 82)
-            render(clear, "gpu", "109x73", 82, use_default=denoise == "true")
+            render(clear, "cpu", "109x73", spp)
+            render(clear, "gpu", "109x73", spp, use_default=denoise == "true")
             cpu = rgb(tmp / "cpu.png", "109x73", alpha=True)
             gpu = rgb(tmp / "gpu.png", "109x73", alpha=True)
+            if spp == 10:
+                levels = [(255 * i + 5) // 10 for i in range(11)]
+                clear.write_text(TRANSPARENT + "render(denoise=false,shutter=1)\n")
+                render(clear, "cpu", "32x24", spp)
+                for image in (cpu, rgb(tmp / "cpu.png", "32x24", alpha=True)):
+                    coverage = set(image[3::4])
+                    check(coverage.issubset(levels) and coverage.intersection(levels[1::2]), "alpha rounding")
             alpha = gpu[3::4]
             center = len(alpha) // 2
             solid = gpu[4*center:4*center+3]
-            check(not any(gpu[:4]) and alpha[center] == 255 and 128 in alpha, "missing coverage")
+            check(not any(gpu[:4]) and alpha[center] == 255 and any(0 < a < 255 for a in alpha), "missing coverage")
             check(metrics(cpu[3::4], alpha)[0] < 0.01, "incorrect alpha")
             check(all(gpu[4*i:4*i+3] == solid for i, a in enumerate(alpha) if a), "premultiplied edges")
             check(metrics(cpu, gpu)[0] < 0.1, "transparent color mismatch")
         print("PASS straight alpha, sample batches and unfiltered coverage")
+
+        # A striped RGBE map makes lost rotation visible in the sky and its lighting.
+        hdr = tmp / "stripes.hdr"
+        row = bytes([2, 2, 0, 8, 8] + [255, 0] * 4 + [136, 32, 136, 16, 136, 129])
+        hdr.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + row * 4)
+
+        def shutter(source):
+            scene = tmp / "shutter.pipe"
+            scene.write_text(source + "render(shutter=1)\n")
+            render(scene, "cpu", "24x16", 4)
+            return rgb(tmp / "cpu.png", "24x16")
+
+        # Same paths, but a data map becomes a colour texture before the first sample.
+        gray = tmp / "gray.png"
+        gray.write_bytes(mcp["png_write"](2, 2, 3, 2, [bytes([128] * 6)] * 2))
+
+        def textured(color):
+            return shutter(f"""
+other = box(1,at=(0,5,0)) | mat(rough_tex="{hdr}",bump_tex="{gray}")
+wall = box(4,1,4) | mat(texture={color},emissive=(1,1,1),emission=1)
+camera((0,-2,0),(0,0,0),fov=35)
+render(threads=1,ground=false,bounces=0,bloom=0,denoise=false,exposure=0)
+""")
+
+        check(textured(f'"{gray}"') == textured(f'"{hdr}" if t == 0 else "{gray}"'),
+              "stale PNG colour conversion during motion blur")
+
         layers = tmp / "layers.pipe"
         layers.write_text(LAYERS)
         render(layers, "gpu", "64x64", 4)
@@ -326,6 +376,27 @@ def main():
         frames = sorted(tmp.glob("gpu*.png"))
         check(frames == [tmp / f"gpu_{i:04d}.png" for i in range(3)], "wrong frame names")
         check(len({rgb(f, "137x83") for f in frames}) == 3, "animation did not move")
+        # Only the middle frame opens the shutter.
+        shutter_scene = tmp / "animated_shutter.pipe"
+        shutter_scene.write_text("""
+clips(a=1,b=1,c=1)
+p = box(1)
+world(color=(t,0.75 if clip=="c" else 0.2,0.5))
+render(threads=1,fps=1,shutter=1 if clip=="b" else 0,ground=false,exposure=0,bloom=0,denoise=false)
+""")
+        for mode in ("cpu", "gpu"):
+            render(shutter_scene, mode, "16x12", 4, frames=3)
+        # GLB export leaves the clip clock at 1 even though the scene is back at frame zero.
+        invoke("eval", "--cpu", "--out", tmp / "clips.glb", "--render", tmp / "clips.png",
+               "--size", "16x12", "--spp", "4", "--frames", "3", shutter_scene)
+
+        def film(name):
+            return [rgb(tmp / f"{name}_{k:04d}.png", "16x12") for k in range(3)]
+
+        cpu = film("cpu")
+        check(len(set(cpu)) == 3, "expected three distinct clip frames")
+        check(film("clips") == cpu, "GLB export changed the animation")
+        check(film("gpu") == cpu, "animated shutter mismatch")
         print("PASS #34 topology, Metal repeat, transparent shadows, sun under water, UVs, animation")
 
         if args.all:
@@ -369,6 +440,7 @@ render(size=(96,64), spp=4, frames=4, fps=12)
                 ("bad.png", "k = missing() if frame == 2 else frame\n" + script, "frame 2:", 2),
                 ("missing/out.png", "k = missing() if frame == 1 else frame\n" + script, "writing", 0),
                 ("limit.png", "p = box(1)\nrender(bloom=1, frames=4, size=(8,16385))\n", "Metal bloom", 0),
+                ("missing_texture.png", 'wall = box(1) | mat(bump_tex="")\nrender(frames=2)\n', "non-empty texture path", 0),
             ]:
                 failed = subprocess.run([binary, "render", "--gpu", "--out", tmp / path, "-"],
                                         input=source, text=True, capture_output=True, timeout=30)
