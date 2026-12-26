@@ -63,6 +63,7 @@ Without a card of your own, open [colab.ipynb](colab.ipynb) in Google Colab and 
 | NVIDIA H100 (Hopper), Linux | rendered films; the pictures were not compared one by one | `check` |
 | NVIDIA RTX 4090 Laptop (Ada), Windows 11 and WSL | [`check` passed on both](https://github.com/Bndrwe/bob/issues/184), version 1.2.1 | |
 | NVIDIA RTX 4070 Laptop (Ada), WSL | [`check` passed](https://github.com/Bndrwe/bob/issues/181), version 1.2.1 | |
+| NVIDIA RTX 3080 Ti (Ampere), Linux (CachyOS) | [`check` passed](https://github.com/Bndrwe/bob/issues/197), version 1.3 | |
 | NVIDIA RTX 2050 Laptop (Ampere), WSL | [`check` passed](https://github.com/Bndrwe/bob/issues/190), version 1.2.1 | |
 | NVIDIA RTX 50, and everything else from Maxwell (2014) on | the same code, compiled by the driver. Not tried | `check` |
 | AMD RX 9000 (RDNA 4) | only compiled | a first run |
