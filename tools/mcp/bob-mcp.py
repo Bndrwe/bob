@@ -520,7 +520,7 @@ def fold_copies(parts):
         rest = {k: v for k, v in part.items() if k not in ("bbox_min", "bbox_max")}
         lo, hi = part.get("bbox_min"), part.get("bbox_max")
         r = runs[-1] if runs else None
-        if r and at is not None and lo and hi and r[4] and r[0] == stem and at == r[2] + 1 and rest == r[3]:
+        if r and r[2] is not None and at is not None and lo and hi and r[4] and r[0] == stem and at == r[2] + 1 and rest == r[3]:
             r[2], r[4], r[5] = at, list(map(min, r[4], lo)), list(map(max, r[5], hi))
             r[6].append((name, part))
         else:
