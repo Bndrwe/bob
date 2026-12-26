@@ -31,10 +31,11 @@ def alone(doc):
     roots = Counter(i for scene in doc.get('scenes', []) for i in scene.get('nodes', []))
     moved = {c['target'].get('node') for a in doc.get('animations', []) for c in a['channels']}
     bones = {j for s in doc.get('skins', []) for j in s['joints']}
-    uses = [n.get('mesh') for n in nodes]
+    fixed = moved | bones
+    uses = Counter(n['mesh'] for n in nodes if 'mesh' in n)
     out = {}
     for i, node in enumerate(nodes):
-        if 'mesh' not in node or roots[i] > 1 or i in moved | bones or node.keys() & {'skin', 'children', 'weights'} or uses.count(node['mesh']) > 1:
+        if 'mesh' not in node or roots[i] > 1 or i in fixed or node.keys() & {'skin', 'children', 'weights'} or uses[node['mesh']] > 1:
             continue
         mesh, m = doc['meshes'][node['mesh']], node_matrix(node)
         prim = mesh['primitives'][0]
