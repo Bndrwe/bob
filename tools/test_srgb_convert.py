@@ -34,6 +34,64 @@ class SrgbConvertTests(unittest.TestCase):
         text = "mat(1, color=(0.5, 0.5, 0.5))\n" + MARK + " (tools/srgb_convert.py)\n"
         self.assertEqual(self.convert(text), text)
 
+    def test_marker_inside_a_string_does_not_skip_the_file(self):
+        text = f"label = 'one\n{MARK}\ntwo'\na = box(1) | color(0.5, 0, 1)\n"
+        out = self.convert(text)
+        self.assertEqual(out, text.replace("0.5", "0.735") + MARK + " (tools/srgb_convert.py)\n")
+        self.assertEqual(self.convert(out), out)
+
+    def test_comments_around_numbers_are_kept(self):
+        for call in (
+            "a | color(0.5, # green, ) 0.5\r\n 0.25, 0.75, 0.5)",
+            "mat(a, color= # paint\n (0.5 # red ) 0.5,\n, 0.25, 0.75))",
+        ):
+            with self.subTest(call):
+                want = call.replace("0.5", "0.735", 1).replace("0.25", "0.537").replace("0.75", "0.881")
+                self.assertEqual(convert(call, "a.pipe"), (want, []))
+
+    def test_quoted_text_is_not_code(self):
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                label = quote + "color(0.5, 0.25, 0)" + quote
+                self.assertEqual(self.convert("label = " + label), "label = " + label)
+                mat = f"mat(a, {quote}red#steel{quote}, color=0.5)"
+                self.assertEqual(convert(mat, "a.pipe"), (mat.replace("0.5", "0.735"), []))
+                call = f"color(text3d({quote}),0.5,({quote}), 0.5, 0, 1)"
+                self.assertEqual(convert(call, "a.pipe"), (call.replace(", 0.5,", ", 0.735,"), []))
+
+    def test_a_multiline_string_counts_towards_the_warning_line(self):
+        src = 'label = "line one\nline two"\nmat(a, color=c)'
+        self.assertEqual(convert(src, "a.pipe"), (src, ["a.pipe: line 3: color= is not plain numbers, left linear"]))
+
+    def test_piped_colour_with_an_expression_keeps_its_alpha(self):
+        for pipe in ("| ", "| # use the red channel, not a part\n  "):
+            src = f"a {pipe}color(r, 0.5, 0, 0.25)"
+            out, warnings = convert(src, "a.pipe")
+            self.assertEqual(out, f"a {pipe}color(r, 0.735, 0, 0.25)")
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("colour part 'r'", warnings[0])
+        self.assertEqual(convert("color(a, 0.5, 0, 0.25)", "a.pipe"), ("color(a, 0.735, 0, 0.537)", []))
+
+    def test_named_arguments_do_not_shift_the_positional_channels(self):
+        for call in (
+            "box(1) | color(alpha=0.125, 0.5, 0.25, 0.75)",
+            "color(box(1), 0.5, opacity=0.125, 0.25, 0.75)",
+            "box(1) | color(0.5, 0.25, a=0.125, b=0.75)",
+            "color(g=0.25, box(1), b=0.75, r=0.5, alpha=0.125)",
+            "color(part=box(1), b=0.75, alpha=0.125, g=0.25, r=0.5)",
+            "box(1) | color(r=0.5 g=0.25 b=0.75 alpha=0.125)",
+            "box(1) | color(# (ignored,)\r\n b = 0.75, g= # green\r\n 0.25, r=0.5)",
+        ):
+            with self.subTest(call):
+                want = call.replace("0.5", "0.735").replace("0.25", "0.537").replace("0.75", "0.881")
+                self.assertEqual(convert(call, "a.pipe"), (want, []))
+
+    def test_named_channel_expressions_and_alpha_stay_intact(self):
+        call = "box(1) | color(alpha=0.25, r=pick('g=0.5, b=0.5'), g=0.5, b=0.5 * k)"
+        out, warnings = convert(call, "a.pipe")
+        self.assertEqual(out, call.replace(", g=0.5,", ", g=0.735,"))
+        self.assertEqual(len(warnings), 2)
+
     def test_a_colour_from_an_expression_is_left_with_a_warning(self):
         kw, op = "is not plain numbers", "is not called with three plain numbers"
         for call, what in (
