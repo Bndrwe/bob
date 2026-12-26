@@ -96,9 +96,6 @@ def test_frame_case(d):
 
 
 def test_linked_outputs(d):
-    # Exercise the Unix file identity check even on a case-sensitive volume.
-    if os.name != "posix":
-        return
     out = tempfile.mkdtemp(dir=d)
     paths = []
     for name, size in [("red", 1), ("blue", 2)]:

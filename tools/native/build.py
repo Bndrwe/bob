@@ -77,6 +77,10 @@ def host(work):
     edit(work / "cli.rs",
          ("String::from_utf8(b)", "crate::host::text(b)"),
          ("    if let Ok(file) = std::fs::metadata(path) {", """    #[cfg(windows)]
+    if let Some(key) = crate::host::file_key(path) {
+        return key;
+    }
+    #[cfg(windows)]
     let full = std::fs::canonicalize(path).ok();
     #[cfg(windows)]
     let path = full.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
