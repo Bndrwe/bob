@@ -28,7 +28,10 @@ This executable selects Metal by default. Use `--gpu` or `--cpu` with `render` o
 The equivalent device flags are `--device metal` and `--device cpu`. With `--gpu` a Metal failure returns an error. Without
 either flag, what Metal cannot render is rendered on the CPU, and a note on standard error says why.
 The render statistics include the backend and device timings. The total elapsed time also
-includes scene evaluation and file I/O.
+includes scene evaluation and file I/O. With denoising, Metal can stop sampling blocks of eight pixels
+early at 8–4095 spp for stills or 16–4095 spp for animation. Metal checks neighbouring
+blocks in parallel. The CPU scans left to right and can also redistribute samples between
+pixels in a second pass. The reported Metal spp is the limit.
 
 ```sh
 target/bob-metal eval --json --scene --out target/scene.glb --render target/scene.png examples/threejs_scene.pipe
@@ -54,7 +57,7 @@ or shift with a left drag pans, and the scroll wheel or a pinch zooms toward the
 speeds and directions live in `~/.config/bob/view.conf`, written with the defaults on first
 run and read again when saved. When the camera goes below the ground plane, the ground is
 left out so the model can be seen from below. [view.rs](view.rs) holds the loop and camera,
-[View.m](View.m) the AppKit window, and [view.patch](view.patch) adds the command to the CLI.
+[View.m](View.m) the AppKit window, and [compat.py](compat.py) adds the command to the CLI.
 
 ## What runs where
 
@@ -88,15 +91,16 @@ modules and kernel to Rust 2021 in a temporary directory. It removes proof annot
 adapts the numeric casts, thread joins and a few standard library calls. Rust runtime checks
 remain in place. Rattle's formal guarantees do not extend to this build.
 
-[dispatch.patch](dispatch.patch) wires the temporary CLI and renderer into [gpu.rs](gpu.rs)
-after scene preparation, before the CPU sampling loop. The GPU path skips CPU BVH construction.
+The adapter connects the generated CLI to [frames.rs](frames.rs) and dispatches to
+[gpu.rs](gpu.rs) after scene preparation. Metal skips CPU BVH construction unless metering or autofocus needs it.
 [Bridge.m](Bridge.m) owns Metal buffers and submits the work. [Shared.metal](shaders/Shared.metal)
 describes the buffer layout. No generated sources are checked in. If the Rattle syntax or the
-integration points change, update the adapter or patch and rerun the checks below.
+integration points change, update the adapter and rerun the checks below.
 
 ## Checks and timings
 
 ```sh
+python3 -m unittest discover -s tools/metal
 python3 tools/metal/check.py
 MTL_DEBUG_LAYER=1 python3 tools/metal/check.py --all
 BOB="$PWD/target/bob-metal" python3 tools/mcp/test_mcp.py

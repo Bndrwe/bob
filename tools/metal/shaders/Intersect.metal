@@ -40,20 +40,29 @@ struct Hit {
 inline float epsilon_at(float3 p) { return 1e-5f * (1.0f + length(p)); }
 
 inline float floor_distance(constant Config &cfg, float3 o, float3 d, float maxT) {
-    if (cfg.counts.x != 0xffffffffu && abs(d.z) > 1e-12f) {
-        float t = (cfg.params.x - o.z) / d.z;
+    float dz = cfg.params.x - o.z;
+    if (cfg.counts.x != 0xffffffffu && abs(d.z) > 1e-12f && (dz > 0) == (d.z > 0)) {
+        float t = dz / d.z;
         if (t > 1e-7f && t < maxT) return t;
     }
     return maxT;
 }
 
-inline float3 geometric_normal(const thread Scene &sc, uint tri) {
+// Compare Bob's relative tie tolerance in height space. Subtracting two
+// rounded ray distances loses the gap between a thin part and the ground.
+inline bool above_ground(const thread Scene &sc, uint tri, float2 uv, float3 d, float t) {
+    // At contact a front face hides the ground, but a ray leaving a solid sees the ground.
+    bool front = dot(sc.attrs[tri].plane.xyz, d) < 0.0f;
+    if (d.z < 0.0f && front) return true;
     const device float4 *v = sc.vertices + 3u * tri;
-    return unit(cross(v[1].xyz - v[0].xyz, v[2].xyz - v[0].xyz));
+    float3 heights(v[0].w, v[1].w, v[2].w);
+    float height = dot(float3(1.0f-uv.x-uv.y, uv), heights);
+    float gap = abs(d.z) * t * 1e-7f;
+    return d.z < 0.0f ? height >= gap : front && height <= gap;
 }
 
 inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thread Hit &s,
-                    float minT = 1e-7f) {
+                    float minT = 1e-7f, uint source = 0xffffffffu) {
 #ifdef BOB_FUR
     s.strand = false;
 #endif
@@ -62,48 +71,63 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
 #endif
     float floorT = floor_distance(*sc.cfg, o, d, maxT);
     if (floorT < minT) floorT = maxT;
-    // Ties go to the ground, as on the CPU: a part standing on it (water in a basin, a glass) is in
-    // contact. Its underside then lies in the ground's plane but for the rounding of floats.
-    float reach = floorT;
-    if (floorT < maxT)
-        reach -= 2e-6f*floorT + 2.5e-7f*(abs(o.z) + abs(sc.cfg->params.x)) / abs(d.z);
-    if (sc.cfg->counts.w > 0u && reach > minT) {
+    bool hasFloor = floorT < maxT;
+    if (sc.cfg->counts.w > 0u && maxT > minT) {
         intersector<triangle_data> isect;
         isect.assume_geometry_type(geometry_type::triangle);
         isect.force_opacity(forced_opacity::opaque);
 #ifdef BOB_ENTER_FIRST
         isect.enter_first();
 #endif
-        auto h = isect.intersect(ray(o, d, minT, reach), sc.geometry);
+        auto h = isect.intersect(ray(o, d, minT, maxT), sc.geometry);
+        // A grazing dielectric ray can round back onto the triangle it just left.
+        if (h.type != intersection_type::none && h.primitive_id == source) {
+            float next = as_type<float>(as_type<uint>(h.distance) + 1u);
+            h = isect.intersect(ray(o, d, next, maxT), sc.geometry);
+        }
+        // A thin part's back face can round closer than its top. Retry only
+        // near the ground, keeping four extra bits of distance precision.
+        float advance = 0.0f;
+        float3 origin = o;
+        if (hasFloor && h.type != intersection_type::none && abs(h.distance - floorT) <= floorT * 1e-6f
+            && h.distance > 16.0f * minT) {
+            advance = h.distance * (15.0f / 16.0f);
+            origin = fma(d, float3(advance), o);
+            h = isect.intersect(ray(origin, d, 1e-7f, maxT - advance), sc.geometry);
+        }
 #ifdef BOB_FUR
-        if (strand_hit(sc, o, d, minT, h.type != intersection_type::none ? h.distance : reach, s)) return true;
+        if (strand_hit(sc, o, d, minT, h.type != intersection_type::none ? min(advance + h.distance, floorT) : floorT, s)) return true;
 #endif
-        if (h.type != intersection_type::none) {
+        if (h.type != intersection_type::none && (!hasFloor ||
+            above_ground(sc, h.primitive_id, h.triangle_barycentric_coord, d, advance + h.distance))) {
             uint tri = h.primitive_id;
             const device Attr &at = sc.attrs[tri];
             float2 uv = h.triangle_barycentric_coord;
             float3 bary = float3(1.0f-uv.x-uv.y, uv);
-            float3 ng = geometric_normal(sc, tri);
+            float3 ng = at.plane.xyz;
             float3 n = unit(at.n0.xyz*bary.x + at.n1.xyz*bary.y + at.n2.xyz*bary.z);
             s.mat = as_type<uint>(at.n0.w);
             s.tri = tri;
             uint edge = as_type<uint>(at.n1.w);
-            if (edge != 0xffffffffu) {
-                float radius = sc.materials[s.mat].fx.x;
-                const device float4 *v = sc.vertices + 3u * tri;
-                float3 e1 = v[1].xyz - v[0].xyz, e2 = v[2].xyz - v[0].xyz;
-                float3 sides = float3(length(e2-e1), length(e2), length(e1));
-                float3 dist = bary * length(cross(e1,e2)) / max(sides, 1e-30f);
+            if (edge < 0x80000000u) {
+                bool rounded = false;
                 for (uint k = 0; k < 3; ++k) {
-                    float3 nb = sc.edges[3u*edge+k].xyz;
-                    if (dist[k] < radius && dot(nb,nb) > 0.0f)
-                        n = mix(n, nb, 0.5f - 0.5f * dist[k] / radius);
+                    float4 nb = sc.edges[3u*(edge-1u)+k];
+                    float dist = bary[k] * nb.w;
+                    if (nb.w > 0.0f && dist < 1.0f) {
+                        n = mix(n, nb.xyz, 0.5f - 0.5f * dist);
+                        rounded = true;
+                    }
                 }
-                n = unit(n);
+                if (rounded) n = unit(n);
             }
-            s.t = h.distance;
-            s.p = o + d * s.t;
-            s.front = dot(ng,d) < 0.0f;
+            s.t = advance + h.distance;
+            s.p = origin + d * h.distance;
+            float slope = dot(ng, d);
+            // Refine on the original plane without moving a grazing hit far along the ray.
+            float residual = at.n2.w - dot(ng, s.p);
+            if (abs(slope) > 1e-5f && abs(residual) < abs(slope) * s.t) s.p += d * (residual / slope);
+            s.front = slope < 0.0f;
             s.ng = s.front ? ng : -ng;
             if (dot(n,s.ng) < 0.0f) n = -n;
             float cv = -dot(n,d);
@@ -111,31 +135,15 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
             return true;
         }
     }
-    if (floorT >= maxT) return false;
+    if (!hasFloor) return false;
     s.p = o + d * floorT;
+    s.p.z = sc.cfg->params.x;
     s.t = floorT;
     s.front = d.z < 0.0f;
     s.n = s.ng = float3(0,0,s.front ? 1 : -1);
     s.mat = sc.cfg->counts.x;
+    s.tri = 0xffffffffu;
     return true;
-}
-
-// What of the light along d passes triangle tri, `distance` from where the ray began.
-inline float3 passes(const thread Scene &sc, uint tri, float3 d, float distance) {
-    const device RawMat &m = sc.materials[as_type<uint>(sc.attrs[tri].n0.w)];
-    float alpha = saturate(m.color.w);
-    float tm = alpha * saturate(m.pbr.z) * (1.0f - saturate(m.pbr.x));
-    if (alpha >= 1.0f && tm <= 0.0f) return 0.0f;
-    float c = dot(geometric_normal(sc, tri), d);
-    float ior = max(1.0001f, m.pbr.w);
-    // As on the CPU: leaving a medium with an absorption depth, Fresnel uses
-    // the angle outside, so the sun still reaches the bottom of a pond.
-    float fr = fresnel_dielectric(abs(c), (c < 0.0f || m.finish.w > 0.0f) ? ior : 1.0f / ior);
-    float3 tint = 1.0f;
-    if (m.finish.w > 0.0f) {
-        if (c >= 0.0f) tint = pow(max(m.color.xyz, 1e-4f), float3(distance / m.finish.w));
-    } else if (c < 0.0f) tint = m.color.xyz;
-    return (1.0f-alpha) + tint * (tm*(1.0f-fr));
 }
 
 // Opaque scenes only need one any-hit query. Otherwise follow consecutive
@@ -145,28 +153,54 @@ inline float3 passes(const thread Scene &sc, uint tri, float3 d, float distance)
 #else
 #define PAST_FUR(tr) tr
 #endif
-inline float3 visibility(const thread Scene &sc, float3 o, float3 d, float maxT) {
-    if (floor_distance(*sc.cfg, o, d, maxT) < maxT) {
-        const device RawMat &gm = sc.materials[sc.cfg->counts.x];
-        if (gm.color.w >= 1.0f && (gm.pbr.z <= 0.0f || gm.pbr.x >= 1.0f)) return 0.0f;
-    }
-    if (sc.cfg->counts.w == 0u) return PAST_FUR(1.0f);
-    bool opaque = sc.cfg->options.z != 0;
+inline bool same_face(const thread Scene &sc, uint source, uint tri) {
+    if (source == 0xffffffffu) return false;
+    const device Attr &a = sc.attrs[source], &b = sc.attrs[tri];
+    return source == tri || (as_type<uint>(a.n0.w) == as_type<uint>(b.n0.w) && all(a.plane == b.plane));
+}
+
+inline float3 visibility(const thread Scene &sc, float3 o, float3 d, float maxT, uint source, uint target) {
+    if (sc.cfg->world.indirect.w != 0.0f && floor_distance(*sc.cfg, o, d, maxT) < maxT) return 0.0f;
+    float lo = 1e-7f;
+    if (sc.cfg->counts.w == 0u || maxT <= lo) return PAST_FUR(1.0f);
     intersector<triangle_data> isect;
     isect.assume_geometry_type(geometry_type::triangle);
     isect.force_opacity(forced_opacity::opaque);
-    isect.accept_any_intersection(opaque);
+    if (sc.cfg->options.z) {
+        isect.accept_any_intersection(true);
+        auto h = isect.intersect(ray(o, d, lo, maxT), sc.geometry);
+        if (h.type == intersection_type::none) return PAST_FUR(1.0f);
+        if (h.primitive_id != target && !same_face(sc, source, h.primitive_id)) return 0.0f;
+        // A rounded hit on either endpoint must not hide a closer blocker.
+        isect.accept_any_intersection(false);
+    }
     float3 tr = 1.0f;
-    float lo = 1e-7f;
     // Every query advances beyond the last hit. A ray can meet at most
     // one surface per triangle, even through many layers of cutout glass.
     for (uint i = 0; i < sc.cfg->counts.w && lo < maxT; ++i) {
         auto h = isect.intersect(ray(o, d, lo, maxT), sc.geometry);
         if (h.type == intersection_type::none) return PAST_FUR(tr);
-        if (opaque) return 0.0f;
-        tr *= passes(sc, h.primitive_id, d, h.distance);
-        if (max3(tr) < 1e-3f) return 0.0f;
         lo = as_type<float>(as_type<uint>(h.distance) + 1u); // next positive float
+        uint tri = h.primitive_id;
+        if (tri == target || same_face(sc, source, tri)) continue;
+        const device RawMat &m = sc.materials[as_type<uint>(sc.attrs[tri].n0.w)];
+        if (m.color.w == 0.0f) continue;
+        float tm = m.medium.w;
+        if (tm == 0.0f) {
+            tr *= m.sssColor.w;
+            if (max3(tr) < 1e-3f) return 0.0f;
+            continue;
+        }
+        float c = dot(sc.attrs[tri].plane.xyz, d);
+        float ior = m.pbr.w;
+        // For an absorbing medium the shadow direction is measured outside.
+        float fr = fresnel_dielectric(abs(c), (c < 0.0f || m.finish.w > 0.0f) ? ior : 1.0f / ior);
+        float3 tint = 1.0f;
+        if (m.finish.w > 0.0f) {
+            if (c >= 0.0f) tint = exp(-m.medium.xyz * h.distance);
+        } else if (c < 0.0f) tint = m.color.xyz;
+        tr *= m.sssColor.w + tint * (tm*(1.0f-fr));
+        if (max3(tr) < 1e-3f) return 0.0f;
     }
     return PAST_FUR(tr);
 }

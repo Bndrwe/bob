@@ -22,13 +22,14 @@ pub struct Img {
     /// each value of the first three is, in a file without the fourth.
     pub px: Vec<V3>,
     pub tones: usize,
+    pub slopes: bool,
     /// Its path, after a 1 or 0 for whether it has those and one for whether it is a colour.
     pub of: String,
 }
 
 impl Img {
     pub fn new(of: String) -> Img {
-        Img { w: 0, h: 0, raw: Vec::new(), px: Vec::new(), tones: 0, of }
+        Img { w: 0, h: 0, raw: Vec::new(), px: Vec::new(), tones: 0, slopes: false, of }
     }
 
     /// Pixel `i` in linear light. The smaller copies count on from the picture.
@@ -2714,7 +2715,7 @@ pub fn report(m: &Mesh) -> Report {
     for i in 0..nverts {
         if (*used.at(i)) {
             nv = nv.plus(1);
-            if root(&mut parent, i) == i {
+            if *parent.at(i) as usize == i {
                 shells = shells.plus(1);
             }
         }
@@ -2751,7 +2752,7 @@ pub fn shells(m: &Mesh) -> usize {
     let mut n = 0;
     let mut i = 0;
     while i < p.len() {
-        if *used.at(i) && root(&mut p, i) == i {
+        if *used.at(i) && *p.at(i) as usize == i {
             n = n.plus(1);
         }
         i += 1;

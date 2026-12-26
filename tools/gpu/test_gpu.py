@@ -23,27 +23,87 @@ if "BOB_GPU_LIB" in os.environ:  # the pictures are made in another folder
 
 
 class Gpu(unittest.TestCase):
-    def match(self, script, least):
+    def match(self, script, least, size="96x54", spp="16", alpha=False):
         """Both pictures of a script, which may use the files in scenes/, are alike to `least` dB."""
         got = []
         with TemporaryDirectory() as d:
             (Path(d) / "waves.hdr").write_bytes(build.waves())
             script = script.replace("waves.hdr", f"{d}/waves.hdr")
             for how in ("--gpu", "--cpu"):
-                path = Path(d) / "a.png"
-                r = subprocess.run([BOB, "eval", "-", "-q", how, "--size", "96x54", "--spp", "16", "--render", path],
+                path = Path(d, how + ".png")
+                r = subprocess.run([BOB, "eval", "-", "-q", how, "--size", size, "--spp", spp, "--render", path],
                                    input=script, text=True, capture_output=True, cwd=HERE / "scenes")
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertNotIn("on the CPU", r.stderr)
-                got.append(unpack(path.read_bytes()))
+                got.append(unpack(path.read_bytes(), alpha))
+                self.assertEqual(len(got[-1]), math.prod(map(int, size.split("x"))))
+                self.assertEqual(len(got[-1][0]), 4 if alpha else 3)
         off = [(x - y) ** 2 for a, b in zip(*got) for x, y in zip(a, b)]
         self.assertGreater(10 * math.log10(65025 * len(off) / max(sum(off), 1)), least)
+        return got
+
+    def test_denoiser_repeats_the_edge_columns(self):
+        self.match('p = sphere(1) | mat("clay")\ncamera((0,-3,1),(0,0,0),fov=36)\n'
+                   'render(denoise=true,bloom=0,bounces=1)\n', 56, size="12x9", spp="4")
+
+    def test_shutter_variance_tracks_coverage(self):
+        self.match('p = sphere(1,at=(10*t,0,0)) | mat("clay")\ncamera((0,-3,1),(0,0,0),fov=36)\n'
+                   'render(transparent=true,shutter=1,fps=10,denoise=true,bloom=0,bounces=2)\n', 50, size="19x12")
+
+    def test_shutter_caps_light_before_dividing_by_coverage(self):
+        self.match('p = box(2) | mat(emissive=(1,0,0), emission=2e15)\ncamera((0,-4,0),(0,0,0),fov=45)\n'
+                   'render(transparent=true,shutter=1,fps=10,denoise=false,ground=false,exposure=-52,bounces=0)\n',
+                   40, size="16x12", spp="4")
+
+    def test_bright_panel_variance(self):
+        # The dim strip is filtered using the variance of the moving panel beside it.
+        scene = """early = t < 0.05
+a = box(12,1,14,at=(-6.5 if early else -6,0.5,0)) | mat(emissive=(1,0,0), emission=%s)
+%s
+b = box(1,1,6,at=(0.5,0.5,3)) | mat(emissive=(0,1,0), emission=0.1)
+c = box(1,1,6,at=(0.5,0.5,-3)) | mat(emissive=(0,1,0), emission=0.01)
+world(color=(0,0,0))
+camera((0,-6,0),(0,0,0),fov=90)
+render(denoise=true,bloom=0,ground=false,exposure=0,shutter=1,fps=10,bounces=0)
+"""
+        self.match(scene % ("1 if early else 10000", ""), 40, size="16x12", spp="4")
+        behind = 'd = box(12,1,14,at=(-6,0.6,0)) | mat(emissive=(1,0,0), emission=10001)'
+        self.match(scene % ("10000", behind), 40, size="16x12", spp="4")
+        self.match(scene % ("2e19", behind), 40, size="16x12", spp="4")
+        self.match(scene.replace("shutter=1", "shutter=0") % ("10000", behind), 40, size="16x12", spp="4")
 
     def test_pictures_by_uvs_under_an_hdri_sky(self):
         # With pictures on by UVs, every picture has its smaller copies behind it, that of the sky too.
         text = (HERE / "scenes/flag.pipe").read_text()
         self.assertIn("world(physical=1, sun=(-0.5,-0.6,0.6))", text)
         self.match(text.replace("world(physical=1, sun=(-0.5,-0.6,0.6))", 'world(hdri="sky24.hdr")'), 40)
+
+    def test_spotlight_selection(self):
+        lamps = ''.join(f'light("point",at=({i},-2,1),power=40,color=(0.1,0.3,1))\n' for i in range(-3, 3))
+        for angle, d in ((60, 1), (0.1, 1000)):
+            spot = f'light("spot",at=({d},{-2*d},{d}),look=(0,0,0),angle={angle},power={400*d*d})\n'
+            self.match(lamps + spot + 'p = sphere(1) | mat("clay")\ncamera((0,-4,0),(0,0,0),fov=45)\n'
+                       'world(strength=0)\nrender(ground=false,denoise=false,bloom=0,bounces=1)\n',
+                       48, size="16x12", spp="4")
+
+    def test_last_light_pick_before_zero_weights(self):
+        # The sixth mark rounds up to the total at this seed.
+        lamps = 'light("point",at=(0,-2,1),radius=0,power=60)\n' + 'light("point",power=0)\n' * 6
+        self.match(lamps + 'p = sphere(1) | mat("clay")\ncamera((0,-4,0),(0,0,0),fov=45)\nworld(strength=0)\n'
+                   'render(seed=193668,ground=false,denoise=false,bloom=0,bounces=1)\n', 60, size="16x12", spp="1")
+
+    def test_negative_light_weight_sum(self):
+        scene = ('p = sphere(1) | mat("clay",emission=1,emissive="#ffffff")\n'
+                 'camera((0,-4,0),(0,0,0),fov=45)\nworld(strength=0)\n'
+                 'render(ground=false,denoise=false,bloom=0,bounces=1)\n')
+        lamps = 'light("point",at=(0,-2,1),power=20)\n' * 6
+        lamps += 'light("point",at=(0,-2,1),power=2000,color=(-1,-1,-1))\n'
+        self.match(lamps + scene, 48, size="16x12", spp="4")
+        # A dark seventh light triggers selection without changing the illumination.
+        red = 'light("point",at=(0,-2,1),radius=0,power=160,color=(-1,0,0))\n' * 6
+        dark = 'light("point",at=(0,-2,1),power=0)\n'
+        self.assertEqual(self.match(red + scene, 48, size="16x12", spp="4"),
+                         self.match(dark + red + scene, 48, size="16x12", spp="4"))
 
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
@@ -56,12 +116,80 @@ class Gpu(unittest.TestCase):
                 self.match('box(1) | mat("clay")\nq = sphere(0.4, at=(1.2,0,0.4)) | mat("gold")\n'
                            f"camera((3,-4,2), (0,0,0.3), fov=36)\nphoto({how})\n", 34)
 
+    def test_distant_parts_keep_their_shape_relative_to_the_camera(self):
+        self.match('p = box(1, at=(67108864,67108864,0)) | mat(emissive=(1,0.2,0), emission=1)\n'
+                   'camera((67108864,67108860,2),(67108864,67108864,0),fov=32)\n'
+                   'world(color=(0,0,0))\nrender(ground=false,denoise=false,bloom=0,bounces=0)\n', 40)
+
+    def test_precision_loss_during_motion_blur_replays_only_that_frame(self):
+        # The second mesh fits only after the abandoned shutter sum is released.
+        script = """x = 67108864
+p = box(1, at=(x,x,0)) | mat(emissive=(t*4,0.2,0), emission=1)
+n = 42 if t > 0.1 else 6
+q = sphere(1, segs=n, rings=n, at=(0,0,0) if t > 0.05 and t < 0.1 else (x+5,x,0))
+camera((x,x-4,2),(x,x,0),fov=32)
+world(color=(0,0,0))
+render(size=(86,86) if t < 0.1 else (16,12),shutter=1,fps=10,ground=false,denoise=false,bloom=0,bounces=0)
+"""
+        with TemporaryDirectory() as d:
+            for mode in ("cpu", "gpu"):
+                r = subprocess.run([BOB, "render", "--" + mode, "--frames", "2", "--spp", "4",
+                                    "--out", f"{d}/{mode}.png", "-"], input=script, text=True, capture_output=True,
+                                   env={**os.environ, "BOB_STANDIN_MB": "1"})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("backend=gpu", r.stdout)
+            self.assertIn("spp=4", r.stdout)
+            self.assertEqual(unpack(Path(d, "gpu_0000.png").read_bytes()), unpack(Path(d, "cpu_0000.png").read_bytes()))
+
+    def test_surface_sampling_after_lit_fog(self):
+        for count in (5, 9):
+            lights = ''.join(f'light("area",at=({i - 2.5},-2,{1 + i % 3}),look=(0,0,0),power={2 + i % 4},size=0.4)\n'
+                             for i in range(count))
+            self.match(lights + 'p = sphere(1) | mat("steel")\nfog(0.012)\ncamera((0,-4,0),(0,0,0),fov=45)\n'
+                       'world(color=(0,0,0),strength=0)\nrender(seed=37,ground=false,denoise=false,bloom=0,bounces=1)\n',
+                       46, size="16x12", spp="4")
+
+    def test_snow_visible_in_only_one_shutter_sample(self):
+        for when in ("t < 0.05", "t > 0.05"):
+            self.match(f'p = box(2)\nsnow(0.01 if {when} else 0.0001, size=4, drift=0, fog=0)\n'
+                       'camera((0,-4,0),(0,0,0),fov=45)\nworld(color=(1,1,1))\n'
+                       'render(transparent=true,shutter=1,fps=10,ground=false,denoise=false,bloom=0,exposure=0)\n',
+                       50, size="16x12", spp="4", alpha=True)
+
+    def test_snow_with_one_shutter_moment(self):
+        # The first aperture puts a flake just below the three-pixel cutoff for lighting and visibility.
+        for x, size, shutter, camera in ((0, 64, 0, "aperture=1.33456009"), (0, 64, 1, "aperture=2"),
+                                         (134217728, 64, 1, "aperture=2"), (134217728, 16, 1, "ortho=true")):
+            self.match(f'p = box(2,at=({x},0,0))\nsnow(0.005,size={size},drift=0,fog=0)\n'
+                       f'camera(({x},-4,0),({x},0,0),fov=45,{camera})\n'
+                       'world(top=(0,0,1),horizon=(1,0,0),bottom=(0,1,0),strength=0.25)\n'
+                       'light("sun",dir=(0.2,0.6,-0.8),power=0.1)\n'
+                       f'render(transparent=true,shutter={shutter},fps=10,ground=false,denoise=false,bloom=0,exposure=0,bounces=1)\n',
+                       50, size="16x12", spp="1", alpha=True)
+
+    def test_snow_preserves_hdr_and_half_byte_coverage(self):
+        for shutter in (0, 1):
+            self.match('p = box(2)\nsnow(0.01, size=4, drift=0, fog=0)\n'
+                       'camera((0,-4,0),(0,0,0),fov=45)\nworld(color=(1,1,1),strength=2e19)\n'
+                       f'render(transparent=true,shutter={shutter},ground=false,denoise=false,exposure=-58,bounces=1,clamp=0)\n',
+                       67, size="16x12", spp="10", alpha=True)
+
     def test_a_part_too_thin_for_single_precision(self):
         # Turned by a hair, a flat plate is thicker than none, but not in the card's numbers.
         self.match('ground = box(30,30,0.1,at=(100,103,-0.05)) | mat("concrete")\n'
                    'plate = box(1.2,1e-9,0.5) | rot(0,0,0.0001) | move(99.4,100,0.5) | mat("steel")\n'
                    'sheet = box(1,1e-6,1) | rot(0,0,0.0001) | move(100.8,100.6,0.5) | mat("red_plastic")\n'
                    "camera((100,96,1.4), (100,100,0.5), fov=36)\n", 34)
+
+    @unittest.skipUnless("BOB_GPU_LIB" in os.environ, "requires the stand-in's memory limit")
+    def test_image_buffers_fit_without_denoising(self):
+        for size, spp, scene in (("112x112", "1", "p = box(1)"), ("88x88", "4", "p = box(1)"),
+                                 ("112x112", "1", "p = box(1)\nfog(0.02)"), ("112x112", "1", "p = box(1)\nrender(transparent=true)")):
+            with self.subTest(size=size, scene=scene):
+                r = subprocess.run([BOB, "eval", "-", "-q", "--gpu", "--size", size, "--spp", spp, "--render", os.devnull],
+                                   text=True, capture_output=True, input=f"{scene}\nrender(ground=false, denoise=false, bloom=1, shutter=1)\n",
+                                   env={**os.environ, "BOB_STANDIN_MB": "1"})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_card_without_room_says_so(self):
         if "BOB_GPU_LIB" not in os.environ:
