@@ -150,17 +150,19 @@ def times(a, b):
 
 def places(doc):
     """For each mesh, where its nodes put it in the scene: [(world matrix, [nodes])]. A skinned
-    mesh does not move with its node; its vertices are in the scene as they are, at rest."""
+    mesh ignores its node transform. Its rest vertices are in script units, with the same
+    conversion to metres as the skeleton."""
     nodes = doc.get('nodes', [])
     world, todo = {}, [(i, IDENTITY) for i in set(range(len(nodes))) - {c for n in nodes for c in n.get('children', [])}]
     while todo:
         i, up = todo.pop()
         world[i] = times(up, node_matrix(nodes[i]))
         todo.extend((c, world[i]) for c in nodes[i].get('children', []))
+    rest = node_matrix({'scale': [script_unit(doc)] * 3})
     out = [{} for _ in doc.get('meshes', [])]
     for i, node in enumerate(nodes):
         if 'mesh' in node:
-            m = IDENTITY if 'skin' in node else world.get(i, IDENTITY)
+            m = rest if 'skin' in node else world.get(i, IDENTITY)
             out[node['mesh']].setdefault(m, []).append(node)
     return [list(p.items()) or [(IDENTITY, [])] for p in out]
 

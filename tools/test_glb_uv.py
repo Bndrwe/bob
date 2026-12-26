@@ -159,12 +159,36 @@ class UvTests(unittest.TestCase):
         done = subprocess.run([sys.executable, CHECK, self.dst], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_bob_glb_if_binary_present(self):
+    def require_bob(self):
         bob = os.environ.get('BOB') or os.path.join(HERE, '..', 'dist', 'bob-linux-x86_64')
         try:
             subprocess.run([bob, 'version'], check=True, capture_output=True)
         except (OSError, subprocess.CalledProcessError):
             self.skipTest('no runnable bob binary here (set BOB=)')
+        return bob
+
+    def test_skin_and_still_have_the_same_tile_size(self):
+        bob = self.require_bob()
+        for texture in ('', ', texture="tile.hdr", tscale=5'):
+            with self.subTest(texture=texture):
+                script = f'''units("mm")
+rig = skeleton([("upper",(0,0,0),(0,0,10)), ("lower",(0,0,10),(0,0,20),"upper")])
+_part = box(10,8,20,z0=0) | mat("m"{texture})
+still = _part
+arm = _part | bind(rig)
+'''
+                subprocess.run([bob, 'eval', '--scene', '--out', self.src, '-'], input=script,
+                               text=True, check=True, capture_output=True)
+                doc, binary = read_glb(self.src)
+                self.assertEqual(sum('skin' in n for n in doc['nodes']), 1)
+                self.assertEqual(add_uvs(doc, binary), 2)
+                for mesh in doc['meshes']:
+                    uv = mesh['primitives'][0]['attributes']['TEXCOORD_0']
+                    # The 20 mm side spans four 5 mm tiles or 0.02 default metre tiles.
+                    self.assertAlmostEqual(-doc['accessors'][uv]['min'][1], 4 if texture else 0.02)
+
+    def test_bob_glb_if_binary_present(self):
+        bob = self.require_bob()
         pipe = os.path.join(self.dir.name, 'p.pipe')
         with open(pipe, 'w') as f:
             f.write('p = box(1, 1, 1) | bevel(vertical, 0.1, segs=3) | mat("m", tscale=0.25)\n')
