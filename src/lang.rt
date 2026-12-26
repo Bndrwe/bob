@@ -1237,6 +1237,10 @@ pub struct Interp {
     pub assets: Vec<Loaded>,
     /// Mesh paths the script asked for that are not loaded yet, with their line.
     pub missing_assets: Vec<(String, usize)>,
+    /// Height maps read by the CLI, keyed by their path.
+    pub maps: Vec<(String, Height)>,
+    /// Height-map paths the script asked for that are not loaded yet, with their line.
+    pub missing_maps: Vec<(String, usize)>,
     /// Whether a self-crossing outline is an error (`--strict`, the default) or a warning.
     pub strict: bool,
     /// The frame being evaluated, the number of frames and frames a second.
@@ -2194,14 +2198,16 @@ pub fn once(warn: &mut Vec<String>, w: String) {
 impl Interp {
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), maps: Vec::new(), missing_maps: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
-    /// Reset per-frame evaluation state while retaining loaded mesh assets.
+    /// Reset per-frame evaluation state while retaining loaded mesh assets and height maps.
+    #[inline(never)]
     pub fn reset(&mut self) {
         let mut old = Interp::new();
         std::mem::swap(self, &mut old);
         std::mem::swap(&mut self.assets, &mut old.assets);
+        std::mem::swap(&mut self.maps, &mut old.maps);
         std::mem::swap(&mut self.binds, &mut old.binds);
         std::mem::swap(&mut self.swings, &mut old.swings);
         std::mem::swap(&mut self.moves, &mut old.moves);
@@ -3846,7 +3852,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace_cyl displace");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4106,6 +4112,63 @@ impl Interp {
                     let (ang, k, n) = if md < 3 { (a.num(3, w!("angle"), rl(45.0)), a.num(3, w!("factor"), rl(0.5)), count_of(a, 99, w!("subdivs"), rl(0.0), 0.0, 24.0)?) } else { (rl(0.0), rl(0.0), 0) };
                     ops::deform(&m, md, ax, ang, k, n, &pts)
                 }
+            }
+            /* displace_cyl displace */ 44 | 45 => {
+                let path = match a.get(1, w!("image")) {
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => st(s),
+                    _ => return Err(m!("displace_cyl: needs a height-map path: displace_cyl(\"map.png\", strength=0.001)").fail()),
+                };
+                if path.is_empty() {
+                    return Err(m!("displace_cyl: empty height-map path").fail());
+                }
+                let strength = a.num(2, w!("strength"), rl(0.001));
+                let midlevel = a.num(99, w!("midlevel"), rl(0.5));
+                if !strength.is_finite() || !midlevel.is_finite() {
+                    return Err(m!("displace_cyl: strength and midlevel must be finite").fail());
+                }
+                let ax = a.axis(99, 2);
+                let (lo, hi) = m.bbox();
+                let mut z0 = lo.axis(ax);
+                let mut z1 = hi.axis(ax);
+                if let Some(v) = a.kw(w!("z")) {
+                    match to_v3(v) {
+                        Some(p) => {
+                            z0 = p.x;
+                            z1 = p.y;
+                        }
+                        None => return Err(m!("displace_cyl: z= must be (z_min, z_max)").fail()),
+                    }
+                }
+                z0 = a.num(99, w!("z0"), z0);
+                z1 = a.num(99, w!("z1"), z1);
+                let margin = a.num(99, w!("margin"), rl(0.0));
+                if a.kw(w!("z")).is_none() && a.kw(w!("z0")).is_none() && a.kw(w!("z1")).is_none() && margin > rl(0.0) {
+                    z0 += margin;
+                    z1 -= margin;
+                }
+                let r_min = a.num(99, w!("r_min"), rl(0.0));
+                let feather = a.num(99, w!("feather"), rl(0.0));
+                let rot = a.num(99, w!("rot"), rl(0.0));
+                let subdivs = count_of(a, 99, w!("subdivs"), rl(3.0), 0.0, 5.0)?;
+                if !(z0.is_finite() && z1.is_finite() && r_min.is_finite() && feather.is_finite() && rot.is_finite()) || feather < rl(0.0) || r_min < rl(0.0) {
+                    return Err(m!("displace_cyl: z, r_min, feather and rot must be finite, r_min and feather >= 0").fail());
+                }
+                let mut found: Option<Height> = None;
+                let mut i = 0;
+                while i < self.maps.len() {
+                    if is(&(*self.maps.at(i)).0, &path) {
+                        found = Some((*self.maps.at(i)).1.clone());
+                        break;
+                    }
+                    i = i.plus(1);
+                }
+                match found {
+                    Some(img) => {
+                        m = ops::displace_cyl(&m, &img, strength, midlevel, z0, z1, r_min, feather, ax, subdivs, rot);
+                    }
+                    None => self.missing_maps.put((path, self.line)),
+                }
+                m
             }
             /* bisect */ 27 => {
                 let n = match a.get(1, w!("normal")) {

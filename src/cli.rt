@@ -1340,6 +1340,121 @@ pub fn wide_f32(bits: u32) -> f64 {
     if x.is_nan() { 0.0 } else { x as f64 }
 }
 
+/// Next PGM token, skipping whitespace and `#` comments.
+#[inline(never)]
+fn pgm_tok(b: &[u8], i: &mut usize) -> Option<String> {
+    while *i < b.len() {
+        let c = *b.at(*i);
+        if c == b'#' {
+            while *i < b.len() && *b.at(*i) != 10 {
+                *i += 1;
+            }
+        } else if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+    if *i >= b.len() {
+        return None;
+    }
+    let mut s = String::new();
+    while *i < b.len() {
+        let c = *b.at(*i);
+        if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' || c == b'#' {
+            break;
+        }
+        s.push(c as char);
+        *i += 1;
+    }
+    Some(s)
+}
+
+/// ASCII P2 or binary P5 PGM as a 0..1 height map.
+#[inline(never)]
+fn decode_pgm(b: &[u8]) -> Option<Height> {
+    let mut i = 0;
+    let mag = pgm_tok(b, &mut i)?;
+    let p5 = is(&mag, "P5");
+    if !p5 && !is(&mag, "P2") {
+        return None;
+    }
+    let w = parse_usize(&pgm_tok(b, &mut i)?)?;
+    let h = parse_usize(&pgm_tok(b, &mut i)?)?;
+    let maxv = parse_usize(&pgm_tok(b, &mut i)?)?;
+    if w < 1 || h < 1 || w > 4096 || h > 4096 || maxv < 1 || maxv > 65535 {
+        return None;
+    }
+    let mut px = room(w.times(h));
+    if p5 {
+        // One whitespace byte after maxval, then packed samples.
+        if i < b.len() {
+            i += 1;
+        }
+        let wide = maxv > 255;
+        let n = w.times(h);
+        let need = if wide { n.times(2) } else { n };
+        if i.plus(need) > b.len() {
+            return None;
+        }
+        let mut k = 0;
+        while k < n {
+            let v = if wide {
+                (((*b.at(i) as usize) << 8) | (*b.at(i.plus(1)) as usize))
+            } else {
+                *b.at(i) as usize
+            };
+            i = i.plus(if wide { 2 } else { 1 });
+            px.put(rl((v.min(maxv) as f64) / (maxv as f64)));
+            k += 1;
+        }
+    } else {
+        let mut k = 0;
+        while k < w.times(h) {
+            let v = parse_usize(&pgm_tok(b, &mut i)?)?;
+            px.put(rl((v.min(maxv) as f64) / (maxv as f64)));
+            k += 1;
+        }
+    }
+    Some(Height { w, h, px })
+}
+
+/// Read a height map: PNG, PGM or Radiance .hdr (luminance, clamped to 0..1).
+#[unconfined]
+#[inline(never)]
+fn load_height(path: &str) -> Result<Height, Fail> {
+    let data = read_bytes("reading ", path)?;
+    if data.len() >= 8 && *data.at(0) == 137 && *data.at(1) == 80 {
+        let mut im = Img::new(String::new());
+        if !decode_png(&data, false, &mut im) {
+            return Err(words!(m!("can't read the height map "), path, m!(" (PNG, gray or RGB, no interlace)")));
+        }
+        let mut px = room(im.w.times(im.h));
+        for i in 0..im.w.times(im.h) {
+            px.put(clamp(im.at(i).lum(), rl(0.0), rl(1.0)));
+        }
+        return Ok(Height { w: im.w, h: im.h, px });
+    }
+    if data.len() >= 2 && *data.at(0) == b'P' && (*data.at(1) == b'5' || *data.at(1) == b'2') {
+        return match decode_pgm(&data) {
+            Some(h) => Ok(h),
+            None => Err(words!(m!("can't read the height map "), path, m!(" (PGM)"))),
+        };
+    }
+    let mut im = Img::new(String::new());
+    if decode_hdr(&data, &mut im) {
+        let mut px = room(im.w.times(im.h));
+        for i in 0..im.w.times(im.h) {
+            px.put(clamp(im.at(i).lum(), rl(0.0), rl(1.0)));
+        }
+        return Ok(Height { w: im.w, h: im.h, px });
+    }
+    if ends_with_ci(path, ".png") {
+        return Err(words!(m!("can't read the height map "), path, m!(" (PNG, gray or RGB, no interlace)")));
+    }
+    Err(words!(m!("can't read the height map "), path, m!(" (PNG, PGM or Radiance .hdr)")))
+}
+
 /// The file name in `path`.
 #[inline(never)]
 fn base(path: &str) -> &str {
@@ -1511,20 +1626,42 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     }
 }
 
-/// Evaluates the script, reading mesh files it asks for into `it.assets` and rerunning until
-/// every requested mesh is loaded.
+/// Evaluates the script, reading mesh files and height maps it asks for and rerunning until
+/// every requested file is loaded.
 #[unconfined]
 #[inline(never)]
 fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) -> Result<(), Fail> {
     let mut rounds = 0;
     let mut res = eval_at(it, src, o, f, n, fps);
-    while !it.missing_assets.is_empty() && rounds < 1000 {
+    while (!it.missing_assets.is_empty() || !it.missing_maps.is_empty()) && rounds < 1000 {
         let wanted = std::mem::take(&mut it.missing_assets);
         let mut added = false;
         for (path, line) in &wanted {
             if !it.assets.iter().any(|f| is(&f.path, path)) {
                 it.assets.put(load_file(st(path)).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
                 added = true;
+            }
+        }
+        let maps = std::mem::take(&mut it.missing_maps);
+        for item in maps {
+            let (path, line) = item;
+            let mut have = false;
+            let mut i = 0;
+            while i < it.maps.len() {
+                if (*it.maps.at(i)).0 == path {
+                    have = true;
+                    break;
+                }
+                i = i.plus(1);
+            }
+            if !have {
+                match load_height(&path) {
+                    Ok(h) => {
+                        it.maps.put((path, h));
+                        added = true;
+                    }
+                    Err(e) => return Err(words!(w!("line "), line, w!(": "), e)),
+                }
             }
         }
         if !added {

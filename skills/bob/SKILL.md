@@ -28,6 +28,8 @@ shows you the PNG, and `inspect`.) What the spec does not say:
 - `revolve` anything round; a vase: `revolve(spline([(0,0), (0.09,0.06), (0.035,0.24), (0.045,0.28)], 8),
   segs=64) | shell(0.003) | smooth()`. `tube(path, [r0, r1])` tapers (a spout, a leg). `subsurf(n)`
   smooths a coarse cage. One `cut` with a list as `at=` drills a whole bolt pattern.
+- `displace_cyl("relief.png", strength=0.001, midlevel=0.5, z=(z0,z1), r_min=, subdivs=3)` wraps a
+  height map around the outer cylinder and pushes that wall out; rims, caps and bores stay exact.
 - Trees, characters, water, node groups for a game engine, motion or realistic outdoor renders:
   first read `scenes.md`, in this folder.
 - three.js and Blender read the GLB directly (Y-up). `tools/blender/bob_import.py` imports a
