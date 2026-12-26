@@ -156,6 +156,37 @@ class Read(unittest.TestCase):
         self.check(parts["block_1"], (8, 0, 7), (10, 1, 10), 6)
         self.check(parts["in <&>"], (0, 0, 7), (1, 2, 10), 6)
 
+    def test_3mf_root_build(self):
+        # Only the root's build places objects. Keep the child available as a component.
+        root = ('<model unit="inch"><resources><object id="7"><components>'
+                '<component objectid="1" p:path="/3D/parts.model"/></components></object></resources>'
+                '<build><item objectid="7" transform="1 0 0 0 1 0 0 0 1 2 0 0"/></build></model>')
+        child = (f'<model unit="inch"><resources><object id="1" name="bar">{MESH}</object></resources>'
+                 '<build><item objectid="1"/></build></model>')
+        for target, reverse in [("/3D/main.model", False), ("3D/main.model", True), ("./3D/main.model", False)]:
+            with self.subTest(target=target):
+                rels = ('<Relationships><Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" '
+                        f'Target="{target}" Id="m"/></Relationships>')
+                entries = [("3D/main.model", root), ("3D/parts.model", child), ("_rels/.rels", rels),
+                           ("3D/extra.model", '<model unit="millimeter"><resources/><build/></model>')]
+                path = self.dir / "assembly.3mf"
+                with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                    for name, text in reversed(entries) if reverse else entries:
+                        z.writestr(name, text)
+                run = self.bob("eval", "--json", "--full", "-", script=f'load("{path}", parts=true, to="mm")')
+                self.assertEqual(run.returncode, 0, run.stderr)
+                parts = json.loads(run.stdout)["parts"]
+                self.assertEqual(list(parts), ["bar"])
+                self.check(parts["bar"], (50.8, 0, 0), (76.2, 50.8, 76.2), 6 * 25.4 ** 3)
+
+    def test_3mf_unit_without_relationships(self):
+        path = self.dir / "bar.3mf"
+        path.write_bytes(three_mf(f'<object id="1" name="bar">{MESH}</object>', '<item objectid="1"/>',
+                                  unit="inch", extra="<model><resources/><build/></model>"))
+        run = self.bob("eval", "--json", "--full", "-", script=f'load("{path}", parts=true, to="mm")')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.check(json.loads(run.stdout)["parts"]["bar"], (0, 0, 0), (25.4, 50.8, 76.2), 6 * 25.4 ** 3)
+
     def test_ply(self):
         head = ("ply\nformat {} 1.0\ncomment made by hand\nelement vertex 8\nproperty float x\nproperty double y\nproperty short z\n"
                 "property uchar red\nproperty uchar green\nproperty uchar blue\nelement face 6\nproperty uchar flag\n"
