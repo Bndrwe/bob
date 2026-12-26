@@ -71,11 +71,92 @@ def test_frame_collision(d):
               "batch: first result survives, failed job writes nothing and next still succeeds")
 
 
+def test_frame_case(d):
+    # Two distinct scripts. Whether the still and frame zero share a file depends on the volume.
+    paths = []
+    for name, width, frames in [("chair", 32, 2), ("Chair_0000", 16, 1)]:
+        path = os.path.join(d, name + ".pipe")
+        with open(path, "w") as f:
+            f.write(f"render(size=({width},16),spp=1,frames={frames})\nb=box(1)\n")
+        paths.append(path)
+    for order in (paths, paths[::-1]):
+        out = tempfile.mkdtemp(dir=d)
+        code, lines, _ = bob("eval", "--out-dir", out, "--ext", "png", *order)
+        rows = list(map(json.loads, lines.splitlines()))
+        if os.path.exists(os.path.join(out, "CHAIR_0000.png")):
+            with open(os.path.join(out, "chair_0000.png"), "rb") as f:
+                width = struct.unpack(">I", f.read(20)[16:20])[0]
+            check(code == 1 and [r["ok"] for r in rows] == [True, False]
+                  and "batch already wrote" in rows[1]["error"] and width == (32 if order == paths else 16),
+                  "batch: a change of case cannot overwrite the first picture")
+        else:
+            check(code == 0 and [r["ok"] for r in rows] == [True, True]
+                  and sorted(os.listdir(out)) == ["Chair_0000.png", "chair_0000.png", "chair_0001.png"],
+                  "batch: keep both spellings on a case-sensitive volume")
+
+
+def test_linked_outputs(d):
+    out = tempfile.mkdtemp(dir=d)
+    paths = []
+    for name, size in [("red", 1), ("blue", 2)]:
+        path = os.path.join(d, name + ".pipe")
+        with open(path, "w") as f:
+            f.write(f"p=box({size})\n")
+        paths.append(path)
+    first = os.path.join(out, "red.glb")
+    bob("eval", "--out", first, paths[0])
+    with open(first, "rb") as f:
+        expected = f.read()
+    try:
+        os.link(first, os.path.join(out, "blue.glb"))
+    except OSError as e:
+        print("skip batch: cannot create a hard link here:", e)
+        return
+    code, lines, _ = bob("eval", "--out-dir", out, *paths)
+    rows = list(map(json.loads, lines.splitlines()))
+    with open(first, "rb") as f:
+        check(code == 1 and [r["ok"] for r in rows] == [True, False]
+              and "batch already wrote" in rows[1]["error"] and f.read() == expected,
+              "batch: linked outputs keep the first model")
+
+
+def test_linked_frames(d):
+    # Two frames of the very first job share a file. Reject the whole job
+    # before writing its GLB, and leave frame zero available to a later still.
+    out = tempfile.mkdtemp(dir=d)
+    paths = []
+    for name, n in [("loop", 3), ("loop_0000", 1)]:
+        path = os.path.join(d, name + ".pipe")
+        with open(path, "w") as f:
+            f.write(f"render(size=(16,16),spp=1,frames={n})\np=box(1) | move(t,0,0)\n")
+        paths.append(path)
+    one = os.path.join(out, "loop_0001.png")
+    with open(one, "wb") as f:
+        f.write(b"keep")
+    try:
+        os.link(one, os.path.join(out, "loop_0002.png"))
+    except OSError as e:
+        print("skip batch: cannot create a hard link here:", e)
+        return
+    code, lines, _ = bob("eval", "--out-dir", out, "--ext", "glb", "--ext", "png", *paths)
+    rows = list(map(json.loads, lines.splitlines()))
+    with open(one, "rb") as f:
+        check(code == 1 and [r["ok"] for r in rows] == [False, True]
+              and "same file" in rows[0].get("error", "") and f.read() == b"keep"
+              and not os.path.exists(os.path.join(out, "loop.glb"))
+              and os.path.exists(os.path.join(out, "loop_0000.png")),
+              "batch: a linked pair of frames fails before any write and reserves nothing")
+
+
 def test_repeated_output(d):
     # Each frame after the first is appended. Asking twice must not lengthen the movie.
     path = os.path.join(d, "turn.pipe")
     with open(path, "w") as f:
         f.write("render(size=(16,16),spp=1,frames=3)\np=box(1) | move(t,0,0)\n")
+    model = os.path.join(d, "turn.glb")
+    code, line, _ = bob("eval", "--json", "--out", model, "--out", model, path)
+    check(code == 0 and len(json.loads(line)["written"]) == 1 and os.path.isfile(model),
+          "batch: repeated --out writes the model once")
     movie = os.path.join(d, "turn.y4m")
     code, _, _ = bob("eval", "--out", movie, path)
     with open(movie, "rb") as f:
@@ -114,6 +195,9 @@ def main():
     d = tempfile.mkdtemp(prefix="bob_batch_test_")
     try:
         test_frame_collision(d)
+        test_frame_case(d)
+        test_linked_outputs(d)
+        test_linked_frames(d)
         test_partial_sequence(d)
         test_repeated_output(d)
         # Every case (passing and failing) and example, in one batch and one by one.

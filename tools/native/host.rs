@@ -16,7 +16,7 @@ pub fn start(run: fn()) {
 
 pub use system::{cores, place};
 #[cfg(windows)]
-pub use system::memory;
+pub use system::{file_key, memory};
 
 /// The arguments, with the scripts that a pattern such as `*.pipe` or `parts\*.pipe` stands for: the shells of
 /// Windows pass it on as it is. One that fits nothing stays, so that the error names it.
@@ -160,6 +160,7 @@ mod system {
 
     #[link(name = "kernel32")]
     extern "system" {
+        fn GetFileInformationByHandleEx(file: *mut c_void, class: i32, data: *mut u64, size: u32) -> i32;
         fn GetActiveProcessorGroupCount() -> u16;
         fn GetActiveProcessorCount(group: u16) -> u32;
         fn GetCurrentThread() -> *mut c_void;
@@ -167,6 +168,22 @@ mod system {
         fn GlobalMemoryStatusEx(to: *mut u64) -> i32;
         fn K32GetProcessMemoryInfo(process: *mut c_void, to: *mut usize, size: u32) -> i32;
         fn SetThreadGroupAffinity(thread: *mut c_void, to: *const Affinity, was: *mut Affinity) -> i32;
+    }
+
+    /// Different hard links have different canonical paths but the same volume and file ID.
+    pub fn file_key(path: &str) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        let file = std::fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+        // FILE_ID_INFO: the 64-bit volume serial number and 128-bit file ID.
+        let mut id = [0u64; 3];
+        // SAFETY: the handle stays open and the buffer is valid for all 24 bytes.
+        if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 18, id.as_mut_ptr(), 24) } == 0 {
+            return None;
+        }
+        let mut key = DefaultHasher::new();
+        id.hash(&mut key);
+        Some(key.finish())
     }
 
     /// Windows keeps processors in groups of up to 64, and a program starts in one of them.
