@@ -826,6 +826,8 @@ def main():
                     return
                 if a.port is not None:
                     sys.exit("cannot use port %d: %s" % (port, e))
+                if port == 0:
+                    sys.exit("cannot start live preview: %s" % e)
         tail = ":%d/%s" % (server.server_address[1], "?k=" + key if key else "")
         link = "http://127.0.0.1" + tail
         lan = "http://" + ip + tail if ip else None
