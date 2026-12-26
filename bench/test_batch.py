@@ -95,6 +95,34 @@ def test_frame_case(d):
                   "batch: keep both spellings on a case-sensitive volume")
 
 
+def test_linked_outputs(d):
+    # Exercise the Unix file identity check even on a case-sensitive volume.
+    if os.name != "posix":
+        return
+    out = tempfile.mkdtemp(dir=d)
+    paths = []
+    for name, size in [("red", 1), ("blue", 2)]:
+        path = os.path.join(d, name + ".pipe")
+        with open(path, "w") as f:
+            f.write(f"p=box({size})\n")
+        paths.append(path)
+    first = os.path.join(out, "red.glb")
+    bob("eval", "--out", first, paths[0])
+    with open(first, "rb") as f:
+        expected = f.read()
+    try:
+        os.link(first, os.path.join(out, "blue.glb"))
+    except OSError as e:
+        print("skip batch: cannot create a hard link here:", e)
+        return
+    code, lines, _ = bob("eval", "--out-dir", out, *paths)
+    rows = list(map(json.loads, lines.splitlines()))
+    with open(first, "rb") as f:
+        check(code == 1 and [r["ok"] for r in rows] == [True, False]
+              and "batch already wrote" in rows[1]["error"] and f.read() == expected,
+              "batch: linked outputs keep the first model")
+
+
 def test_repeated_output(d):
     # Each frame after the first is appended. Asking twice must not lengthen the movie.
     path = os.path.join(d, "turn.pipe")
@@ -139,6 +167,7 @@ def main():
     try:
         test_frame_collision(d)
         test_frame_case(d)
+        test_linked_outputs(d)
         test_partial_sequence(d)
         test_repeated_output(d)
         # Every case (passing and failing) and example, in one batch and one by one.

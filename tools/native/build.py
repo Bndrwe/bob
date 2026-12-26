@@ -76,11 +76,12 @@ def host(work):
     edit(work / "main.rs", ("mod kernel;", "mod kernel;\nmod host;"), ("    cli::run();", "    host::start(cli::run);"))
     edit(work / "cli.rs",
          ("String::from_utf8(b)", "crate::host::text(b)"),
-         # Look up the spelling on disk for files already written in a batch. A still named
-         # Chair_0000.png can be the first frame of chair.png on a case-insensitive volume.
-         ("fn path_key(path: &str) -> u64 {", """fn path_key(path: &str) -> u64 {
+         ("    if let Ok(file) = std::fs::metadata(path) {", """    #[cfg(windows)]
     let full = std::fs::canonicalize(path).ok();
-    let path = full.as_deref().and_then(|p| p.to_str()).unwrap_or(path);"""),
+    #[cfg(windows)]
+    let path = full.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
+    #[cfg(unix)]
+    if let Ok(file) = std::fs::metadata(path) {"""),
          ("""match std::thread::available_parallelism() {
         Ok(n) => n.get(),
         Err(_) => 4,
