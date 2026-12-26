@@ -773,9 +773,14 @@ def tool_batch(args, job):
     tmp = tempfile.mkdtemp(prefix=".bob-batch-", dir=cwd)
     try:
         for name, src in scripts.items():
-            with open(os.path.join(tmp, name + ".pipe"), "w", encoding="utf-8") as f:
-                f.write(src)
-            argv.append(bob_path(os.path.join(tmp, name + ".pipe"), cwd, mode)[0])
+            path = os.path.join(tmp, name + ".pipe")
+            try:
+                # Let the filesystem decide whether Frame and frame are distinct.
+                with open(path, "x", encoding="utf-8") as f:
+                    f.write(src)
+            except FileExistsError:
+                raise ToolError("%r: same file as another script here; choose distinct names" % name)
+            argv.append(bob_path(path, cwd, mode)[0])
         n = len(scripts) * max(1, len(sets))
         code, out, err = run_bob(argv, cwd, None, timeout_for(max(120, 30 * n)), job)
     finally:
