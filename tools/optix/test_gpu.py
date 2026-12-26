@@ -39,6 +39,58 @@ class PackingTests(unittest.TestCase):
             self.assertEqual(array.dtype, np.float32)
             self.assertTrue(np.isfinite(array).all())
 
+    def test_touching_parts_keep_rounded_edges(self):
+        touching = read_scene(
+            None,
+            source=(
+                'a = box(1, 1, 1, at=(0, 0, 0)) | mat("steel", round=0.05)\n'
+                'b = box(1, 1, 1, at=(1, 0, 0)) | mat("gold", round=0.05)\n'
+            ),
+        )
+        separate = read_scene(
+            None,
+            source=(
+                'a = box(1, 1, 1, at=(0, 0, 0)) | mat("steel", round=0.05)\n'
+                'b = box(1, 1, 1, at=(2, 0, 0)) | mat("gold", round=0.05)\n'
+            ),
+        )
+        t_normals, *_ = prepare(touching, 64, 64)
+        s_normals, *_ = prepare(separate, 64, 64)
+        t_opp = t_normals[len(touching["vertices"]) :].reshape(-1, 3, 3)
+        s_opp = s_normals[len(separate["vertices"]) :].reshape(-1, 3, 3)
+        for mid in (0, 1):
+            t_part = t_opp[touching["ids"] == mid]
+            s_part = s_opp[separate["ids"] == mid]
+            self.assertEqual(int((np.linalg.norm(t_part, axis=2) > 0).sum()), 24)
+            np.testing.assert_array_equal(t_part, s_part)
+
+        # Touching inst() copies with scene-wide rounding keep all 24 hard edges each too.
+        inst = read_scene(
+            None,
+            source="_c = box(1, 1, 1)\ninst(_c, at=[(0, 0, 0), (1, 0, 0)])\nrender(round=0.05)\n",
+        )
+        i_normals, *_ = prepare(inst, 64, 64)
+        i_opp = i_normals[len(inst["vertices"]) :].reshape(-1, 3, 3)
+        for mid in (0, 1):
+            self.assertEqual(int((np.linalg.norm(i_opp[inst["ids"] == mid], axis=2) > 0).sum()), 24)
+
+        # A non-manifold edge within a single part still stays unrounded.
+        tris = np.array(
+            [
+                [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                [[0, 0, 0], [1, 0, 0], [0, 0, 1]],
+                [[0, 0, 0], [1, 0, 0], [0, -1, 0]],
+            ],
+            dtype=np.float32,
+        )
+        nrm = np.repeat(np.array([[0, 0, 1], [0, -1, 0], [0, 0, -1]], np.float32), 3, axis=0)
+        mats = np.zeros((1, 4, 4), dtype=np.float32)
+        mats[0, 1, 3] = 0.05
+        from setup_scene import _normals
+
+        out = _normals(tris.reshape(-1, 3), nrm, np.zeros(3, np.uint32), mats)
+        self.assertFalse(np.any(out[9:]))
+
     def test_invalid_geometry(self):
         data = read_scene(SCENE)
         data["ids"][0] = len(data["materials"])
