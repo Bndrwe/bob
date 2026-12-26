@@ -518,6 +518,14 @@ def test_fold_copies():
     part = lambda lo, hi: {"faces": 6, "watertight": True, "volume": 6, "bbox_min": lo, "bbox_max": hi}
     same = {"a_%d" % i: part([i, 0, 0], [i + 1.0, 2, 3]) for i in range(4)}
     check(m.fold_copies(same) == {"a_0..3": dict(part([0, 0, 0], [4, 2, 3]), copies=4)}, "copies: one entry")
+    for name in ("a_tip", "a_00"):
+        mixed = {name: same["a_0"], **same}
+        check(m.fold_copies(mixed) == {name: mixed[name], **m.fold_copies(same)},
+              "copies: a numbered run after " + name)
+    # A loaded mesh can already have the name the run would get.
+    literal = {"a_0..3": part([8, 0, 0], [9, 2, 3])}
+    for mixed in ({**literal, **same}, {**same, **literal}):
+        check(m.fold_copies(mixed) == mixed, "copies: keep a part named like the range and its neighbours")
     far = {"a_%d" % i: part([x, 0, 0], [y, 2, 3]) for i, (x, y) in enumerate([(0, 1.234), (1000, 1001), (99.88, 101.1)])}
     check(list(m.fold_copies(far)["a_0..2"])[0] == "copies", "copies: the size is known to 4 digits of the place")
     boxes = {"x_1": part([-.5, -1, -1.5], [.5, 1, 1.5]), "x_2": part([-1.5, -1, -.5], [1.5, 1, .5]), "x_3": part([-1, -.5, -1.5], [1, .5, 1.5])}

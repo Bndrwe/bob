@@ -520,20 +520,22 @@ def fold_copies(parts):
         rest = {k: v for k, v in part.items() if k not in ("bbox_min", "bbox_max")}
         lo, hi = part.get("bbox_min"), part.get("bbox_max")
         r = runs[-1] if runs else None
-        if r and at is not None and lo and hi and r[4] and r[0] == stem and at == r[2] + 1 and rest == r[3]:
+        if r and r[2] is not None and at is not None and lo and hi and r[4] and r[0] == stem and at == r[2] + 1 and rest == r[3]:
             r[2], r[4], r[5] = at, list(map(min, r[4], lo)), list(map(max, r[5], hi))
             r[6].append((name, part))
         else:
             runs.append([stem, at, at, rest, lo, hi, [(name, part)]])
     out = {}
     for stem, first, last, rest, lo, hi, each in runs:
-        if len(each) < 3:
+        # An imported part may already be named "leaf_0..2". Keep that run ungrouped.
+        label = "%s_%d..%d" % (stem, first, last) if len(each) >= 3 else None
+        if label is None or label in parts:
             out.update(each)
         else:
             sizes = [box_size(p) for _, p in each]
             same = all(abs(a - b) <= t + u for s, t in sizes for r, u in sizes[:1] for a, b in zip(s, r))
             head = {"copies": len(each)} if same else {"parts": len(each), "sizes": "vary"}
-            out["%s_%d..%d" % (stem, first, last)] = dict(head, **rest, bbox_min=lo, bbox_max=hi)
+            out[label] = dict(head, **rest, bbox_min=lo, bbox_max=hi)
     return out
 
 
