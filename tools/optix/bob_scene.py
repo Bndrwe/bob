@@ -366,6 +366,16 @@ def _fallback(doc, result, scene, warnings):
         scene["lights"].extend(lights[result["lights"] :])
 
 
+def _translated(node, parent):
+    """Compose a group or mesh pivot in GLB coordinates, before rounding vertices."""
+    shift = node.get("translation", (0, 0, 0))
+    if not isinstance(shift, (list, tuple)) or len(shift) != 3 or not all(
+        type(v) in (int, float) and math.isfinite(v) for v in shift
+    ):
+        raise ValueError("Invalid Bob pivot translation")
+    return shift if parent is None else tuple(a + b for a, b in zip(parent, shift))
+
+
 def _group_offsets(doc):
     """Accumulate Bob's parent-relative group pivots in GLB coordinates."""
     nodes = doc.get("nodes", [])
@@ -385,11 +395,7 @@ def _group_offsets(doc):
             continue
         if {"matrix", "rotation", "scale", "mesh"}.intersection(node):
             raise ValueError("Expected a translation-only Bob group")
-        shift = node.get("translation", (0, 0, 0))
-        if len(shift) != 3 or not all(math.isfinite(v) for v in shift):
-            raise ValueError("Invalid Bob group translation")
-        if parent is not None:
-            shift = tuple(a + b for a, b in zip(parent, shift))
+        shift = _translated(node, parent)
         pending.extend((child, shift) for child in node["children"])
     return offsets
 
@@ -439,11 +445,14 @@ def _geometry(raw, scene, rounds, warnings):
     for i, node in enumerate(doc.get("nodes", [])):
         if "mesh" not in node:
             continue
-        if {"rotation", "translation", "scale"}.intersection(node):
-            raise ValueError("Expected a Bob mesh matrix or baked vertices")
+        if {"rotation", "scale"}.intersection(node) or ("translation" in node and "matrix" in node):
+            raise ValueError("Expected a Bob mesh matrix, pivot translation or baked vertices")
         mesh = doc["meshes"][node["mesh"]]
         name = node.get("name", mesh["name"])
         offset = offsets[i]
+        if "translation" in node:
+            # The part's vertices are local to its pivot, the pivot is relative to its group.
+            offset = _translated(node, offset)
         matrix = None
         if "matrix" in node:
             values = np.asarray(node["matrix"], dtype=float)

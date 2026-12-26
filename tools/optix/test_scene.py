@@ -128,6 +128,20 @@ group("assembly/rack/parts", ["crate"], pivot=(-11,17,23))
         np.testing.assert_array_equal(grouped["normals"], plain["normals"])
         np.testing.assert_allclose(grouped["vertices"], plain["vertices"], atol=2e-6)
 
+    def test_mesh_pivots_preserve_world_geometry(self):
+        part = 'crate = box(2, 1, 0.5) | move(3, 4, 5)'
+        plain = self.sample(part)
+        for script in (
+            'pivot("base")\n' + part,
+            part + ' | pivot((2, 3, 4))',
+            'units("mm")\n' + part + ' | pivot("center")\ngroup("rack", ["crate"], pivot=(7, 11, 13))',
+        ):
+            with self.subTest(script=script):
+                scene = self.sample(script)
+                np.testing.assert_allclose(scene["vertices"], plain["vertices"], atol=2e-6)
+                np.testing.assert_array_equal(scene["normals"], plain["normals"])
+                np.testing.assert_array_equal(scene["ids"], plain["ids"])
+
     def test_units_keep_the_numbers_of_the_script(self):
         script = 'c=box(4,2,6,at=(1,0,0))\ngroup("g",["c"],pivot=(7,13,19))\nlight("point",at=(2,3,40),power=50)\n'
         plain = self.sample(script)
