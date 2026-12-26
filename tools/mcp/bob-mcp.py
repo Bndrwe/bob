@@ -31,7 +31,7 @@ import sys
 import threading
 import time
 import zlib
-from itertools import accumulate
+from operator import add, mul
 from urllib.parse import urlsplit
 
 SERVER_VERSION = "0.1.0"
@@ -364,6 +364,13 @@ def timeout_for(default):
 # RGBA, Sub-filtered, which this decodes fast; the other filters are handled, only slower).
 
 
+def _swar_masks(stride):
+    """Per-byte masks for exact byte-wise add/sub packed into a Python integer."""
+    ml = int.from_bytes(b"\x7f" * stride, "little")
+    mh = int.from_bytes(b"\x80" * stride, "little")
+    return ml, mh, (1 << (stride * 8)) - 1
+
+
 def png_read(data):
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("not a PNG")
@@ -384,34 +391,74 @@ def png_read(data):
         raise ValueError("unsupported PNG format")
     raw = zlib.decompress(b"".join(idat))
     stride = w * ch
+    step = stride + 1
+    shift = ch * 8
+    ml, mh, mask = _swar_masks(stride)
     rows, prev = [], bytes(stride)
+    prev_int = 0
+    rows_append = rows.append
     for y in range(h):
-        f = raw[y * (stride + 1)]
-        line = raw[y * (stride + 1) + 1 : (y + 1) * (stride + 1)]
+        base = y * step
+        f = raw[base]
+        line = raw[base + 1 : base + step]
         if f == 0:
             cur = bytes(line)
+            prev_int = None
         elif f == 1:
-            cur = bytearray(stride)
+            # Byte-wise prefix sum per channel by doubling shifts (no carry crosses a byte).
+            x = int.from_bytes(line, "little")
+            s = shift
+            while s < stride * 8:
+                t = (x << s) & mask
+                x = ((x & ml) + (t & ml)) ^ ((x ^ t) & mh)
+                s <<= 1
+            cur = x.to_bytes(stride, "little")
+            prev_int = x
+        elif f == 2:
+            if prev_int is None:
+                prev_int = int.from_bytes(prev, "little")
+            x = int.from_bytes(line, "little")
+            x = ((x & ml) + (prev_int & ml)) ^ ((x ^ prev_int) & mh)
+            cur = x.to_bytes(stride, "little")
+            prev_int = x
+        elif f == 3:
+            buf = bytearray(stride)
             for c in range(ch):
-                cur[c::ch] = bytes(v & 255 for v in accumulate(line[c::ch]))
-            cur = bytes(cur)
+                a = 0
+                out = bytearray()
+                app = out.append
+                for lv, bv in zip(line[c::ch], prev[c::ch]):
+                    a = (lv + ((a + bv) >> 1)) & 255
+                    app(a)
+                buf[c::ch] = out
+            cur = bytes(buf)
+            prev_int = None
         else:
-            cur = bytearray(line)
-            for i in range(stride):
-                a = cur[i - ch] if i >= ch else 0
-                b = prev[i]
-                if f == 2:
-                    cur[i] = (cur[i] + b) & 255
-                elif f == 3:
-                    cur[i] = (cur[i] + ((a + b) >> 1)) & 255
-                else:
-                    c = prev[i - ch] if i >= ch else 0
-                    p = a + b - c
-                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                    pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
-                    cur[i] = (cur[i] + pr) & 255
-            cur = bytes(cur)
-        rows.append(cur)
+            # Paeth: |p - a| = |b - c|, |p - b| = |a - c|, |p - c| = |(b - c) + (a - c)|.
+            buf = bytearray(stride)
+            for c in range(ch):
+                a = pc = 0
+                out = bytearray()
+                app = out.append
+                for lv, bv in zip(line[c::ch], prev[c::ch]):
+                    t = bv - pc
+                    u = a - pc
+                    pa = -t if t < 0 else t
+                    pb = -u if u < 0 else u
+                    d = t + u
+                    pd = -d if d < 0 else d
+                    if pa <= pb and pa <= pd:
+                        a = (lv + a) & 255
+                    elif pb <= pd:
+                        a = (lv + bv) & 255
+                    else:
+                        a = (lv + pc) & 255
+                    pc = bv
+                    app(a)
+                buf[c::ch] = out
+            cur = bytes(buf)
+            prev_int = None
+        rows_append(cur)
         prev = cur
     return w, h, ch, color, rows
 
@@ -422,52 +469,97 @@ def png_shrink(w, h, ch, rows, k):
     their colour."""
     kx, ky = min(k, w), min(k, h)
     ow, oh = w // kx, h // ky
-    # Fold partial boxes into the last column and row without changing preview dimensions.
-    last_x = (ow - 1) * kx
+    step = kx * ch
+    luts = {}
+    opaque_row = b"\xff" * w if ch == 4 else None
     out = []
+    out_append = out.append
     for oy in range(oh):
         band = rows[oy * ky : h if oy == oh - 1 else (oy + 1) * ky]
+        bh = len(band)
+        area = kx * bh
+        half_area = area >> 1
+        # Sum large boxes directly like the partial right edge instead of building long chains.
+        full = ow - 1 if area <= 64 else 0
+        full_w = full * step
         line = bytearray(ow * ch)
-        if ch == 4:
-            for ox in range(ow):
-                left = ox * kx
-                right = w if ox == ow - 1 else left + kx
-                area = (right - left) * len(band)
-                s = [0, 0, 0, 0]
+        weighted = ch == 4 and not all(r[3::4] == opaque_row for r in band)
+        if full:
+            if area not in luts:
+                luts[area] = bytes((s + half_area) // area for s in range(255 * area + 1))
+            rounded = luts[area].__getitem__
+            if weighted:
+                sa, sr, sg, sb = ([0] * full for _ in range(4))
                 for r in band:
-                    for i in range(left * 4, right * 4, 4):
-                        a = r[i + 3]
-                        s[0] += r[i] * a
-                        s[1] += r[i + 1] * a
-                        s[2] += r[i + 2] * a
-                        s[3] += a
-                if s[3]:
-                    line[ox * 4 : ox * 4 + 3] = bytes((v + s[3] // 2) // s[3] for v in s[:3])
-                line[ox * 4 + 3] = (s[3] + area // 2) // area
-        else:
-            col = list(map(sum, zip(*band)))
-            area = kx * len(band)
-            last_area = (w - last_x) * len(band)
-            for c in range(ch):
-                parts = [col[j * ch + c : last_x * ch : kx * ch] for j in range(kx)]
-                line[c : (ow - 1) * ch : ch] = bytes((s + area // 2) // area for s in map(sum, zip(*parts)))
-                tail = sum(col[last_x * ch + c :: ch])
-                line[(ow - 1) * ch + c] = (tail + last_area // 2) // last_area
-        out.append(bytes(line))
+                    for j in range(0, step, 4):
+                        aj = r[j + 3 : full_w : step]
+                        sa = list(map(add, sa, aj))
+                        sr = list(map(add, sr, map(mul, r[j : full_w : step], aj)))
+                        sg = list(map(add, sg, map(mul, r[j + 1 : full_w : step], aj)))
+                        sb = list(map(add, sb, map(mul, r[j + 2 : full_w : step], aj)))
+                for c, sums in enumerate((sr, sg, sb)):
+                    line[c : full * 4 : 4] = bytes((v + (a >> 1)) // a if a else 0 for v, a in zip(sums, sa))
+                line[3 : full * 4 : 4] = bytes(map(rounded, sa))
+            else:
+                for c in range(min(ch, 3)):
+                    if kx == 2 and bh == 2:
+                        r0, r1 = band
+                        acc = map(
+                            add,
+                            map(add, r0[c:full_w:step], r0[ch + c : full_w : step]),
+                            map(add, r1[c:full_w:step], r1[ch + c : full_w : step]),
+                        )
+                    else:
+                        acc = [0] * full
+                        for r in band:
+                            for j in range(kx):
+                                acc = list(map(add, acc, r[j * ch + c : full_w : step]))
+                    line[c : full * ch : ch] = bytes(map(rounded, acc))
+        if ch == 4 and not weighted:
+            line[3::4] = b"\xff" * ow
+        for ox in range(full, ow):
+            left = ox * step
+            right = w * ch if ox == ow - 1 else left + step
+            count = (right - left) // ch * bh
+            dest = ox * ch
+            if weighted:
+                ta = tr = tg = tb = 0
+                for r in band:
+                    at = r[left + 3 : right : 4]
+                    ta += sum(at)
+                    tr += sum(map(mul, r[left:right:4], at))
+                    tg += sum(map(mul, r[left + 1 : right : 4], at))
+                    tb += sum(map(mul, r[left + 2 : right : 4], at))
+                if ta:
+                    for c, total in enumerate((tr, tg, tb)):
+                        line[dest + c] = (total + ta // 2) // ta
+                line[dest + 3] = (ta + count // 2) // count
+            else:
+                for c in range(min(ch, 3)):
+                    total = sum(sum(r[left + c : right : ch]) for r in band)
+                    line[dest + c] = (total + count // 2) // count
+        out_append(bytes(line))
     return ow, oh, out
 
 
 def png_write(w, h, ch, color, rows):
+    stride = w * ch
+    shift = ch * 8
+    ml, mh, mask = _swar_masks(stride)
     raw = bytearray()
+    append = raw.append
+    extend = raw.extend
     for r in rows:  # Sub filter, as bob writes it
-        raw.append(1)
-        raw += bytes((a - b) & 255 for a, b in zip(r, bytes(ch) + r[:-ch]))
+        x = int.from_bytes(r, "little")
+        y = (x << shift) & mask
+        append(1)
+        extend((((x | mh) - (y & ml)) ^ ((x ^ ~y) & mh)).to_bytes(stride, "little"))
 
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
     ihdr = struct.pack(">IIBBBBB", w, h, 8, color, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
 
 
 def png_for_agent(path, width=SHOW_WIDTH):
