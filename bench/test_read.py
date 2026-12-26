@@ -163,12 +163,13 @@ class Read(unittest.TestCase):
                 '<build><item objectid="7" transform="1 0 0 0 1 0 0 0 1 2 0 0"/></build></model>')
         child = (f'<model unit="inch"><resources><object id="1" name="bar">{MESH}</object></resources>'
                  '<build><item objectid="1"/></build></model>')
-        for target, reverse in [("/3D/main.model", False), ("3D/main.model", True), ("./3D/main.model", False),
-                                ("3D/../3D/main.model", False), ("/3D/./main.model", True),
-                                ("parts/v1/../../3D/./main.model", False)]:
-            with self.subTest(target=target):
+        for target, reverse, eq in [("/3D/main.model", False, "="), ("3D/main.model", True, "="),
+                                    ("./3D/main.model", False, "="), ("3D/../3D/main.model", False, "="),
+                                    ("/3D/./main.model", True, "="), ("parts/v1/../../3D/./main.model", False, "="),
+                                    ("/3D/main.model", False, " =\n"), ("/3D/main.model", True, "=\t")]:
+            with self.subTest(target=target, eq=eq):
                 rels = ('<Relationships><Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" '
-                        f'Target="{target}" Id="m"/></Relationships>')
+                        f'Target{eq}"{target}" Id="m"/></Relationships>')
                 entries = [("3D/main.model", root), ("3D/parts.model", child), ("_rels/.rels", rels),
                            ("3D/extra.model", '<model unit="millimeter"><resources/><build/></model>')]
                 path = self.dir / "assembly.3mf"
