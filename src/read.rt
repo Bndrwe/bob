@@ -530,22 +530,50 @@ pub fn gltf(j: &Json, files: &Vec<(String, Vec<u8>)>, bin: &[u8], got: &mut Load
 
 // ------------------------------------------------------------------ zip and XML
 
-/// The text of the files in a zip archive whose names end in `.model`, each after a tag with its name.
-fn unzip(b: &[u8], got: &mut Loaded) -> String {
+/// Resolve the package relationship against the ZIP root, without a leading slash.
+#[inline(never)]
+fn model_path(target: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < target.len() {
+        calm();
+        let end = find_text(target, "/", i).unwrap_or(target.len());
+        let part = target.get(i..end).unwrap_or("");
+        if is(part, "..") {
+            parts.pop();
+        } else if !part.is_empty() && !is(part, ".") {
+            parts.put(part);
+        }
+        i = end.up();
+    }
+    let mut path = String::new();
+    for part in &parts {
+        if !path.is_empty() { put!(path, '/'); }
+        put!(path, *part);
+    }
+    free!(parts);
+    let name = plain(&path);
+    discard(path);
+    name
+}
+
+/// The model files, each after a tag with its name, and the root model named by the package.
+fn unzip(b: &[u8], got: &mut Loaded) -> (String, String) {
     let mut i = b.len().saturating_sub(22);
     while word(b, i) != 0x0605_4b50 && i > 0 {
         i = i.minus(1);
     }
     let two = |i: usize| word(b, i) & 0xffff;
     let mut at = word(b, i.plus(16));
-    let mut out = String::new();
+    let (mut out, mut root) = (String::new(), String::new());
     for _ in 0..two(i.plus(10)) {
         calm();
         let (packed, size, long, from) = (word(b, at.plus(20)), word(b, at.plus(24)), two(at.plus(28)), word(b, at.plus(42)));
         let name = text_of(b, at.plus(46), long);
         let stored = two(at.plus(10)) == 0;
         got.bad = got.bad || word(b, at) != 0x0201_4b50;
-        if ends(name, ".model") {
+        let rels = is(name, "_rels/.rels");
+        if rels || ends(name, ".model") {
             // `inflate` starts after two bytes. Nothing is packed closer than 1032 to 1.
             let from = from.plus(28).plus(two(from.plus(26))).plus(two(from.plus(28)));
             let z = b.get(from..from.plus(packed).plus(2)).unwrap_or(&[]);
@@ -555,12 +583,23 @@ fn unzip(b: &[u8], got: &mut Loaded) -> String {
             }
             let d = if stored { z.get(2..).unwrap_or(&[]).to_vec() } else { inflate(z, size) };
             got.bad = d.len() != size;
-            put!(out, "<file path=\"/", name, "\">", text_of(&d, 0, d.len()));
+            let text = text_of(&d, 0, d.len());
+            if rels {
+                let mut tags = Tags { s: text, i: 0 };
+                while let Some((tag, a)) = tags.next() {
+                    if is(tag, "Relationship") && is(attr(a, "Type"), "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel") {
+                        renew(&mut root, model_path(attr(a, "Target")));
+                        break;
+                    }
+                }
+            } else {
+                put!(out, "<file path=\"/", name, "\">", text);
+            }
             discard(d);
         }
         at = at.plus(46).plus(long).plus(two(at.plus(30))).plus(two(at.plus(32)));
     }
-    out
+    (out, root)
 }
 
 /// The tags of an XML text, one after the other.
@@ -601,13 +640,21 @@ impl<'a> Tags<'a> {
 #[inline(never)]
 fn attr<'a>(t: &'a str, key: &str) -> &'a str {
     let b = t.as_bytes();
+    let skip = |at: usize| {
+        let mut q = at;
+        while matches!(byte(b, q), 9 | 10 | 13 | 32) {
+            q = q.up();
+        }
+        q
+    };
     let mut i = 0;
     while let Some(k) = find_text(t, key, i) {
-        let q = k.plus(key.len());
+        let q = skip(k.plus(key.len()));
         // A prefix may stand before it.
         if k > 0 && matches!(byte(b, k.minus(1)), 0..=32 | 58) && byte(b, q) == 61 {
-            let c = if byte(b, q.up()) == 39 { "'" } else { "\"" };
-            let from = q.plus(2);
+            let quote = skip(q.up());
+            let c = if byte(b, quote) == 39 { "'" } else { "\"" };
+            let from = quote.up();
             return t.get(from..find_text(t, c, from).unwrap_or(from)).unwrap_or("");
         }
         i = q;
@@ -670,8 +717,10 @@ fn num(a: &str, key: &str) -> Real {
 /// What is read of a 3MF.
 #[derive(Drop)]
 struct Model<'a> {
-    /// The file that is read now, and the list of looks in it.
+    /// The root model, the file being read, its unit and its list of looks.
+    root: &'a str,
     file: &'a str,
+    unit: &'a str,
     list: &'a str,
     /// The objects: the file each is in, its number and its name; and its mesh.
     objects: Vec<(&'a str, &'a str, &'a str)>,
@@ -690,6 +739,16 @@ impl<'a> Model<'a> {
         let file = self.file;
         let kind = which(tag, "vertex triangle item component object basematerials base model file");
         let path = attr(a, "path").get(1..).unwrap_or("");
+        if kind == 2 {
+            // Only the root build places objects. Without a relationship, keep accepting
+            // items as before and take the unit from the model that places them.
+            if !self.root.is_empty() && !is(self.root, file) {
+                return;
+            }
+            if got.unit.is_empty() {
+                put!(got.unit, self.unit);
+            }
+        }
         if kind == 2 || kind == 3 {
             let of = if kind == 2 { NO } else { self.meshes.len().wrapping_sub(1) };
             self.links.put((of, Place { file: if path.is_empty() { file } else { path }, id: attr(a, "objectid"), at: matrix(attr(a, "transform")) }));
@@ -721,8 +780,7 @@ impl<'a> Model<'a> {
             self.colors.put(hex(attr(a, "displaycolor").get(..7).unwrap_or("")).unwrap_or(V3::splat(rl(0.8))));
         }
         if kind == 7 {
-            got.unit.clear();
-            put!(got.unit, attr(a, "unit"));
+            self.unit = attr(a, "unit");
         }
         if let Some(m) = self.meshes.last_mut() {
             if kind == 0 {
@@ -747,8 +805,9 @@ impl<'a> Model<'a> {
 
 /// The parts of a 3MF, one for each mesh that is on its build plate, in the unit that it gives.
 pub fn mf3(b: &[u8], got: &mut Loaded) {
-    let text = unzip(b, got);
-    let mut all = Box::new(Model { file: "", list: "", objects: Vec::new(), meshes: Vec::new(), links: Vec::new(), looks: Vec::new(), colors: Vec::new() });
+    let (text, root) = unzip(b, got);
+    let mut all = Box::new(Model { root: &root, file: "", unit: "", list: "", objects: Vec::new(), meshes: Vec::new(),
+                                   links: Vec::new(), looks: Vec::new(), colors: Vec::new() });
     let mut t = Tags { s: &text, i: 0 };
     while let Some((tag, a)) = t.next().filter(|_| !got.bad) {
         all.tag(tag, a, got);
@@ -772,6 +831,7 @@ pub fn mf3(b: &[u8], got: &mut Loaded) {
         discard(s);
     }
     discard(text);
+    discard(root);
 }
 
 // ------------------------------------------------------------------ PLY and OFF
