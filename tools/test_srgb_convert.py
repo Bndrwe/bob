@@ -34,6 +34,21 @@ class SrgbConvertTests(unittest.TestCase):
         text = "mat(1, color=(0.5, 0.5, 0.5))\n" + MARK + " (tools/srgb_convert.py)\n"
         self.assertEqual(self.convert(text), text)
 
+    def test_marker_inside_a_string_does_not_skip_the_file(self):
+        text = f"label = 'one\n{MARK}\ntwo'\na = box(1) | color(0.5, 0, 1)\n"
+        out = self.convert(text)
+        self.assertEqual(out, text.replace("0.5", "0.735") + MARK + " (tools/srgb_convert.py)\n")
+        self.assertEqual(self.convert(out), out)
+
+    def test_comments_around_numbers_are_kept(self):
+        for call in (
+            "a | color(0.5, # green, ) 0.5\r\n 0.25, 0.75, 0.5)",
+            "mat(a, color= # paint\n (0.5 # red ) 0.5,\n, 0.25, 0.75))",
+        ):
+            with self.subTest(call):
+                want = call.replace("0.5", "0.735", 1).replace("0.25", "0.537").replace("0.75", "0.881")
+                self.assertEqual(convert(call, "a.pipe"), (want, []))
+
     def test_quoted_text_is_not_code(self):
         for quote in ("'", '"'):
             with self.subTest(quote=quote):
