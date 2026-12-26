@@ -396,13 +396,16 @@ impl<'a> Gltf<'a> {
         }
         let mut i = whole(v, k!("byteOffset")).wrapping_add(whole(a, k!("byteOffset")));
         // The highest number of the type may stand for 1.
-        let top = if t < 4 && w!("true").is(j.text(j.get(a, k!("normalized")))) { (if size == 1 { 255usize } else { 65535 }).rsh(1u32.minus((t & 1).u32())).f64() } else { 1.0 };
+        let normalized = t < 4 && w!("true").is(j.text(j.get(a, k!("normalized"))));
+        let top = if normalized { (if size == 1 { 255usize } else { 65535 }).rsh(1u32.minus((t & 1).u32())).f64() } else { 1.0 };
         if t > 6 || count > b.len() || i.saturating_add(step.saturating_mul(count.saturating_sub(1))).saturating_add(size.wrapping_mul(n)) > b.len() {
             return out;
         }
         while out.len() < count {
             let x = |k: usize| if k < n { number(b, i.wrapping_add(size.wrapping_mul(k)), t, false) / top } else { rl(0.0) };
-            out.put(v3(x(0), x(1), x(2)));
+            // Signed bytes and shorts have one extra negative value. Both minima map to -1.
+            let p = v3(x(0), x(1), x(2));
+            out.put(if normalized && t & 1 == 0 { p.max(V3::splat(rl(-1.0))) } else { p });
             i = i.wrapping_add(step);
         }
         out
