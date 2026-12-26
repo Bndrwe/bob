@@ -723,6 +723,15 @@ def shape_args(args):
     return argv
 
 
+def case_insensitive(directory):
+    """Ask the export directory itself, without touching an existing output."""
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".bob-batch-", suffix=".A") as probe:
+            return os.path.exists(probe.name[:-1] + "a")
+    except OSError as e:
+        raise ToolError("cannot check file names in %s: %s" % (directory, e))
+
+
 def tool_batch(args, job):
     """Many models in one bob run: scripts {name: script}, each with every variant in sets."""
     scripts = args.get("scripts")
@@ -764,6 +773,14 @@ def tool_batch(args, job):
             os.makedirs(full, exist_ok=True)
         except OSError as e:
             raise ToolError("cannot create %s: %s" % (full, e))
+        # cwd and out_dir may be on volumes with different case rules.
+        seen = {}
+        for name in scripts:
+            other = seen.setdefault(name.lower(), name)
+            if other != name:
+                if case_insensitive(full):
+                    raise ToolError("%r and %r would write the same file in %s" % (other, name, full))
+                break
         argv += ["--out-dir", arg]
     for e in exts:
         argv += ["--ext", e]
@@ -773,9 +790,14 @@ def tool_batch(args, job):
     tmp = tempfile.mkdtemp(prefix=".bob-batch-", dir=cwd)
     try:
         for name, src in scripts.items():
-            with open(os.path.join(tmp, name + ".pipe"), "w", encoding="utf-8") as f:
-                f.write(src)
-            argv.append(bob_path(os.path.join(tmp, name + ".pipe"), cwd, mode)[0])
+            path = os.path.join(tmp, name + ".pipe")
+            try:
+                # Let the filesystem decide whether Frame and frame are distinct.
+                with open(path, "x", encoding="utf-8") as f:
+                    f.write(src)
+            except FileExistsError:
+                raise ToolError("%r: same file as another script here; choose distinct names" % name)
+            argv.append(bob_path(path, cwd, mode)[0])
         n = len(scripts) * max(1, len(sets))
         code, out, err = run_bob(argv, cwd, None, timeout_for(max(120, 30 * n)), job)
     finally:
