@@ -29,7 +29,7 @@ import math
 import struct
 import sys
 
-from glb_uv import FLOAT, packed_numbers, read_glb, write_glb
+from glb_uv import FLOAT, IDENTITY, node_matrix, packed_numbers, placed, read_glb, times, write_glb
 
 SIZES = {5120: ('b', 1), 5121: ('B', 1), 5122: ('h', 2), 5123: ('H', 2), 5125: ('I', 4), FLOAT: ('f', 4)}
 PARTS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
@@ -161,6 +161,75 @@ def partners(base, version):
     return [d for t in range(count) for d in out[t]]
 
 
+def mesh_spots(doc):
+    """For each mesh, the [(node_index, node_name, world_matrix)] of nodes that show it.
+    A skinned mesh's node transform is ignored by glTF; its rest vertices are already placed."""
+    nodes = doc.get('nodes', [])
+    children = {c for n in nodes for c in n.get('children', [])}
+    world, todo = {}, [(i, IDENTITY) for i in range(len(nodes)) if i not in children]
+    while todo:
+        i, up = todo.pop()
+        if i in world:
+            continue
+        world[i] = times(up, node_matrix(nodes[i]))
+        todo.extend((c, world[i]) for c in nodes[i].get('children', []))
+    out = [[] for _ in doc.get('meshes', [])]
+    for i, node in enumerate(nodes):
+        if 'mesh' in node:
+            m = IDENTITY if 'skin' in node else world.get(i, IDENTITY)
+            out[node['mesh']].append((i, node.get('name'), m))
+    return out
+
+
+def invert_affine(m, name):
+    """Inverse of a glTF column-major affine matrix."""
+    if m == IDENTITY:
+        return IDENTITY
+    if not all(math.isfinite(x) for x in m) or m[3] != 0 or m[7] != 0 or m[11] != 0 or m[15] != 1:
+        raise ValueError(f'{name}: non-affine node transform')
+    a, b, c, t = m[0:3], m[4:7], m[8:11], m[12:15]
+    cross = lambda p, q: (p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0])
+    dot = lambda p, q: p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
+    ca, cb, cc = cross(b, c), cross(c, a), cross(a, b)
+    det = dot(a, ca)
+    scale = math.hypot(*a) * math.hypot(*b) * math.hypot(*c)
+    if not (math.isfinite(det) and math.isfinite(scale)) or scale == 0 or abs(det) <= 1e-12 * scale:
+        raise ValueError(f'{name}: singular node transform')
+    inv = (
+        ca[0] / det, cb[0] / det, cc[0] / det, 0.0,
+        ca[1] / det, cb[1] / det, cc[1] / det, 0.0,
+        ca[2] / det, cb[2] / det, cc[2] / det, 0.0,
+        -dot(ca, t) / det, -dot(cb, t) / det, -dot(cc, t) / det, 1.0,
+    )
+    if not all(math.isfinite(x) for x in inv):
+        raise ValueError(f'{name}: singular node transform')
+    return inv
+
+
+def relative(base_m, ver_m, name):
+    """Transform from a version's mesh space into the base's mesh space: inv(base_m) * ver_m."""
+    if not all(math.isfinite(x) for x in ver_m) or ver_m[3] != 0 or ver_m[7] != 0 or ver_m[11] != 0 or ver_m[15] != 1:
+        raise ValueError(f'{name}: non-affine node transform')
+    if base_m == ver_m:
+        return IDENTITY
+    return times(invert_affine(base_m, name), ver_m)
+
+
+def transform_corners(m, pos, nrm):
+    """Move a version's corners and unit normals into the base's mesh space."""
+    if m == IDENTITY:
+        return pos, nrm
+    p, n = placed(m, pos, nrm)
+    a, b, c = m[0:3], m[4:7], m[8:11]
+    det = a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+    sign = -1.0 if det < 0 else 1.0
+    unit = []
+    for orig, v in zip(nrm, n):
+        d = math.hypot(*v)
+        unit.append(tuple(sign * x / d for x in v) if d else orig)
+    return p, unit
+
+
 def add_shapes(doc, binary, versions, least=1e-6):
     """Give the meshes of `doc` a shape for each (name, doc, binary) that moves them. Returns
     {mesh name: [shape names]}."""
@@ -183,50 +252,97 @@ def add_shapes(doc, binary, versions, least=1e-6):
         doc['accessors'].append(doc['accessors'][index].copy())
         return len(doc['accessors']) - 1
 
+    base_spots = mesh_spots(doc)
+    ver_spots = [mesh_spots(other) for _, other, _ in versions]
     out = {}
-    for k, mesh in enumerate(meshes):
+    for k in range(len(names)):
+        mesh = meshes[k]
         prim = one_part(mesh, names[k])
         pos, nrm, idx = corners(doc, binary, prim)
-        moved = []
-        for name, other, data in versions:
-            p, n, _ = corners(other, data, one_part(other['meshes'][k], names[k]))
-            pair = partners(pos, p)
-            if pair is None:
-                raise ValueError(f'{name}: the mesh of {names[k]} is not the same ({len(p) // 3} triangles, was {len(pos) // 3}), so its points have no partners')
-            p, n = [p[c] for c in pair], [n[c] for c in pair]
-            if any(math.dist(a, b) > least for a, b in zip(pos, p)):
-                moved.append((name, p, n))
-        if not moved:
+        raw_versions = [
+            (name, *corners(other, data, one_part(other['meshes'][k], names[k]))[:2])
+            for name, other, data in versions
+        ]
+        spots = base_spots[k]
+        if not spots:
+            for (name, *_), vs in zip(versions, ver_spots):
+                if vs[k]:
+                    raise ValueError(f'{name}: not the same placements for {names[k]}')
+            groups = [(tuple(IDENTITY for _ in versions), [])]
+        else:
+            for (name, *_), vs in zip(versions, ver_spots):
+                if [s[1] for s in vs[k]] != [s[1] for s in spots]:
+                    raise ValueError(f'{name}: not the same placements for {names[k]}')
+            grouped = {}
+            for j, (node_i, _, bm) in enumerate(spots):
+                rels = tuple(relative(bm, vs[k][j][2], names[k]) for vs in ver_spots)
+                grouped.setdefault(rels, []).append(node_i)
+            groups = list(grouped.items())
+
+        group_moved = []
+        for rels, node_indices in groups:
+            moved = []
+            for (name, p0, n0), rel in zip(raw_versions, rels):
+                p, n = transform_corners(rel, p0, n0)
+                pair = partners(pos, p)
+                if pair is None:
+                    raise ValueError(f'{name}: the mesh of {names[k]} is not the same ({len(p) // 3} triangles, was {len(pos) // 3}), so its points have no partners')
+                p, n = [p[c] for c in pair], [n[c] for c in pair]
+                if any(math.dist(a, b) > least for a, b in zip(pos, p)):
+                    moved.append((name, p, n))
+            group_moved.append((node_indices, moved))
+        if not any(m for _, m in group_moved):
             continue
         if prim.get('targets'):
             raise ValueError(f'{names[k]}: has shapes already')
-        # Corners of one vertex can part when a version shades them apart: those become more vertices.
-        new, first, order = {}, [], []
-        for c, i in enumerate(idx):
-            key = (i, *((p[c], n[c]) for _, p, n in moved))
-            if key not in new:
-                new[key] = len(first)
-                first.append(c)
-            order.append(new[key])
-        prim['attributes'] = {key: private(i) for key, i in prim['attributes'].items()}
-        prim['indices'] = private(prim['indices'])
-        for index in prim['attributes'].values():
-            acc, old = doc['accessors'][index], items(doc, binary, index)
-            acc.update(bufferView=append(doc, binary, b''.join(old[idx[c]] for c in first)), count=len(first))
+
+        # Instances of one mesh whose placements move differently need separate meshes.
+        targets = [(mesh, prim, group_moved[0][1])]
+        for node_indices, moved in group_moved[1:]:
+            if not moved and not group_moved[0][1]:
+                continue
+            clone_prim = dict(prim, attributes=dict(prim['attributes']))
+            clone = dict(mesh, primitives=[clone_prim])
+            if 'extras' in mesh:
+                clone['extras'] = dict(mesh['extras'])
+            for i in (*clone_prim['attributes'].values(), clone_prim['indices']):
+                uses[i] += 1
+            meshes.append(clone)
+            new_index = len(meshes) - 1
+            for node_i in node_indices:
+                doc['nodes'][node_i]['mesh'] = new_index
+            targets.append((clone, clone_prim, moved))
+
+        for target_mesh, target_prim, moved in targets:
+            if not moved:
+                continue
+            # Corners of one vertex can part when a version shades them apart: those become more vertices.
+            new, first, order = {}, [], []
+            for c, i in enumerate(idx):
+                key = (i, *((p[c], n[c]) for _, p, n in moved))
+                if key not in new:
+                    new[key] = len(first)
+                    first.append(c)
+                order.append(new[key])
+            target_prim['attributes'] = {key: private(i) for key, i in target_prim['attributes'].items()}
+            target_prim['indices'] = private(target_prim['indices'])
+            for index in target_prim['attributes'].values():
+                acc, old = doc['accessors'][index], items(doc, binary, index)
+                acc.update(bufferView=append(doc, binary, b''.join(old[idx[c]] for c in first)), count=len(first))
+                acc.pop('byteOffset', None)
+            letter, kind = ('H', 5123) if len(first) <= 65535 else ('I', 5125)
+            acc = doc['accessors'][target_prim['indices']]
+            acc.update(bufferView=append(doc, binary, struct.pack(f'<{len(order)}{letter}', *order), 34963), componentType=kind)
             acc.pop('byteOffset', None)
-        letter, kind = ('H', 5123) if len(first) <= 65535 else ('I', 5125)
-        acc = doc['accessors'][prim['indices']]
-        acc.update(bufferView=append(doc, binary, struct.pack(f'<{len(order)}{letter}', *order), 34963), componentType=kind)
-        acc.pop('byteOffset', None)
-        less = lambda a, b: tuple(x - y for x, y in zip(a, b))
-        prim['targets'] = [{
-            'POSITION': vectors(doc, binary, [less(p[c], pos[c]) for c in first], bounds=True),
-            'NORMAL': vectors(doc, binary, [less(n[c], nrm[c]) for c in first])} for _, p, n in moved]
-        mesh['weights'] = [0] * len(moved)
-        mesh.setdefault('extras', {})['targetNames'] = [name for name, *_ in moved]
-        # UV-mapped instances can share a name. Keep the shapes of every such mesh.
-        reported = out.setdefault(names[k], [])
-        reported.extend(name for name, *_ in moved if name not in reported)
+            less = lambda a, b: tuple(x - y for x, y in zip(a, b))
+            target_prim['targets'] = [{
+                'POSITION': vectors(doc, binary, [less(p[c], pos[c]) for c in first], bounds=True),
+                'NORMAL': vectors(doc, binary, [less(n[c], nrm[c]) for c in first])} for _, p, n in moved]
+            target_mesh['weights'] = [0] * len(moved)
+            target_mesh.setdefault('extras', {})['targetNames'] = [name for name, *_ in moved]
+            # UV-mapped or split instances can share a name. Keep the shapes of every such mesh.
+            reported = out.setdefault(names[k], [])
+            reported.extend(name for name, *_ in moved if name not in reported)
     doc['buffers'][0]['byteLength'] = len(binary)
     idle = [name for name, *_ in versions if not any(name in s for s in out.values())]
     if idle:
