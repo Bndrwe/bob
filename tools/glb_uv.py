@@ -116,8 +116,13 @@ def box_uv(p, n, scale):
 
 def script_unit(doc):
     """Metres in one unit of the script: where that is not 1, Bob puts all under one node that scales by it."""
-    roots = [doc['nodes'][i] for s in doc.get('scenes', []) for i in s.get('nodes', [])]
-    return roots[0]['scale'][0] if len(roots) == 1 and roots[0].get('name') == 'units' and 'scale' in roots[0] else 1
+    # A second root rules out a units node. Don't collect an entire scene for each material.
+    roots = (i for s in doc.get('scenes', []) for i in s.get('nodes', []))
+    first = next(roots, None)
+    if first is None or next(roots, None) is not None:
+        return 1
+    root = doc['nodes'][first]
+    return root['scale'][0] if root.get('name') == 'units' and 'scale' in root else 1
 
 
 def material_scale(doc, index, fallback):
@@ -150,17 +155,19 @@ def times(a, b):
 
 def places(doc):
     """For each mesh, where its nodes put it in the scene: [(world matrix, [nodes])]. A skinned
-    mesh does not move with its node; its vertices are in the scene as they are, at rest."""
+    mesh ignores its node transform. Its rest vertices are in script units, with the same
+    conversion to metres as the skeleton."""
     nodes = doc.get('nodes', [])
     world, todo = {}, [(i, IDENTITY) for i in set(range(len(nodes))) - {c for n in nodes for c in n.get('children', [])}]
     while todo:
         i, up = todo.pop()
         world[i] = times(up, node_matrix(nodes[i]))
         todo.extend((c, world[i]) for c in nodes[i].get('children', []))
+    rest = node_matrix({'scale': [script_unit(doc)] * 3})
     out = [{} for _ in doc.get('meshes', [])]
     for i, node in enumerate(nodes):
         if 'mesh' in node:
-            m = IDENTITY if 'skin' in node else world.get(i, IDENTITY)
+            m = rest if 'skin' in node else world.get(i, IDENTITY)
             out[node['mesh']].setdefault(m, []).append(node)
     return [list(p.items()) or [(IDENTITY, [])] for p in out]
 
@@ -171,9 +178,14 @@ def placed(m, pos, nrm):
         return pos, nrm
     a, b, c = m[0:3], m[4:7], m[8:11]
     cross = lambda p, q: (p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0])
-    ca, cb, cc = cross(b, c), cross(c, a), cross(a, b)
-    return ([tuple(a[k] * x + b[k] * y + c[k] * z + m[12 + k] for k in range(3)) for x, y, z in pos],
-            [tuple(ca[k] * x + cb[k] * y + cc[k] * z for k in range(3)) for x, y, z in nrm])
+    # Unpack the columns once per placement to avoid an inner loop for each vertex.
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = a, b, c
+    tx, ty, tz = m[12:15]
+    (ux, uy, uz), (vx, vy, vz), (wx, wy, wz) = cross(b, c), cross(c, a), cross(a, b)
+    return ([(ax * x + bx * y + cx * z + tx, ay * x + by * y + cy * z + ty, az * x + bz * y + cz * z + tz)
+             for x, y, z in pos],
+            [(ux * x + vx * y + wx * z, uy * x + vy * y + wy * z, uz * x + vz * y + wz * z)
+             for x, y, z in nrm])
 
 
 def add_uvs(doc, binary, scale=1.0, double_sided=False):

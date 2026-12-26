@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from glb_uv import add_uvs, main, read_glb, write_glb
+from glb_uv import add_uvs, main, placed, read_glb, write_glb
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, '..', 'bench', 'check_glb.py')
@@ -72,6 +72,13 @@ class UvTests(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
+    def test_uneven_scale_and_turn_transform_normals_by_cofactors(self):
+        # Scale by (2, 3, 4), turn a quarter around z and translate by (7, 8, 9).
+        m = (0, 2, 0, 0, -3, 0, 0, 0, 0, 0, 4, 0, 7, 8, 9, 1)
+        p, n = placed(m, [(1, 2, 3)], [(1, 2, 3)])
+        self.assertEqual(p, [(1, 10, 21)])
+        self.assertEqual(n, [(-16, 12, 18)])
+
     def test_projection_matches_renderer_axes(self):
         tiny_glb(self.src)
         self.assertEqual(main([self.src, self.dst]), 0)
@@ -97,10 +104,23 @@ class UvTests(unittest.TestCase):
         doc, binary = read_glb(self.src)
         doc['nodes'].append({'name': 'units', 'scale': [0.001] * 3, 'children': [0]})
         doc['scenes'][0]['nodes'] = [1]
+        for skin in (False, True):
+            with self.subTest(skin=skin):
+                if skin:
+                    doc['nodes'][0].update(skin=0, translation=[9, 9, 9])
+                write_glb(self.src, doc, binary)
+                main([self.src, self.dst])
+                for got, want in zip(uvs_of(self.dst)[1][1], (3.0, -0.5)):
+                    self.assertAlmostEqual(got, want, places=5)
+
+    def test_one_of_several_roots_named_units_does_not_change_the_tile_size(self):
+        tiny_glb(self.src, tscale=0.5)
+        doc, binary = read_glb(self.src)
+        doc['nodes'].insert(0, {'name': 'units', 'scale': [0.001] * 3})
+        doc['scenes'][0]['nodes'] = [0, 1]
         write_glb(self.src, doc, binary)
         main([self.src, self.dst])
-        for got, want in zip(uvs_of(self.dst)[1][1], (3.0, -0.5)):
-            self.assertAlmostEqual(got, want, places=5)
+        self.assertEqual(uvs_of(self.dst)[1][1], (3.0, -0.5))
 
     def test_nodes_place_the_projection(self):
         tiny_glb(self.src)
@@ -159,12 +179,36 @@ class UvTests(unittest.TestCase):
         done = subprocess.run([sys.executable, CHECK, self.dst], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_bob_glb_if_binary_present(self):
+    def require_bob(self):
         bob = os.environ.get('BOB') or os.path.join(HERE, '..', 'dist', 'bob-linux-x86_64')
         try:
             subprocess.run([bob, 'version'], check=True, capture_output=True)
         except (OSError, subprocess.CalledProcessError):
             self.skipTest('no runnable bob binary here (set BOB=)')
+        return bob
+
+    def test_skin_and_still_have_the_same_tile_size(self):
+        bob = self.require_bob()
+        for texture in ('', ', texture="tile.hdr", tscale=5'):
+            with self.subTest(texture=texture):
+                script = f'''units("mm")
+rig = skeleton([("upper",(0,0,0),(0,0,10)), ("lower",(0,0,10),(0,0,20),"upper")])
+_part = box(10,8,20,z0=0) | mat("m"{texture})
+still = _part
+arm = _part | bind(rig)
+'''
+                subprocess.run([bob, 'eval', '--scene', '--out', self.src, '-'], input=script,
+                               text=True, check=True, capture_output=True)
+                doc, binary = read_glb(self.src)
+                self.assertEqual(sum('skin' in n for n in doc['nodes']), 1)
+                self.assertEqual(add_uvs(doc, binary), 2)
+                for mesh in doc['meshes']:
+                    uv = mesh['primitives'][0]['attributes']['TEXCOORD_0']
+                    # The 20 mm side spans four 5 mm tiles or 0.02 default metre tiles.
+                    self.assertAlmostEqual(-doc['accessors'][uv]['min'][1], 4 if texture else 0.02)
+
+    def test_bob_glb_if_binary_present(self):
+        bob = self.require_bob()
         pipe = os.path.join(self.dir.name, 'p.pipe')
         with open(pipe, 'w') as f:
             f.write('p = box(1, 1, 1) | bevel(vertical, 0.1, segs=3) | mat("m", tscale=0.25)\n')
