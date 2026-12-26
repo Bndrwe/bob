@@ -38,6 +38,14 @@ class Core3MF(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), first)
         return model
 
+    def test_a_distant_loft_is_oriented_outwards(self):
+        # An orientation decision in world coordinates can flip this solid inside out.
+        ring = [(0, 0), (0.01, 0), (0.01, 0.02), (0, 0.02)]
+        for points in (ring, ring[::-1]):
+            with self.subTest(points=points):
+                rings = [[(10000 + x, 10000 + y, 10000 + z) for x, y in points] for z in (0, 0.03)]
+                self.export(f'p = loft({rings})')
+
     def test_3mf_retains_named_geometry_and_colors(self):
         model = self.export('units("mm"); red=box(10)|color(1,0,0); '
                             'blue=box(2,4,6,at=(15,2,3))|color(0,0,1)', "--scene")

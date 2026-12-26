@@ -68,6 +68,10 @@ j = run(PARTS + 'assert volume(a) > 2, "too small"')
 check(not j["ok"] and "too small" in j["error"] and "1 > 2" in j["error"], j)
 j = run(PARTS + "assert connected(a)\nassert clearance(b, c) == 0")
 check(j["ok"] and set(j["parts"]) == {"a", "b", "c", "ring"}, "what is only measured stays: %s" % j)
+j = run("p = box(0.01, 0.02, 0.03) | move(10000, 10000, 10000)")
+check(j["ok"] and math.isclose(j["parts"]["p"]["volume"], 6e-6, rel_tol=1e-6), "translated volume: %s" % j)
+j = run("p = box(1, 2, 3) | move(1e8, 1e8, 1e8)\nassert volume(p) == 6")
+check(j["ok"], "volume() far from the origin: %s" % j)
 for s, say in [("assert", "expected"), ("assert connected()", "part"), ("assert swing_clear(a, b, axis=q)", "axis"), ("assert slide_clear(a, b, dist=1/0)", "zero"),
                ("assert slide_clear(a, b, tol=-1)", "tol"), ("assert size_x(3)", "part")]:
     j = run(PARTS + s)

@@ -472,11 +472,12 @@ impl Mesh {
     #[inline(never)]
     pub fn orient(&mut self) {
         // Six times the volume, with each face as a fan.
+        let o = self.verts.first().map_or(V3::zero(), |p| *p);
         let mut v = rl(0.0);
         for f in &self.faces {
             for i in 2..f.len() {
-                let (a, b, c) = (*f.at(0), *f.at(i.minus(1)), *f.at(i));
-                v += self.verts.at(a as usize).dot(self.verts.at(b as usize).cross(*self.verts.at(c as usize)));
+                let [a, b, c] = [*f.at(0), *f.at(i.minus(1)), *f.at(i)].map(|j| *self.verts.at(j as usize));
+                v += a.sub(o).dot(tri_normal(a, b, c));
             }
         }
         if v < rl(0.0) { self.invert(); }
@@ -756,10 +757,13 @@ pub fn tri_points(vs: &Vec<V3>, t: &[u32; 3]) -> [V3; 3] {
 /// Signed volume enclosed by triangles.
 #[inline(never)]
 pub fn tri_volume(vs: &Vec<V3>, ts: &Vec<[u32; 3]>) -> Real {
+    // Form the tetrahedra about a vertex of the mesh, with the cross product
+    // of two local edges. World coordinates can dwarf the solid.
+    let o = vs.first().map_or(V3::zero(), |p| *p);
     let mut v = rl(0.0);
     for t in ts {
         let [a, b, c] = t.map(|i| *vs.at(i as usize));
-        v += a.dot(b.cross(c));
+        v += a.sub(o).dot(tri_normal(a, b, c));
     }
     v / 6.0
 }

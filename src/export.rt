@@ -459,16 +459,8 @@ pub fn put_hex(s: &mut String, v: usize) {
 #[inline(never)]
 pub fn solid(kind: &str, name: &str, m: &Mesh, why: &mut String) {
     let r = report(m);
-    let (mut vs, ts) = m.tri_mesh();
-    // Near the origin the volume keeps its digits.
-    let o = vs.first().map_or(V3::zero(), |p| *p);
-    for p in &mut vs {
-        calm();
-        *p = p.sub(o);
-    }
-    let v = tri_volume(&vs, &ts);
     let leaks = !r.watertight && r.tris > 0;
-    if leaks || !v.is_finite() || v <= rl(0.0) {
+    if leaks || !r.volume.is_finite() || r.volume <= rl(0.0) {
         put!(*why, kind, w!(": part '"), name);
         if leaks {
             put!(*why, m!("' is not watertight ("), r.boundary_edges, w!(" open and "), r.nonmanifold_edges, m!(" non-manifold edges)"));
