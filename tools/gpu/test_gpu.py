@@ -140,6 +140,25 @@ class Gpu(unittest.TestCase):
                 self.assertIn("cup_0001.png", rows[1]["error"])
                 self.assertEqual(rows[1]["script"], f"{second}.pipe")
 
+    def test_batch_frame_with_a_change_of_case(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "cup.pipe").write_text("render(frames=2)\np=box(1)\n")
+            (root / "Cup_0001.pipe").write_text("p=box(2)\n")
+            r = subprocess.run([BOB, "eval", "Cup_0001.pipe", "cup.pipe", "--out-dir", ".", "--ext", "png",
+                                "--gpu", "--size", "16x16", "--spp", "1"], text=True, capture_output=True, cwd=d)
+            rows = list(map(json.loads, r.stdout.splitlines()))
+            self.assertTrue((root / "Cup_0001.png").is_file(), r.stdout + r.stderr)
+            if (root / "CUP.pipe").exists():
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual([row["ok"] for row in rows], [True, False])
+                self.assertIn("batch already wrote", rows[1]["error"])
+                self.assertFalse((root / "cup_0000.png").exists())
+            else:
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual([row["ok"] for row in rows], [True, True])
+                self.assertEqual(len(list(root.glob("*.png"))), 3)
+
     def test_batch_keeps_a_script_named_like_an_option_value(self):
         with TemporaryDirectory() as d:
             names = ["png", "cup.pipe", "tail.pipe"]
