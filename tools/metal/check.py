@@ -157,6 +157,7 @@ FIELD_EXEMPT = {
     "Ctx.emit_tri": "the shaders find emitters from emit_cdf",
     "Ctx.emit_le": "the shaders read emission from the material",
     "Ctx.exp": "the cards trace all samples of every pixel",
+    "Ctx.few": "the cards trace all samples of every pixel",
     "Ctx.emit_near": "only a faster way into emit_cdf",
     "Ctx.emit_ng": "the shaders take normals from the triangle",
     "Ctx.part": "how the CPU adds up the moments of motion blur",
@@ -164,6 +165,7 @@ FIELD_EXEMPT = {
     "Env.h": "the HDRI image's own height",
     "Env.img": "the HDRI is the last image",
     "Env.k": "World.strength",
+    "Env.from": "only a faster way into env.cdf",
 }
 # Fields Metal does not handle yet. Each pending entry is reported and does not fail.
 FIELD_PENDING = {
@@ -230,38 +232,38 @@ def main():
     if not binary.is_file():
         parser.error(f"build {binary} first or pass --bin PATH")
 
-    def invoke(verb, *options, script=""):
+    def invoke(verb, *options, script="", cwd=None):
         cmd = [binary, verb, "--full", *options]
         start = time.perf_counter()
         proc = subprocess.run(cmd, input=script, capture_output=True, text=True,
-                              timeout=600 if verb == "render" else 30)
+                              cwd=cwd, timeout=600 if verb == "render" else 30)
         wall = time.perf_counter() - start
         check(proc.returncode == 0, proc.stderr or proc.stdout or f"{cmd} exited {proc.returncode}")
         return json.loads(proc.stdout), wall
 
-    def render(scene, mode, size, spp, frames=1, use_default=False):
+    def render(scene, mode, size, spp, frames=1, use_default=False, cwd=None):
         output = tmp / f"{mode}.png"
         output.unlink(missing_ok=True)
         options = [] if use_default else [f"--{mode}"]
         stats, wall = invoke("render", *options, "--out", output, "--size", size,
-                             "--spp", str(spp), "--frames", str(frames), scene)
+                             "--spp", str(spp), "--frames", str(frames), scene, cwd=cwd)
         backend = "metal" if mode == "gpu" else "cpu"
         fields = stats["render"].split()
         check(f"backend={backend}" in fields and f"spp={spp}" in fields, stats["render"])
         check(frames > 1 or output.is_file(), f"{scene}: no {mode} image")
         return wall
 
-    def compare(scene, size, spp, repeat=False, benchmark=False):
+    def compare(scene, size, spp, repeat=False, benchmark=False, cwd=None):
         times = {"cpu": [], "gpu": []}
         # Only in benchmark mode, discard the first pair and alternate the timed order.
         for i in range(4 if benchmark else 1):
             for mode in (("gpu", "cpu") if i % 2 == 0 else ("cpu", "gpu")):
-                elapsed = render(scene, mode, size, spp)
+                elapsed = render(scene, mode, size, spp, cwd=cwd)
                 if i:
                     times[mode].append(elapsed)
         gpu = rgb(tmp / "gpu.png", size)
         if repeat:  # Denoising must not depend on uninitialised guide buffers.
-            render(scene, "gpu", size, spp, use_default=True)
+            render(scene, "gpu", size, spp, use_default=True, cwd=cwd)
             check(gpu == rgb(tmp / "gpu.png", size), f"{scene}: Metal repeat differs")
         mae, db = metrics(rgb(tmp / "cpu.png", size), gpu)
         line = f"{scene.stem:24} MAE {mae:.4g}  PSNR {db:.2f} dB"
@@ -321,7 +323,7 @@ def main():
         # Pictures by UVs, a normal map and a mask of the coat: the scene and the files of ../gpu.
         shutil.copytree("tools/gpu/scenes", tmp / "scenes")
         (tmp / "scenes/waves.hdr").write_bytes(runpy.run_path("tools/gpu/build.py")["waves"]())
-        compare(tmp / "scenes/flag.pipe", "480x270", 64)
+        compare(tmp / "scenes/flag.pipe", "480x270", 64, cwd=tmp / "scenes")
         render("examples/animation.pipe", "gpu", "137x83", 4, frames=3)
         frames = sorted(tmp.glob("gpu*.png"))
         check(frames == [tmp / f"gpu_{i:04d}.png" for i in range(3)], "wrong frame names")
@@ -379,7 +381,7 @@ render(size=(96,64), spp=4, frames=4, fps=12)
             print("PASS ordered frames, geometry reuse, moving vertices and pipeline errors")
             # Very tall images can pass the area check despite an unbounded blur radius.
             bad = tmp / "invalid.png"
-            proc = subprocess.run([binary, "render", "--size", "8x16385", "--out", bad, "-"],
+            proc = subprocess.run([binary, "render", "--gpu", "--size", "8x16385", "--out", bad, "-"],
                                   input="p = box(1)\nrender(bloom=0.1)\n", text=True, capture_output=True, timeout=30)
             check(proc.returncode == 1 and "Metal bloom" in proc.stderr and not bad.exists(),
                   "oversized bloom should report an error")
