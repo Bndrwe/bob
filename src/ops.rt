@@ -2026,6 +2026,10 @@ fn faces_of(polys: Vec<Side>) -> BoxMesh {
 /// None when a convex solid has no room inside the walls, or a face is narrower
 /// than the wall: its offset turns over, and the inner surface passes through itself.
 pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
+    // Without face planes, erode_convex would return its entire starting box.
+    if m0.faces.is_empty() {
+        return Some(m0.dup());
+    }
     // Warped quads are offset as the two triangles they are drawn as, so the
     // inner surface is split the same way as the outer one.
     let split = split_warped(m0);
