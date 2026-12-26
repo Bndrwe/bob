@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks of bob-live --page: python3 tools/live/test_live.py
+"""Checks of bob-live startup and --page: python3 tools/live/test_live.py
 
 The first checks need no bob. The last one builds a scene with the bob on PATH or in $BOB and is
 skipped without one."""
@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIVE = os.path.join(HERE, "bob-live.py")
@@ -36,6 +37,25 @@ def glb(doc):
     text = json.dumps(doc).encode()
     text += b" " * (-len(text) % 4)
     return b"glTF" + (2).to_bytes(4, "little") + (20 + len(text)).to_bytes(4, "little") + len(text).to_bytes(4, "little") + b"JSON" + text
+
+
+class Startup(unittest.TestCase):
+    def test_reports_the_error_on_the_last_port(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = os.path.join(d, "mug.pipe")
+            with open(script, "w") as f:
+                f.write("mug = box(1)\n")
+            for args, ports, message in [
+                ([], [live.PORT, 0], "cannot start live preview: bind denied"),
+                (["--port", "7777"], [7777], "cannot use port 7777: busy"),
+            ]:
+                errors = [OSError("busy"), PermissionError("bind denied")]
+                with self.subTest(args=args), patch.object(sys, "argv", [LIVE, script, "--no-open", *args]), \
+                        patch.object(live.signal, "signal"), patch.object(live, "already_open", return_value=False), \
+                        patch.object(live, "Server", side_effect=errors) as server:
+                    with self.assertRaisesRegex(SystemExit, message):
+                        live.main()
+                    self.assertEqual([call.args[0][1] for call in server.call_args_list], ports)
 
 
 class Page(unittest.TestCase):
