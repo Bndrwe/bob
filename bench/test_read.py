@@ -163,7 +163,9 @@ class Read(unittest.TestCase):
                 '<build><item objectid="7" transform="1 0 0 0 1 0 0 0 1 2 0 0"/></build></model>')
         child = (f'<model unit="inch"><resources><object id="1" name="bar">{MESH}</object></resources>'
                  '<build><item objectid="1"/></build></model>')
-        for target, reverse in [("/3D/main.model", False), ("3D/main.model", True), ("./3D/main.model", False)]:
+        for target, reverse in [("/3D/main.model", False), ("3D/main.model", True), ("./3D/main.model", False),
+                                ("3D/../3D/main.model", False), ("/3D/./main.model", True),
+                                ("parts/v1/../../3D/./main.model", False)]:
             with self.subTest(target=target):
                 rels = ('<Relationships><Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" '
                         f'Target="{target}" Id="m"/></Relationships>')

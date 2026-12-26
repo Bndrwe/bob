@@ -530,6 +530,33 @@ pub fn gltf(j: &Json, files: &Vec<(String, Vec<u8>)>, bin: &[u8], got: &mut Load
 
 // ------------------------------------------------------------------ zip and XML
 
+/// Resolve the package relationship against the ZIP root, without a leading slash.
+#[inline(never)]
+fn model_path(target: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < target.len() {
+        calm();
+        let end = find_text(target, "/", i).unwrap_or(target.len());
+        let part = target.get(i..end).unwrap_or("");
+        if is(part, "..") {
+            parts.pop();
+        } else if !part.is_empty() && !is(part, ".") {
+            parts.put(part);
+        }
+        i = end.up();
+    }
+    let mut path = String::new();
+    for part in &parts {
+        if !path.is_empty() { put!(path, '/'); }
+        put!(path, *part);
+    }
+    free!(parts);
+    let name = plain(&path);
+    discard(path);
+    name
+}
+
 /// The model files, each after a tag with its name, and the root model named by the package.
 fn unzip(b: &[u8], got: &mut Loaded) -> (String, String) {
     let mut i = b.len().saturating_sub(22);
@@ -561,9 +588,7 @@ fn unzip(b: &[u8], got: &mut Loaded) -> (String, String) {
                 let mut tags = Tags { s: text, i: 0 };
                 while let Some((tag, a)) = tags.next() {
                     if is(tag, "Relationship") && is(attr(a, "Type"), "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel") {
-                        let path = attr(a, "Target");
-                        let skip = if starts(path, "/") { 1 } else if starts(path, "./") { 2 } else { 0 };
-                        renew(&mut root, plain(path.get(skip..).unwrap_or("")));
+                        renew(&mut root, model_path(attr(a, "Target")));
                         break;
                     }
                 }
