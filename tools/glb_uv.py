@@ -116,8 +116,13 @@ def box_uv(p, n, scale):
 
 def script_unit(doc):
     """Metres in one unit of the script: where that is not 1, Bob puts all under one node that scales by it."""
-    roots = [doc['nodes'][i] for s in doc.get('scenes', []) for i in s.get('nodes', [])]
-    return roots[0]['scale'][0] if len(roots) == 1 and roots[0].get('name') == 'units' and 'scale' in roots[0] else 1
+    # A second root rules out a units node. Don't collect an entire scene for each material.
+    roots = (i for s in doc.get('scenes', []) for i in s.get('nodes', []))
+    first = next(roots, None)
+    if first is None or next(roots, None) is not None:
+        return 1
+    root = doc['nodes'][first]
+    return root['scale'][0] if root.get('name') == 'units' and 'scale' in root else 1
 
 
 def material_scale(doc, index, fallback):

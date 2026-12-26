@@ -97,10 +97,23 @@ class UvTests(unittest.TestCase):
         doc, binary = read_glb(self.src)
         doc['nodes'].append({'name': 'units', 'scale': [0.001] * 3, 'children': [0]})
         doc['scenes'][0]['nodes'] = [1]
+        for skin in (False, True):
+            with self.subTest(skin=skin):
+                if skin:
+                    doc['nodes'][0].update(skin=0, translation=[9, 9, 9])
+                write_glb(self.src, doc, binary)
+                main([self.src, self.dst])
+                for got, want in zip(uvs_of(self.dst)[1][1], (3.0, -0.5)):
+                    self.assertAlmostEqual(got, want, places=5)
+
+    def test_one_of_several_roots_named_units_does_not_change_the_tile_size(self):
+        tiny_glb(self.src, tscale=0.5)
+        doc, binary = read_glb(self.src)
+        doc['nodes'].insert(0, {'name': 'units', 'scale': [0.001] * 3})
+        doc['scenes'][0]['nodes'] = [0, 1]
         write_glb(self.src, doc, binary)
         main([self.src, self.dst])
-        for got, want in zip(uvs_of(self.dst)[1][1], (3.0, -0.5)):
-            self.assertAlmostEqual(got, want, places=5)
+        self.assertEqual(uvs_of(self.dst)[1][1], (3.0, -0.5))
 
     def test_nodes_place_the_projection(self):
         tiny_glb(self.src)
