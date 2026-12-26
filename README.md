@@ -277,7 +277,8 @@ looping GIF, `clip.y4m` a video (`ffmpeg -i clip.y4m clip.mp4`) and `f.png` numb
 - **3D printing and slicers:** use 3MF or STL. `bob eval --scene --out model.3mf part.pipe` keeps each
   part's name and colour and writes millimetres, so set `units("mm")` (the default is metres). Every
   part must be watertight. It holds no printer settings or bed layout. `bob inspect --json part.stl`
-  reports a file's bounds, volume and watertightness.
+  reports a file's bounds, volume and watertightness. For a GLB from an older Bob, use the
+  [GLB-to-3MF tool](docs/GLB_TO_3MF.md).
 - **CAD:** STEP. Each part is a solid with its name, colour and size; coplanar triangles are one face,
   curved sides stay facets.
 - **iPhone and iPad, USD tools:** USDZ or USDA, with names and plain materials, in metres.
