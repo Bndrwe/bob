@@ -40,7 +40,8 @@ fn within(rule: u8, a: i32, b: i32) -> bool {
 /// The sides of both sketches, those of `b` first, how many those are, and how large it all is.
 fn sides(a: &Loops, b: &Loops) -> (Vec<(V3, V3)>, usize, Real) {
     let mut out: Vec<(V3, V3)> = Vec::new();
-    let (mut own, mut size) = (0, rl(0.0));
+    let mut own = 0;
+    let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
     let mut k = 0;
     while k < 2 {
         let ls = if k == 0 { b } else { a };
@@ -49,14 +50,17 @@ fn sides(a: &Loops, b: &Loops) -> (Vec<(V3, V3)>, usize, Real) {
             let mut p = flat(l.last().unwrap_or(&(rl(0.0), rl(0.0))));
             for q in l {
                 let q = flat(q);
-                size = size.max(q.max(q.neg()).max_comp());
+                lo = lo.min(q);
+                hi = hi.max(q);
                 out.put((p, q));
                 p = q;
             }
         }
         k = k.up();
     }
-    (out, own, size)
+    // The half span is the old scale for a centered sketch. A translation
+    // must not enlarge the weld distance or the smallest area we keep.
+    (out, own, hi.sub(lo).max_comp().max(rl(0.0)) * 0.5)
 }
 
 /// Twice the area of the triangle a, b, p in the plane, above 0 where p is on the left.
@@ -210,11 +214,13 @@ pub fn region(a: &Loops, b: &Loops, rule: u8) -> Loops {
 /// The loop without points that are on the line through the two next to them.
 #[inline(never)]
 pub fn tidy(from: &Vec<P>) -> Vec<P> {
-    let mut size = rl(0.0);
+    let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
     for p in from {
         calm();
-        size = fmax(size, fmax(p.0.abs(), p.1.abs()));
+        lo = lo.min(flat(p));
+        hi = hi.max(flat(p));
     }
+    let size = hi.sub(lo).max_comp() * 0.5;
     let mut l = Vec::new();
     loop {
         // The first time the loop itself, then what is left of it.

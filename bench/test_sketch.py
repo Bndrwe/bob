@@ -68,11 +68,24 @@ for i, (s, want) in enumerate(AREAS):
     p = j.get("parts", {}).get("p%d" % i, {})
     check(p.get("watertight") and abs(p["volume"] - want) < 1e-3 * want, "%s: area %s, not %.5f" % (s, p.get("volume"), want))
 
+# Move the result back before measuring. The sketch itself is far from the origin.
+for at, sketch, area, genus in [
+        (10000, "rect2d(8,8,at=p) | cut2d(rect2d(1,1,at=p))", 63, 1),
+        (10000, "rect2d(1,1,at=p) | intersect2d(rect2d(1,1,at=(x+0.5,x)))", 0.5, 0),
+        (-100000, "rect2d(1,1,at=p) | offset2d(0.5)", 4, 0),
+        (100000, "rect2d(1,1,at=p) | offset2d(0.25, join=round, segs=8)", 2 + c32 / 16, 0),
+        (100000000, "rect2d(1,1,at=p)", 1, 0)]:
+    j = run(f"x={at}\np=(x,x)\npart=extrude2d({sketch},0,1) | move(-x,-x,0)")
+    part = j.get("parts", {}).get("part", {})
+    check(part.get("watertight") and part.get("genus", 0) == genus and abs(part["volume"] - area) < area * 1e-3,
+          "at %s: %s: %s" % (at, sketch, j))
+
 # What cannot be is an error that names the function.
 for s in ["rect2d(0, 1)", "rect2d(1, -1)", "circle2d(-1)", "slot2d(1, 2)", "regpoly2d(2, 1)", "regpoly2d(5.5, 1)", "circle2d(1, segs=1e999)",
           "rect2d(1, 1) | fillet2d(-1)", "rect2d(1, 1) | chamfer2d(-1)", "rect2d(1, 1) | offset2d(-1)", 'rect2d(1, 1) | offset2d(1, join="x")',
           "rect2d(1, 1) | cut2d(rect2d(2, 2))", "rect2d(1, 1) | intersect2d(rect2d(1, 1, at=(5, 5)))", "rect2d(1, 1) | union2d(5)",
-          "circle2d(1e999)", "cut2d(rect2d(1, 1))", "[] | offset2d(1)", "fillet2d([(0, 0), (1, 1)], 0.1)"]:
+          "circle2d(1e999)", "cut2d(rect2d(1, 1))", "[] | offset2d(1)", "fillet2d([(0, 0), (1, 1)], 0.1)",
+          "extrude2d(rect2d(1, 1, at=(1e25, 1e25)), 0, 1)"]:
     j = run("p = %s" % s)
     check(not j["ok"] and ("2d" in j["error"] or "join" in j["error"]), "%s: %s" % (s, j.get("error", "no error")))
 
