@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from glb_uv import add_uvs, main, read_glb, write_glb
+from glb_uv import add_uvs, main, placed, read_glb, write_glb
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, '..', 'bench', 'check_glb.py')
@@ -71,6 +71,13 @@ class UvTests(unittest.TestCase):
 
     def tearDown(self):
         self.dir.cleanup()
+
+    def test_uneven_scale_and_turn_transform_normals_by_cofactors(self):
+        # Scale by (2, 3, 4), turn a quarter around z and translate by (7, 8, 9).
+        m = (0, 2, 0, 0, -3, 0, 0, 0, 0, 0, 4, 0, 7, 8, 9, 1)
+        p, n = placed(m, [(1, 2, 3)], [(1, 2, 3)])
+        self.assertEqual(p, [(1, 10, 21)])
+        self.assertEqual(n, [(-16, 12, 18)])
 
     def test_projection_matches_renderer_axes(self):
         tiny_glb(self.src)

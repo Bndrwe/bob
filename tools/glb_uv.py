@@ -178,9 +178,14 @@ def placed(m, pos, nrm):
         return pos, nrm
     a, b, c = m[0:3], m[4:7], m[8:11]
     cross = lambda p, q: (p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0])
-    ca, cb, cc = cross(b, c), cross(c, a), cross(a, b)
-    return ([tuple(a[k] * x + b[k] * y + c[k] * z + m[12 + k] for k in range(3)) for x, y, z in pos],
-            [tuple(ca[k] * x + cb[k] * y + cc[k] * z for k in range(3)) for x, y, z in nrm])
+    # Unpack the columns once per placement to avoid an inner loop for each vertex.
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = a, b, c
+    tx, ty, tz = m[12:15]
+    (ux, uy, uz), (vx, vy, vz), (wx, wy, wz) = cross(b, c), cross(c, a), cross(a, b)
+    return ([(ax * x + bx * y + cx * z + tx, ay * x + by * y + cy * z + ty, az * x + bz * y + cz * z + tz)
+             for x, y, z in pos],
+            [(ux * x + vx * y + wx * z, uy * x + vy * y + wy * z, uz * x + vz * y + wz * z)
+             for x, y, z in nrm])
 
 
 def add_uvs(doc, binary, scale=1.0, double_sided=False):
