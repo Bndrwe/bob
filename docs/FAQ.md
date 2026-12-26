@@ -258,6 +258,13 @@ Every `bob eval` already checks each part. The text line looks like:
 name likely mistakes: a cut that misses, pieces left apart, parts that almost touch, a dropped
 material.
 
+`bob eval --full` reports `gap_check` for pairs of shown parts (parts not used to make
+another). `tested` counts pairs Bob measured, `screened` those too far apart by their
+bounding boxes, and `skipped` those it did not check. `--json` includes `gap_check` only
+when Bob skipped pairs. Look at `reason`: `part_limit` skips all pairs above eight shown
+parts, and `vertex_limit` skips a nearby pair when its vertex counts multiply to at least
+1,000,000. No gap warning does not mean every pair was checked.
+
 `bob inspect part.stl` (or `.obj`) runs the same checks on an existing mesh. Bob has no
 wireframe viewport; the numbers above are the geometry report. `--preview --render` is the
 quick picture.

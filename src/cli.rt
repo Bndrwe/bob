@@ -357,6 +357,9 @@ fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, file: bool) -> (Strin
         put!(json, w!(",\"open_at\":"), jv(r.open_at, full));
     }
     put!(json, '}');
+    if !file {
+        return (json, String::new());
+    }
     let text = cat!(w!("- "), name, w!(": V="), r.verts, w!(" F="), r.faces, w!(" WT="), if tight { "ok" } else { "NO" }, w!(" NM="), r.nonmanifold_edges, w!(" B="), r.boundary_edges, w!(" g="), r.genus, w!(" vol="), G(r.volume, false), w!(" bbox=["), Fixed(lo.x, 2), ',', Fixed(lo.y, 2), ',', Fixed(lo.z, 2), w!("]..["), Fixed(hi.x, 2), ',', Fixed(hi.y, 2), ',', Fixed(hi.z, 2), ']');
     (json, text)
 }
@@ -1143,7 +1146,8 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let found = std::mem::take(&mut it.scene.warn);
     let mut log = std::mem::take(&mut it.scene.log);
     let sc = &it.scene;
-    let mut warns = if o.quiet { found } else { warnings(sc, found) };
+    let mut gaps = GapCheck { tested: 0, screened: 0, skipped: 0, part_limit: false };
+    let mut warns = if o.quiet { found } else { warnings(sc, found, &mut gaps) };
     if sc.has_coat_map() && o.outs.iter().any(|p| ends_with_ci(p, ".glb")) {
         warns.put(t!("GLB export omits clearcoat_tex").text());
     }
@@ -1155,6 +1159,9 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         warns.put(t!("--fast draws no motion blur, lens blur, snow or rain").text());
     }
     let mut pj = String::new();
+    if o.json {
+        put!(pj, w!(",\"parts\":{"));
+    }
     let mut lines: Vec<Line> = Vec::new();
     // The checks of each part; what a copy of it elsewhere shows of them is the same.
     let (mut known, mut reports): (Vec<&Mesh>, Vec<Report>) = (Vec::new(), Vec::new());
@@ -1164,8 +1171,9 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
             // Only what went wrong while building and writing.
             continue;
         }
-        let i = match twin(&known, m) {
-            Some(i) if !o.full => i,
+        let cached = if o.full { None } else { twin(&known, m) };
+        let i = match cached {
+            Some(i) => i,
             _ => {
                 known.put(m);
                 reports.put(report(m));
@@ -1177,6 +1185,16 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
             put!(pj, Sep, part_json(n, m, r, o.full, false).0);
         } else {
             lines.put(line_of(n, m, r));
+        }
+    }
+    if o.json {
+        put!(pj, '}');
+        if o.full || gaps.skipped > 0 {
+            put!(pj, ",\"gap_check\":{\"tested\":", gaps.tested, ",\"screened\":", gaps.screened, ",\"skipped\":", gaps.skipped);
+            if gaps.skipped > 0 {
+                put!(pj, ",\"reason\":\"", if gaps.part_limit { "part_limit" } else { "vertex_limit" }, '"');
+            }
+            put!(pj, '}');
         }
     }
     let t1 = std::time::Instant::now();
@@ -1237,7 +1255,7 @@ fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log,
         } else {
             put!(j, Fixed(total, 0));
         }
-        put!(j, w!(",\"parts\":{"), pj, w!("}"));
+        put!(j, pj);
         if o.full || !sc.lights.is_empty() {
             put!(j, w!(",\"lights\":"), sc.lights.len());
         }
