@@ -270,6 +270,12 @@ impl<'a> Json<'a> {
         out
     }
 
+    /// A bounded count, stride or byte offset. Missing fields default to zero.
+    #[inline(never)]
+    fn whole(&self, o: usize, key: usize) -> usize {
+        self.real(o, key, 0.0).to_usize().min(1 << 40)
+    }
+
     /// The number under `key`, or `or`.
     #[inline(never)]
     fn real(&self, o: usize, key: usize, or: f64) -> Real {
@@ -387,22 +393,27 @@ impl<'a> Gltf<'a> {
         if k == 0 && b.is_empty() {
             b = self.bin;
         }
-        let whole = |o: usize, key: usize| j.real(o, key, 0.0).to_usize().min(1 << 40);
         let t = j.int(a, k!("componentType")).wrapping_sub(5120);
         let size = *SIZES.at(t & 7) as usize;
-        let (count, mut step) = (whole(a, k!("count")), whole(v, k!("byteStride")));
+        let (count, mut step) = (j.whole(a, k!("count")), j.whole(v, k!("byteStride")));
         if step == 0 {
             step = size.wrapping_mul(n);
         }
-        let mut i = whole(v, k!("byteOffset")).wrapping_add(whole(a, k!("byteOffset")));
+        let mut i = j.whole(v, k!("byteOffset")).wrapping_add(j.whole(a, k!("byteOffset")));
         // The highest number of the type may stand for 1.
-        let top = if t < 4 && w!("true").is(j.text(j.get(a, k!("normalized")))) { (if size == 1 { 255usize } else { 65535 }).rsh(1u32.minus((t & 1).u32())).f64() } else { 1.0 };
-        if t > 6 || count > b.len() || i.saturating_add(step.saturating_mul(count.saturating_sub(1))).saturating_add(size.wrapping_mul(n)) > b.len() {
+        let normalized = t < 4 && w!("true").is(j.text(j.get(a, k!("normalized"))));
+        let top = if normalized { (if size == 1 { 255usize } else { 65535 }).rsh(1u32.minus((t & 1).u32())).f64() } else { 1.0 };
+        if n > 3 || t > 6 || count > b.len() || i.saturating_add(step.saturating_mul(count.saturating_sub(1))).saturating_add(size.wrapping_mul(n)) > b.len() {
             return out;
         }
         while out.len() < count {
-            let x = |k: usize| if k < n { number(b, i.wrapping_add(size.wrapping_mul(k)), t, false) / top } else { rl(0.0) };
-            out.put(v3(x(0), x(1), x(2)));
+            let mut xyz = [rl(0.0); 3];
+            for k in 0..n {
+                let x = number(b, i.wrapping_add(size.wrapping_mul(k)), t, false) / top;
+                // The extra negative value of a signed byte or short also maps to -1.
+                *xyz.at_mut(k) = if normalized { fmax(x, rl(-1.0)) } else { x };
+            }
+            out.put(v3(xyz[0], xyz[1], xyz[2]));
             i = i.wrapping_add(step);
         }
         out
