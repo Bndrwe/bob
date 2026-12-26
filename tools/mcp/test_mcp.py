@@ -513,6 +513,22 @@ def test_preview_edges():
           "png: weight the last pixel by alpha over the full source area")
 
 
+def test_batch_output_case(d):
+    # A Linux working directory can export to a case-insensitive Windows drive.
+    m = load_server()
+    out = os.path.join(d, "case-output")
+    args = {"scripts": {"Frame": "red = box(1)", "frame": "blue = box(3)"}, "cwd": d, "out_dir": out}
+    with patch.object(m, "case_insensitive", return_value=True) as probe, patch.object(m, "run_bob") as run:
+        try:
+            m.tool_batch(args, None)
+        except m.ToolError as e:
+            check("frame" in str(e) and out in str(e) and not run.called and not os.listdir(out),
+                  "batch: refuse output aliases before running Bob")
+        else:
+            check(False, "batch: an output alias is a tool error")
+        probe.assert_called_once_with(out)
+
+
 def test_set_values():
     m = load_server()
     check(m.bob_value('a"b') == "'a\"b'", "sets: a value with a double quote uses single quotes")
@@ -679,6 +695,7 @@ def main():
         test_tools(c, d)
         test_edits(c, d)
         test_batch(c, d)
+        test_batch_output_case(d)
         test_live(c, d)
         c.close()
         test_timeout_and_cancel(d)
