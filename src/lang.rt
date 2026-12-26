@@ -5424,7 +5424,8 @@ fn sketch(name: &str, a: &Args) -> Result<Option<Value>, Fail> {
             o.put((u * c - v * s + at.x, u * s + v * c + at.y));
         }
         ls = Vec::new();
-        ls.put(flat::tidy(&o));
+        let outline = flat::tidy(&o);
+        if outline.len() >= 3 { ls.put(outline); } else { discard(outline); }
         free!(o);
     } else {
         ls = loops_at(a, 0, if k > 7 { w!("a") } else { w!("points") });

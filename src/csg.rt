@@ -1996,9 +1996,8 @@ pub fn area2(l: &Vec<(Real, Real)>) -> Real {
     let mut s = rl(0.0);
     let mut i = 0;
     while i < k {
-        let a = l[i];
-        let b = l[(i + 1) % k];
-        s += a.0 * b.1 - b.0 * a.1;
+        // Use a point of the loop as origin so a long translation cannot erase its area.
+        s += cross2(l[0], l[i], l[(i + 1) % k]);
         i = i.up();
     }
     s * 0.5
