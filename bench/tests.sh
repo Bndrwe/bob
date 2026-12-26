@@ -46,6 +46,37 @@ if ! python3 bench/test_live.py; then status=1; fi
 echo "== batch runs and --set (bench/test_batch.py)"
 if ! python3 bench/test_batch.py | grep -v '^ok '; then status=1; fi
 
+echo "== cuts and adds in a row (bench/test_chains.py)"
+if ! python3 bench/test_chains.py; then status=1; fi
+
+echo "== holes and blocks on parts of many faces (bench/test_dense_cuts.py)"
+if ! python3 bench/test_dense_cuts.py; then status=1; fi
+
+echo "== 2D sketches (bench/test_sketch.py)"
+if ! python3 bench/test_sketch.py; then status=1; fi
+
+echo "== unwrap UVs (bench/test_unwrap.py)"
+if ! python3 bench/test_unwrap.py; then status=1; fi
+
+echo "== smooth blends (bench/test_blend.py)"
+if ! python3 bench/test_blend.py; then status=1; fi
+
+echo "== shear, noise, scatter, caps, repair (bench/test_deform_more.py)"
+if ! python3 bench/test_deform_more.py; then status=1; fi
+
+echo "== assert and measuring (bench/test_assert.py)"
+if ! python3 bench/test_assert.py; then status=1; fi
+
+echo "== every other bench/test_*.py"
+# Not here: test_fbx.py needs an FBX build, test_cad_inspect.py the Python module OCP.
+rest() {
+    for t in bench/test_*.py; do
+        case "$t" in *_fbx.py | *_cad_inspect.py) continue ;; esac
+        grep -qF "$t; then" bench/tests.sh || grep -qF "$t |" bench/tests.sh || echo "$t"
+    done
+}
+if ! (rest | xargs -P "$JOBS" -I{} sh -c 'o=$(python3 {} 2>&1) && echo "ok {}" || { echo "$o" | tail -20; echo "FAIL {}"; exit 1; }'); then status=1; fi
+
 echo "== transparent render (RGBA, corner alpha 0, centre alpha 255)"
 tdir=$(mktemp -d)
 printf 'b = box(1, 1, 1)\nrender(size=(64, 36), spp=4, transparent=true)\n' > "$tdir/t.pipe"
@@ -79,6 +110,9 @@ rm -rf "$tdir"
 
 echo "== native Metal sources still translate (tools/metal/test_compat.py)"
 if ! python3 tools/metal/test_compat.py; then status=1; fi
+
+echo "== the FBX build still fits the sources (tools/fbx/test_build.py)"
+if ! python3 tools/fbx/test_build.py; then status=1; fi
 
 echo "== fuzz seeds $SEEDS"
 if ! python3 bench/fuzz.py run --seeds "$SEEDS" --jobs "$JOBS"; then status=1; fi

@@ -16,6 +16,17 @@ macro_rules! cat {
     }};
 }
 
+/// The same as `Words`, in one word: for an error or a note.
+macro_rules! words {
+    ($($piece:expr),* $(,)?) => {{
+        #[allow(unused_imports)]
+        use crate::text::Piece as _;
+        let mut out = crate::text::no_words();
+        $( ($piece).put_to(&mut *out); )*
+        out
+    }};
+}
+
 /// Appends its pieces to a `String`, with no `String` in between.
 macro_rules! put {
     ($out:expr, $($piece:expr),* $(,)?) => {{
@@ -23,6 +34,16 @@ macro_rules! put {
         use crate::text::Piece as _;
         let out: &mut String = &mut $out;
         $( ($piece).put_to(out); )*
+    }};
+}
+
+/// `math::discard` of local lists by their places, so that they are not copied for the call.
+macro_rules! free {
+    ($($list:ident),+) => {{
+        $(
+            crate::math::empty(&mut $list);
+            std::mem::forget($list);
+        )+
     }};
 }
 
@@ -46,24 +67,41 @@ macro_rules! t {
     }};
 }
 
+/// A message about what is wrong. It is packed with the texts in packed.rt, so that it takes 5 bytes here:
+/// run tools/text/pack.py after a change to one. Unpacking takes a while, so it is not for what is
+/// written often. It is a piece as `t!` is.
+macro_rules! m {
+    ($text:literal) => {{
+        const P: u32 = crate::text::message($text);
+        crate::text::Packed(P)
+    }};
+}
+
 mod anim;
 mod at;
+mod blend;
 mod conv;
 mod cli;
 mod csg;
 mod decimate;
 mod export;
+mod flat;
+mod files;
 mod inset;
 mod lang;
 mod math;
+mod gauge;
+mod mend;
 mod mesh;
 mod num;
 mod packed;
+mod read;
 mod ops;
 mod real;
 mod render;
 mod rig;
 mod text;
+mod unwrap;
 mod uv;
 
 #[unconfined]

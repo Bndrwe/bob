@@ -31,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 SERVER = os.path.join(HERE, "bob-mcp.py")
 VERBOSE = "-v" in sys.argv
 FAILS = []
+FBX = os.environ.get("BOB_FBX") == "1"
 
 NEAR_MISS = """units("mm")
 cup = cyl(40, 90, segs=48) | shell(3)
@@ -145,6 +146,9 @@ def test_protocol(c):
     names = [t["name"] for t in r["result"]["tools"]]
     check(names == ["spec", "eval", "render", "live_preview", "inspect"], "tools/list: %s" % names)
     check(len(json.dumps(r["result"]["tools"])) < 2800, "tool schemas stay small (%d chars)" % len(json.dumps(r["result"]["tools"])))
+    evaluation = r["result"]["tools"][1]
+    check(("shapes" in evaluation["inputSchema"]["properties"]) == FBX, "eval schema matches the FBX setting")
+    check((".fbx" in evaluation["description"]) == FBX, "eval formats match the FBX setting")
     modern = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
                         "io.modelcontextprotocol/clientCapabilities": {}}}
     r = c.request("server/discover", modern)
@@ -176,6 +180,9 @@ def test_tools(c, d):
     check("Bob-Pipe" in body(r) and not r["result"]["isError"], "spec returns the language reference")
     r = c.call("spec", {"topic": "materials"})
     check("subsurface" in body(r) and "Bob-Pipe" not in body(r), "spec: one topic")
+    if FBX:
+        r = c.call("spec", {"topic": "fbx"})
+        check("--shape" in body(r) and "FBX 7.4" in body(r), "spec: FBX help")
     r = c.call("spec", {"topic": "nope"})
     check(r["result"]["isError"], "spec: unknown topic is a tool error")
 
@@ -187,6 +194,18 @@ def test_tools(c, d):
     r = c.call("eval", {"script": JOINED, "cwd": d})
     check("almost touch" not in body(r) and re.search(r"^- cup: F=\d+ WT=ok g=1 vol=", body(r), re.M), "eval: joined handle, no warning, genus 1")
 
+    if FBX:
+        eye = "blink=0\neye=box(1,1,1-0.8*blink)"
+        r = c.call("eval", {"script": eye, "cwd": d, "out": ["eye.fbx"], "shapes": {"blink": 1}})
+        check(not r["result"]["isError"] and b"BlendShapeChannel" in open(os.path.join(d, "eye.fbx"), "rb").read(),
+              "eval: native FBX with a named shape")
+        r = c.call("eval", {"script": eye, "cwd": d, "out": ["eye.fbx"], "shapes": ["blink=1"]})
+        check(r["result"]["isError"] and "shapes must be an object" in body(r), "eval: bad shapes are refused")
+    else:
+        r = c.call("eval", {"script": JOINED, "cwd": d, "out": ["x.glb"], "shapes": {"test": 1}})
+        check(r["result"]["isError"] and "BOB_FBX" in body(r), "eval: stock server rejects shapes")
+        r = c.call("eval", {"script": JOINED, "cwd": d, "out": ["x.fbx"]})
+        check(r["result"]["isError"], "eval: stock server rejects FBX output")
     r = c.call("eval", {"script": NEAR_MISS, "cwd": d, "out": ["out/mug.glb", "out/mug.stl"], "scene": True})
     check(os.path.isfile(os.path.join(d, "out", "mug.glb")) and os.path.isfile(os.path.join(d, "out", "mug.stl")),
           "eval: exports into a new folder")
@@ -260,6 +279,34 @@ def test_tools(c, d):
     check(r["result"]["isError"] and "at most" in body(r), "render: bob's own error reaches the agent")
 
 
+def test_edits(c, d):
+    """A script is sent once: later calls name its file, and what changes in it."""
+    file = os.path.join(d, "kept", "cup.pipe")
+    text = "r = 0.5\ncup = cyl(r, 1)\n"
+    r = c.call("eval", {"path": "kept/cup.pipe", "script": text, "cwd": d})
+    check("vol=0.7804" in body(r) and open(file).read() == text, "edits: path keeps the script")
+    again = c.call("eval", {"path": "kept/cup.pipe", "cwd": d})
+    check(body(again) == body(r), "edits: path alone runs it again")
+    r = c.call("eval", {"path": "kept/cup.pipe", "edits": [["r = 0.5", "r = 1"], ["1)", "2)"]], "cwd": d})
+    check("vol=6.243" in body(r) and open(file).read() == "r = 1\ncup = cyl(r, 2)\n", "edits: done in turn, and kept")
+    r = c.call("render", {"path": file, "edits": ["r, 2", "r, 3"], "out": "cup.png", "size": "16x16", "spp": 1, "cwd": d})
+    check(len(images(r)) == 1 and "cyl(r, 3)" in open(file).read(), "edits: render takes them too, and one without a list round it")
+    r = c.call("eval", {"path": file, "sets": [{"r": 0.5}, {"r": 2}], "cwd": d})
+    check(body(r).startswith("2/2 ok"), "edits: a batch of a kept script")
+    for edits, why in (([["r = 1", "r = 9"], ["cup = cil", "x"]], "near it: cup = cyl(r, 3)"), ([["r", "q"]], "2 times"), ([["", "q"]], "not [old, new]"),
+                       ([["r = 1"]], "not [old, new]"), ("r", "a list")):
+        r = c.call("eval", {"path": file, "edits": edits, "cwd": d})
+        check(r["result"]["isError"] and why in body(r) and "r = 1\n" in open(file).read(), "edits: refused, the file as it was: " + body(r))
+    for args, why in (({"path": "none.pipe"}, "no such file"), ({"path": "cup.txt", "script": text}, ".pipe"), ({}, "missing argument"),
+                      ({"path": file, "scripts": {"a": text}}, "not both")):
+        r = c.call("eval", dict(args, cwd=d))
+        check(r["result"]["isError"] and why in body(r), "edits: " + body(r))
+    r = c.call("eval", {"script": text, "edits": [["r = 0.5", "r = 1"]], "cwd": d})
+    check("vol=3.121" in body(r), "edits: of a script sent along")
+    r = c.call("spec", {"topic": "gear, text3d"})
+    check("gear(teeth" in body(r) and "text3d(" in body(r) and "sheet(" not in body(r), "spec: some names, just their lines")
+
+
 def test_batch(c, d):
     sized = "w = 2\nh = 1\nplate = box(w, h, 0.2) | mat(\"steel\")\n"
     r = c.call("eval", {"script": sized, "sets": [{"w": 1}, {"w": 3, "h": 2}, "w=0"], "out_dir": "var", "cwd": d})
@@ -271,9 +318,10 @@ def test_batch(c, d):
     one = c.call("eval", {"script": sized.replace("w = 2\nh = 1", "w = 3\nh = 2"), "out": ["one.glb"], "cwd": d})
     same = open(os.path.join(d, "var", "model_1.glb"), "rb").read() == open(os.path.join(d, "one.glb"), "rb").read()
     check(not one["result"]["isError"] and same, "batch: a variant's GLB is byte-identical to the single run")
-    r = c.call("eval", {"scripts": {"cup": JOINED, "plate": SCENE}, "out_dir": "many", "ext": ["glb", "stl"], "cwd": d})
+    formats = ["glb", "stl", "fbx"] if FBX else ["glb", "stl"]
+    r = c.call("eval", {"scripts": {"cup": JOINED, "plate": SCENE}, "out_dir": "many", "ext": formats, "cwd": d})
     check(not r["result"]["isError"] and body(r).startswith("2/2 ok")
-          and all(os.path.isfile(os.path.join(d, "many", f)) for f in ("cup.glb", "cup.stl", "plate.glb", "plate.stl")),
+          and all(os.path.isfile(os.path.join(d, "many", name + "." + ext)) for name in ("cup", "plate") for ext in formats),
           "batch: several scripts, several formats")
     check(not [f for f in os.listdir(d) if f.startswith(".bob-batch-")], "batch: leaves no temporary scripts")
     r = c.call("eval", {"script": sized, "sets": [{"depth": 1}], "cwd": d})
@@ -298,6 +346,10 @@ def test_batch(c, d):
     r = c.call("eval", {"script": sized, "ext": ["stl"], "cwd": d})
     check(not r["result"]["isError"] and os.path.isfile(os.path.join(d, "model.stl")),
           "batch: ext alone writes model.<ext>, as in the CLI")
+    r = c.call("eval", {"script": "render(size=(32,24), spp=1, frames=2)\nb = box(1) | move(t,0,0)\n", "ext": ["png"], "cwd": d})
+    check(not r["result"]["isError"] and "<name>_0000.png" in body(r).splitlines()[0]
+          and all(os.path.isfile(os.path.join(d, "model_%04d.png" % i)) for i in range(2)),
+          "batch: the files hint names numbered PNG frames")
 
 
 def process_alive(pid):
@@ -500,6 +552,31 @@ def test_bad_workdir(d):
           "a working directory that is a file is a tool error")
 
 
+def test_home_paths(d):
+    home, work = os.path.join(d, "home"), os.path.join(d, "home_work")
+    os.mkdir(home)
+    os.mkdir(work)
+    c = Client({"HOME": home, "USERPROFILE": home}, cwd=work)
+    try:
+        r = c.call("eval", {"script": "x = box(1, 1, 1)\n", "out": ["~/a.stl"], "cwd": work})
+        check(os.path.isfile(os.path.join(home, "a.stl")) and
+              "wrote: " + os.path.join(home, "a.stl") in body(r), "home: eval out writes in ~")
+        c.call("eval", {"script": "x = box(1, 1, 1)\n", "out": [os.path.join(home, "b.stl")], "cwd": work})
+        r = c.call("inspect", {"path": "~/b.stl", "cwd": work})
+        check(not r["result"]["isError"] and "WT=ok" in body(r), "home: inspect path ~")
+        r = c.call("eval", {"scripts": {"cup": JOINED}, "out_dir": "~/many", "cwd": work})
+        check(os.path.isfile(os.path.join(home, "many", "cup.glb")) and
+              os.path.join(home, "many", "<name>.glb") in body(r).splitlines()[0],
+              "home: batch out_dir writes in ~ and names it")
+        r = c.call("render", {"script": SCENE, "out": "~/a.png", "size": "32x32", "spp": 1, "cwd": work})
+        check(os.path.isfile(os.path.join(home, "a.png")) and
+              "wrote: " + os.path.join(home, "a.png") in body(r) and len(images(r)) == 1,
+              "home: render out writes in ~, names it and shows it")
+        check(not os.path.exists(os.path.join(work, "~")), "home: nothing written under cwd/~/")
+    finally:
+        c.close()
+
+
 def test_windows_paths(d):
     m = load_server()
     cwd = r"C:\Users\ann\proj"
@@ -513,6 +590,9 @@ def test_windows_paths(d):
     check(m.wsl_path(r"\\wsl.localhost\Ubuntu\home\ann\a.png") == "/home/ann/a.png", "win: \\\\wsl.localhost path")
     check(m.wsl_path(r"\\wsl$\Ubuntu\tmp") == "/tmp", "win: \\\\wsl$ path")
     check(m.bob_path("../x.png", "/home/ann/p", "native", nt=False)[0] == "/home/ann/x.png", "posix: outside cwd -> absolute")
+    with patch.dict(os.environ, {"USERPROFILE": r"C:\Users\ann"}):
+        check(m.bob_path(r"~\a.png", r"D:\proj", "wsl", nt=True) ==
+              ("/mnt/c/Users/ann/a.png", r"C:\Users\ann\a.png"), "win: ~ expands to the user's home")
     try:
         m.bob_path(r"C:\100%\a.png", r"C:\x", "cmd", nt=True)
         check(False, "win: %% path through a generic bob.cmd is refused")
@@ -586,6 +666,7 @@ def main():
         c = Client(cwd=d)
         test_protocol(c)
         test_tools(c, d)
+        test_edits(c, d)
         test_batch(c, d)
         test_live(c, d)
         c.close()
@@ -597,6 +678,7 @@ def main():
         test_fold_copies()
         test_live_waits_for_its_own_script(d)
         test_bad_workdir(d)
+        test_home_paths(d)
         test_windows_paths(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)

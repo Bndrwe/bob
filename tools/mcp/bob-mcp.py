@@ -17,6 +17,7 @@ Environment:
 """
 
 import base64
+import difflib
 import hashlib
 import http.client
 import json
@@ -38,6 +39,9 @@ MODERN = ["2026-07-28"]
 LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 SUPPORTED = MODERN + LEGACY
 WINDOWS = os.name == "nt"
+FBX = os.environ.get("BOB_FBX") == "1"
+MESH_EXTS = (".glb", ".stl", ".obj", ".3mf") + ((".fbx",) if FBX else ())
+BATCH_EXTS = tuple(ext[1:] for ext in MESH_EXTS) + ("png",)
 IMAGE_BYTES = 700_000  # largest PNG sent back as-is (base64 grows it by a third)
 SHOW_WIDTH = 512  # default width of the picture sent back: images cost many tokens
 INSTRUCTIONS = (
@@ -46,77 +50,84 @@ INSTRUCTIONS = (
     "Relative paths are in cwd."
 )
 
-CWD = {"type": "string"}
-SCRIPT = {"type": "string"}
+STRING = {"type": "string"}
+BOOLEAN = {"type": "boolean"}
+STRINGS = {"type": "array", "items": STRING}
+SOURCE = {"script": STRING, "path": STRING, "edits": {"type": "array", "items": STRINGS}}
 TOOLS = [
     {
         "name": "spec",
-        "description": "Bob's language reference. topic: none for the core, or materials, scene, anim, rig, sculta, cli, all.",
-        "inputSchema": {"type": "object", "properties": {"topic": {"type": "string"}}},
+        "description": "Bob's language reference. topic: none for the core; names (gear thread) for just these; "
+        "or materials, scene, anim, rig, sculta, " + ("fbx, " if FBX else "") + "cli, all.",
+        "inputSchema": {"type": "object", "properties": {"topic": STRING}},
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "eval",
-        "description": "Run a script: warnings, then a line per part (F faces, WT=ok watertight or NO, pieces if not 1, g genus if not 0, "
-        "vol, bbox; like copies as one, name_0..9). out: files to write (.glb .stl .obj .3mf), the last part or all with scene=true. "
-        "Many models in one call: scripts {name: script} and/or sets [{var: value}, ...] (variants, replacing the script's "
-        "top-level var = ...); writes out_dir/<name>[_k].<ext>, a JSON line each.",
+        "description": "Run a script: warnings, then a line per part (see Check in spec; WT=NO leaks; like copies as one, name_0..9). "
+        "path (.pipe) keeps the script: then send only path, and edits [[old, new], ...]. "
+        f"out: files to write ({' '.join(MESH_EXTS)}), the last part or all with scene=true. "
+        "Many models: scripts {name: script} and/or sets [{var: value}, ...] (new "
+        "top-level values); writes out_dir/<name>[_k].<ext> (glb), a JSON line each.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "script": SCRIPT,
-                "out": {"type": "array", "items": {"type": "string"}},
-                "scene": {"type": "boolean"},
-                "scripts": {"type": "object", "additionalProperties": {"type": "string"}},
+                **SOURCE,
+                "out": STRINGS,
+                "scene": BOOLEAN,
+                "scripts": {"type": "object", "additionalProperties": STRING},
                 "sets": {"type": "array", "items": {"type": ["object", "string"]}},
-                "out_dir": {"type": "string"},
-                "ext": {"type": "array", "items": {"type": "string"}, "description": "default [\"glb\"]"},
-                "cwd": CWD,
+                "out_dir": STRING,
+                "ext": STRINGS,
+                "cwd": STRING,
             },
         },
     },
     {
         "name": "render",
-        "description": "Render a script to out (.png .gif .y4m) and show the PNG. preview: small and fast. "
-        "show: width sent back (default 512, 0 for none). frames>1 animates.",
+        "description": "Render script (or path, edits) to out (.png .gif .y4m) and show the PNG. preview: small. "
+        "fast: drawn, not ray traced, if the user wants it fast or a draft (tell them); not for photoreal. "
+        "size: WxH. show: width sent back (512; 0: none). frames>1 animates.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "script": SCRIPT,
-                "out": {"type": "string"},
-                "preview": {"type": "boolean"},
-                "size": {"type": "string", "description": "WxH"},
+                **SOURCE,
+                "out": STRING,
+                "preview": BOOLEAN,
+                "fast": BOOLEAN,
+                "size": STRING,
                 "spp": {"type": "integer"},
                 "frames": {"type": "integer"},
                 "show": {"type": "integer"},
-                "cwd": CWD,
+                "cwd": STRING,
             },
-            "required": ["script", "out"],
+            "required": ["out"],
         },
     },
     {
         "name": "live_preview",
-        "description": "Link to a live 3D view of path (.pipe) for the user, updated on every save. "
-        "script: write it to path first. lan: also a phone link.",
+        "description": "Link to a live view of path (.pipe) for the user, new on every save. "
+        "script: write it to path first. lan: also a phone link. fast: drawn.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "script": SCRIPT,
-                "lan": {"type": "boolean"},
-                "stop": {"type": "boolean"},
-                "cwd": CWD,
-            },
+            "properties": {"path": STRING, "script": STRING, "lan": BOOLEAN, "fast": BOOLEAN, "stop": BOOLEAN, "cwd": STRING},
             "required": ["path"],
         },
     },
     {
         "name": "inspect",
-        "description": "Check an .stl or .obj mesh (watertight, edges, genus, volume, bbox).",
-        "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "cwd": CWD}, "required": ["path"]},
+        "description": "Check an .stl or .obj mesh (watertight, genus, volume, bbox).",
+        "inputSchema": {"type": "object", "properties": {"path": STRING, "cwd": STRING}, "required": ["path"]},
         "annotations": {"readOnlyHint": True},
     },
 ]
+
+
+if FBX:
+    evaluation = next(tool for tool in TOOLS if tool["name"] == "eval")
+    evaluation["inputSchema"]["properties"]["shapes"] = {
+        "type": "object", "description": "for .fbx: {blink: 1}"
+    }
 
 
 class ToolError(Exception):
@@ -242,7 +253,7 @@ def bob_path(p, cwd, mode, nt=None):
     """
     nt = WINDOWS if nt is None else nt
     pm = __import__("ntpath") if nt else __import__("posixpath")
-    full = pm.normpath(pm.join(cwd, p))
+    full = pm.normpath(pm.join(cwd, pm.expanduser(p)))
     try:
         rel = pm.relpath(full, cwd)
     except ValueError:  # another drive on Windows
@@ -592,19 +603,75 @@ def prepare_out(p, cwd, mode, exts):
     return arg
 
 
+def edited(script, edits):
+    """The script with each [old, new] of edits done in turn. An old text that is not there just once is an
+    error, so that nothing else than what was meant changes."""
+    if not isinstance(edits, list):
+        raise ToolError("edits is a list of [old, new]")
+    for i, e in enumerate([edits] if edits and all(isinstance(x, str) for x in edits) else edits, 1):
+        if not isinstance(e, list) or len(e) != 2 or not all(isinstance(x, str) for x in e) or not e[0]:
+            raise ToolError("edit %d is not [old, new]; nothing was changed" % i)
+        n = script.count(e[0])
+        if n > 1:
+            raise ToolError("edit %d: its old text is there %d times: give more of it; nothing was changed" % (i, n))
+        if n == 0:
+            near = difflib.get_close_matches(e[0].strip().split("\n")[0], script.split("\n"), 1, 0.4)
+            raise ToolError("edit %d: its old text is not in the script; nothing was changed%s" % (i, "; near it: " + near[0] if near else ""))
+        script = script.replace(e[0], e[1])
+    return script
+
+
+def script_path(path, cwd):
+    if not path.lower().endswith(".pipe"):
+        raise ToolError("path must be a .pipe file")
+    return os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+
+
+def get_script(args, cwd):
+    """The script of a call: script, or else what path has, with the edits done. A path keeps it for the next call."""
+    script, path, edits = get_str(args, "script"), get_str(args, "path"), args.get("edits")
+    if path is None:
+        if script is None:
+            raise ToolError("missing argument: script, or path of a .pipe file that has it")
+        return script if edits is None else edited(script, edits)
+    full = script_path(path, cwd)
+    try:
+        old = None
+        if os.path.isfile(full):
+            with open(full, "r", encoding="utf-8") as f:
+                old = f.read()
+        elif script is None:
+            raise ToolError("%s: no such file; send script too, once" % full)
+        new = old if script is None else script
+        if edits is not None:
+            new = edited(new, edits)
+        if new != old:
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(new)
+    except (OSError, UnicodeDecodeError) as e:
+        raise ToolError("%s: %s" % (full, e))
+    return new
+
+
 _spec_cache = {}
 
 
 def tool_spec(args, job):
     topic = get_str(args, "topic") or ""
-    if not re.match(r"^[a-z]{0,12}$", topic):
-        raise ToolError("topic must be a word, such as materials")
-    if topic not in _spec_cache:
-        code, out, err = run_bob(["spec"] + ([topic] if topic else []), default_dir_or_home(), None, 60, job)
-        if code != 0:
-            raise ToolError((err or out).strip() or "bob spec failed")
-        _spec_cache[topic] = out
-    return [text(_spec_cache[topic])], False
+    if not re.match(r"^[A-Za-z0-9_=, -]{0,200}$", topic):
+        raise ToolError("topic is a word such as materials or gear, or several")
+    said, before = [], []
+    for word in dict.fromkeys(topic.replace(",", " ").split() or [""]):
+        if word not in _spec_cache:
+            code, out, err = run_bob(["spec"] + ([word] if word else []), default_dir_or_home(), None, 60, job)
+            if code != 0:
+                raise ToolError((err or out).strip() or "bob spec failed")
+            _spec_cache[word] = out.strip("\n")
+        # A line that is said of two of them comes once.
+        said += [l for l in _spec_cache[word].split("\n") if l not in before]
+        before = list(said)
+    return [text("\n".join(said))], False
 
 
 def default_dir_or_home():
@@ -642,12 +709,27 @@ def variant(d):
     return ";".join("%s=%s" % (k, bob_value(v)) for k, v in d.items())
 
 
+def shape_args(args):
+    if "shapes" not in args:
+        return []
+    if not FBX:
+        raise ToolError("shapes requires the FBX build and BOB_FBX=1")
+    shapes = args["shapes"]
+    if not isinstance(shapes, dict):
+        raise ToolError("shapes must be an object with one parameter per FBX blend shape")
+    argv = []
+    for key, value in shapes.items():
+        argv += ["--shape", variant({key: value})]
+    return argv
+
+
 def tool_batch(args, job):
     """Many models in one bob run: scripts {name: script}, each with every variant in sets."""
     scripts = args.get("scripts")
+    cwd = work_dir(args)
     if scripts is None:
-        scripts = {"model": get_str(args, "script", True)}
-    elif args.get("script") is not None:
+        scripts = {"model": get_script(args, cwd)}
+    elif any(args.get(k) is not None for k in ("script", "path", "edits")):
         raise ToolError("give script or scripts, not both")
     if not isinstance(scripts, dict) or not scripts or not all(isinstance(v, str) for v in scripts.values()):
         raise ToolError("scripts must be an object {name: script}")
@@ -659,11 +741,10 @@ def tool_batch(args, job):
         raise ToolError("sets must be a list")
     if args.get("out"):
         raise ToolError("a batch writes with out_dir and ext, not out")
-    cwd = work_dir(args)
     _, mode = find_bob()
     # --json: Bob prints JSON for a batch, but a lone script with no variants or
     # out_dir is not a batch, and would otherwise print its human report.
-    argv = ["eval", "--json"]
+    argv = ["eval", "--json"] + shape_args(args)
     for v in sets:
         argv += ["--variant", variant(v)]
     out_dir = get_str(args, "out_dir")
@@ -674,10 +755,11 @@ def tool_batch(args, job):
         raise ToolError("ext must be a list of file types")
     exts = [e.lower().lstrip(".") if isinstance(e, str) else e for e in exts]
     for e in exts:
-        if e not in ("glb", "stl", "obj", "3mf", "png"):
-            raise ToolError("ext is glb, stl, obj, 3mf or png")
+        if e not in BATCH_EXTS:
+            raise ToolError("ext is " + ", ".join(BATCH_EXTS[:-1]) + " or png")
     if out_dir:
         arg, full = bob_path(out_dir, cwd, mode)
+        out_dir = full
         try:
             os.makedirs(full, exist_ok=True)
         except OSError as e:
@@ -698,7 +780,7 @@ def tool_batch(args, job):
         code, out, err = run_bob(argv, cwd, None, timeout_for(max(120, 30 * n)), job)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    lines, good = [], 0
+    lines, good, frames = [], 0, False
     only = list(scripts)[0] if len(scripts) == 1 else None
     for line in out.splitlines():
         try:
@@ -709,6 +791,7 @@ def tool_batch(args, job):
         name = os.path.splitext(os.path.basename(named))[0] if named else (only or "")
         if sets:  # bob runs each script's variants in order: name_0, name_1, ...
             name = "%s_%d" % (name, len(lines) % len(sets))
+        frames = frames or len(rep.get("written") or []) > len(exts)  # one PNG per frame
         for key in ("elapsed_ms", "written", "set"):
             rep.pop(key, None)
         if isinstance(rep.get("parts"), dict):
@@ -719,6 +802,8 @@ def tool_batch(args, job):
     if exts:
         where = os.path.normpath(os.path.join(cwd, out_dir)) if out_dir else cwd
         head += "; files: " + os.path.join(where, "<name>." + "|".join(exts))
+        if frames:
+            head += " (frames: <name>_0000.png, ...)"
     body = [head] + ([err.strip()] if err.strip() else []) + [json.dumps(x, separators=(",", ":")) for x in lines]
     return [text("\n".join(body))], good < n
 
@@ -726,17 +811,17 @@ def tool_batch(args, job):
 def tool_eval(args, job):
     if any(args.get(k) is not None for k in ("scripts", "sets", "out_dir")) or args.get("ext"):
         return tool_batch(args, job)
-    script = get_str(args, "script", True)
     cwd = work_dir(args)
+    script = get_script(args, cwd)
     _, mode = find_bob()
-    argv = ["eval"]
+    argv = ["eval"] + shape_args(args)
     outs = args.get("out") or []
     if isinstance(outs, str):
         outs = [outs]
     if not isinstance(outs, list) or not all(isinstance(o, str) for o in outs):
         raise ToolError("out must be a list of file paths")
     for o in outs:
-        argv += ["--out", prepare_out(o, cwd, mode, (".glb", ".stl", ".obj", ".3mf"))]
+        argv += ["--out", prepare_out(o, cwd, mode, MESH_EXTS)]
     if args.get("scene"):
         argv.append("--scene")
     argv.append("-")
@@ -746,22 +831,22 @@ def tool_eval(args, job):
     lines = [l for l in out.splitlines() if not l.startswith(("OK [", "wrote "))]
     msg, failed = "\n".join([l for l in [err.strip()] + lines if l]) or "(no output, exit code %d)" % code, code != 0
     if outs and not failed:
-        msg += "\nwrote: " + ", ".join(os.path.normpath(os.path.join(cwd, o)) for o in outs)
+        msg += "\nwrote: " + ", ".join(os.path.normpath(os.path.join(cwd, os.path.expanduser(o))) for o in outs)
     return [text(msg)], failed
 
 
 def render_paths(cwd, out, written, path=os.path):
     """Bob writes every frame next to out. Keep the host directory, since Bob may
     report a WSL path like /mnt/d/renders/a_0000.png, and take just the filenames."""
-    target = path.normpath(path.join(cwd, out))
+    target = path.normpath(path.join(cwd, path.expanduser(out)))
     parent = path.dirname(target)
     return [path.join(parent, path.basename(w)) for w in written] or [target]
 
 
 def tool_render(args, job):
-    script = get_str(args, "script", True)
     out = get_str(args, "out", True)
     cwd = work_dir(args)
+    script = get_script(args, cwd)
     _, mode = find_bob()
     argv = ["eval", "--json", "--render", prepare_out(out, cwd, mode, (".png", ".gif", ".y4m"))]
     size = get_str(args, "size")
@@ -777,6 +862,8 @@ def tool_render(args, job):
         argv += ["--frames", str(frames)]
     if args.get("preview"):
         argv.append("--preview")
+    if args.get("fast"):
+        argv.append("--fast")
     show = get_int(args, "show", 0, 8192)
     show = SHOW_WIDTH if show is None else show
     argv.append("-")
@@ -854,36 +941,26 @@ def script_id(script):
 
 def tool_live(args, job):
     cwd = work_dir(args)
-    full = os.path.normpath(os.path.join(cwd, os.path.expanduser(get_str(args, "path", True))))
+    path = get_str(args, "path", True)
     if args.get("stop"):
+        full = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
         with _previews_lock:
             return [text("closed" if close_preview(full) else "it was not open")], False
-    if not full.lower().endswith(".pipe"):
-        raise ToolError("path must be a .pipe file")
+    full = script_path(path, cwd)
     here = os.path.dirname(os.path.realpath(__file__))
     live = next((p for p in (os.path.join(here, "bob-live.py"), os.path.join(here, "..", "live", "bob-live.py")) if os.path.isfile(p)), None)
     if live is None:
         raise ToolError("bob-live.py is not beside bob-mcp.py; run Bob's installer again")
-    script = get_str(args, "script")
-    lan = bool(args.get("lan"))
+    lan, fast = bool(args.get("lan")), bool(args.get("fast"))
     with _previews_lock:
         proc, info = _previews.get(full, (None, None))
-        if proc is not None and (proc.poll() is not None or (lan and "lan" not in info)):
+        if proc is not None and (proc.poll() is not None or (lan and "lan" not in info) or fast != ("fast" in info)):
             close_preview(full)
             proc = None
-        if script is not None:
-            try:
-                if not os.path.isfile(full) or read_script(full) != script:
-                    os.makedirs(os.path.dirname(full), exist_ok=True)
-                    with open(full, "w", encoding="utf-8") as f:
-                        f.write(script)
-            except OSError as e:
-                raise ToolError("cannot write %s: %s" % (full, e))
-        elif not os.path.isfile(full):
-            raise ToolError("%s: no such file" % full)
+        get_script(args, cwd)
         if proc is None:
             proc = subprocess.Popen(
-                [sys.executable, live, full, "--json", "--stdin", "--cwd", cwd] + (["--lan"] if lan else []),
+                [sys.executable, live, full, "--json", "--stdin", "--cwd", cwd] + (["--lan"] if lan else []) + (["--fast"] if fast else []),
                 cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 creationflags=0x08000000 if WINDOWS else 0,
             )
@@ -891,6 +968,8 @@ def tool_live(args, job):
                 info = json.loads(proc.stdout.readline())
             except ValueError:
                 raise ToolError("the live preview did not start: " + proc.stderr.read().decode("utf-8", "replace").strip()[-500:])
+            if fast:
+                info["fast"] = True
             _previews[full] = (proc, info)
     end = time.monotonic() + 30
     want = None

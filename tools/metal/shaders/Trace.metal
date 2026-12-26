@@ -6,7 +6,7 @@ inline float3 limit_energy(float3 v, float cap) {
 }
 
 // eval_material() at p on triangle tri. A part that bind() bent has it as it was before the bend, so
-// that patterns stay on it. The direction of brushed grooves does not turn back, unlike on the CPU.
+// that patterns and brushed grooves stay on it.
 inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 p, thread float3 &n,
                        uint tri, float3 d, float fp, float pix) {
     uint rest = as_type<uint>(raw.sssRadius.w);
@@ -28,9 +28,9 @@ inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 
             float3 u = e1*s2.y - e2*s1.y, v = e2*s1.x - e1*s2.x;
             sheet.at = at + s1*uv.x + s2*uv.y;
             sheet.at.z = max(pix * abs(turn) / max(min(length(u), length(v)), 1e-30f), 1e-9f);
-            // Where all of a triangle has one colour, turn is 0.
-            sheet.u = unit(turn < 0.0f ? -u : u);
-            sheet.v = unit(turn < 0.0f ? -v : v);
+            // Where all of a triangle has one colour, turn is 0; match CPU V3::norm().
+            sheet.u = unit_or_z(turn < 0.0f ? -u : u);
+            sheet.v = unit_or_z(turn < 0.0f ? -v : v);
         }
     }
     if (rest == 0u) return eval_material(raw, p, n, d, fp, sc.info, sc.pixels, sheet);
@@ -40,6 +40,7 @@ inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 
     sheet.u = to * (from * sheet.u);
     sheet.v = to * (from * sheet.v);
     Mat m = eval_material(raw, a + r1*uv.x + r2*uv.y, n, to * (from * d), fp, sc.info, sc.pixels, sheet);
+    m.bt = transpose(from) * (transpose(to) * m.bt);
     n = transpose(from) * (transpose(to) * n);
     return m;
 }
@@ -186,7 +187,7 @@ struct Path {
     bool guide, opaque;
     bool missed;        // nothing but a transparent background in this sample
 #ifdef BOB_FUR
-    bool fur, coat;     // the last thing met was a strand, and the first
+    bool fur;           // the last thing met was a strand
     uint more;          // strands met: light coats are light by what goes from strand to strand
 #endif
 #ifdef BOB_AIR
@@ -206,7 +207,7 @@ inline void path_start(thread Path &path, float3 o, float3 d) {
     path.guide = true;
     path.opaque = path.missed = false;
 #ifdef BOB_FUR
-    path.fur = path.coat = false;
+    path.fur = false;
     path.more = 0u;
 #endif
 #ifdef BOB_AIR
@@ -364,10 +365,11 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
     if (guide && (!mirror || bounce >= 3)) {
         albedo = tint*m.base;
         normal = n;
-        guide = false;
 #ifdef BOB_FUR
-        path.coat = s.strand;
+        // Of a strand how far off it is, in pixels, as that tells it from others, and a mark no normal has.
+        if (s.strand) normal = float3(log(travel) / cfg.params.z, 0.0f, 100.0f);
 #endif
+        guide = false;
     }
     if (max3(m.emit) > 0.0f && s.front && !counted) {
         float w = 1.0f;
@@ -591,9 +593,6 @@ inline void add_sample(const thread Path &path, thread Output &sum, thread uint 
     if (!all(isfinite(albedo))) albedo = 0.0f;
     if (!all(isfinite(normal))) normal = 0.0f;
     sum.color.xyz += c;
-#ifdef BOB_FUR
-    if (path.coat) sum.color.w += 1.0f;
-#endif
     sum.squares.xyz += float3(dot(c,c), dot(albedo,albedo), dot(normal,normal));
     sum.albedo.xyz += albedo;
     sum.normal.xyz += normal;

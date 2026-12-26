@@ -24,30 +24,41 @@ leave a hair between the lips of a shut mouth.
 usage: glb_shapes.py BASE.glb OUT.glb NAME=VERSION.glb [NAME=VERSION.glb ...]
 """
 import argparse
+from collections import Counter
 import math
 import struct
 import sys
 
-from glb_uv import FLOAT, read_glb, write_glb
+from glb_uv import FLOAT, packed_numbers, read_glb, write_glb
 
 SIZES = {5120: ('b', 1), 5121: ('B', 1), 5122: ('h', 2), 5123: ('H', 2), 5125: ('I', 4), FLOAT: ('f', 4)}
 PARTS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 
 
-def items(doc, binary, index):
-    """An accessor's items: [bytes]."""
+def _layout(doc, index):
     acc = doc['accessors'][index]
     if 'sparse' in acc or 'bufferView' not in acc:
         raise ValueError(f'accessor {index}: expected plain data')
     size = SIZES[acc['componentType']][1] * PARTS[acc['type']]
     view = doc['bufferViews'][acc['bufferView']]
     start, step = view.get('byteOffset', 0) + acc.get('byteOffset', 0), view.get('byteStride', size)
+    return start, step, size
+
+
+def items(doc, binary, index):
+    """An accessor's items: [bytes]."""
+    acc = doc['accessors'][index]
+    start, step, size = _layout(doc, index)
     return [bytes(binary[start + i * step:start + i * step + size]) for i in range(acc['count'])]
 
 
 def numbers(doc, binary, index):
     acc = doc['accessors'][index]
     form = f"<{PARTS[acc['type']]}{SIZES[acc['componentType']][0]}"
+    start, step, _ = _layout(doc, index)
+    packed = packed_numbers(binary, form, start, step, acc['count'])
+    if packed is not None:
+        return packed
     return [struct.unpack(form, raw) for raw in items(doc, binary, index)]
 
 
@@ -98,6 +109,17 @@ def partners(base, version):
     the triangles beside it put them is turned by one corner."""
     if len(base) != len(version):
         return None
+    # Straight through if every occurrence of a point still agrees. This is
+    # the first choice of follow() and needs no triangle neighbourhoods.
+    if len(base) % 3 == 0:
+        direct = {}
+        for p, q in zip(base, version):
+            if direct.setdefault(p, q) != q:
+                break
+        else:
+            return list(range(len(base)))
+        del direct
+
     around, count = {}, len(base) // 3
     for c, p in enumerate(base):
         around.setdefault(p, []).append(c // 3)
@@ -149,6 +171,18 @@ def add_shapes(doc, binary, versions, least=1e-6):
     for name, other, _ in versions:
         if [m.get('name', f'mesh {i}') for i, m in enumerate(other.get('meshes', []))] != names:
             raise ValueError(f'{name}: not the same parts as the first model')
+    # glb_uv can give instances separate UVs but shared geometry. Splitting a vertex
+    # for a shape must not change the indices or attributes of the next instance.
+    uses = Counter(i for mesh in meshes for prim in mesh['primitives']
+                   for i in (*prim['attributes'].values(), prim.get('indices')))
+
+    def private(index):
+        if uses[index] == 1:
+            return index
+        uses[index] -= 1
+        doc['accessors'].append(doc['accessors'][index].copy())
+        return len(doc['accessors']) - 1
+
     out = {}
     for k, mesh in enumerate(meshes):
         prim = one_part(mesh, names[k])
@@ -174,6 +208,8 @@ def add_shapes(doc, binary, versions, least=1e-6):
                 new[key] = len(first)
                 first.append(c)
             order.append(new[key])
+        prim['attributes'] = {key: private(i) for key, i in prim['attributes'].items()}
+        prim['indices'] = private(prim['indices'])
         for index in prim['attributes'].values():
             acc, old = doc['accessors'][index], items(doc, binary, index)
             acc.update(bufferView=append(doc, binary, b''.join(old[idx[c]] for c in first)), count=len(first))
@@ -188,7 +224,9 @@ def add_shapes(doc, binary, versions, least=1e-6):
             'NORMAL': vectors(doc, binary, [less(n[c], nrm[c]) for c in first])} for _, p, n in moved]
         mesh['weights'] = [0] * len(moved)
         mesh.setdefault('extras', {})['targetNames'] = [name for name, *_ in moved]
-        out[names[k]] = [name for name, *_ in moved]
+        # UV-mapped instances can share a name. Keep the shapes of every such mesh.
+        reported = out.setdefault(names[k], [])
+        reported.extend(name for name, *_ in moved if name not in reported)
     doc['buffers'][0]['byteLength'] = len(binary)
     idle = [name for name, *_ in versions if not any(name in s for s in out.values())]
     if idle:

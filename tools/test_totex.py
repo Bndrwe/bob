@@ -72,6 +72,26 @@ class TextureTests(unittest.TestCase):
         im.putdata([0.0, 1.0])
         self.assertEqual(list(rgb8(im).getdata()), [(0, 0, 0), (255, 255, 255)])
 
+    def test_signed_tiff_keeps_positive_heights_and_clamps_negative_ones(self):
+        for heights, expected in (
+            ([-1, 0, 32768, 65535], [0, 0, 128, 255]),
+            ([-1, 0, 50000, 100000], [0, 0, 127, 255]),
+            ([-5, -4, -3, -2], [0, 0, 0, 0]),
+        ):
+            with self.subTest(heights=heights), tempfile.TemporaryDirectory() as d:
+                # Compare the emitted Radiance texture with an equivalent 8-bit map.
+                outputs = []
+                for mode, samples in (("I", heights), ("L", expected)):
+                    src = os.path.join(d, mode + ".tiff")
+                    out = os.path.join(d, mode + ".hdr")
+                    im = Image.new(mode, (8, 2))
+                    im.putdata(samples * 4)
+                    im.save(src)
+                    main([src, out, "--linear"])
+                    with open(out, "rb") as f:
+                        outputs.append(f.read())
+                self.assertEqual(*outputs)
+
     def convert(self, im, *args):
         with tempfile.TemporaryDirectory() as d:
             src, out = os.path.join(d, "in.png"), os.path.join(d, "out.hdr")
@@ -83,6 +103,26 @@ class TextureTests(unittest.TestCase):
         self.assertIsNotNone(head)
         h, w = int(head.group(1)), int(head.group(2))
         return w, h, data[head.end():]
+
+    def test_main_applies_photo_orientation(self):
+        # Compare with the same decoded JPEG physically turned before conversion.
+        im = Image.new("RGB", (32, 16), "blue")
+        im.paste("red", (0, 0, 16, 8))
+        with tempfile.TemporaryDirectory() as d:
+            src, out = os.path.join(d, "in.jpg"), os.path.join(d, "out.hdr")
+            for orientation, op in [(6, Image.Transpose.ROTATE_270), (2, Image.Transpose.FLIP_LEFT_RIGHT)]:
+                with self.subTest(orientation=orientation):
+                    exif = im.getexif()
+                    exif[274] = orientation
+                    im.save(src, exif=exif)
+                    with Image.open(src) as photo:
+                        expected = photo.transpose(op)
+                    expected.info.clear()
+                    main([src, out, "--max", "16"])
+                    with open(out, "rb") as f:
+                        data = f.read()
+                    w, h, body = self.convert(expected, "--max", "16")
+                    self.assertTrue(data.endswith(b"-Y %d +X %d\n" % (h, w) + body))
 
     def test_main_writes_readable_scanlines(self):
         w, h, body = self.convert(Image.new("RGB", (100, 50), (200, 100, 50)))

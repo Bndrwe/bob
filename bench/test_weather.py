@@ -49,6 +49,14 @@ class Weather(unittest.TestCase):
         open_, snow = (picture(FAR + CAM + "world(color=(0.05,0.05,0.05))\n" + SUN + s + look()) for s in ("", "snow(3, fog=0, drift=0)\n"))
         self.assertGreater(apart(open_, snow), 0.8)
 
+    def test_a_lamp_lights_what_falls_near_it(self):
+        # What falls stands out in the scene. When the way to it got lost, all of it was lit as if it were
+        # at the camera: a lamp there was the brightest, and one two metres ahead was weaker.
+        for what in ("snow", "rain"):
+            here, ahead = (mean(picture(FAR + CAM + DARK + "light('point', at=(0,%d,1.5), power=40, radius=0.05)\n%s(3, fog=0, drift=0)\n" % (y, what) + look(1))) for y in (-4, -2))
+            self.assertGreater(here, 0, what)
+            self.assertGreater(ahead, 2 * here, what)
+
     def test_wind_drives_what_falls(self):
         for what in ("snow", "rain"):
             calm, storm = (slant(picture(FAR + CAM + DARK + SUN + "%s(2, wind=(%s,0,0), gust=0, fog=0, drift=0)\n" % (what, k) + look())) for k in (0, 25))
@@ -104,6 +112,15 @@ class Weather(unittest.TestCase):
             r = evaluate("p = box(1)\n" + call + "\n")
             self.assertNotEqual(r.returncode, 0, call)
             self.assertIn(told, r.stdout + r.stderr)
+
+    def test_the_denoiser_stays_inside_the_frame(self):
+        # In fog the last columns were mixed with other numbers of the row and up to 30 of 255 off:
+        # the denoiser looks at eight pixels at a time, and the last of them can be past the edge.
+        scene = "p = box(1)\nsky()\nfog(0.02)\ncamera((0,-6,1.7), (0,0,1.7), fov=50)\nrender(size=(%d,48), spp=%d, denoise=%s, threads=2)\n"
+        for w in (81, 83):
+            plain, clean = (picture(scene % (w, *how)) for how in ((256, "false"), (4, "true")))
+            off = [max(abs(a - b) for a, b in zip(p, q)) for i, (p, q) in enumerate(zip(plain, clean)) if i % w >= w - 12]
+            self.assertLess(sum(x > 6 for x in off), 9, w)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ _PALETTE = bytes(
 )
 
 
-def _gif(stream, rgb, fps, first):
+def _gif(stream, rgb, fps, frame):
     h, w = rgb.shape[:2]
     dither = np.tile(_BAYER * 510 + 255, ((h + 3) // 4, (w + 3) // 4))[:h, :w]
     indices = np.zeros((h, w), np.uint8)
@@ -44,10 +44,11 @@ def _gif(stream, rgb, fps, first):
         indices += (value // 8160 * stride).astype(np.uint8)
     image = Image.fromarray(indices)
     image.putpalette(_PALETTE)
-    if first:
+    if frame == 0:
         header, _ = GifImagePlugin.getheader(image, info={"loop": 0})
         stream.writelines(header)
-    delay_ms = 10 * max(2, 100 // fps)
+    # Round frame boundaries as in src/export.rt so 30 fps gets 3, 3, 4 centiseconds.
+    delay_ms = 10 * max(2, (frame + 1) * 100 // fps - frame * 100 // fps)
     stream.writelines(GifImagePlugin.getdata(image, duration=delay_ms, disposal=1))
 
 
@@ -58,11 +59,14 @@ def _y4m(stream, rgb, fps, first):
     stream.write(b"FRAME\n")
     # Bob's full-range BT.601 integer coefficients. Downsample chroma before
     # rounding, extending the last row or column for odd frame dimensions.
+    # Keep strips near 64K pixels without splitting a 2x2 chroma block.
+    rows = 2 * max(1, 32768 // max(1, w))
     for plane, weights in enumerate(((77, 150, 29), (-43, -85, 128), (128, -107, -21))):
-        for start in range(0, h, 128):
-            a = rgb[start : start + 128] @ np.array(weights, np.int32)
+        for start in range(0, h, rows):
+            a = rgb[start : start + rows] @ np.array(weights, np.int32)
             if plane:
-                a = np.pad(a, ((0, len(a) % 2), (0, w % 2)), mode="edge")
+                if len(a) % 2 or w % 2:
+                    a = np.pad(a, ((0, len(a) % 2), (0, w % 2)), mode="edge")
                 a = a[::2, ::2] + a[1::2, ::2] + a[::2, 1::2] + a[1::2, 1::2]
                 a = np.minimum(255, 128 + (a + 512) // 1024)
             else:
@@ -145,8 +149,10 @@ def render_animation(
                             size = result.shape[:2]
                         elif result.shape[:2] != size:
                             raise ValueError("Video frame dimensions must stay constant")
-                        writer = _gif if ext == ".gif" else _y4m
-                        writer(stream, _rgb(result), rate, k == 0)
+                        if ext == ".gif":
+                            _gif(stream, _rgb(result), rate, k)
+                        else:
+                            _y4m(stream, _rgb(result), rate, k == 0)
                     del result
                     reports.append(
                         dict(stats, frame=k, bob_scene_ms=scene_ms, encode_ms=_ms(encode))

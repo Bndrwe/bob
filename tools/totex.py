@@ -12,7 +12,7 @@ import math
 import re
 import sys
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageOps
 
 
 # Radiance packets contain 4..127 repeated bytes or 1..128 literal bytes.
@@ -82,13 +82,19 @@ def rgb8(im):
         hi = max(vals, default=0.0)
         scale = 255 / hi if hi > 1 else 255
         im = Image.frombytes("L", im.size, bytes(min(255, max(0, round(v * scale))) for v in vals))
+    elif im.mode in ("I;16", "I;16L", "I;16B", "I;16N"):
+        # The high byte is exactly v >> 8, without expanding each sample to 32 bits.
+        big = im.mode == "I;16B" or (im.mode == "I;16N" and sys.byteorder == "big")
+        high = 0 if big else 1
+        im = Image.frombytes("L", im.size, im.tobytes()[high::2])
     elif im.mode.startswith("I"):
-        vals = array.array("I", im.convert("I").tobytes())
+        # Pillow mode I stores signed integers, so negatives must not set the peak.
+        vals = array.array("i", im.convert("I").tobytes())
         hi = max(vals, default=0)
         if hi > 65535:
-            im = Image.frombytes("L", im.size, bytes(v * 255 // hi for v in vals))
+            im = Image.frombytes("L", im.size, bytes(v * 255 // hi if v > 0 else 0 for v in vals))
         else:
-            im = Image.frombytes("L", im.size, bytes(v >> 8 for v in vals))
+            im = Image.frombytes("L", im.size, bytes(v >> 8 if v > 0 else 0 for v in vals))
     return im.convert("RGB")
 
 
@@ -96,7 +102,9 @@ def main(a):
     if len(a) < 2:
         sys.exit(__doc__)
     cap = int(a[a.index("--max") + 1]) if "--max" in a else 1024
-    im = rgb8(Image.open(a[0]))
+    with Image.open(a[0]) as source:
+        # Radiance has no EXIF orientation tag, so bake it into the pixels.
+        im = rgb8(ImageOps.exif_transpose(source))
     s = min(1.0, cap / max(im.size))
     if s < 1:
         im = im.resize((max(8, round(im.width * s)), max(8, round(im.height * s))), Image.LANCZOS)

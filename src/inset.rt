@@ -3,18 +3,18 @@
 
 use crate::at::cold::{At, AtMut};
 use crate::conv::{Strict, ToU32};
-use crate::csg::{pierced, seg_cross, triangulate_loops, uf_find};
+use crate::csg::{pierced, seg_cross, triangulate_loops};
 use crate::math::*;
 use crate::mesh::*;
 use crate::ops::{close, corner, crosses};
 use crate::real::{rl, Real};
-use crate::text::{st, which};
+use crate::text::{Fail, which};
 
 type P = (Real, Real);
 
 /// Whether sel picks a face with the normal n; "" picks each one.
 #[inline(never)]
-fn picked(sel: &str, n: V3) -> bool {
+pub fn picked(sel: &str, n: V3) -> bool {
     if sel.is_empty() {
         return true;
     }
@@ -53,14 +53,14 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
             let k = if j.up() < f.len() { j.up() } else { 0 };
             let (p, q) = ((*f.at(j)), (*f.at(k)));
             e.put(Rim(p as usize, b.plus(k), fi, 0));
-            keys.put(if p < q { pkey(p, q) } else { pkey(q, p) });
+            keys.put(ekey(p, q));
             j = j.up();
         }
         fi = fi.up();
     }
     let nh = e.len();
-    let ord = sort_order(&keys);
-    let mut side: Vec<usize> = iota(fi);
+    let mut ord = sort_order(&keys);
+    let mut side = iota32(fi.u32());
     let mut ok = true;
     let mut i = 0;
     while i < nh {
@@ -73,9 +73,8 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
             e.at_mut(a).3 = b;
             e.at_mut(b).3 = a;
             let (f, g) = (e.at(a).2, e.at(b).2);
-            if norm.at(f).dot(*norm.at(g)) > rl(1.0 - 1e-9) {
-                let r = uf_find(&mut side, f);
-                (*side.at_mut(r)) = uf_find(&mut side, g);
+            if norm.at(f).dot_far(&*norm.at(g)) > rl(1.0 - 1e-9) {
+                fuse(&mut side, f, g);
             }
         } else {
             ok = false;
@@ -87,13 +86,10 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
         i = j;
     }
     for h in e.iter_mut() {
-        h.2 = uf_find(&mut side, h.2);
+        h.2 = find(&mut side, h.2);
     }
     e.put(Rim(usize::MAX, nh, usize::MAX, nh));
-    discard(norm);
-    discard(side);
-    discard(ord);
-    discard(keys);
+    free!(norm, side, ord, keys);
     (e, ok)
 }
 
@@ -111,7 +107,7 @@ pub fn around(e: &Vec<Rim>, h: usize) -> usize {
 /// The edge from the start to the end of h.
 #[inline(never)]
 pub fn along(m: &Mesh, e: &Vec<Rim>, h: usize) -> V3 {
-    m.verts.at(e.at(e.at(h).1).0).sub((*m.verts.at(e.at(h).0)))
+    m.verts.at(e.at(e.at(h).1).0).sub_far(&(*m.verts.at(e.at(h).0)))
 }
 
 /// The next edge between two sides after h, along the outline of the side of h.
@@ -144,18 +140,18 @@ pub fn zeros(n: usize) -> Vec<V3> {
 /// straight edge between two sides is left out.
 #[inline(never)]
 pub fn flat_sides(m: &Mesh) -> Option<(Vec<Rim>, Vec<V3>)> {
-    let (e, ok) = half_edges(m, "");
+    let (mut e, ok) = half_edges(m, "");
     let nh = e.len().minus(1);
     let mut norm = zeros(m.faces.len());
     // Each side's normal from the areas of its faces.
     let mut h = 0;
     while h < nh && ok {
         let s = e.at(h).2;
-        let p = m.verts.at(e.at(h).0).sub((*m.verts.at(0)));
-        (*norm.at_mut(s)) = norm.at(s).add(p.cross(along(m, &e, h)));
+        let p = m.verts.at(e.at(h).0).sub_far(&(*m.verts.at(0)));
+        (*norm.at_mut(s)) = norm.at(s).add(p.cross_far(&along(m, &e, h)));
         h = h.plus(1);
     }
-    let mut out: Vec<Rim> = room(nh);
+    let mut out: Vec<Rim> = Vec::with_capacity(nh);
     while out.len() < nh && ok {
         let h = out.len();
         let mut r = Rim(usize::MAX, 0, usize::MAX, 0);
@@ -173,7 +169,7 @@ pub fn flat_sides(m: &Mesh) -> Option<(Vec<Rim>, Vec<V3>)> {
     for n in norm.iter_mut() {
         *n = n.norm();
     }
-    discard(e);
+    free!(e);
     if ok { Some((out, norm)) } else { None }
 }
 
@@ -181,11 +177,11 @@ pub fn flat_sides(m: &Mesh) -> Option<(Vec<Rim>, Vec<V3>)> {
 /// one side. The old boundary stays in place, so two adjacent sides can both get borders
 /// without a seam.
 #[inline(never)]
-pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<(), String> {
+pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<(), Fail> {
     if !amt.is_finite() || amt <= rl(0.0) || !depth.is_finite() {
-        return Err(t!("inset: expected a positive amount and a finite depth").text());
+        return Err(m!("inset: expected a positive amount and a finite depth").fail());
     }
-    let (e, _) = half_edges(m, sel);
+    let (mut e, _) = half_edges(m, sel);
     // The edges on the outline of each side.
     let mut rims = lists(m.faces.len());
     let mut h = 0;
@@ -197,41 +193,40 @@ pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<()
         h = h.plus(1);
     }
     let count = m.verts.len();
+    let area = m.area();
     let mut seen = filled(e.len(), false);
     let mut ok = true;
     // A side goes where the first of its faces was.
     let mut h = 0;
     for f in std::mem::replace(&mut m.faces, Vec::new()) {
         if picked(sel, m.face_normal(&f)) {
-            let hs = std::mem::replace(rims.at_mut(e.at(h).2), Vec::new());
+            let mut hs = std::mem::replace(rims.at_mut(e.at(h).2), Vec::new());
             h = h.plus(f.len());
             ok = ok && (hs.is_empty() || inset_side(m, &e, &hs, &mut seen, m.face_normal(&f), amt, depth));
-            discard(hs);
+            free!(hs);
             discard(f);
         } else {
             m.faces.put(f);
         }
     }
-    discard(seen);
-    discard(rims);
-    discard(e);
-    let bad = if !ok {
-        "inset: a flat side has no room for a border this wide; use a smaller amount"
+    free!(seen, e);
+    // Borders that overlap with their sides in line, as in a neck narrower than two of them, do not
+    // cross: the side lies over itself there.
+    let bad = if !ok || depth == rl(0.0) && m.area() > area * rl(1.0 + 1e-6) {
+        m!("inset: a flat side has no room for a border this wide; use a smaller amount")
     } else if m.verts.len() == count {
-        "inset: no faces match the selector"
+        m!("inset: no faces match the selector")
     } else if depth != rl(0.0) && pierced(m) {
-        "inset: faces intersect at this depth"
+        m!("inset: faces intersect at this depth")
     } else {
-        ""
+        // A deep recess can turn a closed shell inside out without a crossing.
+        if depth < rl(0.0) && m.volume() < rl(0.0) && is_watertight(m) {
+            m.orient();
+        }
+        return Ok(());
     };
-    if !bad.is_empty() {
-        return Err(st(bad));
-    }
-    // A deep recess can turn a closed shell inside out without a crossing.
-    if depth < rl(0.0) && m.volume() < rl(0.0) && is_watertight(m) {
-        m.orient();
-    }
-    Ok(())
+    free!(rims);
+    Err(bad.fail())
 }
 
 /// The borders and the inner faces of the side with the outline edges hs; false without room.
@@ -255,12 +250,12 @@ fn inset_side(m: &mut Mesh, e: &Vec<Rim>, hs: &Vec<u32>, seen: &mut Vec<bool>, n
             ok = ok && border(m, &l, &mut r, &mut lines, o, n, amt, depth);
             rings.put(r);
         }
-        discard(l);
+        free!(l);
     }
     if !ok || rings.len() == 1 {
         let n = m.verts.len().minus(first);
         close(m, n);
-        discard(rings);
+        free!(rings);
     } else if let Some(caps) = triangulate_loops(rings, n, rl(0.0)) {
         // With holes: the corners are found again by where they are.
         for c in &caps {
@@ -276,21 +271,19 @@ fn inset_side(m: &mut Mesh, e: &Vec<Rim>, hs: &Vec<u32>, seen: &mut Vec<bool>, n
     } else {
         ok = false;
     }
-    discard(lines);
     ok
 }
 
 /// The border along the outline l, with its inner corners in `corners` and as the last vertices of
 /// m; false when it has no room. `lines` has the inner edges of the side's other outlines, and o is the
 /// origin of the side's plane.
-#[inline(never)]
 fn border(m: &mut Mesh, l: &Vec<u32>, corners: &mut Vec<V3>, lines: &mut Vec<(P, P)>, o: V3, n: V3, amt: Real, depth: Real) -> bool {
     let x = perp(n);
     let y = n.cross(x);
     let mut pts: Vec<P> = Vec::new();
     for j in l {
         let p = m.verts.at(*j as usize).sub(o);
-        pts.put((p.dot(x), p.dot(y)));
+        pts.put((p.dot_far(&x), p.dot_far(&y)));
     }
     // Intersect consecutive offset lines. A doubled-back corner has no finite miter and
     // cannot take a uniform border. A point along a straight edge is no corner.
@@ -310,9 +303,8 @@ fn border(m: &mut Mesh, l: &Vec<u32>, corners: &mut Vec<V3>, lines: &mut Vec<(P,
     let v = m.verts.len();
     let c = at.len();
     let old = lines.len();
-    let mut i = 0;
-    while i < c {
-        let j = if i.plus(1) < c { i.plus(1) } else { 0 };
+    for i in 0..c {
+        let j = if i.up() < c { i.up() } else { 0 };
         let (s, t) = (*ring.at(i), *ring.at(j));
         let (a, b) = (*inner.at(i), *inner.at(j));
         // Opposite sides can pass each other and leave a simple polygon again. Require
@@ -320,7 +312,7 @@ fn border(m: &mut Mesh, l: &Vec<u32>, corners: &mut Vec<V3>, lines: &mut Vec<(P,
         let (dx, dy) = (t.0 - s.0, t.1 - s.1);
         let advance = (b.0 - a.0) * dx + (b.1 - a.1) * dy;
         ok = ok && advance.is_finite() && advance > 1e-9 * (dx * dx + dy * dy) && !hits(a, b, lines, old);
-        lines.put((a, b));
+        lines.push((a, b));
         let d = x.mul(a.0 - s.0).add(y.mul(a.1 - s.1)).add(n.mul(depth));
         let mut k = *at.at(i);
         let p = m.verts.at(*l.at(k) as usize).add(d);
@@ -329,31 +321,25 @@ fn border(m: &mut Mesh, l: &Vec<u32>, corners: &mut Vec<V3>, lines: &mut Vec<(P,
         let mut q: Vec<u32> = Vec::new();
         q.put(*l.at(k));
         while k != *at.at(j) {
-            k = k.plus(1);
+            k = k.up();
             if k == l.len() { k = 0; }
             q.put(*l.at(k));
         }
         q.put(v.plus(j).u32());
         q.put(v.plus(i).u32());
         m.faces.put(q);
-        i = i.plus(1);
     }
     ok = ok && c > 2 && !crosses(&inner);
-    discard(at);
-    discard(inner);
-    discard(ring);
-    discard(pts);
+    free!(at, inner, ring, pts);
     ok
 }
 
 /// Whether the line from a to b crosses one of the first n lines.
 #[inline(never)]
 fn hits(a: P, b: P, lines: &Vec<(P, P)>, n: usize) -> bool {
-    let mut i = 0;
-    while i < n {
+    for i in 0..n {
         let q = *lines.at(i);
         if seg_cross(a, b, q.0, q.1) { return true; }
-        i = i.plus(1);
     }
     false
 }

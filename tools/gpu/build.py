@@ -183,14 +183,13 @@ def prepare(work, windows):
     edit(work / "render.rs",
          ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, halves, render, wanted};"),
          ("pub fn render(sc: &Scene,", "fn render_on(sc: &Scene,"),
-         ("    // The CPU adds up the moments of motion blur.\n    let metal = metal && last && moment == 0;",
-          "    let metal = metal && select::can(parts, moment, last);"),
+         ("    // The CPU adds up the moments of motion blur.\n    let metal = metal && last && moment == 0 && !sc.render.fast;",
+          "    let metal = metal && !sc.render.fast && select::can(parts, moment, last);"),
          ("    if metal {\n        return gpu::render(",
           "    if metal {\n        if sc.air.much > rl(0.0) {\n"
           "            let open = if rs.shutter > rl(0.0) { rs.shutter } else { rl(if sc.air.rain { 0.5 } else { 0.25 }) } / sc.air.fps;\n"
           "            let n = (sc.air.much * if sc.air.rain { 200.0 } else { 600.0 }).to_usize().min(100000);\n"
-          "            let (ctx_ref, cam_ref) = (&ctx, &cam);\n"
-          "            let fall = par_rows(n, 1, threads, &|k: usize| vec![drift(ctx_ref, cam_ref, k.times(1024), 0, 0, open, w, h)]);\n"
+          "            let fall = par_rows(n, 1, threads, &Work::Fall(&ctx, &cam, 0, 0, open, w, h));\n"
           "            ctx.fall = fall;\n        }\n        return gpu::render("),
          # Without samples, where they are: `Flake` in fall.h. The card finds their light.
          ("const KEPT: usize = 12;", "const KEPT: usize = 16;"),
@@ -202,25 +201,23 @@ def prepare(work, windows):
           "        return Some(f);\n    }\n"
           "    // Hidden, unless something of it may look out past what hides it.\n"),
          # As the tree of the triangles, Bob's own of the strands is only for measuring the light.
-         ("    c.hair = Bvh::build(tris, attrs, true);",
-          "    c.hair = if c.bvh.quads.is_empty() {\n        Bvh { pairs: Vec::new(), quads: Vec::new(), root: (0, 0), tris, attrs, hair: true }\n"
-          "    } else {\n        Bvh::build(tris, attrs, true)\n    };"))
+         ("    c.hair = Bvh::build(tris, attrs, true, threads);",
+          "    c.hair = if c.bvh.quads.is_empty() {\n        Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs }\n"
+          "    } else {\n        Bvh::build(tris, attrs, true, threads)\n    };"))
     edit(work / "cli.rs",
          ("    let nset = o.sets.len();\n    let mut r = Ok(());\n",
-          "    if o.metal && exts.iter().any(|e| e == \"png\") {\n        if let Some(r) = render::halves(&scripts) {\n            return r;\n        }\n    }\n"
+          "    if o.metal && exts.iter().any(|e| e == \"png\") {\n        if let Some(r) = render::halves(&scripts, vs.len(), &exts) {\n            return r.map_err(fail);\n        }\n    }\n"
           "    let nset = o.sets.len();\n    let mut r = Ok(());\n"),
          ("Opts { metal: true,", "Opts { metal: render::wanted(),"),
-         ('                    "metal" | "gpu" => true,\n                    "cpu" => false,\n                    _ => return Err(st("--device expects metal or cpu")),',
+         ('                    "metal" | "gpu" => true,\n                    "cpu" => false,\n                    _ => return Err(fail(st("--device expects metal or cpu"))),',
           '                    "gpu" => { render::choose("")?; true }\n                    "cpu" => false,\n                    n => { render::choose(n)?; true }'),
          ('            "--gpu" => o.metal = true,', '            "--gpu" => { o.metal = true; render::choose("")?; }'),
          ("render and eval accept --gpu (default) or --cpu",
           "render and eval accept --gpu (the default when there is a card), --device N or --cpu"),
          ('            say(&format!("metal  {} (ray tracing)\\n", render::device()?));', "            say(&render::devices());"),
-         ('        _ if is(&args[1], "devices") => {', '        _ if is(&args[1], "check") => crate::check::run(&args[2..], VERSION, PROJECT_URL),\n        _ if is(&args[1], "devices") => {'),
-         ('    if o.metal && sc.has_coat_map() {\n        return Err(st("Metal does not support clearcoat_tex; use --cpu"));\n    }\n'
-          '    if o.metal && sc.uv_maps() {\n        return Err(st("Metal does not support pictures on by UVs; use --cpu"));\n    }\n'
-          '    if o.metal && sc.furry() {\n        return Err(st("Metal does not support fur; use --cpu"));\n    }\n'
-          '    if o.metal && sc.air.fps > rl(0.0) {\n        return Err(st("Metal does not support snow, rain, lit fog and wind; use --cpu"));\n    }\n', ""))
+         ('        _ if is(&args[1], "devices") => {', '        _ if is(&args[1], "check") => crate::check::run(&args[2..], VERSION, PROJECT_URL).map_err(fail),\n        _ if is(&args[1], "devices") => {'),
+         ('    if o.metal && sc.furry() {\n        return Err(fail(st("Metal does not support fur; use --cpu")));\n    }\n'
+          '    if o.metal && sc.air.fps > rl(0.0) {\n        return Err(fail(st("Metal does not support snow, rain, lit fog and wind; use --cpu")));\n    }\n', ""))
     edit(work / "main.rs", ("mod anim;", "mod anim;\nmod check;\nmod process;"))
     edit(work / "export.rs", ("fn crc_table()", "pub fn crc_table()"), ("fn crc(", "pub fn crc("))
     native.host(work)

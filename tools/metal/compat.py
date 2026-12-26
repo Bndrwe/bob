@@ -15,6 +15,7 @@ def translate(work: Path) -> None:
     """Every module of Bob as Rust in `work`, with the functions of Rattle's library that Rust's differ from."""
     modules = {p.stem: p for p in (ROOT / "src").glob("*.rt")}
     modules["kernel"] = ROOT / "kernel/src/lib.rt"
+    modules["draw"] = ROOT / "src/render/draw.rt"
     for name, path in modules.items():
         (work / f"{name}.rs").write_text(convert(name, path.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
     shutil.copy(ROOT / "tools/native/elementary.rs", work)
@@ -33,6 +34,12 @@ def convert(name: str, source: str) -> str:
     # substitutions to whole attribute lines, leaving strings/comments alone.
     source = re.sub(r"^#\[(?:total|unconfined|derive\(Drop\))\]$", "", source, flags=re.M)
     source = re.sub(r"^#\[derive\(Drop, (\w+(?:, \w+)*)\)\]$", r"#[derive(\1)]", source, flags=re.M)
+    # Rattle only: a function that asks nothing of its arguments.
+    if name != "render":
+        source = source.replace(" + Unconditional)", ")")
+    # Unstable in rustc. The room is there, so it is the same as push.
+    source = re.sub(r"let _ = (\w+)\.push_within_capacity\(", r"\1.push(", source)
+    source = re.sub(r"^( *)(while .+) && (\w+)\.push_within_capacity\((\w+)\)\.is_ok\(\) \{$", r"\1\2 {\n\1    \3.push(\4);", source, flags=re.M)
     if name in ("main", "kernel"):
         edit('#![targets("x86_64-linux")]', "")
     if name == "kernel":
@@ -43,32 +50,36 @@ def convert(name: str, source: str) -> str:
         edit("mod at;", "mod kernel;\nmod elementary;\nmod at;")
     elif name in ("mesh", "export"):
         edit("kernel::", "crate::kernel::")
-        if name == "export":
-            edit("(dyn Fn(usize) -> [Real; 4] + Unconditional)", "dyn Fn(usize) -> [Real; 4]")
     elif name == "cli":
         # Rattle's write-failure handler takes a message and a source location.
         edit("core::panicking::abort_at(", "write_failed(", 2)
+        edit("film.into_inner().2", 'film.into_inner().expect("a frame panicked").2')
         source += '\nfn write_failed(msg: &str, _: &[u8]) -> ! { panic!("{msg}") }\n'
-    elif name == "csg":
-        edit("(impl Fn(usize) -> bool + Unconditional)", "impl Fn(usize) -> bool")
     elif name == "lang":
         edit("asked.span(", "asked.as_str().span(")
     elif name == "render":
         # Bob 1.0 uses portable SIMD, still unstable in rustc. Keep stable Rust installs working.
+        edit("mod draw;", '#[path = "draw.rs"]\nmod draw;')
         edit("use std::simd::cmp::SimdPartialOrd;", "mod lanes;")
-        edit("use std::simd::{f32x8, f64x2, f64x4, Select};", "use lanes::{f32x8, f64x2, f64x4};")
+        edit("use std::simd::{f32x8, f64x2, f64x4, simd_swizzle, Select};", "use lanes::{f32x8, f64x2, f64x4};")
+        source = re.sub(r"simd_swizzle!\((\w+), ", r"lanes::swizzle(\1, ", source)
         edit("use std::simd::num::SimdFloat;", "")
         edit("use std::simd::StdFloat;", "")
-        edit("(dyn Fn() -> Real + Unconditional)", "dyn Fn() -> Real")
-        edit("Rows + Sync + Unconditional", "Rows + Sync")
-        edit("hd.join()", 'hd.join().expect("render worker panicked")')
+        edit("(dyn Fn(std::time::Instant) -> Real + Unconditional)", "dyn Fn(std::time::Instant) -> Real")
+        edit("(dyn Fn() + Sync + Unconditional)", "(dyn Fn() + Sync)")
+        # Its locks can not be left broken by a panic, as the program ends with it.
+        edit("use std::sync::Mutex;", "use lanes::Mutex;")
+        # rustc's frames are larger than Rattle's, and Windows gives its first thread 16 MB as well.
+        edit("scope.spawn_with_stack(1 << 23, move || f());", 'std::thread::Builder::new().stack_size(1 << 24).spawn_scoped(scope, move || f()).expect("cannot start a thread");')
+    elif name == "draw":
+        edit("use std::simd::f32x4;", "use lanes::f32x4;")
     elif name == "text":
         edit("use std::simd::cmp::SimdPartialEq;", '#[path = "render/lanes.rs"]\nmod wide;')
         edit("use std::simd::u8x32;", "use wide::u8x32;")
     elif name == "math":
         edit("use std::simd::u32x8;", '#[path = "render/lanes.rs"]\nmod lanes;\nuse lanes::u32x8;')
         # Rattle's Drop bound means "owns a destructor"; Rust's Drop trait does not.
-        edit("pub fn discard<T: Drop>(x: T)", "pub fn discard<T>(x: T)")
+        source = re.sub(r"<T: (Default)?(?: \+ )?Drop>", lambda m: f"<T: {m[1]}>" if m[1] else "<T>", source)
         # What `put` promises to the prover.
         edit("    ghost with_last: { Self → T → Self };\n\n", "")
         edit("    ghost with_last = { λ old x. old ++ [ x ] };\n\n", "")

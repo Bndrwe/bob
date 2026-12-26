@@ -2,6 +2,7 @@
 BOB_GPU_LIB=target/libstandin.so python3 tools/gpu/test_gpu.py"""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -124,6 +125,44 @@ class Gpu(unittest.TestCase):
                         named[48] = number
                         self.assertEqual(hashlib.sha256(got.read_bytes()).digest(), hashlib.sha256(named).digest())
                         got.unlink()
+
+    def test_batch_keeps_the_first_owner_of_a_frame(self):
+        with TemporaryDirectory() as d:
+            for name, frames in [("cup", 2), ("cup_0001", 1), ("tail", 1)]:
+                (Path(d) / f"{name}.pipe").write_text(f"render(frames={frames})\np=box(1)\n")
+            for first, second in [("cup", "cup_0001"), ("cup_0001", "cup")]:
+                r = subprocess.run([BOB, "eval", f"{first}.pipe", f"{second}.pipe", "tail.pipe",
+                                    "--out-dir", ".", "--ext", "png", "--gpu", "--size", "16x16", "--spp", "1"],
+                                   text=True, capture_output=True, cwd=d)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                rows = list(map(json.loads, r.stdout.splitlines()))
+                self.assertEqual([row["ok"] for row in rows], [True, False, True])
+                self.assertIn("cup_0001.png", rows[1]["error"])
+                self.assertEqual(rows[1]["script"], f"{second}.pipe")
+
+    def test_batch_keeps_a_script_named_like_an_option_value(self):
+        with TemporaryDirectory() as d:
+            names = ["png", "cup.pipe", "tail.pipe"]
+            for name in names:
+                (Path(d) / name).write_text("p=box(1)\n")
+            r = subprocess.run([BOB, "eval", "--gpu", "--out-dir", ".", "--ext", "png", *names,
+                                "--size", "16x16", "--spp", "1"], text=True, capture_output=True, cwd=d)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertCountEqual([json.loads(line)["script"] for line in r.stdout.splitlines()], names)
+            self.assertTrue((Path(d) / "png.png").is_file())
+
+    def test_batch_keeps_the_first_owner_of_a_compound_extension(self):
+        with TemporaryDirectory() as d:
+            for name in ("cup.pipe", "cup.alt.pipe", "tail.pipe"):
+                (Path(d) / name).write_text("p=box(1)\n")
+            r = subprocess.run([BOB, "eval", "cup.pipe", "cup.alt.pipe", "tail.pipe", "--gpu",
+                                "--out-dir", ".", "--ext", "png", "--ext", "glb", "--ext", "alt.glb",
+                                "--size", "16x16", "--spp", "1"], text=True, capture_output=True, cwd=d)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            rows = list(map(json.loads, r.stdout.splitlines()))
+            self.assertEqual([row["ok"] for row in rows], [True, False, True])
+            self.assertIn("cup.alt.glb", rows[1]["error"])
+            self.assertFalse((Path(d) / "cup.alt.png").exists())
 
     def test_a_batch_is_shared_by_two_processes(self):
         with TemporaryDirectory() as d:

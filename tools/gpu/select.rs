@@ -27,15 +27,15 @@ pub fn devices() -> String {
 
 /// Bob's `render`. If nobody asked for a card, one that fails leaves this picture and the rest to the CPU.
 #[allow(clippy::too_many_arguments)]
-pub fn render(sc: &Scene, parts: &Vec<&Mesh>, gpu: bool, clock: &dyn Fn() -> Real, sum: &mut Rows, moment: usize, last: bool, held: &mut Held) -> Result<Image, String> {
+pub fn render(sc: &Scene, parts: &Vec<&Mesh>, gpu: bool, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Rows, moment: usize, last: bool, held: &mut Held) -> Result<Image, String> {
     static LOST: AtomicBool = AtomicBool::new(false);
     let gpu = gpu && !LOST.load(Ordering::Relaxed);
-    let image = super::render_on(sc, parts, gpu, clock, sum, moment, last, held);
+    let image = super::render_on(sc, parts, gpu, clock, start, sum, moment, last, held);
     match image {
         Err(e) if gpu && moment == 0 && !ASKED.load(Ordering::Relaxed) => {
             LOST.store(true, Ordering::Relaxed);
             eprintln!("note: rendering on the CPU, because the GPU did not\n  {e}");
-            super::render_on(sc, parts, false, clock, sum, moment, last, held)
+            super::render_on(sc, parts, false, clock, start, sum, moment, last, held)
         }
         image => image,
     }
@@ -51,8 +51,39 @@ fn mark() -> Option<(i32, std::ffi::OsString)> {
 
 /// Renders the scripts of a batch in two processes for every card: one reads its next scene while the other
 /// has the card. None if this is one of them, or there is nothing to share.
-pub fn halves(scripts: &[String]) -> Option<Result<(), String>> {
+pub fn halves(scripts: &[String], variants: usize, exts: &[String]) -> Option<Result<(), String>> {
     if scripts.len() < 2 || scripts.iter().any(|s| s == "-") || std::env::var_os(MARK).is_some() {
+        return None;
+    }
+    // Workers cannot see each other's output paths. Leave possible clashes to the
+    // single-process check, which knows how many frames each script actually wrote.
+    // cup with --ext alt.glb and cup.alt with --ext glb write the same file.
+    if exts.iter().any(|e| e.contains('.')) {
+        return None;
+    }
+    let mut stems = std::collections::HashSet::new();
+    for script in scripts {
+        let stem = std::path::Path::new(script).file_stem()?.to_str()?;
+        if !stems.insert(stem) {
+            return None;
+        }
+    }
+    for stem in &stems {
+        if let Some((base, suffix)) = stem.rsplit_once('_') {
+            // A still can be a numbered frame. With variants it can also be
+            // <base>_<variant>_<frame> when the still's own index has four digits.
+            let frame = variants == 0 && suffix.len() == 4 && suffix.bytes().all(|b| b.is_ascii_digit());
+            let variant = variants > 1000 && suffix.parse::<usize>().is_ok_and(|i| i < variants);
+            if stems.contains(base) && (frame || variant) {
+                return None;
+            }
+        }
+    }
+    // Filtering by name is ambiguous if a command or option value is also a
+    // script (e.g. --ext png with a script called png). Keep all arguments then.
+    let args = process::args();
+    let names: std::collections::HashSet<_> = scripts.iter().collect();
+    if args.iter().filter(|a| names.contains(*a)).ne(scripts) {
         return None;
     }
     let team = bridge::team();
@@ -64,11 +95,11 @@ pub fn halves(scripts: &[String]) -> Option<Result<(), String>> {
     let several = (team.len() * 2).min(scripts.len());
     let all: Vec<_> = (0..several).map(|k| {
         let mut n = 0;
-        let args = process::args().into_iter().filter(|a| {
-            let script = scripts.contains(a);
+        let args = args.iter().filter(|a| {
+            let script = names.contains(*a);
             n += usize::from(script);
             !script || (n - 1) % several == k
-        }).collect();
+        }).cloned().collect();
         std::env::set_var(MARK, format!("{} {}", team[k % team.len()], turns[k % team.len()].display()));
         process::start(args, None)
     }).collect();
