@@ -6,7 +6,7 @@
 // up on those triangles, so cuts, bevels and joins leave the picture where it was.
 
 use crate::at::cold::{At, AtMut, Span};
-use crate::conv::{Strict, ToF64, ToU32};
+use crate::conv::{Shift, Strict, ToF64, ToU32};
 use crate::csg::{tri_box, Grid};
 use crate::lang::point_tri_dist;
 use crate::export::{adler, extra, DBASE, LBASE};
@@ -80,7 +80,7 @@ impl Mesh {
     #[inline(never)]
     pub fn soup(&self, out: &mut Vec<V3>) {
         let s = self.mat.uv();
-        let (vs, ts) = self.tri_mesh();
+        let (mut vs, mut ts) = self.tri_mesh();
         let mut g = Grid::new(Vec::new());
         let mut near = Near { s, g: &mut g, eps: rl(0.0) };
         // Most triangles are the ones the UVs came on, in the same order; others are searched for.
@@ -95,9 +95,9 @@ impl Mesh {
             }
             j = j.plus(6);
         }
-        discard(ts);
-        discard(g);
-        discard(vs);
+        free!(ts);
+        let_go(g);
+        free!(vs);
     }
 
     /// The (u, v, 1) of each corner of each of the part's triangles, zero where it has none; empty for
@@ -114,7 +114,7 @@ impl Mesh {
                 }
             }
         }
-        discard(all);
+        free!(all);
         out
     }
 
@@ -191,7 +191,7 @@ impl<'a> Near<'a> {
             }
             pad = pad * 4.0;
         }
-        discard(got);
+        free!(got);
         best.1
     }
 
@@ -214,13 +214,18 @@ impl<'a> Near<'a> {
     }
 }
 
-/// Adds the triangles of face `f`, with their points and the UVs that `g` gives it of `vt`, to `out`.
-pub fn face(f: &Vec<u32>, g: &Vec<u32>, vs: &Vec<V3>, vt: &Vec<V3>, out: &mut Vec<V3>) {
-    let ok = f.len() == g.len() && g.iter().all(|i| (*i as usize) < vt.len());
-    for i in 0..f.len().saturating_sub(2).times(6) {
+/// Adds the triangles that face `f` of `m` is cut into, with their points and the UVs that `g` gives it of `vt`, to `out`.
+#[inline(never)]
+pub fn face(m: &Mesh, f: &Vec<u32>, g: &Vec<u32>, vt: &Vec<V3>, out: &mut Vec<V3>) {
+    let n = f.len();
+    let ok = n == g.len() && g.iter().all(|i| (*i as usize) < vt.len());
+    // As `tri_mesh` does, or finding them takes long.
+    let from = if n == 4 && quad_split(m, f) == 2 { 1 } else { 0 };
+    for i in 0..n.saturating_sub(2).times(6) {
         // A fan: corners 0, k + 1 and k + 2.
         let c = if i % 3 == 0 { 0 } else { (i / 6).plus(i % 3) };
-        out.put(if i % 6 < 3 { get(vs, *f.at(c) as usize) } else if ok { get(vt, *g.at(c) as usize) } else { V3::zero() });
+        let c = if n == 4 { c.plus(from) & 3 } else { c };
+        out.put(if i % 6 < 3 { get(&m.verts, *f.at(c) as usize) } else if ok { get(vt, *g.at(c) as usize) } else { V3::zero() });
     }
 }
 
@@ -243,14 +248,16 @@ fn be(b: &[u8], i: usize) -> usize {
 /// `n` bits of `b` from bit `i` on, the first the lowest.
 #[inline(never)]
 fn bits(b: &[u8], i: &mut usize, n: usize) -> usize {
-    let (mut v, mut k) = (0usize, n);
-    while k > 0 {
-        k -= 1;
-        let at = i.plus(k);
-        v = v.times(2).plus(byte(b, at / 8) >> (at % 8) & 1);
+    let (mut v, from) = (0u64, *i);
+    if let Some(x) = b.get(from / 8..).and_then(|x| x.first_chunk()) {
+        v = u64::from_le_bytes(*x);
+    } else {
+        for k in [4, 3, 2, 1, 0] {
+            v = v << 8 | byte(b, (from / 8).plus(k)) as u64;
+        }
     }
-    *i = i.plus(n);
-    v
+    *i = from.plus(n);
+    (v >> (from % 8) & 1u64.lsh(n.u32()).minus(1)) as usize
 }
 
 /// Adds a Huffman code to `out`, whose symbols have the lengths `lens`: how many symbols have each
@@ -278,6 +285,7 @@ fn pick(x: &[u32], i: usize) -> usize {
 #[inline(never)]
 fn symbol(c: &[u32], at: usize, b: &[u8], i: &mut usize) -> usize {
     let (mut code, mut first, mut from) = (0usize, 0usize, at.plus(16));
+    let mut w = bits(b, &mut i.plus(0), 16);
     for l in at..at.plus(16) {
         let n = pick(c, l);
         if code < first.plus(n) {
@@ -285,15 +293,27 @@ fn symbol(c: &[u32], at: usize, b: &[u8], i: &mut usize) -> usize {
         }
         from = from.plus(n);
         first = first.plus(n).times(2);
-        code = code.times(2).plus(bits(b, i, 1));
+        code = code.times(2).plus(w & 1);
+        (w, *i) = (w / 2, i.up());
     }
     999
+}
+
+/// `symbol`, for those of up to 9 bits from the 512 at `quick[n]`: 16 times the symbol and how many bits it has.
+#[inline(never)]
+fn next(quick: &[u32], n: usize, c: &[u32], at: usize, b: &[u8], i: &mut usize) -> usize {
+    let e = pick(quick, n.plus(bits(b, &mut i.plus(0), 9)));
+    if e == 0 {
+        return symbol(c, at, b, i);
+    }
+    *i = i.plus(e & 15);
+    e / 16
 }
 
 /// Unpacks `size` bytes of zlib data (RFC 1950, 1951). Broken data gives other bytes, or fewer.
 #[inline(never)]
 pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
-    let (mut out, mut lens, mut c) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut out, mut lens, mut c, mut quick) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut i = 16usize;
     let more = |i: usize, out: &Vec<u8>| out.len() < size && i / 8 <= b.len();
     while more(i, &out) {
@@ -339,15 +359,21 @@ pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
         code(lens.span(0, nl), &mut c);
         let far = c.len();
         code(lens.span(nl, all), &mut c);
+        quick.clear();
+        for k in 0..1024u32 {
+            let mut n = 0;
+            let s = symbol(&c, if k < 512 { 0 } else { far }, &(k & 511).to_le_bytes(), &mut n);
+            quick.put(if n < 10 { s.times(16).plus(n).u32() } else { 0 });
+        }
         while more(i, &out) {
-            let s = symbol(&c, 0, b, &mut i);
+            let s = next(&quick, 0, &c, 0, b, &mut i);
             if s < 256 {
                 out.put((s & 255) as u8);
             } else if s == 256 || s > 285 {
                 break;
             } else {
                 let n = LBASE.get(s.minus(257)).map_or(0, |x| *x as usize).plus(bits(b, &mut i, extra(s.minus(257), 4)));
-                let s = symbol(&c, far, b, &mut i);
+                let s = next(&quick, 512, &c, far, b, &mut i);
                 let back = DBASE.get(s).map_or(999, |x| *x as usize).plus(bits(b, &mut i, extra(s, 2)));
                 for _ in 0..n {
                     out.put((byte(&out, out.len().wrapping_sub(back)) & 255) as u8);
@@ -355,14 +381,13 @@ pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
             }
         }
     }
-    discard(lens);
-    discard(c);
+    free!(lens, c, quick);
     out
 }
 
 /// A PNG picture of 8 or 16 bits a channel, not interlaced, without its alpha. `srgb` turns its values
 /// from sRGB into linear light.
-pub fn decode_png(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>)> {
+pub fn decode_png(b: &[u8], srgb: bool, im: &mut Img) -> bool {
     let (w, h, kind, size) = (be(b, 16), be(b, 20), byte(b, 25), byte(b, 24) / 8);
     let ch = byte(b"\x01\x00\x03\x01\x02\x00\x04", kind);
     let bpp = ch.times(size);
@@ -381,7 +406,6 @@ pub fn decode_png(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>)> {
         i = i.plus(n).plus(4);
     }
     let mut d = inflate(&z, row.saturating_mul(h));
-    let mut px = Vec::new();
     // At the end is a sum of all the data.
     if bpp > 0 && byte(b, 24) == size.times(8) && size < 3 && byte(b, 28) == 0 && w > 0 && h > 0 && d.len() == row.saturating_mul(h) && adler(&d) as usize == be(&z, z.len().saturating_sub(4)) {
         unfilter(&mut d, row, bpp);
@@ -389,18 +413,23 @@ pub fn decode_png(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>)> {
         for i in 0..w.times(h) {
             let at = row.times(i.over(w)).up().plus(i.modulo(w).times(bpp));
             let c = if kind == 3 { rgb(b, pal.plus(byte(&d, at).times(3)), 1) } else { rgb(&d, at, k) };
-            px.put(if srgb { crate::lang::lin(c) } else { c });
+            im.raw.push(c);
         }
     }
-    discard(d);
-    discard(z);
-    if px.is_empty() { None } else { Some((w, h, px)) }
+    free!(d, z);
+    for i in 0..256 {
+        let c = V3::splat(rl(i.f64()) / 255.0);
+        im.add(if srgb { crate::lang::lin(c) } else { c });
+    }
+    im.tones = 256;
+    (im.w, im.h) = (w, h);
+    !im.raw.is_empty()
 }
 
 /// The colour whose parts are `k` bytes apart from `at` on.
-fn rgb(x: &[u8], at: usize, k: usize) -> V3 {
-    let c = |i: usize| rl(byte(x, at.plus(k.times(i))).f64()) / 255.0;
-    v3(c(0), c(1), c(2))
+fn rgb(x: &[u8], at: usize, k: usize) -> u32 {
+    let c = |i: usize| (byte(x, at.plus(k.times(i))) & 255) as u32;
+    c(0) | c(1) << 8 | c(2) << 16
 }
 
 /// Undoes the filters of rows of `row` bytes, the first of which says which.
@@ -429,40 +458,49 @@ pub fn smaller((at, w, h): (usize, usize, usize)) -> (usize, usize, usize) {
 /// A straight RGBA PNG picture (color type 6, 8 or 16 bits a channel, not interlaced), premultiplied
 /// by alpha on load so transparent pixels cannot bleed into filters or mipmaps. `srgb` converts RGB
 /// from sRGB to linear light; alpha always remains linear.
-pub fn decode_png_rgba(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>, Vec<Real>)> {
+pub fn decode_png_rgba(b: &[u8], srgb: bool, im: &mut Img) -> bool {
     if b.len() < 33 || b.get(..8) != Some(b"\x89PNG\r\n\x1a\n") {
-        return None;
+        return false;
     }
     if be(b, 8) != 13 || be(b, 12) != 0x49484452 {
-        return None;
+        return false;
     }
     let (w, h, depth, kind) = (be(b, 16), be(b, 20), byte(b, 24), byte(b, 25));
     let (comp, filt, inter) = (byte(b, 26), byte(b, 27), byte(b, 28));
     if w == 0 || h == 0 || kind != 6 || (depth != 8 && depth != 16) || comp != 0 || filt != 0 || inter != 0 {
-        return None;
+        return false;
     }
     let size = depth / 8;
     let bpp = size.times(4);
-    let npix = w.checked_mul(h)?;
+    let Some(npix) = w.checked_mul(h) else {
+        return false;
+    };
     if npix > (1 << 25) {
-        return None;
+        return false;
     }
-    let row = w.checked_mul(bpp)?.checked_add(1)?;
-    let total = row.checked_mul(h)?;
+    let Some(row) = w.checked_mul(bpp).and_then(|n| n.checked_add(1)) else {
+        return false;
+    };
+    let Some(total) = row.checked_mul(h) else {
+        return false;
+    };
     let mut z: Vec<u8> = Vec::new();
     let (mut has_idat, mut seen_iend, mut i) = (false, false, 8usize);
     while i < b.len() {
         if i.checked_add(12).map_or(true, |end| end > b.len()) {
-            return None;
+            free!(z);
+            return false;
         }
         let (n, tag) = (be(b, i), be(b, i.plus(4)));
         let start = i.plus(8);
         if n > b.len().minus(start).saturating_sub(4) {
-            return None;
+            free!(z);
+            return false;
         }
         if tag == 0x74524e53 {
             // tRNS is invalid for color type 6 (RGBA).
-            return None;
+            free!(z);
+            return false;
         }
         if tag == 0x49444154 {
             has_idat = true;
@@ -477,13 +515,13 @@ pub fn decode_png_rgba(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>, V
         }
     }
     if !has_idat || !seen_iend || z.len() < 6 {
-        discard(z);
-        return None;
+        free!(z);
+        return false;
     }
     let (cmf, flg) = (byte(&z, 0), byte(&z, 1));
     if (cmf & 15) != 8 || (cmf >> 4) > 7 || cmf.times(256).plus(flg) % 31 != 0 || (flg & 32) != 0 {
-        discard(z);
-        return None;
+        free!(z);
+        return false;
     }
     let mut d = inflate(&z, total);
     let mut ok = d.len() == total && adler(&d) as usize == be(&z, z.len().minus(4));
@@ -497,12 +535,12 @@ pub fn decode_png_rgba(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>, V
             y = y.up();
         }
     }
-    let mut px: Vec<V3> = Vec::new();
-    let mut alpha: Vec<Real> = Vec::new();
     if ok {
         unfilter(&mut d, row, bpp);
-        px = room(npix);
-        alpha = room(npix);
+        im.raw = Vec::new();
+        im.tones = 0;
+        im.px = room(npix);
+        im.alpha = room(npix);
         for p in 0..npix {
             let at = row.times(p.over(w)).plus(1).plus(p.modulo(w).times(bpp));
             let ch = |off: usize| -> Real {
@@ -514,19 +552,19 @@ pub fn decode_png_rgba(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>, V
             };
             let a = clamp(ch(at.plus(size.times(3))), rl(0.0), rl(1.0));
             if a <= rl(0.0) {
-                px.put(V3::zero());
-                alpha.put(rl(0.0));
+                im.add(V3::zero());
+                im.alpha.push(0.0);
             } else {
                 let c = v3(ch(at), ch(at.plus(size)), ch(at.plus(size.times(2))));
                 let c = if srgb { crate::lang::lin(c) } else { c };
-                px.put(c.mul(a));
-                alpha.put(a);
+                im.add(c.mul(a));
+                im.alpha.push(a.to_f32());
             }
         }
+        (im.w, im.h) = (w, h);
     }
-    discard(d);
-    discard(z);
-    if ok { Some((w, h, px, alpha)) } else { None }
+    free!(d, z);
+    ok
 }
 
 /// Adds ever smaller copies to a picture, each half the size of the last, which keep far away
@@ -541,10 +579,11 @@ pub fn shrink(im: &mut Img) {
             let (u, v) = ((rl(i.modulo(to.1).f64()) + 0.5) / rl(to.1.f64()), -((rl(i.over(to.1).f64()) + 0.5) / rl(to.2.f64())));
             if has_a {
                 let (c, a) = around_rgba(im, from, u, v);
-                im.px.put(c);
-                im.alpha.put(a);
+                im.add(c);
+                im.alpha.push(a.to_f32());
             } else {
-                im.px.put(around(im, from, u, v));
+                let c = around(im, from, u, v);
+                im.add(c);
             }
         }
         from = to;
@@ -554,7 +593,7 @@ pub fn shrink(im: &mut Img) {
 /// Lookup of a repeating premultiplied RGBA picture at `uv` (see `Ctx::uv`), v up, moved by `off`
 /// texels. Returns `(premultiplied_rgb, alpha)`; non-finite UVs return zeros.
 pub fn sheet_rgba(im: &Img, uv: &[V3; 3], off: V3) -> (V3, Real) {
-    if im.px.is_empty() || im.alpha.is_empty() || im.w == 0 || im.h == 0 {
+    if im.len() == 0 || im.alpha.is_empty() || im.w == 0 || im.h == 0 {
         return (V3::zero(), rl(0.0));
     }
     let (w, h) = (rl(im.w.f64()), rl(im.h.f64()));
@@ -564,7 +603,7 @@ pub fn sheet_rgba(im: &Img, uv: &[V3; 3], off: V3) -> (V3, Real) {
     }
     let mut n = uv[0].z * fmax(w, h);
     let mut at = (0usize, im.w, im.h);
-    while n >= rl(2.0) && at.0 < im.px.len() {
+    while n >= rl(2.0) && at.0 < im.len() {
         at = smaller(at);
         n = n * 0.5;
     }
@@ -596,8 +635,8 @@ fn around_rgba(im: &Img, at: (usize, usize, usize), u: Real, v: Real) -> (V3, Re
 #[inline(never)]
 fn pixel_rgba(im: &Img, (at, w, h): (usize, usize, usize), x: Real, y: Real) -> (V3, Real) {
     let i = at.plus(y.to_usize().modulo(h).times(w)).plus(x.to_usize().modulo(w));
-    let j = i.min(im.px.len().saturating_sub(1));
-    (get(&im.px, j), im.alpha.get(j).copied().unwrap_or(rl(0.0)))
+    let j = i.min(im.len().saturating_sub(1));
+    (im.at(j), im.alpha.get(j).copied().map_or(rl(0.0), |a| rl(f64::from(a))))
 }
 
 /// Lookup of a repeating picture at `uv` (see `Ctx::uv`), v up, moved by `off` texels: between the two
@@ -607,7 +646,7 @@ pub fn sheet(im: &Img, uv: &[V3; 3], off: V3) -> V3 {
     let (u, v) = (uv[0].x + off.dot(uv[1]) / w, uv[0].y + off.dot(uv[2]) / h);
     let mut n = uv[0].z * fmax(w, h);
     let mut at = (0usize, im.w, im.h);
-    while n >= rl(2.0) && at.0 < im.px.len() {
+    while n >= rl(2.0) && at.0 < im.len() {
         at = smaller(at);
         n = n * 0.5;
     }
@@ -619,13 +658,5 @@ pub fn sheet(im: &Img, uv: &[V3; 3], off: V3) -> V3 {
 fn around(im: &Img, at: (usize, usize, usize), u: Real, v: Real) -> V3 {
     let (w, h) = (rl(at.1.f64()), rl(at.2.f64()));
     let (x, y) = ((u - u.floor()) * w + w - 0.5, (v.floor() + 1.0 - v) * h + h - 0.5);
-    let (s, x1, y1) = (x - x.floor(), x + 1.0, y + 1.0);
-    pixel(im, at, x, y).lerp(pixel(im, at, x1, y), s).lerp(pixel(im, at, x, y1).lerp(pixel(im, at, x1, y1), s), y - y.floor())
-}
-
-#[inline(never)]
-fn pixel(im: &Img, (at, w, h): (usize, usize, usize), x: Real, y: Real) -> V3 {
-    let i = at.plus(y.to_usize().modulo(h).times(w)).plus(x.to_usize().modulo(w));
-    // Past the smallest copy is the smallest.
-    get(&im.px, i.min(im.px.len().saturating_sub(1)))
+    im.blend(at, x, y)
 }

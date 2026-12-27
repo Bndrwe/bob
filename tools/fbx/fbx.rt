@@ -30,9 +30,10 @@ fn coordinates(f: &mut File, sh: &Shaded, scale: Real, aspect: Real) {
     let uv = f.array("UV", b'd', sh.idx.len().times(2));
     let scale = if scale > rl(0.0) { scale } else { rl(1.0) };
     let mut plane = 0;
-    for (i, p) in sh.pos.iter().enumerate() {
+    for i in 0..sh.idx.len() {
+        let p = sh.at(i);
         if i % 3 == 0 {
-            let n = sh.pos.at(i.up()).sub(*p).cross(sh.pos.at(i.plus(2)).sub(*p));
+            let n = sh.at(i.up()).sub(p).cross(sh.at(i.plus(2)).sub(p));
             let (x, y, z) = (n.x.abs(), n.y.abs(), n.z.abs());
             plane = if x >= y && x >= z { 0 } else if y >= z { 1 } else { 2 };
         }
@@ -112,7 +113,7 @@ fn geometry(f: &mut File, id: u64, name: &str, mesh: &Mesh, pivot: V3, cm: Real,
         if *idx as usize >= mesh.verts.len() {
             if *idx as usize == mesh.verts.len().plus(fans.len()) {
                 fans.put((*idx, Vec::new()));
-                extra.put(*sh.pos.at(i));
+                extra.put(sh.at(i));
             }
             fans.at_mut((*idx as usize).minus(mesh.verts.len())).1.put(*sh.idx.at(i.up()) as usize);
         }
@@ -164,7 +165,7 @@ fn geometry(f: &mut File, id: u64, name: &str, mesh: &Mesh, pivot: V3, cm: Real,
 fn texture(f: &mut File, im: &Img, color: bool) -> u64 {
     let mut pixels = room(im.w.times(im.h).times(3));
     for i in 0..im.w.times(im.h) {
-        let p = im.px.at(i);
+        let p = im.at(i);
         for x in [p.x, p.y, p.z] {
             pixels.put(export::level(x, color));
         }
@@ -471,20 +472,24 @@ pub fn write(parts: &Vec<(&str, &Mesh)>, sc: &Scene, takes: &Vec<Take>, spans: &
     let mut textures = Vec::new();
     let mut rigs = Vec::new();
     let mut joints = Vec::new();
+    // The parts of the scene so far, and the name of the last: the strands of fur between them are none.
+    let (mut n_own, mut whose) = (0, "");
     for (i, (name, part)) in parts.iter().enumerate() {
         calm();
+        let own = part.mat.rest < 1;
+        (n_own, whose) = if own { (n_own.up(), *name) } else { (n_own, whose) };
         let t = takes.at(i);
         let bound = !t.poses.is_empty();
         // Use the same safe-to-share placements as GLB. Keep world-space
         // geometry for animated parts, shape targets and box-projected maps.
-        let copy = if bound || !t.path.is_empty() || tracks.at(i).has_shapes() ||
+        let copy = if bound || !own || !t.path.is_empty() || tracks.at(i).has_shapes() ||
             (part.mat.ti != [0; 6] && part.mat.uv().is_empty()) {
             None
         } else {
-            instances.and_then(|v| v.placements.at(i).as_ref())
+            instances.and_then(|v| v.placements.at(n_own.minus(1)).as_ref())
         };
         let mesh = if bound { &*t.rest } else { copy.map_or(*part, |c| &**c.source) };
-        let g = if bound { "" } else { export::group_of(&sc.tags, name) };
+        let g = if bound { "" } else { export::group_of(&sc.tags, whose) };
         let parent = group(&mut f, sc, &mut groups, g, cm);
         let above = export::origin(&sc.tags, g);
         let pivot = if bound { V3::zero() } else if copy.is_some() || g.is_empty() || mesh.pivot.is_some() {

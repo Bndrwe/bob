@@ -44,6 +44,16 @@ def apart(path):
 
 
 class Merge(unittest.TestCase):
+    def test_root_shared_between_scenes_keeps_its_mesh(self):
+        from test_glb_shapes import glb, sheet, flat
+
+        doc, binary = glb([(name, sheet(flat, 1)[0]) for name in ('shared', 'a', 'b')])
+        doc['scenes'].append({'nodes': [0]})
+        binary = glb_merge.merge(doc, binary)
+        self.assertEqual(doc['scenes'][1]['nodes'], [0])
+        self.assertEqual(doc['meshes'][doc['nodes'][0]['mesh']]['name'], 'shared')
+        self.assertEqual(sum('mesh' in doc['nodes'][i] for i in doc['scenes'][0]['nodes']), 2)
+
     def run_on(self, text):
         with tempfile.TemporaryDirectory() as d:
             a, b = os.path.join(d, 'a.glb'), os.path.join(d, 'b.glb')
@@ -61,6 +71,11 @@ class Merge(unittest.TestCase):
         doc, before, after = self.run_on(text)
         self.assertEqual((before, after), (6, 3))
         self.assertEqual([n['name'] for n in doc['nodes'][6:]], ['steel', 'gold'])
+
+    def test_see_through_parts_stay_apart(self):
+        text = ''.join(f'p{i} = box(1, 0.1, 1, at=(0, {i}, 0)) | color({c}, 0.5)\n' for i, c in enumerate(('1, 0, 0', '0, 0, 1', '1, 0, 0')))
+        doc, _, _ = self.run_on(text + ''.join(f's{i} = box(1, at=({i + 3}, 0, 0)) | mat("steel")\n' for i in range(3)))
+        self.assertEqual(sum('mesh' in n for n in doc['nodes']), 4)
 
     def test_groups_and_copies_keep_their_places(self):
         text = '''a = box(1) | mat("steel")

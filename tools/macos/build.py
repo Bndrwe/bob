@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "target/bob-macos"
+HEAP = "#[global_allocator]\nstatic HEAP: pool::Heap = pool::Heap;\n"
 
 
 class BuildError(Exception):
@@ -45,6 +47,17 @@ def check(binary):
             raise BuildError(f"Unexpected geometry for {operation}: {part}")
 
 
+def sources(work):
+    """A copy without the heap in ../../heap, which is for Linux: the toolchain has its own for the Mac."""
+    shutil.copytree(ROOT / "src", work)
+    main = work / "main.rt"
+    text = main.read_text(encoding="utf-8")
+    if text.count(HEAP) != 1:
+        raise BuildError("src/main.rt: the lines of the heap were not found once")
+    main.write_text(text.replace(HEAP, ""), encoding="utf-8")
+    return main
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path, help="Apple Silicon Rattle checkout")
@@ -60,6 +73,7 @@ def main():
     OUTPUT.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUTPUT.parent) as tmp:
         binary = Path(tmp) / "bob"
+        root = sources(Path(tmp) / "src")
         subprocess.run([
             compiler, "build", "--unproved", "--target", "arm64-macos",
             "-O3", "--whole-program", "--no-fallback",
@@ -74,7 +88,7 @@ def main():
             f"heap={library}/heap/src/lib.rt,core,os,access,alloc",
             f"std={library}/std/src/lib.rt,core,os,access,heap,global,alloc",
             f"kernel={ROOT}/kernel/src/lib.rt,core,std",
-            f"bob={ROOT}/src/main.rt,core,std,kernel",
+            f"bob={root},core,std,kernel",
         ], check=True)
         check(binary)
         binary.replace(OUTPUT)

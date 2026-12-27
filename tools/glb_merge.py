@@ -15,6 +15,7 @@ for each part, so a file with many copies can grow.
 usage: glb_merge.py IN.glb OUT.glb
 """
 import argparse
+from collections import Counter
 import math
 import struct
 import sys
@@ -26,15 +27,20 @@ from glb_uv import node_matrix, placed, read_glb, write_glb
 def alone(doc):
     """The nodes whose mesh can go into another one: {node: its primitive}."""
     nodes = doc.get('nodes', [])
+    # Stripping a shared root of its mesh would also remove it from the other scenes.
+    roots = Counter(i for scene in doc.get('scenes', []) for i in scene.get('nodes', []))
     moved = {c['target'].get('node') for a in doc.get('animations', []) for c in a['channels']}
     bones = {j for s in doc.get('skins', []) for j in s['joints']}
-    uses = [n.get('mesh') for n in nodes]
+    fixed = moved | bones
+    uses = Counter(n['mesh'] for n in nodes if 'mesh' in n)
     out = {}
     for i, node in enumerate(nodes):
-        if 'mesh' not in node or i in moved | bones or node.keys() & {'skin', 'children', 'weights'} or uses.count(node['mesh']) > 1:
+        if 'mesh' not in node or roots[i] > 1 or i in fixed or node.keys() & {'skin', 'children', 'weights'} or uses[node['mesh']] > 1:
             continue
         mesh, m = doc['meshes'][node['mesh']], node_matrix(node)
         prim = mesh['primitives'][0]
+        if 'material' in prim and doc['materials'][prim['material']].get('alphaMode') == 'BLEND':
+            continue  # viewers draw see-through parts one by one, from the back to the front
         volume = sum(m[k] * (m[4 + (k + 1) % 3] * m[8 + (k + 2) % 3] - m[4 + (k + 2) % 3] * m[8 + (k + 1) % 3]) for k in range(3))
         if len(mesh['primitives']) == 1 and mesh.keys() <= {'name', 'primitives'} and prim.keys() <= {'attributes', 'indices', 'material', 'mode'} \
                 and 'indices' in prim and prim.get('mode', 4) == 4 and {'POSITION', 'NORMAL'} <= prim['attributes'].keys() and volume > 0:
@@ -49,7 +55,7 @@ def join(doc, binary, nodes, prims):
         order += [len(pos) + k for k, in numbers(doc, binary, prim['indices'])]
         p, n = placed(node_matrix(doc['nodes'][i]), *(numbers(doc, binary, prim['attributes'][a]) for a in ('POSITION', 'NORMAL')))
         pos += p
-        nrm += [tuple(x / (math.hypot(*v) or 1) for x in v) for v in n]
+        nrm += [(x / d, y / d, z / d) for x, y, z in n for d in (math.hypot(x, y, z) or 1,)]
         for name, index in prim['attributes'].items():
             if name not in ('POSITION', 'NORMAL'):
                 others.setdefault(name, []).extend(items(doc, binary, index))

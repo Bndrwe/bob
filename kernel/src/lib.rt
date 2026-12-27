@@ -62,7 +62,8 @@ pub fn in_range(tris: &[[u32; 3]], vertex_count: u32) -> bool
 /// increasing order. Only a hint: what `meets` finds with it is checked.
 #[total]
 fn starts(sorted: &[u64], count: usize) -> Vec<usize> {
-    let mut out = vec![0; count];
+    let mut out = Vec::new();
+    out.resize(count, 0);
     let mut i = sorted.len();
     while i > 0 {
         i -= 1;
@@ -134,10 +135,7 @@ pub fn is_closed(tris: &[[u32; 3]], vertex_count: u32) -> bool
 fn push_u32(out: &mut Vec<u8>, value: u32)
     ensures { out.new ≡ out.old ++ specs.le32 value }
 {
-    out.push((value % 256) as u8);
-    out.push((value / 256 % 256) as u8);
-    out.push((value / 65536 % 256) as u8);
-    out.push((value / 16777216) as u8);
+    out.extend_from_slice(&[(value % 256) as u8, (value / 256 % 256) as u8, (value / 65536 % 256) as u8, (value / 16777216) as u8]);
 }
 
 /// Appends `fill` until the length is a multiple of four.

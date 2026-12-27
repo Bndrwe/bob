@@ -1,0 +1,74 @@
+// ----------------------------------------------------------------------------
+// Copyright (c) 2018, Microsoft Research, Daan Leijen
+// This is free software; you can redistribute it and/or modify it under the
+// terms of the MIT license. A copy of the license can be found in the file
+// "LICENSE" at the root of this distribution.
+// -----------------------------------------------------------------------------
+// Modified by Anthropic, 2026-12-14
+
+//! Looking for a free block in the pages that there are.
+
+use super::{Local, enter, free_delayed, free_page, move_to_full, sweep_if_due};
+use crate::abandoned;
+use crate::hints;
+use crate::lent;
+use crate::page::{self, Page};
+use crate::queue::{self, Link};
+use crate::segment;
+use crate::size::{self, MAX_PAGES, MAX_SMALL, MEDIUM_PAGES};
+use crate::stack::Block;
+use core::operations;
+
+/// This is null if the bin needs a new page.
+#[inline(never)]
+pub unsafe fn reuse(local: *mut Local, bin: usize, is_first: bool) -> *mut Block
+    ghost h: { specs.Local }
+    ghost size: { ℕ }
+    requires { specs.IsBinFor size bin }
+    requires* { specs.fact (local ≡ specs.local_at h) }
+    requires* { specs.state h specs.running }
+    ensures* { specs.state h specs.running }
+    ensures* { specs.maybe_block result size }
+{
+    unsafe {
+        free_delayed(local);
+        let block = search(local, bin);
+        if operations::addr(block) != 0 {
+            return block;
+        }
+        sweep_if_due(local);
+        0 as *mut Block
+    }
+}
+
+/// This looks at each page of the bin once, and is null if none had a free block.
+#[inline(never)]
+pub unsafe fn search(local: *mut Local, bin: usize) -> *mut Block
+    ghost h: { specs.Local }
+    ghost size: { ℕ }
+    requires { specs.IsBinFor size bin }
+    requires* { specs.fact (local ≡ specs.local_at h) }
+    requires* { specs.state h specs.running }
+    ensures* { specs.state h specs.running }
+    ensures* { specs.maybe_block result size }
+{
+    unsafe {
+        let mut link = (*local).pages[bin];
+        while operations::addr(link) != 0 {
+            let page = link as *mut Page;
+            link = (*link).next;
+            page::collect(page);
+            if (*page).used == 0 && !queue::is_alone(page as *mut Link) {
+                free_page(local, page);
+                continue;
+            }
+            page::extend(page);
+            let block = page::pop(page);
+            if operations::addr(block) != 0 {
+                return block;
+            }
+            move_to_full(local, page);
+        }
+        0 as *mut Block
+    }
+}

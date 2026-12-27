@@ -1,0 +1,84 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Freeing to a page that another heap has, or none.
+from RattleGenerated.Prelude use ThisTarget
+mod Frees {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use rewriting_latest
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use atomic_host, call, leave
+from Rattle.pool.crate.proofs.Calling.Calls {𝓁} use to_segment_of
+from Rattle.pool.crate.proofs.Calling.Left {𝓁} use to_abandoned_reclaim_known
+from Rattle.pool.crate.proofs.Calling.Remote {𝓁} use to_page_free_counted, to_page_free_remote
+from Rattle.pool.crate.proofs.Calling.Run {𝓁} use
+    in_run_free_left, in_run_free_other, to_run_free_left
+from Rattle.pool.crate.proofs.Calling.Word {𝓁} use to_page_had_count
+from Rattle.pool.crate.proofs.Laws.Fields {𝓁} use masked_page, page_index
+from Rattle.pool.crate.proofs.Page.Chains {𝓁} use one_block
+from Rattle.pool.crate.proofs.Page.Laws {𝓁} use permit_block
+from Rattle.pool.specs.Layout use page_at
+from Rattle.pool.specs.Pages use freed_block, known, reserved
+from Rattle.pool.specs.Remote use chain
+from RattleAssertions.Assertion {𝓁} use Resources, ◌∗◌, ◌⊢◌
+from RattleLanguage.Value use ptr
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Obtaining use learn
+from RattleSep.Statements.Copies {𝓁} use past_copies
+from RattleSep.Statements.Steps {𝓁} use assigning, branching, returning
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use first, itself, mono, same, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+
+  pub run-free_other-by_hand : goals.run-free_other
+  run-free_other-by_hand = in_run_free_other λ B t here τ P i owner. do
+    have [ "pre" ] [ "known", "block" ] itself
+    it ← learn [ "block" ] (first _ ⨾ permit_block P i)
+    have [ "block" ] [ "chain" ] (one_block (atomic_host here refl) P i)
+    assigning refl
+    _ ← branching refl λ _. do
+      _ ← call (to_run_free_left here refl P 0 _ _ omega) [ "known", "chain" ] "_" refl itself
+      returning refl
+      leave _ [] refl tt refl itself
+    old ← call (to_page_free_remote here refl P 0 _ _) [ "known", "chain" ] "_" refl itself
+    _ ← call (to_page_had_count here refl old) [] "_" refl itself
+    _ ← branching refl λ _. do
+      past_copies refl
+      _ ← call (to_segment_of here refl (page_at P)) [] "_" refl itself
+      rewriting_latest refl (ap ptr (masked_page it.0.segment P.index (page_index it.0)))
+      past_copies refl
+      assigning refl
+      _ ← call (to_abandoned_reclaim_known here refl _) [] "_" refl itself
+      returning refl
+      leave _ [] refl tt refl itself
+    returning refl
+    leave _ [] refl tt refl itself
+
+  pub run-free_left-by_hand : goals.run-free_left
+  run-free_left-by_hand = in_run_free_left λ B t here τ P more start last _. do
+    have [ "pre" ] [ "known", "chain" ] itself
+    z ← obtain "chain" itself
+    let it = z.4
+    past_copies refl
+    _ ← call (to_segment_of here refl (page_at P)) [] "_" refl itself
+    rewriting_latest refl (ap ptr (masked_page it.segment P.index (page_index it)))
+    out ←
+        call (to_page_free_counted here refl P more start last (more + 1) refl)
+          [ "known", "chain" ] "_" refl (mono itself (choosing _ z itself))
+    assigning refl
+    _ ← branching refl λ _. do
+      past_copies refl
+      assigning refl
+      _ ← call (to_abandoned_reclaim_known here refl _) [] "_" refl itself
+      returning refl
+      leave _ [] refl tt refl itself
+    returning refl
+    leave _ [] refl tt refl itself

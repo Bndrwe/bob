@@ -1,0 +1,128 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The segments of heaps that have ended. They stay here until they are empty.
+
+mod visits;
+
+use crate::hints::{self, FREED, SLOTS};
+use crate::page::{self, Page};
+use crate::queue::Link;
+use crate::segment::{self, Segment, lending};
+use crate::size::SEGMENT_SHIFT;
+use crate::slots;
+use core::operations;
+use visits::look;
+
+/// Two more stacks are looked at for each this many bytes that are wanted.
+const BYTES_PER_LOOK: usize = 32768;
+
+const SLOTS_PER_TURN: usize = 32;
+
+/// How often a search passes over a stack that stays marked.
+const PASSES: usize = 4;
+
+/// For a heap that ends.
+pub unsafe fn leave(segment: *mut Segment)
+    requires* { specs.slots.waits segment }
+{
+    hints::count_filled(true);
+    let at = hints::home(unsafe { operations::addr(segment) });
+    unsafe { visits::settle(segment, at) };
+
+    // A free may have looked for it meanwhile.
+    hints::mark(FREED, at, true);
+}
+
+/// For a heap that has no more use for a page with live blocks. It marks the stack if the segment may be on one.
+pub unsafe fn give_up(page: *mut Page, is_left: bool)
+    ghost p: { specs.Page }
+    requires* { specs.fact (page ≡ specs.page_at p) }
+    requires* { specs.known p }
+    requires* { specs.unlinked (specs.page_at p) }
+    requires* { specs.page_in p p.bin }
+{
+    unsafe {
+        let segment = segment::of(page as *mut u8);
+        page::set_owner(page, page::NO_OWNER);
+        page::count_out(page);
+        lending::hand_back(page);
+        if is_left {
+            note_free(operations::addr(segment));
+        }
+    }
+}
+
+/// For a caller that is about to ask the host for this many bytes.
+pub fn reclaim_for(size: usize) {
+    if hints::is_any_filled() {
+        reclaim_freed(2 + 2 * (size / BYTES_PER_LOOK), 0);
+        reclaim_in_turn();
+    }
+}
+
+/// Looks at up to this many stacks that were freed into, and says whether there were any.
+fn reclaim_freed(most: usize, start: usize) -> bool {
+    let mut left = most;
+    let mut from = start;
+    let mut last = SLOTS;
+    let mut passes = PASSES;
+    while left > 0 && passes > 0 {
+        let at = hints::marked(FREED, from);
+        if at == SLOTS {
+            return left < most;
+        }
+        if at == last {
+            // A free there is held up, or another thread has the stack.
+            hints::mark(FREED, at, true);
+            from = hints::start_after(at);
+            passes -= 1;
+        } else {
+            look(at);
+            last = at;
+            left -= 1;
+        }
+    }
+    left < most
+}
+
+pub fn reclaim_all() {
+    if hints::is_any_filled() {
+        for at in 0..SLOTS {
+            if !slots::is_empty(at) {
+                look(at);
+            }
+        }
+    }
+}
+
+/// After a page of the segment at this address became empty.
+#[inline(never)]
+pub fn reclaim_known(address: usize) {
+    note_free(address);
+    let at = hints::home(address);
+    if !slots::is_empty(at) {
+        look(at);
+    }
+}
+
+/// Marks may be lost, so each stack with a segment has its turn.
+pub fn reclaim_in_turn() {
+    if hints::is_any_filled() {
+        let first = hints::turn();
+        for step in 0..SLOTS_PER_TURN {
+            let at = (first + step) % SLOTS;
+            if !slots::is_empty(at) {
+                hints::set_turn(at + 1);
+                return look(at);
+            }
+        }
+        hints::set_turn(first + SLOTS_PER_TURN);
+    }
+}
+
+pub fn note_free(address: usize) {
+    if hints::is_any_filled() {
+        hints::mark(FREED, hints::home(address), true);
+    }
+}

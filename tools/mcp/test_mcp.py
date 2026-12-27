@@ -279,6 +279,34 @@ def test_tools(c, d):
     check(r["result"]["isError"] and "at most" in body(r), "render: bob's own error reaches the agent")
 
 
+def test_edits(c, d):
+    """A script is sent once: later calls name its file, and what changes in it."""
+    file = os.path.join(d, "kept", "cup.pipe")
+    text = "r = 0.5\ncup = cyl(r, 1)\n"
+    r = c.call("eval", {"path": "kept/cup.pipe", "script": text, "cwd": d})
+    check("vol=0.7804" in body(r) and open(file).read() == text, "edits: path keeps the script")
+    again = c.call("eval", {"path": "kept/cup.pipe", "cwd": d})
+    check(body(again) == body(r), "edits: path alone runs it again")
+    r = c.call("eval", {"path": "kept/cup.pipe", "edits": [["r = 0.5", "r = 1"], ["1)", "2)"]], "cwd": d})
+    check("vol=6.243" in body(r) and open(file).read() == "r = 1\ncup = cyl(r, 2)\n", "edits: done in turn, and kept")
+    r = c.call("render", {"path": file, "edits": ["r, 2", "r, 3"], "out": "cup.png", "size": "16x16", "spp": 1, "cwd": d})
+    check(len(images(r)) == 1 and "cyl(r, 3)" in open(file).read(), "edits: render takes them too, and one without a list round it")
+    r = c.call("eval", {"path": file, "sets": [{"r": 0.5}, {"r": 2}], "cwd": d})
+    check(body(r).startswith("2/2 ok"), "edits: a batch of a kept script")
+    for edits, why in (([["r = 1", "r = 9"], ["cup = cil", "x"]], "near it: cup = cyl(r, 3)"), ([["r", "q"]], "2 times"), ([["", "q"]], "not [old, new]"),
+                       ([["r = 1"]], "not [old, new]"), ("r", "a list")):
+        r = c.call("eval", {"path": file, "edits": edits, "cwd": d})
+        check(r["result"]["isError"] and why in body(r) and "r = 1\n" in open(file).read(), "edits: refused, the file as it was: " + body(r))
+    for args, why in (({"path": "none.pipe"}, "no such file"), ({"path": "cup.txt", "script": text}, ".pipe"), ({}, "missing argument"),
+                      ({"path": file, "scripts": {"a": text}}, "not both")):
+        r = c.call("eval", dict(args, cwd=d))
+        check(r["result"]["isError"] and why in body(r), "edits: " + body(r))
+    r = c.call("eval", {"script": text, "edits": [["r = 0.5", "r = 1"]], "cwd": d})
+    check("vol=3.121" in body(r), "edits: of a script sent along")
+    r = c.call("spec", {"topic": "gear, text3d"})
+    check("gear(teeth" in body(r) and "text3d(" in body(r) and "sheet(" not in body(r), "spec: some names, just their lines")
+
+
 def test_batch(c, d):
     sized = "w = 2\nh = 1\nplate = box(w, h, 0.2) | mat(\"steel\")\n"
     r = c.call("eval", {"script": sized, "sets": [{"w": 1}, {"w": 3, "h": 2}, "w=0"], "out_dir": "var", "cwd": d})
@@ -295,6 +323,25 @@ def test_batch(c, d):
     check(not r["result"]["isError"] and body(r).startswith("2/2 ok")
           and all(os.path.isfile(os.path.join(d, "many", name + "." + ext)) for name in ("cup", "plate") for ext in formats),
           "batch: several scripts, several formats")
+    # Check both the export-volume probe (with out_dir) and temporary-script staging (without out_dir).
+    out = os.path.join(d, "cases")
+    os.mkdir(out)
+    r = c.call("eval", {"scripts": {"Frame": "red = box(1)", "frame": "blue = box(3)"}, "cwd": d, "out_dir": "cases"})
+    if os.path.exists(os.path.join(d, "CASES")):
+        check(r["result"]["isError"] and "frame" in body(r) and not os.listdir(out),
+              "batch: refuse colliding names before running either script")
+    else:
+        rows = [json.loads(line) for line in body(r).splitlines()[1:]]
+        check(not r["result"]["isError"] and [list(row["parts"]) for row in rows] == [["red"], ["blue"]]
+              and sorted(os.listdir(out)) == ["Frame.glb", "frame.glb"], "batch: distinct names keep both scripts")
+    r = c.call("eval", {"scripts": {"Frame": "red = box(1)", "frame": "blue = box(3)"}, "cwd": d})
+    if os.path.exists(os.path.join(d, "CASES")):
+        check(r["result"]["isError"] and "same file as another script" in body(r),
+              "batch: refuse colliding temporary scripts without out_dir")
+    else:
+        rows = [json.loads(line) for line in body(r).splitlines()[1:]]
+        check(not r["result"]["isError"] and [list(row["parts"]) for row in rows] == [["red"], ["blue"]],
+              "batch: distinct temporary scripts without out_dir keep both scripts")
     check(not [f for f in os.listdir(d) if f.startswith(".bob-batch-")], "batch: leaves no temporary scripts")
     r = c.call("eval", {"script": sized, "sets": [{"depth": 1}], "cwd": d})
     check(r["result"]["isError"] and "no top-level" in body(r), "batch: an unknown variable is an error")
@@ -472,6 +519,54 @@ def test_preview_edges():
     rows = [bytes(12)] * 2 + [bytes(8) + bytes([255, 0, 0, 255])]
     check(m.png_shrink(3, 3, 4, rows, 2)[2] == [bytes([255, 0, 0, 28])],
           "png: weight the last pixel by alpha over the full source area")
+    for ch in (3, 4):  # a factor of 512 once put 262,144 maps into each other, which ended the server
+        w, h, small = m.png_shrink(1024, 1024, ch, [bytes([9, 8, 7, 255][:ch]) * 1024] * 1024, 512)
+        check((w, h, small) == (2, 2, [bytes([9, 8, 7, 255][:ch]) * 2] * 2), "png: a large factor, %d channels" % ch)
+    rows = [bytes((x * x + 91 * x * y + 7 * y) & (255 if x % 4 < 3 else x) for x in range(23 * 4)) for y in range(17)]
+    kept = m.png_read(m.png_write(23, 17, 4, 6, rows))[4]
+    check(kept == rows, "png: written and read again")
+    for k in (2, 3, 5, 30):
+        w, h, small = m.png_shrink(23, 17, 4, rows, k)
+        for oy in range(h):
+            for ox in range(w):
+                box = [rows[y][4 * x:4 * x + 4] for y in range(oy * k, 17 if oy == h - 1 else oy * k + k)
+                       for x in range(ox * k, 23 if ox == w - 1 else ox * k + k)]
+                a = sum(p[3] for p in box)
+                want = [(sum(p[c] * p[3] for p in box) + a // 2) // a if a else 0 for c in range(3)] + [(a + len(box) // 2) // len(box)]
+                if list(small[oy][4 * ox:4 * ox + 4]) != want:
+                    check(False, "png: box %d, %d of factor %d" % (ox, oy, k))
+
+
+def test_batch_output_case(d):
+    # A Linux working directory can export to a case-insensitive Windows drive.
+    m = load_server()
+    out = os.path.join(d, "case-output")
+    args = {"scripts": {"Frame": "red = box(1)", "frame": "blue = box(3)"}, "cwd": d, "out_dir": out}
+    with patch.object(m, "case_insensitive", return_value=True) as probe, patch.object(m, "run_bob") as run:
+        try:
+            m.tool_batch(args, None)
+        except m.ToolError as e:
+            check("frame" in str(e) and out in str(e) and not run.called and not os.listdir(out),
+                  "batch: refuse output aliases before running Bob")
+        else:
+            check(False, "batch: an output alias is a tool error")
+        probe.assert_called_once_with(out)
+
+
+def test_small_preview():
+    m = load_server()
+    for ch in (1, 2, 3, 4):
+        a, b = bytes([42] * ch), bytes([93] * ch)
+        if ch == 4:
+            a, b = a[:3] + b"\xff", b[:3] + b"\xff"
+        rows = [a * 256 + b * 257] * 512
+        check(m.png_shrink(513, 512, ch, rows, 256) == (2, 2, [a + b] * 2),
+              "png: two-column preview for %d channels" % ch)
+    clear = b"\xff\0\0\0"
+    green = b"\0\xff\0\xff"
+    rows = [clear * 256 + green * 256] * 256 + [green * 512] * 256
+    check(m.png_shrink(512, 512, 4, rows, 256) == (2, 2, [bytes(4) + green, green * 2]),
+          "png: tiny preview with transparent and opaque bands")
 
 
 def test_set_values():
@@ -490,6 +585,12 @@ def test_fold_copies():
     part = lambda lo, hi: {"faces": 6, "watertight": True, "volume": 6, "bbox_min": lo, "bbox_max": hi}
     same = {"a_%d" % i: part([i, 0, 0], [i + 1.0, 2, 3]) for i in range(4)}
     check(m.fold_copies(same) == {"a_0..3": dict(part([0, 0, 0], [4, 2, 3]), copies=4)}, "copies: one entry")
+    for name in ("a_tip", "a_00"):
+        mixed = {name: same["a_0"], **same}
+        check(m.fold_copies(mixed) == {name: mixed[name], **m.fold_copies(same)},
+              "copies: a numbered run after " + name)
+    named = {"a_0..3": part([9, 9, 9], [10, 11, 12]), **same}
+    check(m.fold_copies(named) == named, "copies: a part that has the name of the entry stays")
     far = {"a_%d" % i: part([x, 0, 0], [y, 2, 3]) for i, (x, y) in enumerate([(0, 1.234), (1000, 1001), (99.88, 101.1)])}
     check(list(m.fold_copies(far)["a_0..2"])[0] == "copies", "copies: the size is known to 4 digits of the place")
     boxes = {"x_1": part([-.5, -1, -1.5], [.5, 1, 1.5]), "x_2": part([-1.5, -1, -.5], [1.5, 1, .5]), "x_3": part([-1, -.5, -1.5], [1, .5, 1.5])}
@@ -638,13 +739,16 @@ def main():
         c = Client(cwd=d)
         test_protocol(c)
         test_tools(c, d)
+        test_edits(c, d)
         test_batch(c, d)
+        test_batch_output_case(d)
         test_live(c, d)
         c.close()
         test_timeout_and_cancel(d)
         test_cancel_before_worker_starts()
         test_thin_png_shrink(d)
         test_preview_edges()
+        test_small_preview()
         test_set_values()
         test_fold_copies()
         test_live_waits_for_its_own_script(d)

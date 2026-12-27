@@ -1,0 +1,92 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `abandoned.rt`: following marks.
+from RattleGenerated.Prelude use ThisTarget
+mod Searching {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use rewriting_latest
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use call, leave
+from Rattle.pool.crate.proofs.Calling.Calls {𝓁} use to_segment_of
+from Rattle.pool.crate.proofs.Calling.Finding {𝓁} use in_abandoned_give_up
+from Rattle.pool.crate.proofs.Calling.Hints {𝓁} use
+    to_hints_home, to_hints_count_filled, to_hints_mark
+from Rattle.pool.crate.proofs.Calling.Left {𝓁} use
+    in_abandoned_leave, to_abandoned_note_free, to_abandoned_visits_settle
+from Rattle.pool.crate.proofs.Calling.Lending {𝓁} use to_lending_hand_back
+from Rattle.pool.crate.proofs.Calling.Pages {𝓁} use to_page_set_owner, to_page_set_was_free
+from Rattle.pool.crate.proofs.Calling.Remote {𝓁} use to_page_count_out
+from Rattle.pool.crate.proofs.Laws.Fields {𝓁} use masked_page, page_index
+from Rattle.pool.crate.proofs.Page.Laws {𝓁} use blocks_page
+from Rattle.pool.crate.proofs.Laws.Shares {𝓁} use backs_segment, words_twice
+from Rattle.pool.specs.Basics use token
+from Rattle.pool.specs.Layout use page_at
+from Rattle.pool.specs.Pages use backs, blocks, lists, living, words
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleLanguage.Value use ptr
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Obtaining use learn
+from RattleSep.Statements.Accesses {𝓁} use loading
+from RattleSep.Statements.Copies {𝓁} use past_copies
+from RattleSep.Statements.Steps {𝓁} use assigning, branching, returning
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, first, itself, mono, same, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, give, there_is
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Path use ap, refl
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub abandoned-leave-by_hand : goals.abandoned-leave
+  abandoned-leave-by_hand = in_abandoned_leave λ _ _ here _ p. do
+    past_copies refl
+    _ ← call (to_hints_count_filled here refl true) [] "_" refl itself
+    past_copies refl
+    assigning refl
+    (at, in_range) ← call (to_hints_home here refl p.address) [] "_" refl itself
+    past_copies refl
+    _ ← call (to_abandoned_visits_settle here refl p at in_range) [ "pre" ] "_" refl itself
+    past_copies refl
+    _ ← call (to_hints_mark here refl 99 at true (omega, in_range)) [] "_" refl itself
+    returning refl
+    leave _ [] refl tt refl itself
+
+  pub abandoned-give_up-by_hand : goals.abandoned-give_up
+  unfolding lists
+  abandoned-give_up-by_hand = in_abandoned_give_up λ _ _ here _ P is_left. do
+    let s = P.segment
+    have [ "pre" ] [ "known", "link", "bin", "mode", "blocks" ] itself
+    have [ "known" ] [ "backs", "words" ] itself
+    have [ "words" ] [ "words", "first", "second" ] (words_twice P ⨾ mono itself (words_twice P))
+    valid ← learn [ "backs" ] (backs_segment s)
+    is_page ← learn [ "blocks" ] (blocks_page P)
+    past_copies refl
+    _ ← call (to_segment_of here refl (page_at P)) [] "_" refl itself
+    rewriting_latest refl (ap ptr (masked_page valid P.index (page_index is_page)))
+    past_copies refl
+    _ ←
+        call (to_page_set_owner here refl P 0) [ "first", "blocks" ] "blocks" refl
+          (mono itself alone)
+    past_copies refl
+    _ ←
+        call (to_page_count_out here refl P P.bin) [ "second", "bin", "mode", "blocks" ] "page" refl
+          itself
+    past_copies refl
+    _ ←
+        call (to_lending_hand_back here refl s P.index is_page.index)
+          [ "backs", "link", "words", "page" ] "_" refl
+          (mono itself (mono itself (choosing _ (P, (refl, refl)) itself)))
+    past_copies refl
+    _ ← branching refl λ _. do
+      past_copies refl
+      assigning refl
+      _ ← call (to_abandoned_note_free here refl s.address) [] "_" refl itself
+      returning refl
+      leave _ [] refl tt refl itself
+    returning refl
+    leave _ [] refl tt refl itself
+

@@ -369,7 +369,7 @@ class Updates(Case):
         v = self.live(ONE)
         v.until(lambda s: s["rev"] == 1)
         out = subprocess.run([sys.executable, str(LIVE), v.script, "--json", "--no-open", "--port", str(v.port)],
-                             env=dict(os.environ, BOB=BOB), stdin=subprocess.PIPE, capture_output=True, text=True, timeout=20)
+                             cwd=v.dir, env=dict(os.environ, BOB=BOB), stdin=subprocess.PIPE, capture_output=True, text=True, timeout=20)
         self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"url": v.url, "already_open": True}))
 
 

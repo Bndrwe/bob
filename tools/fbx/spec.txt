@@ -7,4 +7,4 @@ bob eval --shape blink=1 --out pip.fbx examples/game_character.pipe
  Use render(frames=...,fps=...) or clips() for animation. Transform and camera motion, skeletons and fixed-topology deformations are sampled.
  --shape blink=1 reruns the script with the top-level assignment blink=1 and adds a relative shape named blink. Repeat with other names.
  Keep each part's name, point order and faces fixed. Skin weights come from the first frame. Shape offsets apply before the bones move.
- Procedural shaders use a mean colour. Fur, weather and the world background are render effects. Some readers ignore extra material fields.
+ Procedural shaders use a mean colour. Weather and the world background are render effects, and so is fur without export=. Some readers ignore extra material fields.

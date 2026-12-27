@@ -183,14 +183,13 @@ def prepare(work, windows):
     edit(work / "render.rs",
          ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, halves, render, wanted};"),
          ("pub fn render(sc: &Scene,", "fn render_on(sc: &Scene,"),
-         ("    // The CPU adds up the moments of motion blur.\n    let metal = metal && last && moment == 0;",
-          "    let metal = metal && select::can(parts, moment, last);"),
+         ("    // The CPU adds up the moments of motion blur.\n    let metal = metal && last && moment == 0 && !sc.render.fast;",
+          "    let metal = metal && !sc.render.fast && select::can(parts, moment, last);"),
          ("    if metal {\n        return gpu::render(",
           "    if metal {\n        if sc.air.much > rl(0.0) {\n"
           "            let open = if rs.shutter > rl(0.0) { rs.shutter } else { rl(if sc.air.rain { 0.5 } else { 0.25 }) } / sc.air.fps;\n"
           "            let n = (sc.air.much * if sc.air.rain { 200.0 } else { 600.0 }).to_usize().min(100000);\n"
-          "            let (ctx_ref, cam_ref) = (&ctx, &cam);\n"
-          "            let fall = par_rows(n, 1, threads, &|k: usize| vec![drift(ctx_ref, cam_ref, k.times(1024), 0, 0, open, w, h)]);\n"
+          "            let fall = par_rows(n, 1, threads, &Work::Fall(&ctx, &cam, 0, 0, open, w, h));\n"
           "            ctx.fall = fall;\n        }\n        return gpu::render("),
          # Without samples, where they are: `Flake` in fall.h. The card finds their light.
          ("const KEPT: usize = 12;", "const KEPT: usize = 16;"),
@@ -202,9 +201,9 @@ def prepare(work, windows):
           "        return Some(f);\n    }\n"
           "    // Hidden, unless something of it may look out past what hides it.\n"),
          # As the tree of the triangles, Bob's own of the strands is only for measuring the light.
-         ("    c.hair = Bvh::build(tris, attrs, true);",
-          "    c.hair = if c.bvh.quads.is_empty() {\n        Bvh { wides: Vec::new(), quads: Vec::new(), tris, attrs, hair: true }\n"
-          "    } else {\n        Bvh::build(tris, attrs, true)\n    };"))
+         ("    c.hair = Bvh::build(tris, attrs, true, threads);",
+          "    c.hair = if c.bvh.quads.is_empty() {\n        Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs }\n"
+          "    } else {\n        Bvh::build(tris, attrs, true, threads)\n    };"))
     edit(work / "cli.rs",
          ("    let nset = o.sets.len();\n    let mut r = Ok(());\n",
           "    if o.metal && exts.iter().any(|e| e == \"png\") {\n        if let Some(r) = render::halves(&scripts, vs.len(), &exts) {\n            return r.map_err(fail);\n        }\n    }\n"

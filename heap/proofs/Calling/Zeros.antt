@@ -1,0 +1,93 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The same three, for blocks of zeros.
+from RattleGenerated.Prelude use ThisTarget
+mod Zeros {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+use Rattle.core.contracts {𝓁} as core
+from Rattle.core.specs.Lemmas.Steps.Fallible {𝓁} use asking_fallibly
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use and_scalar, nth_number, only_starred
+use Rattle.core.specs.Lemmas.Written
+from Rattle.core.specs.Lemmas.Written use asked_possible, ghost_of
+use Rattle.pool.contracts {𝓁} as contracts
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use
+    Body, Call, Here, Lists, Spec, a_flag, a_pointer, a_size, any_in, any_out, arguments_read,
+    before, by_body, callee, calling, entered, giving, nth_flag, one_down, starting_plain
+from Rattle.pool.crate.proofs.Calling.Ghosts use passing_ghost
+use Rattle.pool.crate.src
+use Rattle.pool.specs as specs
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Value use Value, ptr
+from RattleOwnership.Formula {𝓁} use ◌⋆◌
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_notes
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use a_usize, bool_type, raw_pointer_type
+from RattleSep.Obtaining use learn
+from RattleSep.Statements.Scalars use usize_type
+from RattleSpecs.Accounts use Thread
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself, ◌⨾◌
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from RattleStatements.Goal {𝓁} use Budget
+from RattleStatements.Use {𝓁} use calls_function
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌∙◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+
+  abbrev pub local_reuse : (h : specs.Local) (size : ℕ) (bin : ℕ) (is_first : Bool) → Spec
+  local_reuse h size bin is_first =
+      giving a_pointer
+        [ (raw_pointer_type, ptr (specs.local_at h)),
+          (usize_type, a_usize bin),
+          (bool_type, Value.bool is_first) ]
+        (specs.state h specs.running)
+        λ result. specs.state h specs.running ⋆ specs.maybe_block result size
+
+  mod _ {uses : List Use} {B : Budget} {τ : Token} {t : Thread} (here : Here uses B t) where
+
+    pub to_local_reuse :
+        Lists uses (calls_function contracts.local-finding-reuse-contract)
+        → (h : specs.Local) (size : ℕ) (bin : ℕ) (is_first : Bool)
+        → specs.IsBinFor size bin
+        → Call B τ t (callee contracts.local-finding-reuse-contract)
+            (local_reuse h size bin is_first)
+    to_local_reuse listed h size bin is_first h1 =
+        calling here contracts.local-finding-reuse-contract (record {}) listed
+          (passing_ghost (record { h = h; size = size }) (local_reuse h size bin is_first))
+          (tt, refl) refl (one_down here)
+          (before refl
+            ⨾ only_starred (and_scalar here.basics _ (ptr (specs.local_at h))
+                (and_scalar here.basics _ (a_usize bin) (and_scalar here.basics _
+                (Value.bool is_first) itself)))
+                λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ h1)
+          (any_out here.basics a_pointer)
+
+  pub in_local_reuse :
+      ((B : Budget) (t : Thread) (here : Here goals.local-finding-reuse-uses B t) (τ : Token)
+          (h : specs.Local) (size : ℕ) (bin : ℕ) (is_first : Bool)
+        → specs.IsBinFor size bin
+        → Body here τ src.local-finding-reuse (local_reuse h size bin is_first))
+      → goals.local-finding-reuse
+  in_local_reuse body G B x uses _ _ =
+      starting_plain src.local-finding-reuse contracts.local-finding-reuse-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let h = (ghost_of g.0).h
+          let size = (ghost_of g.0).size
+          let bin = nth_number g.0.models 1
+          let is_first = nth_flag g.0.values 2
+          have [ "pre" ] [ "arguments", "requires", "fact1", "pre" ] itself
+          are ←
+              learn [ "arguments" ]
+                (arguments_read G [ a_pointer, a_size, a_flag ] g.0.models g.0.values typed)
+          asked ← learn [ "requires" ] (asked_possible _)
+          fact1 ← learn [ "fact1" ] itself
+          let here = entered goals.local-finding-reuse-uses G uses allocates suits
+          by_body here τ src.local-finding-reuse (local_reuse h size bin is_first) refl refl typed
+              (are ∙ λ along_it. [ ptr (fact1 along_it), a_usize bin, Value.bool is_first ]) itself
+              (any_in G a_pointer)
+              (body B t here τ h size bin is_first asked.1.0)
+

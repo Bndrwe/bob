@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "pool",
+    const_eval = True,
+    needs_type_depth = 4,
+    sliced = True,
+    deps = [
+        "@rattle//library/access",
+        "@rattle//library/os",
+    ],
+)

@@ -4,6 +4,7 @@
 use std::array::from_fn;
 use std::ops::{Add, AddAssign, BitAnd, BitOr, BitXor, BitXorAssign, Div, Mul, MulAssign, Neg, Not, Shl, Shr, Sub};
 
+pub(super) type f32x4 = Lanes<4, f32>;
 pub(super) type f32x8 = Lanes<8, f32>;
 pub(super) type f64x2 = Lanes<2>;
 pub(super) type f64x4 = Lanes<4>;
@@ -24,7 +25,9 @@ impl<const N: usize> Lanes<N> {
 }
 
 impl<const N: usize> Lanes<N, f32> {
+    pub(super) fn abs(self) -> Self { Self(self.0.map(f32::abs)) }
     pub(super) fn sqrt(self) -> Self { Self(self.0.map(f32::sqrt)) }
+    pub(super) fn reduce_sum(self) -> f32 { self.0.iter().fold(-0.0, |sum, x| sum + x) }
 }
 
 impl<const N: usize, T: Copy + PartialOrd> Lanes<N, T> {
@@ -40,12 +43,27 @@ impl<const N: usize, T: Copy + PartialOrd> Lanes<N, T> {
 }
 
 impl<const N: usize> Mask<N> {
+    pub(super) fn any(self) -> bool { self.0.contains(&true) }
     pub(super) fn to_bitmask(self) -> u64 {
         self.0.iter().enumerate().fold(0, |bits, (i, &v)| bits | ((v as u64) << i))
     }
     pub(super) fn select<T: Copy>(self, yes: Lanes<N, T>, no: Lanes<N, T>) -> Lanes<N, T> {
         Lanes(from_fn(|i| if self.0[i] { yes.0[i] } else { no.0[i] }))
     }
+}
+
+/// The lanes of `a` in the order of `at`.
+pub(super) fn swizzle<const N: usize, T: Copy>(a: Lanes<N, T>, at: [usize; N]) -> Lanes<N, T> {
+    Lanes(at.map(|i| a.0[i]))
+}
+
+/// A lock as Rattle has it: nothing is left locked by a thread that panicked.
+pub(super) struct Mutex<T>(std::sync::Mutex<T>);
+
+impl<T> Mutex<T> {
+    pub(super) fn new(x: T) -> Self { Self(std::sync::Mutex::new(x)) }
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+    pub(super) fn into_inner(self) -> T { self.0.into_inner().unwrap() }
 }
 
 macro_rules! binary {
@@ -82,7 +100,7 @@ impl<const N: usize> BitAnd for Mask<N> {
     fn bitand(self, b: Self) -> Self { Self(from_fn(|i| self.0[i] & b.0[i])) }
 }
 
-impl<const N: usize> Neg for Lanes<N> {
+impl<const N: usize, T: Neg<Output = T>> Neg for Lanes<N, T> {
     type Output = Self;
     fn neg(self) -> Self { Self(self.0.map(|v| -v)) }
 }
