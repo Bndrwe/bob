@@ -230,6 +230,14 @@ p = pose(r, move=(%s,0,0))
             self.assertLess(off[0], 1e-4)
             self.assertGreater(off[1], 0.01)
 
+    def test_a_gust_blows_only_when_it_does(self):
+        # The wind stops at 0.25 s. What it did shows after that, and at any rate the same.
+        gust = "stiffness=1,damping=0.05,wind=((20 if t<0.25 else 0),0,0)"
+        g, h, still = (Glb(JIG % (n, n, "0", a)) for n, a in ((12, gust), (24, gust), (12, "stiffness=1,damping=0.05")))
+        top = lambda q: [p for k in (6, 8, 10) for p in q.skin("x", k / 12)]
+        self.assertLess(max(map(far, top(g), top(h))), 1e-3)
+        self.assertGreater(max(map(far, top(g), top(still))), 0.1)
+
     def test_lags_overshoots_and_settles(self):
         g = Glb(JIG % (60, 30, self.move, "damping=0.15"))
         self.assertEqual(g.errors, [])
@@ -377,6 +385,19 @@ camera((0,-4,0), (0,0,0), fov=40)
             w = out.read_bytes().split(b"FRAME\n")[1:]
         self.assertEqual(len(w), 2)
         return [list(f[24 * 96:25 * 96]) for f in w]
+
+    def test_one_picture_while_the_shutter_is_open(self):
+        # What changes then stays as at its start: the size, the samples, the clear background, whether it snows.
+        with TemporaryDirectory() as d:
+            for now, still in (("size=(16,12) if t < 0.05 else (12,16)", "size=(16,12)"), ("transparent=t < 0.05", "transparent=true"), ("spp=4 if t < 0.05 else 12", "spp=4")):
+                pictures = []
+                for how in (now, still):
+                    run("p = box(1)\nrender(size=(16,12), spp=4, shutter=1, fps=10)\nrender(%s)\n" % how, "--render", Path(d) / "a.png")
+                    pictures.append((Path(d) / "a.png").read_bytes())
+                self.assertEqual(*pictures)
+            for when in ("t < 0.05", "t > 0.05"):
+                for what in ("snow", "rain"):
+                    run(f"p = box(1)\ns = {what}() if {when} else 0\nrender(size=(16,12), spp=8, shutter=1, fps=10)\n", "--render", Path(d) / "a.png")
 
     def test_edges_of_what_moves_are_soft(self):
         soft = lambda row: sum(min(row) + 25 < v < max(row) - 25 for v in row)

@@ -10,6 +10,13 @@ inline float3 pixel_variances(const device Output &p) {
     return max(p.squares.xyz * inv - float3(dot(c,c), dot(a,a), dot(n,n)), 0.0f) * inv;
 }
 
+// Half of what the samples differ by in fur is the hairs, which should stay, and not noise.
+inline float3 pixel_noise(const device Output &p) {
+    float3 v = pixel_variances(p);
+    if (p.normal.z * p.albedo.w > 9.0f) v.x *= min(0.5f + p.albedo.w, 1.0f);
+    return v;
+}
+
 kernel void denoise_prepare(constant Config &cfg [[buffer(0)]],
                             device const Output *pixels [[buffer(1)]],
                             device float4 *light [[buffer(2)]],
@@ -27,13 +34,13 @@ kernel void denoise_prepare(constant Config &cfg [[buffer(0)]],
             uint2 q = uint2(int2(xy) + int2(dx, dy));
             if (any(q >= size)) continue;
             uint j = q.y * size.x + q.x;
-            sum += pixel_variances(pixels[j]);
+            sum += pixel_noise(pixels[j]);
             float3 u = pixels[j].color.xyz * pixels[j].albedo.w;
             mean += u;
             if (dx != 0 || dy != 0) around = max(around, u);
         }
     }
-    float3 own = pixel_variances(pixels[i]);
+    float3 own = pixel_noise(pixels[i]);
 
     // Reject isolated, high-variance fireflies while retaining stable glints.
     float3 limit = 2.0f * around + 0.02f;
@@ -89,7 +96,7 @@ kernel void denoise_atrous(constant Config &cfg [[buffer(0)]],
     const float3 pa = pixels[i].albedo.xyz * inv, pn = pixels[i].normal.xyz * inv;
     // Where colour is still mostly noise, surfaces count for less.
     const float level = 1e-4f + dot(p.xyz,p.xyz);
-    const float strict = level / (level + 5.0f * p.w);
+    const float strict = (level + 2.0f * p.w) / (level + 5.0f * p.w);
     const float taps[5] = {0.0625f, 0.25f, 0.375f, 0.25f, 0.0625f};
     float3 sum = 0.0f;
     float weightSum = 0.0f, variance = 0.0f;
@@ -115,8 +122,8 @@ kernel void denoise_atrous(constant Config &cfg [[buffer(0)]],
                 }
             }
             const float invHits = pixels[j].albedo.w;
-            float s = max(apart(pa, pixels[j].albedo.xyz * invHits, guides[i].x, guides[j].x, 1.2f, 0.0f, 0.006f),
-                          apart(pn, pixels[j].normal.xyz * invHits, guides[i].y, guides[j].y, 1.2f, 0.0f, 0.036f));
+            float s = max(apart(pa, pixels[j].albedo.xyz * invHits, guides[i].x, guides[j].x, 2.5f, 0.0f, 0.006f),
+                          apart(pn, pixels[j].normal.xyz * invHits, guides[i].y, guides[j].y, 2.5f, 0.0f, 0.036f));
             float g = saturate(1.0f - 0.25f * max(s * strict, d / count));
             g *= g;
             g *= g * taps[tx + 2] * taps[ty + 2];

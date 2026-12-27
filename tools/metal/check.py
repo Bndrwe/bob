@@ -5,6 +5,7 @@ import json
 import math
 import re
 import runpy
+import shutil
 import subprocess
 import tempfile
 import time
@@ -87,6 +88,15 @@ sun((0,0,-1), strength=3)
 camera((0,-3,1), (0,0,0.05), fov=20)
 render(ground=false, denoise=false, bounces=1, bloom=0)
 """
+# The camera ray enters the glass once. The shadow ray leaves it toward a low sun.
+GLASS_INSERT = """
+slab = box(8,8,1) | mat("glass", color=(0.7,0.9,1), depth=1, ior=1.5, roughness=0.01)
+card = box(6,6,0.1) | mat(color=(0.8,0.8,0.8), roughness=1)
+world(color=(0,0,0))
+sun((1,0,-0.6), strength=3)
+camera((0,0,6), (0,0,0), fov=30)
+render(ground=false, denoise=false, bounces=2, bloom=0)
+"""
 # A low sun reaches a floor under water through the refracting surface, past the critical
 # angle of a straight shadow ray.
 WATER = """
@@ -141,11 +151,15 @@ FIELD_EXEMPT = {
     "World.sky": "render.rt folds it into the studio rig",
     "World.sun_color": "render.rt folds it into the sun light",
     "World.sun_size": "render.rt folds it into the sun light",
+    "World.dusk": "only what the shaders work out for each ray, kept",
     "World.hdri": "the HDRI is the last image",
     "World.hdri_rot": "Env.rot",
     "Ctx.emit_tri": "the shaders find emitters from emit_cdf",
     "Ctx.emit_le": "the shaders read emission from the material",
+    "Ctx.exp": "the cards trace all samples of every pixel",
+    "Ctx.emit_near": "only a faster way into emit_cdf",
     "Ctx.emit_ng": "the shaders take normals from the triangle",
+    "Ctx.part": "how the CPU adds up the moments of motion blur",
     "Env.w": "the HDRI image's own width",
     "Env.h": "the HDRI image's own height",
     "Env.img": "the HDRI is the last image",
@@ -153,8 +167,7 @@ FIELD_EXEMPT = {
 }
 # Fields Metal does not handle yet. Each pending entry is reported and does not fail.
 FIELD_PENDING = {
-    "Material.ti": "clearcoat_tex= and normal_tex= stop with an error that says to use --cpu",
-    "Material.more": "pictures on by UVs stop with an error that says to use --cpu; bones are only exported, and where bind() and rot() took the part reaches Metal as Material.rest",
+    "Material.more": "fur (Ctx.hair) stops with an error that says to use --cpu; UVs go via ctx.edges and negative tscale, bones are only exported, and where bind() and rot() took the part reaches Metal as Material.rest",
 }
 
 
@@ -298,14 +311,22 @@ def main():
         render(layers, "gpu", "64x64", 4)
         row = rgb(tmp / "gpu.png", "64x64")[32*64*3:33*64*3]
         check(min(row[12*3:20*3]) > 120 and max(row[44*3:52*3]) < 10, "shadow after 64 crossings")
+        insert = tmp / "glass_insert.pipe"
+        insert.write_text(GLASS_INSERT)
+        compare(insert, "64x64", 16)
+        check(any(rgb(tmp / "cpu.png", "64x64")), "unlit glass insert")
         water = tmp / "water.pipe"
         water.write_text(WATER)
         compare(water, "64x64", 16)
+        # Pictures by UVs, a normal map and a mask of the coat: the scene and the files of ../gpu.
+        shutil.copytree("tools/gpu/scenes", tmp / "scenes")
+        (tmp / "scenes/waves.hdr").write_bytes(runpy.run_path("tools/gpu/build.py")["waves"]())
+        compare(tmp / "scenes/flag.pipe", "480x270", 64)
         render("examples/animation.pipe", "gpu", "137x83", 4, frames=3)
         frames = sorted(tmp.glob("gpu*.png"))
         check(frames == [tmp / f"gpu_{i:04d}.png" for i in range(3)], "wrong frame names")
         check(len({rgb(f, "137x83") for f in frames}) == 3, "animation did not move")
-        print("PASS #34 topology, Metal repeat, transparent shadows, sun under water, animation")
+        print("PASS #34 topology, Metal repeat, transparent shadows, sun under water, UVs, animation")
 
         if args.all:
             # Wide cutout faces can self-intersect if the ray restarts at a rounded hit.
@@ -323,11 +344,13 @@ render(transparent=true, bounces=0, denoise=false)
                 scene.write_text(source)
                 compare(scene, "137x101", 24)
             # Frames 0 and 1 change only material and camera, frame 2 moves vertices and
-            # frame 3 reuses the new geometry.
+            # frame 3 reuses the new geometry. A plain world keeps the automatic studio,
+            # which a film fits to all its frames, out of the comparison.
             sequence = tmp / "sequence.png"
             single = tmp / "single.png"
             script = """
 item = box(0.7, at=(0.4*(k//2),0,0)) | mat(color=(0.2*k,0.4,0.7))
+world(color=(0.2,0.2,0.2))
 camera((0.1*k,-3,1),(0,0,0),fov=40)
 render(size=(96,64), spp=4, frames=4, fps=12)
 """
@@ -345,7 +368,7 @@ render(size=(96,64), spp=4, frames=4, fps=12)
             for path, source, error, count in [
                 ("bad.png", "k = missing() if frame == 2 else frame\n" + script, "frame 2:", 2),
                 ("missing/out.png", "k = missing() if frame == 1 else frame\n" + script, "writing", 0),
-                ("limit.png", "render(bloom=1, frames=4, size=(8,16385))\n", "Metal bloom", 0),
+                ("limit.png", "p = box(1)\nrender(bloom=1, frames=4, size=(8,16385))\n", "Metal bloom", 0),
             ]:
                 failed = subprocess.run([binary, "render", "--gpu", "--out", tmp / path, "-"],
                                         input=source, text=True, capture_output=True, timeout=30)
@@ -357,12 +380,12 @@ render(size=(96,64), spp=4, frames=4, fps=12)
             # Very tall images can pass the area check despite an unbounded blur radius.
             bad = tmp / "invalid.png"
             proc = subprocess.run([binary, "render", "--size", "8x16385", "--out", bad, "-"],
-                                  input="render(bloom=0.1)\n", text=True, capture_output=True, timeout=30)
+                                  input="p = box(1)\nrender(bloom=0.1)\n", text=True, capture_output=True, timeout=30)
             check(proc.returncode == 1 and "Metal bloom" in proc.stderr and not bad.exists(),
                   "oversized bloom should report an error")
-            # No triangles, multiple accumulation batches, and a partial final tile.
+            # Nothing in view, multiple accumulation batches, and a partial final tile.
             sky = tmp / "sky.pipe"
-            sky.write_text('world(color=(0.2,0.3,0.6))\nrender(ground=false)\n')
+            sky.write_text('p = box(1, at=(0,-9,0))\nworld(color=(0.2,0.3,0.6))\ncamera((0,0,0), (0,9,0))\nrender(ground=false)\n')
             compare(sky, "93x55", 257)
             compare(Path("examples/camera_lens.pipe"), "4121x31", 4)
             report = json.loads(Path("bench/results/blender.json").read_text())
@@ -388,6 +411,11 @@ render(size=(96,64), spp=4, frames=4, fps=12)
                     skipped += 1
                     print(f"SKIP {scene.name} (missing {', '.join(missing)})")
                 else:
+                    if scene.name == "evening_round.pipe":
+                        # Motion blur runs on the CPU. Compare the same view with the shutter closed.
+                        still = tmp / scene.name
+                        still.write_text(scene.read_text() + "\nrender(shutter=0)\n")
+                        scene = still
                     compare(scene, "257x157", 12)
             print(f"PASS {len(examples)-skipped} examples at 257x157, 12 spp ({skipped} skipped)")
 

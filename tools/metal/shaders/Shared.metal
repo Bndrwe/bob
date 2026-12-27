@@ -17,7 +17,7 @@ struct RawMat {
     float4 edge;        // xyz edge tint, w rough_var
     float4 tex;         // xyz bbox centre, w half-height
     float4 sssRadius;   // w bitcast: where a bent part's corners before the bend are, past its first edge record
-    float4 sssColor;
+    float4 sssColor;    // w bitcast: 1-based clearcoat picture, and normal map times 65536 (0 = none)
     float4 grain;       // xyz direction the piece runs in, w finish (0 or 1 = none, 2 solid, 3 cloth)
     float4 thin;        // xyz its thinnest way across, w lumps of the finish to a unit of length
     uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush
@@ -30,8 +30,14 @@ struct Mat {
     float alpha, cc_a;
     float3 edge;
     float asp;
-    float2 bt;          // horizontal rough direction before projection, zero for default
+    float3 bt;          // brushed rough direction before projection, zero for default
     bool lam;
+#ifdef BOB_FUR  // the strands of fur, in ../../gpu/fur.h
+    bool strand;
+#endif
+#ifdef BOB_AIR  // what falls, in ../../gpu/air.h
+    bool flake;
+#endif
 };
 
 struct Light {
@@ -53,7 +59,7 @@ struct World {
     float4 fog;       // xyz fog_color, w fog_height
     float4 hdri;      // x rotation radians; studio sweep: y and z middle, w radius (0 = none)
     float4 room;      // xyz the way to the window of a photo's studio, 0 = no room
-    uint4 image;      // width (0 = no HDRI), height, pixel offset, unused
+    uint4 image;      // width (0 = no HDRI), height, pixel offset, pixel count
 };
 
 struct Config {
@@ -68,10 +74,11 @@ struct Config {
     World world;
 };
 
-struct ImageInfo { uint width, height, offset, reserved; };
+struct ImageInfo { uint width, height, offset, length; }; // length with its smaller copies, which follow it
 struct Emitter { uint tri; float cdf; float lum; float pad; };
 // squares accumulates the squared lengths of the colour, albedo and normal. The guide w lanes hold
-// the RNG state between batches, then the inverse hit count and hit count respectively.
+// the RNG state between batches, then the inverse hit count and hit count respectively. That of the
+// colour counts the samples that met fur.
 struct Output { float4 color; float4 albedo; float4 normal; float4 squares; };
 struct Attr { float4 n0, n1, n2; }; // n0.w = bitcast material index, n1.w = bitcast edge index
 struct LightSample { float3 wi; float dist; float3 radiance; float pdf; }; // dist <= 0 if invalid, radiance pre-divided by pdf
@@ -79,9 +86,15 @@ struct LightSample { float3 wi; float dist; float3 radiance; float pdf; }; // di
 inline float max3(float3 v) { return max(max(v.x, v.y), v.z); }
 inline float lum(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
 inline float3 unit(float3 v) { return v * rsqrt(max(dot(v,v), 1e-30f)); }
+inline float3 unit_or_z(float3 v) { float d = dot(v, v); return d > 1e-30f ? v * rsqrt(d) : float3(0.0f, 0.0f, 1.0f); }
 inline void onb(float3 n, thread float3 &t, thread float3 &b) {
     float s = n.z >= 0.0f ? 1.0f : -1.0f;
     float a = -1.0f / (s + n.z), h = n.x * n.y * a;
     t = float3(1.0f + s * n.x * n.x * a, s*h, -s*n.x);
     b = float3(h, s + n.y*n.y*a, -n.y);
+}
+// Directions that turn with the triangle whose sides are e1 and e2.
+inline float3x3 triangle_frame(float3 e1, float3 e2) {
+    float3 x = unit(e1), z = unit(cross(e1, e2));
+    return float3x3(x, cross(z, x), z);
 }

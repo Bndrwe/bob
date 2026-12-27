@@ -102,6 +102,18 @@ four weights that add to 1.
   collapsing. The clips move it. A clip from another program does not, so joints bend less smoothly then.
 - Tested in three.js and in Godot 4.5, where a name that ends in `_loop` makes a clip repeat. Not
   tested in Unity or Unreal, which need a glTF importer.
+- For a face that blinks and talks, give the script a value for each shape and save one version of the
+  model for each. `tools/glb_shapes.py` joins them into one GLB with blendshapes (morph targets), and
+  keeps the skeleton and the clips:
+
+  ```
+  bob eval --scene --out face.glb face.pipe
+  bob eval --scene --set blink=1 --out blink.glb face.pipe
+  python3 tools/glb_shapes.py face.glb out.glb blink=blink.glb
+  ```
+
+  The value may only move points, as in `scale(1, 0.4, 1.25 - 1.15*blink)`. One that changes how many
+  there are, or that a cut or `remesh()` depends on, is reported and nothing is written.
 
 For parts that you want to turn yourself in another program, `group("arm/hand", ["hand"],
 pivot=(x,y,z))` names a hierarchy and puts each group's origin on a joint. A `--scene` GLB then has
@@ -114,7 +126,7 @@ parent nodes (`hero` > `spine` > `shoulder_l` > `elbow_l`).
 
 Yes, as polygon meshes. Useful tools:
 
-- `spline`, `bezier` and `resample` for smooth paths
+- `spline`, `bezier`, `nurbs` and `resample` for smooth paths
 - `loft` through cross-sections, `sweep` of a 2D profile along a 3D path, `tube` with a radius list
 - `revolve` of an `(r, z)` outline, `sheet` for cloth or leaves
 - `deform(bend|twist|taper|curve|lattice)` and `subsurf` to smooth a coarse cage
@@ -129,35 +141,47 @@ face topology.
 
 ## Does Bob run on Windows and macOS?
 
-The release program is a 64-bit Linux binary. Its compiler targets x86-64 Linux.
+Yes, each with a program of its own that needs nothing beside it. The installers fetch it and check it
+against the release's SHA256SUMS.
 
-- **Linux x86-64:** runs natively.
-- **Windows:** the PowerShell installer puts Bob in WSL, so `bob` works from PowerShell, cmd and
-  Git Bash.
-- **macOS:** the installer runs the Linux binary in Docker (Docker Desktop, OrbStack or Colima).
-  On Apple Silicon it uses QEMU inside Docker, because Docker's default Rosetta emulation gives
-  wrong bevels and hangs on cuts ([#34](https://github.com/bndrwe/bob/issues/34)). If you set up
-  Docker yourself, turn off "Use Rosetta".
-- **Apple Silicon without Docker, or with `BOB_NATIVE=1`:** the installer builds the experimental
-  [Metal](../tools/metal/README.md) version from source. That build needs Rust and Xcode's
-  Command Line Tools and is unproved. A separate experimental
-  [native CPU build](../tools/macos/README.md) also exists; the installer does not use it.
+- **Linux x86-64:** the main program, the one that is proved. It needs a processor with AVX2.
+- **Older processors:** without AVX2 there are `bob-linux-x86_64-noavx` and `bob-windows-x86_64-noavx.exe`. The
+  installers take them by themselves. They are not proved.
+- **Windows:** `bob.exe`, for PowerShell, cmd and Git Bash. If it does not run on a machine, the installer
+  puts the Linux program in WSL and `bob` calls that; `$env:BOB_WSL = '1'` asks for it.
+- **macOS:** one program for Apple Silicon, which renders with [Metal](../tools/metal/README.md) or on the
+  processor (`--cpu`), and one for Intel, on the processor. If neither runs, the installer compiles Bob where
+  Rust and Xcode's Command Line Tools are installed, and else runs the Linux program in Docker (Docker Desktop,
+  OrbStack or Colima). `BOB_NATIVE=0` asks for Docker. On Apple Silicon that uses QEMU, because Docker's default
+  Rosetta emulation gives wrong bevels and hangs on cuts ([#34](https://github.com/bndrwe/bob/issues/34)).
+
+The programs for Windows, macOS and older processors are the same sources compiled with rustc
+([tools/native](../tools/native/README.md)). They are not proved, and experimental until people have used them.
+GitHub's machines test them for each release: a program is only put on it if it gives the same
+models as the Linux program, byte for byte, and passes the other tests. A separate [CPU build with Rattle](../tools/macos/README.md) exists for Apple Silicon.
 
 ## What are the system requirements?
 
-- One static Linux x86-64 binary, 1,163,344 bytes, no shared libraries and no extra data files.
+- One program of about 1.27 MB (1,273,785 bytes on Linux), no libraries to install and no extra data files.
+- Any 64-bit processor from Intel or AMD, or Apple Silicon. The usual programs need AVX2, which most processors
+  since 2013 have, but not every Pentium, Celeron and Atom. For the others there are programs that end in `-noavx`:
+  the same models and pictures, but pictures take about twice as long as on the same machine with AVX2.
+  `bob-gpu`, `bob-fbx` and the program for Intel Macs have no such version.
+- On Windows, Windows 10 or later.
 - Modeling is light. On Bob's published benchmark set (4-core machine) peak memory
-  was 1.99 MB on average, and 1.3 to 6.2 MB per part.
+  was 1.91 MB on average, and 1.2 to 3.5 MB per part.
 - The release renderer is a CPU path tracer. It uses every core by default (`render(threads=)`
   overrides that, up to 256). A 1280×720 still takes from a few seconds to a couple of minutes,
   depending on the scene and the machine. For Full HD, use
   `bob render --out f.png --size 1920x1080 scene.pipe`; for 4K, `--size 3840x2160` or
   `render(size=(3840,2160))` in the script. Image size is at most 8,192×4,096 pixels in all.
+- To render on a graphics card there is [`bob-gpu`](../tools/gpu/README.md), a separate download. Its check has
+  passed on NVIDIA cards and, as reported by users, on one AMD card on Linux (Radeon 880M). AMD on Windows and all
+  other kinds of AMD card have not run yet, so AMD is still experimental.
 - The Linux release binary does not publish a minimum RAM or OS version. Modeling fits on a small
-  Linux machine; a large render needs RAM for the image, the BVH and the mesh. The experimental
-  Metal build above needs macOS 13 or later.
-- The release binary on macOS and Windows runs through Docker or WSL as above; the native Apple
-  Silicon builds do not. The MCP server needs Python 3.8 or newer (standard library only).
+  Linux machine; a large render needs RAM for the image, the BVH and the mesh. The programs for
+  macOS need macOS 13 or later.
+- The MCP server needs Python 3.8 or newer (standard library only).
 
 ## How do triangle count and level of detail work?
 
@@ -176,25 +200,31 @@ STL counts triangles, because STL stores triangles.
 
 ## Can Bob import `.blend` files? What about OBJ and STL?
 
-`load("file.obj")` and `load("file.stl")` read those meshes. `import()` is the same call.
-`yup=true` rotates a Y-up file into Bob's Z-up space.
+`load("file.obj")` reads a mesh, and so it goes for STL, GLB, glTF, 3MF, PLY and OFF. `import()` is the
+same call. `yup=true` rotates a Y-up file into Bob's Z-up space; a GLB is turned without it.
+`load("file.glb", part="lid")` takes one part of a file, and `load("file.glb", parts=true)` on a line of
+its own adds all of them under their names. Colours and the other factors of a material come along,
+textures and animation do not.
 
 `.blend` is not a mesh format Bob reads. `load("file.blend")` stops with
-`unsupported mesh format`. The same applies to GLB, 3MF and STEP. An optional
+`unsupported mesh format`. The same applies to STEP, which Bob writes only. An optional
 [STEP inspector](STEP_INSPECTION.md) can list solids in a STEP file; it does not import the
 file into Bob.
 
-To bring a Blender scene into Bob, export OBJ or STL from Blender and `load()` that. To open
+To bring a Blender scene into Bob, export GLB, OBJ or STL from Blender and `load()` that. To open
 Bob's work in Blender, export GLB (File > Import > glTF) or use
 [Bob's add-on](../tools/blender/README.md).
 
 ## Which export formats does Bob write? What is missing?
 
-`--out file.glb`, `--out file.stl`, `--out file.obj` and `--out file.3mf`. GLB carries PBR materials, the
+`--out file.glb`, `.stl`, `.obj`, `.3mf`, `.step`, `.usdz`, `.usda`, `.ply`, `.off`, `.amf`, `.dae`, `.x3d` and `.wrl`. GLB carries PBR materials, the
 lights and the camera; `--scene` only makes it carry every part instead of the last. STL is for
 3D printing. OBJ is the plain mesh. 3MF is for 3D printing too: it keeps each part's name and base
 colour, and its size in millimetres, converted from `units()` (metres unless the script says
-otherwise). Every part in it must be watertight.
+otherwise). Every part in it must be watertight. STEP is for CAD programs, with the same names, colours,
+units and rule: its faces are planes, so a cylinder is a prism with many sides.
+USDZ opens on an iPhone or iPad, USDA is the same as text; they have names, plain materials and metres.
+The rest is for programs that ask for them.
 
 `--out` writes the last part, or, when parts are bound to a skeleton, all of the bound parts, in any
 format, and a warning names the parts it left out. `--scene` writes every part.
@@ -202,6 +232,9 @@ format, and a warning names the parts it left out. `--scene` writes every part.
 An OBJ with UVs keeps them, through cuts, joins and poses and into the GLB. On any other mesh Bob
 lays photo textures on from six sides, so its own renders need no UVs; `tools/glb_uv.py` adds
 matching UVs to a GLB, and the Blender add-on rebuilds the shaders.
+
+[`bob-fbx`](FBX.md), a separate download, also writes binary FBX with `--out file.fbx`: UVs, embedded maps,
+hierarchy, rigs and animation. `--shape blink=1` adds a named blend shape for a top-level `blink` parameter.
 
 ## How do I check manifold or watertight meshes and geometry quality?
 
