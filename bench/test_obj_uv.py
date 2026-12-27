@@ -735,6 +735,15 @@ light("area",at=(3,0,3),look=(0,0,0),size=1,power=25)
         v = doc["bufferViews"][doc["images"][0]["bufferView"]]
         self.assertEqual(read_png(bin_[v["byteOffset"]:v["byteOffset"] + v["byteLength"]])[2][0][:3], bytes((239, 61, 61)))
 
+    def test_glb_brings_its_uvs(self):
+        (self.dir / "slab.obj").write_text(slab(3), encoding="utf-8")
+        (self.dir / "slab.pipe").write_text('a = load("slab.obj")\n', encoding="utf-8")
+        made = self.run_bob("eval", "-q", "slab.pipe", "--out", "slab.glb")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        for look in ('texture="quad.hdr"', 'normal_tex="quad.hdr"'):
+            own, back = [self.render_y4m(self.quad_scene(look, "slab." + x)) for x in ("obj", "glb")]
+            self.assertLess(sum(abs(a - b) for p, q in zip(own, back) for a, b in zip(p, q)) / sum(map(len, own)), 0.2)
+
     def test_glb_seam_splits_vertices(self):
         (self.dir / "slab.obj").write_text(slab(1), encoding="utf-8")
         doc, bin_, prim = self.glb('p = load("slab.obj") | smooth(180)\n')

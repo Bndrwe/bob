@@ -162,7 +162,7 @@ models as the Linux program, byte for byte, and passes the other tests. A separa
 
 ## What are the system requirements?
 
-- One program of about 1.27 MB (1,273,785 bytes on Linux), no libraries to install and no extra data files.
+- One program of about 1.27 MB (1,265,689 bytes on Linux), no libraries to install and no extra data files.
 - Any 64-bit processor from Intel or AMD, or Apple Silicon. The usual programs need AVX2, which most processors
   since 2013 have, but not every Pentium, Celeron and Atom. For the others there are programs that end in `-noavx`:
   the same models and pictures, but pictures take about twice as long as on the same machine with AVX2.
@@ -229,8 +229,8 @@ The rest is for programs that ask for them.
 `--out` writes the last part, or, when parts are bound to a skeleton, all of the bound parts, in any
 format, and a warning names the parts it left out. `--scene` writes every part.
 
-An OBJ with UVs keeps them, through cuts, joins and poses and into the GLB. On any other mesh Bob
-lays photo textures on from six sides, so its own renders need no UVs; `tools/glb_uv.py` adds
+An OBJ, a GLB or a glTF with UVs keeps them, through cuts, joins and poses and into the GLB. On any other
+mesh Bob lays photo textures on from six sides, so its own renders need no UVs; `tools/glb_uv.py` adds
 matching UVs to a GLB, and the Blender add-on rebuilds the shaders.
 
 [`bob-fbx`](FBX.md), a separate download, also writes binary FBX with `--out file.fbx`: UVs, embedded maps,

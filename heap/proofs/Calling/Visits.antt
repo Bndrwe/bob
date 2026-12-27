@@ -1,0 +1,209 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The same three, for the steps of a visit.
+from RattleGenerated.Prelude use ThisTarget
+mod Visits {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use and_scalar, nth_number, nth_pointer, only_starred
+from Rattle.core.specs.Lemmas.Steps.Fallible {𝓁} use asking_fallibly
+use Rattle.core.specs.Lemmas.Written
+use Rattle.pool.contracts {𝓁} as contracts
+use Rattle.pool.crate.contracts {𝓁} as private
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use
+    Body, Call, Here, Lists, Spec, a_bool, a_flag, a_pointer, a_size, any_in, any_out,
+    arguments_read, by_body, callee, calling, entered, giving, nothing_much, nth_flag, one_down,
+    passing, starting_plain
+from Rattle.core.specs.Lemmas.Written use asked_possible
+use Rattle.pool.crate.src
+use Rattle.pool.specs as specs
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Value use Pointer, Value, ptr
+from RattleOwnership.Formula {𝓁} use ftrue, ◌⋆◌
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_notes
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use a_usize, bool_type, raw_pointer_type
+from RattleSep.Obtaining use learn
+from RattleSep.Statements.Scalars use usize_type
+from RattleSpecs.Accounts use Thread
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from RattleStatements.Goal {𝓁} use Budget
+from RattleStatements.Use {𝓁} use calls_function
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  abbrev pub abandoned_visits_arrive : (at : ℕ) → Spec
+  abandoned_visits_arrive at =
+      giving a_pointer
+        [ (usize_type, a_usize at) ]
+        ftrue λ result. specs.pile specs.abandoned 0 result
+
+  abbrev pub abandoned_visits_push : (segment : Pointer) (at : ℕ) → Spec
+  abandoned_visits_push segment at =
+      giving nothing_much
+        [ (raw_pointer_type, ptr segment), (usize_type, a_usize at) ]
+        (specs.slots.waits segment) λ _. ftrue
+
+  abbrev pub abandoned_visits_is_gone : (segment : Pointer) (at : ℕ) (is_stale : Bool) → Spec
+  abandoned_visits_is_gone segment at is_stale =
+      giving a_bool
+        [ (raw_pointer_type, ptr segment),
+          (usize_type, a_usize at),
+          (bool_type, Value.bool is_stale) ]
+        (specs.slots.waits segment) λ result. specs.slots.unless_gone result segment
+
+  abbrev pub abandoned_visits_tidy : (segment : Pointer) (at : ℕ) → Spec
+  abandoned_visits_tidy segment at =
+      giving nothing_much
+        [ (raw_pointer_type, ptr segment), (usize_type, a_usize at) ]
+        (specs.slots.waits segment) λ _. specs.slots.waits segment
+
+  mod _ {uses : List Use} {B : Budget} {τ : Token} {t : Thread} (here : Here uses B t) where
+    pub to_abandoned_visits_arrive :
+        Lists uses (calls_function private.abandoned-visits-arrive-contract)
+        → (at : ℕ)
+        → at < 4096
+        → Call B τ t (callee private.abandoned-visits-arrive-contract) (abandoned_visits_arrive at)
+    to_abandoned_visits_arrive listed at asked =
+        calling here private.abandoned-visits-arrive-contract (record {}) listed
+          (passing tt (abandoned_visits_arrive at)) (tt, refl) refl (one_down here)
+          (only_starred (and_scalar here.basics _ (a_usize at) itself)
+                λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_out here.basics a_pointer)
+
+    pub to_abandoned_visits_push :
+        Lists uses (calls_function private.abandoned-visits-push-contract)
+        → (segment : Pointer) (at : ℕ)
+        → at < 4096
+        → Call B τ t (callee private.abandoned-visits-push-contract)
+            (abandoned_visits_push segment at)
+    to_abandoned_visits_push listed segment at asked =
+        calling here private.abandoned-visits-push-contract (record {}) listed
+          (passing tt (abandoned_visits_push segment at)) (tt, refl) refl (one_down here)
+          (only_starred
+                (and_scalar here.basics _ (ptr segment) (and_scalar here.basics _
+                    (a_usize at) itself))
+                λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_out here.basics nothing_much)
+
+    pub to_abandoned_visits_is_gone :
+        Lists uses (calls_function private.abandoned-visits-is_gone-contract)
+        → (segment : Pointer) (at : ℕ) (is_stale : Bool)
+        → at < 4096
+        → Call B τ t (callee private.abandoned-visits-is_gone-contract)
+            (abandoned_visits_is_gone segment at is_stale)
+    to_abandoned_visits_is_gone listed segment at is_stale asked =
+        calling here private.abandoned-visits-is_gone-contract (record {}) listed
+          (passing tt (abandoned_visits_is_gone segment at is_stale))
+          (tt, refl) refl (one_down here)
+          (only_starred
+                (and_scalar here.basics _ (ptr segment) (and_scalar here.basics _ (a_usize at)
+                    (and_scalar here.basics _ (Value.bool is_stale) itself)))
+                λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_out here.basics a_bool)
+
+    pub to_abandoned_visits_tidy :
+        Lists uses (calls_function private.abandoned-visits-tidy-contract)
+        → (segment : Pointer) (at : ℕ)
+        → at < 4096
+        → Call B τ t (callee private.abandoned-visits-tidy-contract)
+            (abandoned_visits_tidy segment at)
+    to_abandoned_visits_tidy listed segment at asked =
+        calling here private.abandoned-visits-tidy-contract (record {}) listed
+          (passing tt (abandoned_visits_tidy segment at)) (tt, refl) refl (one_down here)
+          (only_starred
+                (and_scalar here.basics _ (ptr segment) (and_scalar here.basics _
+                    (a_usize at) itself))
+                λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_out here.basics nothing_much)
+
+  pub in_abandoned_visits_arrive :
+      ((B : Budget) (t : Thread) (here : Here goals.abandoned-visits-arrive-uses B t) (τ : Token)
+          (at : ℕ)
+        → at < 4096
+        → Body here τ src.abandoned-visits-arrive (abandoned_visits_arrive at))
+      → goals.abandoned-visits-arrive
+  in_abandoned_visits_arrive body G B x uses _ _ =
+      starting_plain src.abandoned-visits-arrive private.abandoned-visits-arrive-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let at = nth_number g.0.models 0
+          have [ "pre" ] [ "arguments", "requires", "pre" ] itself
+          are ← learn [ "arguments" ] (arguments_read G [ a_size ] g.0.models g.0.values typed)
+          asked ← learn [ "requires" ] (asked_possible _)
+          let here = entered goals.abandoned-visits-arrive-uses G uses allocates suits
+          by_body here τ src.abandoned-visits-arrive (abandoned_visits_arrive at) refl refl typed
+              are itself (any_in G a_pointer)
+              (body B t here τ at asked.1.0)
+
+  pub in_abandoned_visits_push :
+      ((B : Budget) (t : Thread) (here : Here goals.abandoned-visits-push-uses B t) (τ : Token)
+          (segment : Pointer) (at : ℕ)
+        → at < 4096
+        → Body here τ src.abandoned-visits-push (abandoned_visits_push segment at))
+      → goals.abandoned-visits-push
+  in_abandoned_visits_push body G B x uses _ _ =
+      starting_plain src.abandoned-visits-push private.abandoned-visits-push-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let segment = nth_pointer g.0.values 0
+          let at = nth_number g.0.models 1
+          have [ "pre" ] [ "arguments", "requires", "pre" ] itself
+          are ←
+              learn [ "arguments" ]
+                (arguments_read G [ a_pointer, a_size ] g.0.models g.0.values typed)
+          asked ← learn [ "requires" ] (asked_possible _)
+          let here = entered goals.abandoned-visits-push-uses G uses allocates suits
+          by_body here τ src.abandoned-visits-push
+              (abandoned_visits_push segment at) refl refl typed
+              are itself (any_in G nothing_much)
+              (body B t here τ segment at asked.1.0)
+
+  pub in_abandoned_visits_is_gone :
+      ((B : Budget) (t : Thread) (here : Here goals.abandoned-visits-is_gone-uses B t) (τ : Token)
+          (segment : Pointer) (at : ℕ) (is_stale : Bool)
+        → at < 4096
+        → Body here τ src.abandoned-visits-is_gone (abandoned_visits_is_gone segment at is_stale))
+      → goals.abandoned-visits-is_gone
+  in_abandoned_visits_is_gone body G B x uses _ _ =
+      starting_plain src.abandoned-visits-is_gone private.abandoned-visits-is_gone-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let segment = nth_pointer g.0.values 0
+          let at = nth_number g.0.models 1
+          let is_stale = nth_flag g.0.values 2
+          have [ "pre" ] [ "arguments", "requires", "pre" ] itself
+          are ←
+              learn [ "arguments" ]
+                (arguments_read G [ a_pointer, a_size, a_flag ] g.0.models g.0.values typed)
+          asked ← learn [ "requires" ] (asked_possible _)
+          let here = entered goals.abandoned-visits-is_gone-uses G uses allocates suits
+          by_body here τ src.abandoned-visits-is_gone
+              (abandoned_visits_is_gone segment at is_stale) refl refl typed
+              are itself (any_in G a_bool)
+              (body B t here τ segment at is_stale asked.1.0)
+
+  pub in_abandoned_visits_tidy :
+      ((B : Budget) (t : Thread) (here : Here goals.abandoned-visits-tidy-uses B t) (τ : Token)
+          (segment : Pointer) (at : ℕ)
+        → at < 4096
+        → Body here τ src.abandoned-visits-tidy (abandoned_visits_tidy segment at))
+      → goals.abandoned-visits-tidy
+  in_abandoned_visits_tidy body G B x uses _ _ =
+      starting_plain src.abandoned-visits-tidy private.abandoned-visits-tidy-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let segment = nth_pointer g.0.values 0
+          let at = nth_number g.0.models 1
+          have [ "pre" ] [ "arguments", "requires", "pre" ] itself
+          are ←
+              learn [ "arguments" ]
+                (arguments_read G [ a_pointer, a_size ] g.0.models g.0.values typed)
+          asked ← learn [ "requires" ] (asked_possible _)
+          let here = entered goals.abandoned-visits-tidy-uses G uses allocates suits
+          by_body here τ src.abandoned-visits-tidy
+              (abandoned_visits_tidy segment at) refl refl typed
+              are itself (any_in G nothing_much)
+              (body B t here τ segment at asked.1.0)
+

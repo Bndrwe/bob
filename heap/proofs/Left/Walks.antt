@@ -1,0 +1,85 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `abandoned/visits.rt`: going through a segment's pages.
+from RattleGenerated.Prelude use ThisTarget
+mod Walks {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use call, leave
+from Rattle.pool.crate.proofs.Calling.Lending {𝓁} use
+    to_abandoned_visits_tidy_page, to_lending_take_back
+from Rattle.pool.crate.proofs.Calling.Visits {𝓁} use in_abandoned_visits_tidy
+from Rattle.pool.crate.proofs.Laws.Fields {𝓁} use few_pages, page_place
+from Rattle.pool.crate.proofs.Laws.Shares {𝓁} use backs_segment
+from Rattle.pool.specs.Layout use header_of
+from Rattle.pool.specs.Segments use Entry, Status, segment
+from RattleAssertions.Assertion {𝓁} use Resources, ◌∗◌
+from RattleLanguage.Value use ptr
+from RattleOwnership.Meaning {𝓁} use mean
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Values use a_usize
+from RattleSep.Obtaining use learn
+from RattleSep.Places.Typing use place_non_null
+from RattleSep.Statements.Accesses {𝓁} use loading
+from RattleSep.Statements.Copies {𝓁} use past_copies
+from RattleSep.Statements.Effects {𝓁} use addressing, addressing_part, in_bounds
+from RattleSep.Statements.Scalars use space_at_least, usize_result
+from RattleSep.Statements.Steps {𝓁} use
+    Invariant, assigning, branching, computing, looping, repeating, returning, rewriting
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use first, itself, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub abandoned-visits-tidy-by_hand : goals.abandoned-visits-tidy
+  abandoned-visits-tidy-by_hand = in_abandoned_visits_tidy λ _ _ here _ p at in_range. do
+    let space = space_at_least S.declarations.target
+    (e, is) ← obtain "pre" itself
+    rewriting 0 refl (ap ptr is)
+    have [ "pre" ] [ "segment", "unstacked", "link" ] itself
+    valid ← learn [ "segment" ] (first _ ⨾ backs_segment e.segment)
+    let few = (few_pages valid).1
+    let s = e.segment
+    let having : (ℕ → Status) → Entry = λ status. record { segment = s; status = status }
+    past_copies refl
+    let walking : Invariant = record {
+      Ghost = ℕ × (ℕ → Status);
+      locals = λ g. [ (2, a_usize g.0) ];
+      holds = λ g. mean (segment (having g.1));
+      size = λ g. s.page_count - g.0;
+    }
+    (index, status) ← looping walking (0, e.status) [ "segment" ] "segment" refl itself
+    have [ "segment" ] [ "known", "used", "count", "rest" ] itself
+    past_copies refl
+    loading _ _ "count" refl itself
+    have [ "known", "used", "count", "rest" ] [ "segment" ] itself
+    assigning refl
+    _ ← branching refl λ goes_on. do
+      let inside : index < s.page_count = grind
+      let place = page_place valid index omega
+      past_copies refl
+      addressing_part refl (in_bounds index 32 omega) (place_non_null place)
+      addressing refl place
+      past_copies refl
+      _ ←
+          call (to_lending_take_back here refl (having status) index inside) [ "segment" ]
+            "segment" refl itself
+      taken ← obtain "segment" itself
+      past_copies refl
+      _ ←
+          call (to_abandoned_visits_tidy_page here refl (having taken) index at (in_range, inside))
+            [ "segment" ] "segment" refl itself
+      tidied ← obtain "segment" itself
+      past_copies refl
+      computing refl (usize_result (index + 1) omega)
+      past_copies refl
+      repeating (index + 1, tidied) [ "segment" ] refl itself itself omega
+    returning refl
+    leave _ [ "segment", "unstacked", "link" ] refl tt refl (choosing _ (having status, is) itself)
+

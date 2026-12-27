@@ -1,0 +1,166 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The same three, for `hints.rt` and `slots.rt`.
+from RattleGenerated.Prelude use Lift, ThisTarget
+mod Hints {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use and_scalar, only_starred, with_plain
+from Rattle.core.specs.Lemmas.Steps.Fallible {𝓁} use asking_fallibly
+use Rattle.core.specs.Lemmas.Written
+use Rattle.pool.contracts {𝓁} as contracts
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use
+    Call, Here, Lists, Spec, a_bool, a_pointer, a_size, any_out, any_plain, callee, calling, giving,
+    giving_out, nothing_much, one_down, passing, plain_out
+use Rattle.pool.specs as specs
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Value use Value
+from RattleOwnership.Formula {𝓁} use ftrue
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_notes
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use a_usize, bool_type
+from RattleSep.Statements.Scalars use usize_type
+from RattleSpecs.Accounts use Thread
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself, ◌⨾◌
+from RattleStatements.Goal {𝓁} use Budget
+from RattleStatements.Use {𝓁} use calls_function
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  abbrev pub hints_home : (address : ℕ) → Spec
+  hints_home address = record {
+    arguments = [
+      (usize_type, a_usize address),
+    ];
+    pre = ftrue;
+    result = usize_type;
+    Out = (result : ℕ) × result < 4096;
+    value = λ o. a_usize o.0;
+    post = λ _. ftrue;
+  }
+
+  abbrev pub hints_count_filled : (is_more : Bool) → Spec
+  hints_count_filled is_more =
+      giving nothing_much
+        [ (bool_type, Value.bool is_more) ]
+        ftrue λ _. ftrue
+
+  abbrev pub hints_mark : (kind : ℕ) (at : ℕ) (is_set : Bool) → Spec
+  hints_mark kind at is_set =
+      giving nothing_much
+        [ (usize_type, a_usize kind), (usize_type, a_usize at), (bool_type, Value.bool is_set) ]
+        ftrue λ _. ftrue
+
+  abbrev pub hints_clear_notes : (at : ℕ) → Spec
+  hints_clear_notes at =
+      giving a_bool
+        [ (usize_type, a_usize at) ]
+        ftrue λ _. ftrue
+
+  abbrev pub hints_note_visit : (at : ℕ) (was_misled : Bool) → Spec
+  hints_note_visit at was_misled =
+      giving nothing_much
+        [ (usize_type, a_usize at), (bool_type, Value.bool was_misled) ]
+        ftrue λ _. ftrue
+
+  abbrev pub slots_top : (at : ℕ) → Spec
+  slots_top at =
+      giving a_pointer
+        [ (usize_type, a_usize at) ]
+        ftrue λ result. specs.stack specs.abandoned [] result
+
+  abbrev pub slots_is_empty : (at : ℕ) → Spec
+  slots_is_empty at =
+      giving a_bool
+        [ (usize_type, a_usize at) ]
+        ftrue λ _. ftrue
+
+  mod _ {uses : List Use} {B : Budget} {τ : Token} {t : Thread} (here : Here uses B t) where
+    pub to_hints_home :
+        Lists uses (calls_function contracts.hints-home-contract)
+        → (address : ℕ)
+        → Call B τ t (callee contracts.hints-home-contract) (hints_home address)
+    to_hints_home listed address =
+        calling here contracts.hints-home-contract (record {}) listed
+          (passing tt (hints_home address)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize address) itself
+            ⨾ with_plain λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          λ _ typed.
+            plain_out here.basics a_size (λ result. Lift {0, 𝓁} (result < 4096)) typed
+              λ x is holds. giving_out (hints_home address) (x, holds.lower) is
+
+    pub to_hints_count_filled :
+        Lists uses (calls_function contracts.hints-count_filled-contract)
+        → (is_more : Bool)
+        → Call B τ t (callee contracts.hints-count_filled-contract) (hints_count_filled is_more)
+    to_hints_count_filled listed is_more =
+        calling here contracts.hints-count_filled-contract (record {}) listed
+          (passing tt (hints_count_filled is_more)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (Value.bool is_more) itself
+            ⨾ with_plain λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_plain here.basics nothing_much)
+
+    pub to_hints_mark :
+        Lists uses (calls_function contracts.hints-mark-contract)
+        → (kind : ℕ) (at : ℕ) (is_set : Bool)
+        → (kind < specs.slots.kinds) × (at < 4096)
+        → Call B τ t (callee contracts.hints-mark-contract) (hints_mark kind at is_set)
+    to_hints_mark listed kind at is_set asked =
+        calling here contracts.hints-mark-contract (record {}) listed
+          (passing tt (hints_mark kind at is_set)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize kind) (and_scalar here.basics _ (a_usize at)
+              (and_scalar here.basics _ (Value.bool is_set) itself))
+            ⨾ with_plain λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_plain here.basics nothing_much)
+
+    pub to_hints_clear_notes :
+        Lists uses (calls_function contracts.hints-clear_notes-contract)
+        → (at : ℕ)
+        → at < 4096
+        → Call B τ t (callee contracts.hints-clear_notes-contract) (hints_clear_notes at)
+    to_hints_clear_notes listed at asked =
+        calling here contracts.hints-clear_notes-contract (record {}) listed
+          (passing tt (hints_clear_notes at)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize at) itself
+            ⨾ with_plain λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_plain here.basics a_bool)
+
+    pub to_hints_note_visit :
+        Lists uses (calls_function contracts.hints-note_visit-contract)
+        → (at : ℕ) (was_misled : Bool)
+        → at < 4096
+        → Call B τ t (callee contracts.hints-note_visit-contract) (hints_note_visit at was_misled)
+    to_hints_note_visit listed at was_misled asked =
+        calling here contracts.hints-note_visit-contract (record {}) listed
+          (passing tt (hints_note_visit at was_misled)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize at) (and_scalar here.basics _
+              (Value.bool was_misled) itself)
+            ⨾ with_plain λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_plain here.basics nothing_much)
+
+    pub to_slots_top :
+        Lists uses (calls_function contracts.slots-top-contract)
+        → (at : ℕ)
+        → at < 4096
+        → Call B τ t (callee contracts.slots-top-contract) (slots_top at)
+    to_slots_top listed at asked =
+        calling here contracts.slots-top-contract (record {}) listed
+          (passing tt (slots_top at)) (tt, refl) refl (one_down here)
+          (only_starred (and_scalar here.basics _ (a_usize at) itself)
+                λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_out here.basics a_pointer)
+
+    pub to_slots_is_empty :
+        Lists uses (calls_function contracts.slots-is_empty-contract)
+        → (at : ℕ)
+        → at < 4096
+        → Call B τ t (callee contracts.slots-is_empty-contract) (slots_is_empty at)
+    to_slots_is_empty listed at asked =
+        calling here contracts.slots-is_empty-contract (record {}) listed
+          (passing tt (slots_is_empty at)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize at) itself
+            ⨾ with_plain λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_plain here.basics a_bool)

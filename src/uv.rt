@@ -6,7 +6,7 @@
 // up on those triangles, so cuts, bevels and joins leave the picture where it was.
 
 use crate::at::cold::{At, AtMut, Span};
-use crate::conv::{Strict, ToF64, ToU32};
+use crate::conv::{Shift, Strict, ToF64, ToU32};
 use crate::csg::{tri_box, Grid};
 use crate::lang::point_tri_dist;
 use crate::export::{adler, extra, DBASE, LBASE};
@@ -214,13 +214,18 @@ impl<'a> Near<'a> {
     }
 }
 
-/// Adds the triangles of face `f`, with their points and the UVs that `g` gives it of `vt`, to `out`.
-pub fn face(f: &Vec<u32>, g: &Vec<u32>, vs: &Vec<V3>, vt: &Vec<V3>, out: &mut Vec<V3>) {
-    let ok = f.len() == g.len() && g.iter().all(|i| (*i as usize) < vt.len());
-    for i in 0..f.len().saturating_sub(2).times(6) {
+/// Adds the triangles that face `f` of `m` is cut into, with their points and the UVs that `g` gives it of `vt`, to `out`.
+#[inline(never)]
+pub fn face(m: &Mesh, f: &Vec<u32>, g: &Vec<u32>, vt: &Vec<V3>, out: &mut Vec<V3>) {
+    let n = f.len();
+    let ok = n == g.len() && g.iter().all(|i| (*i as usize) < vt.len());
+    // As `tri_mesh` does, or finding them takes long.
+    let from = if n == 4 && quad_split(m, f) == 2 { 1 } else { 0 };
+    for i in 0..n.saturating_sub(2).times(6) {
         // A fan: corners 0, k + 1 and k + 2.
         let c = if i % 3 == 0 { 0 } else { (i / 6).plus(i % 3) };
-        out.put(if i % 6 < 3 { get(vs, *f.at(c) as usize) } else if ok { get(vt, *g.at(c) as usize) } else { V3::zero() });
+        let c = if n == 4 { c.plus(from) & 3 } else { c };
+        out.put(if i % 6 < 3 { get(&m.verts, *f.at(c) as usize) } else if ok { get(vt, *g.at(c) as usize) } else { V3::zero() });
     }
 }
 
@@ -243,14 +248,16 @@ fn be(b: &[u8], i: usize) -> usize {
 /// `n` bits of `b` from bit `i` on, the first the lowest.
 #[inline(never)]
 fn bits(b: &[u8], i: &mut usize, n: usize) -> usize {
-    let (mut v, mut k) = (0usize, n);
-    while k > 0 {
-        k -= 1;
-        let at = i.plus(k);
-        v = v.times(2).plus(byte(b, at / 8) >> (at % 8) & 1);
+    let (mut v, from) = (0u64, *i);
+    if let Some(x) = b.get(from / 8..).and_then(|x| x.first_chunk()) {
+        v = u64::from_le_bytes(*x);
+    } else {
+        for k in [4, 3, 2, 1, 0] {
+            v = v << 8 | byte(b, (from / 8).plus(k)) as u64;
+        }
     }
-    *i = i.plus(n);
-    v
+    *i = from.plus(n);
+    (v >> (from % 8) & 1u64.lsh(n.u32()).minus(1)) as usize
 }
 
 /// Adds a Huffman code to `out`, whose symbols have the lengths `lens`: how many symbols have each
@@ -278,6 +285,7 @@ fn pick(x: &[u32], i: usize) -> usize {
 #[inline(never)]
 fn symbol(c: &[u32], at: usize, b: &[u8], i: &mut usize) -> usize {
     let (mut code, mut first, mut from) = (0usize, 0usize, at.plus(16));
+    let mut w = bits(b, &mut i.plus(0), 16);
     for l in at..at.plus(16) {
         let n = pick(c, l);
         if code < first.plus(n) {
@@ -285,15 +293,27 @@ fn symbol(c: &[u32], at: usize, b: &[u8], i: &mut usize) -> usize {
         }
         from = from.plus(n);
         first = first.plus(n).times(2);
-        code = code.times(2).plus(bits(b, i, 1));
+        code = code.times(2).plus(w & 1);
+        (w, *i) = (w / 2, i.up());
     }
     999
+}
+
+/// `symbol`, for those of up to 9 bits from the 512 at `quick[n]`: 16 times the symbol and how many bits it has.
+#[inline(never)]
+fn next(quick: &[u32], n: usize, c: &[u32], at: usize, b: &[u8], i: &mut usize) -> usize {
+    let e = pick(quick, n.plus(bits(b, &mut i.plus(0), 9)));
+    if e == 0 {
+        return symbol(c, at, b, i);
+    }
+    *i = i.plus(e & 15);
+    e / 16
 }
 
 /// Unpacks `size` bytes of zlib data (RFC 1950, 1951). Broken data gives other bytes, or fewer.
 #[inline(never)]
 pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
-    let (mut out, mut lens, mut c) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut out, mut lens, mut c, mut quick) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut i = 16usize;
     let more = |i: usize, out: &Vec<u8>| out.len() < size && i / 8 <= b.len();
     while more(i, &out) {
@@ -339,15 +359,21 @@ pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
         code(lens.span(0, nl), &mut c);
         let far = c.len();
         code(lens.span(nl, all), &mut c);
+        quick.clear();
+        for k in 0..1024u32 {
+            let mut n = 0;
+            let s = symbol(&c, if k < 512 { 0 } else { far }, &(k & 511).to_le_bytes(), &mut n);
+            quick.put(if n < 10 { s.times(16).plus(n).u32() } else { 0 });
+        }
         while more(i, &out) {
-            let s = symbol(&c, 0, b, &mut i);
+            let s = next(&quick, 0, &c, 0, b, &mut i);
             if s < 256 {
                 out.put((s & 255) as u8);
             } else if s == 256 || s > 285 {
                 break;
             } else {
                 let n = LBASE.get(s.minus(257)).map_or(0, |x| *x as usize).plus(bits(b, &mut i, extra(s.minus(257), 4)));
-                let s = symbol(&c, far, b, &mut i);
+                let s = next(&quick, 512, &c, far, b, &mut i);
                 let back = DBASE.get(s).map_or(999, |x| *x as usize).plus(bits(b, &mut i, extra(s, 2)));
                 for _ in 0..n {
                     out.put((byte(&out, out.len().wrapping_sub(back)) & 255) as u8);
@@ -355,7 +381,7 @@ pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
             }
         }
     }
-    free!(lens, c);
+    free!(lens, c, quick);
     out
 }
 
@@ -393,7 +419,7 @@ pub fn decode_png(b: &[u8], srgb: bool, im: &mut Img) -> bool {
     free!(d, z);
     for i in 0..256 {
         let c = V3::splat(rl(i.f64()) / 255.0);
-        im.px.put(if srgb { crate::lang::lin(c) } else { c });
+        im.add(if srgb { crate::lang::lin(c) } else { c });
     }
     im.tones = 256;
     (im.w, im.h) = (w, h);
@@ -438,7 +464,7 @@ pub fn shrink(im: &mut Img) {
         for i in 0..to.1.times(to.2) {
             // Between four pixels, a lookup gives their mean.
             let c = around(im, from, (rl(i.modulo(to.1).f64()) + 0.5) / rl(to.1.f64()), -((rl(i.over(to.1).f64()) + 0.5) / rl(to.2.f64())));
-            im.px.put(c);
+            im.add(c);
         }
         from = to;
     }

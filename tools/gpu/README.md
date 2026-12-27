@@ -6,8 +6,8 @@ driver of the card and nothing else, but on Linux with an AMD card also ROCm's H
 Linux has to be glibc 2.34 or later: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 and what came after.
 
 ```sh
-curl -LO https://github.com/Bndrwe/bob/releases/download/v1.3.1/bob-gpu-linux-x86_64
-curl -LO https://github.com/Bndrwe/bob/releases/download/v1.3.1/SHA256SUMS-gpu
+curl -LO https://github.com/Bndrwe/bob/releases/download/v1.3.2/bob-gpu-linux-x86_64
+curl -LO https://github.com/Bndrwe/bob/releases/download/v1.3.2/SHA256SUMS-gpu
 sha256sum -c --ignore-missing SHA256SUMS-gpu
 mkdir -p ~/.local/bin && install -m 755 bob-gpu-linux-x86_64 ~/.local/bin/bob-gpu
 ```
@@ -15,7 +15,7 @@ mkdir -p ~/.local/bin && install -m 755 bob-gpu-linux-x86_64 ~/.local/bin/bob-gp
 On Windows, in PowerShell:
 
 ```powershell
-curl.exe -Lo bob-gpu.exe https://github.com/Bndrwe/bob/releases/download/v1.3.1/bob-gpu-windows-x86_64.exe
+curl.exe -Lo bob-gpu.exe https://github.com/Bndrwe/bob/releases/download/v1.3.2/bob-gpu-windows-x86_64.exe
 .\bob-gpu.exe devices
 ```
 
@@ -63,6 +63,7 @@ Without a card of your own, open [colab.ipynb](colab.ipynb) in Google Colab and 
 | NVIDIA H100 (Hopper), Linux | rendered films; the pictures were not compared one by one | `check` |
 | NVIDIA RTX 4090 Laptop (Ada), Windows 11 and WSL | [`check` passed on both](https://github.com/Bndrwe/bob/issues/184), version 1.2.1 | |
 | NVIDIA RTX 4070 Laptop (Ada), WSL | [`check` passed](https://github.com/Bndrwe/bob/issues/181), version 1.2.1 | |
+| NVIDIA RTX 3080 Ti (Ampere), Linux (CachyOS) | [`check` passed](https://github.com/Bndrwe/bob/issues/197), version 1.3 | |
 | NVIDIA RTX 2050 Laptop (Ampere), WSL | [`check` passed](https://github.com/Bndrwe/bob/issues/190), version 1.2.1 | |
 | NVIDIA RTX 50, and everything else from Maxwell (2014) on | the same code, compiled by the driver. Not tried | `check` |
 | AMD RX 9000 (RDNA 4) | only compiled | a first run |

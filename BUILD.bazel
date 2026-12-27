@@ -20,6 +20,7 @@ rattle_binary(
     o3 = True,
     proved = False,
     deps = [
+        "//heap:pool",
         "//kernel",
         "@rattle//library/std",
     ],
@@ -32,6 +33,7 @@ rattle_binary(
     const_eval = True,
     root = "src/main.rt",
     deps = [
+        "//heap:pool",
         "//kernel",
         "@rattle//library/std",
     ],

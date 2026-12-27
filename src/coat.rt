@@ -1,0 +1,122 @@
+// The strands of fur() as parts of a file.
+
+use std::sync::Arc;
+
+use crate::at::cold::{At, AtMut};
+use crate::conv::{Strict, ToU32};
+use crate::math::*;
+use crate::mesh::*;
+use crate::render::{coat_tone, Hair, Section};
+use crate::rig::{rebind, Bind};
+
+/// Puts `m`, which bind() bent as `b` says, back to rest.
+#[inline(never)]
+pub fn unbend(m: &mut Mesh, b: &Bind) {
+    m.hold();
+    for (p, r) in m.verts.iter_mut().zip(b.rest.iter()) {
+        calm();
+        *p = r.p;
+    }
+    m.drape(None);
+}
+
+/// Which of `looks` is most like `c`, and how far it is from that.
+#[inline(never)]
+fn nearest(looks: &Vec<V3>, c: V3) -> (usize, Real) {
+    let mut best = (0, rl(1e300));
+    for (k, x) in looks.iter().enumerate() {
+        calm();
+        let d = x.to(c);
+        if d < best.1 {
+            best = (k, d);
+        }
+    }
+    best
+}
+
+/// How dark the strands are, or what is about the same: at most eight.
+#[inline(never)]
+pub fn looks(hair: &Hair) -> Vec<V3> {
+    let mut looks: Vec<V3> = Vec::new();
+    let (mut far, mut i) = (rl(0.045), 0);
+    while i < hair.len() {
+        let c = hair.at(i).dark;
+        i = i.up();
+        if !hair.at(i.minus(1)).root && nearest(&looks, c).1 > far {
+            looks.put(c);
+            if looks.len() > 8 {
+                looks.clear();
+                far = far * 1.4;
+                i = 0;
+            }
+        }
+    }
+    looks
+}
+
+/// Adds the first `n` corners of a section, and gives the number of the first.
+#[inline(never)]
+fn ring(m: &mut Mesh, s: &Section, n: usize) -> u32 {
+    let at = m.verts.len().u32();
+    for i in 0..n {
+        calm();
+        m.verts.put(if i == 0 { s.p.add_far(&s.low) } else if i == 1 { s.p.sub_far(&s.side) } else { s.p.add_far(&s.side) });
+    }
+    at
+}
+
+/// Adds triangles. Each digit of `code`, from the last on, is a corner: 1 to 3 of the section from `a` on, 4 to 6 of that
+/// from `c` on.
+#[inline(never)]
+fn weave(m: &mut Mesh, a: u32, c: u32, code: u64) {
+    let mut code = code;
+    while code > 0 {
+        calm();
+        let at = |k: u32| {
+            let d = (code >> k & 7) as u32;
+            if d < 4 { a.wrapping_add(d).wrapping_sub(1) } else { c.wrapping_add(d).wrapping_sub(4) }
+        };
+        m.tri(at(0), at(3), at(6));
+        code >>= 9;
+    }
+}
+
+/// The pieces of the strands of the part `of`, at rest, that look like `k` of `looks`: tubes of three sides, closed at one
+/// end and with a point at the tip, or closed where the next colour goes on. With `bind` they bend as the part does.
+#[inline(never)]
+pub fn tubes(hair: &Hair, looks: &Vec<V3>, k: usize, of: &Mesh, bind: Option<&Arc<Bind>>) -> BoxMesh {
+    let mut m = Mesh::new();
+    // For each vertex the one of the part where its strand grows.
+    let mut from = Vec::new();
+    let mut ts = of.tri_mesh().1;
+    // The number of the section before, if it is of these.
+    let mut a = u32::MAX;
+    let mut i = 0;
+    while i < hair.len() {
+        let s = hair.at(i);
+        let on = !s.root && nearest(looks, s.dark).0 == k;
+        if on && a == u32::MAX {
+            a = ring(&mut m, hair.at(i.minus(1)), 3);
+            weave(&mut m, a, a, 0o231);
+        }
+        i = i.up();
+        let last = hair.get(i).map_or(true, |t| t.root);
+        let c = ring(&mut m, s, if !on { 0 } else if last { 1 } else { 3 });
+        if a < u32::MAX && !s.root {
+            weave(&mut m, a, c, if !on { 0o321 } else if last { 0o413432421 } else { 0o643413562632451521 });
+        }
+        a = if on && !last { c } else { u32::MAX };
+        while from.len() < m.verts.len() {
+            from.put(ts.get(s.near as usize / 3).map_or(0, |t| t[s.near as usize % 3]));
+        }
+    }
+    m.mat.color = coat_tone(*looks.at(k));
+    m.mat.roughness = of.mat.roughness;
+    m.mat.rest = 1;
+    m.smooth = rl(180.0);
+    if let Some(b) = bind {
+        rebind(&mut m, b, &from);
+    }
+    free!(from, ts);
+    m
+}

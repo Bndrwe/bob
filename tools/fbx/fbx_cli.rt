@@ -106,6 +106,10 @@ fn fbx_variants(sc: &Scene, chosen: &Vec<usize>, src: &str, o: &Opts, takes: &Ve
         let before = rec.limit;
         for (i, j) in chosen.iter().enumerate() {
             let t = takes.at(i);
+            if !is(&sc.parts.at(*j).0, &t.name) {
+                // Strands of fur stay as they are.
+                continue;
+            }
             let base = if t.poses.is_empty() { &*sc.parts.at(*j).1 } else { &*t.rest };
             let Some(now) = variant.scene.part(&t.name) else {
                 return Err(fail(cat!("--shape ", name, ": missing part ", &t.name)));
@@ -152,13 +156,16 @@ fn fbx_film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize,
             let end = f.up() == span.n && f > 0;
             rec.sample(&scene, now, k);
             for (i, t) in takes.iter_mut().enumerate() {
+                // Strands of fur move as the part that they are named after.
                 let part = now.part(&t.name);
+                let own = chosen.get(i).map_or(true, |j| is(&scene.parts.at(*j).0, &t.name));
                 if !t.rest.verts.is_empty() {
-                    if let Some(track) = rec.shapes.get_mut(i) {
+                    if let (Some(track), true) = (rec.shapes.get_mut(i), own) {
                         track.skin_sample(&t.rest, part, end, &mut rec.limit)?;
                     }
                 } else if t.path.len() == k && (named || span.n > 1) {
                     let m = match chosen.get(i) {
+                        Some(_) if !own => part.and_then(|now| crate::anim::motion(&scene.part(&t.name)?.verts, &now.verts)),
                         Some(j) => rec.shapes.at_mut(i).sample(&scene.parts.at(*j).1, part, &t.path, end, &mut rec.limit)?,
                         None => Some(export::seen(&now.camera)),
                     };
@@ -168,7 +175,7 @@ fn fbx_film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize,
                             t.path.put(m);
                         }
                         None if end => t.path.put(*t.path.at(k.minus(1))),
-                        None => put!(still, ' ', &t.name),
+                        None => put!(still, ' ', chosen.get(i).map_or(t.name.as_str(), |j| scene.parts.at(*j).0.as_str())),
                     }
                 }
             }

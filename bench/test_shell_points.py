@@ -66,6 +66,26 @@ def pinched(path):
 
 
 class ShellPoints(unittest.TestCase):
+    def test_empty_intersection_stays_empty(self):
+        # Fuzz seeds 138 and 298. An empty solid has no planes to clip the inner box.
+        for op in ("shell(0.05, open_top=false)", "solidify(0.05)", "hollow(0.05)", "shell(0.05)"):
+            with self.subTest(op=op):
+                script = f"""empty = box(1) | intersect(box(1, at=(5,0,0))) | {op}
+block = box(1)
+union = block | add(empty)
+rest = block | cut(empty)
+common = block | intersect(empty)
+"""
+                run = subprocess.run([BOB, "eval", "--full", "-"], input=script, text=True, capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                scene = json.loads(run.stdout)
+                self.assertNotIn("left solid", " ".join(scene["warnings"] + scene["log"]))
+                for name in ("empty", "common"):
+                    part = scene["parts"][name]
+                    self.assertEqual((part["faces"], part["verts"], part["volume"]), (0, 0, 0))
+                for name in ("union", "rest"):
+                    self.assertEqual(scene["parts"][name], scene["parts"]["block"])
+
     def shell(self, script):
         with TemporaryDirectory() as d:
             out = Path(d) / "p.obj"

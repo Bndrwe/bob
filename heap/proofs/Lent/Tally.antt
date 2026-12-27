@@ -1,0 +1,47 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The counts in `lent.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Tally {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use call, leave
+from Rattle.pool.crate.proofs.Calling.Tally {𝓁} use in_lent_note_gain, to_lent_sum
+from Rattle.pool.crate.proofs.Lent.Laws {𝓁} use lent_field, lent_in, lent_out, parts
+use Rattle.pool.mir
+from Rattle.pool.specs.Basics use has_size
+from RattleAssertions.Shares use whole
+from RattleSpecs.Proofs.SepQuantifiers use there_is
+from RattleAssertions.Assertion {𝓁} use Resources, ◌∗◌
+from RattleOwnership.Meaning {𝓁} use mean
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Places.Laws {𝓁} use points_room
+from RattleSep.Statements.Accesses {𝓁} use loading, storing
+from RattleSep.Statements.Steps {𝓁} use returning
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+abbrev both : List String
+both = [ "segments", "counts" ]
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub lent-note_gain-by_hand : goals.lent-note_gain
+  lent-note_gain-by_hand = in_lent_note_gain λ B t here τ p first. do
+    it ← obtain "pre" (lent_out p)
+    have [ "pre" ] parts itself
+    n ← obtain "gains" itself
+    loading _ _ "gains" refl itself
+    new ← call (to_lent_sum here refl n 1) [] "_" refl itself
+    storing "gains" refl (points_room _ _ _)
+    have [ "gains" ] [ "gains" ] (there_is (λ k. mean (has_size whole (lent_field p 10) k)) new)
+    all ← call (to_lent_sum here refl new first) [] "_" refl itself
+    returning refl
+    leave _ parts refl all refl (lent_in p it)
+

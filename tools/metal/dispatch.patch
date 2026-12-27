@@ -59,11 +59,20 @@
          return Err(m!("nothing to render: the script makes no part, or only empty ones (names that start with _ are not parts)").fail());
      }
      let start = std::time::Instant::now();
--    let img = render::render(sc, &all, clock(), start, sum, moment, last, held);
-+    let img = render::render(sc, &all, o.metal, clock(), start, sum, moment, last, held).map_err(fail)?;
+-    let img = render::render(sc, &all, clock(), start, sum, moment, last, held, &mut Vec::new());
++    let img = render::render(sc, &all, o.metal, clock(), start, sum, moment, last, held, &mut Vec::new()).map_err(fail)?;
      if empty {
          // An empty first moment does not set the camera or the exposure for a part that enters later.
          (held.hi, held.view, held.gain) = (V3::splat(rl(-1e300)), V3::zero(), rl(0.0));
+@@ -1028,7 +1047,7 @@
+         let mut one: Vec<&Mesh> = Vec::new();
+         one.put(&rest);
+         let mut hair = Vec::new();
+-        let _ = render::render(sc, &one, clock(), start, &mut sum, 0, true, held, &mut hair);
++        let _ = render::render(sc, &one, false, clock(), start, &mut sum, 0, true, held, &mut hair).map_err(fail)?;
+         free!(one);
+         let mut looks = coat::looks(&hair);
+         let (mut n, mut k) = (0usize, 0);
 @@ -1675,17 +1694,22 @@
              }
              cmd_run(o)
@@ -102,11 +111,11 @@
  use crate::math::*;
  use crate::mesh::*;
 @@ -4106,7 +4109,9 @@
- /// rows of the moments of a frame before this one; the image is empty until the `last`.
- /// `held` is what the pictures of a film share, filled in by the first.
+ /// `held` is what the pictures of a film share, filled in by the first. If it has `strands`, `hair` gets those for a
+ /// file (see `grow`), and the picture is none to keep.
  #[inline(never)]
--pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Rows, moment: usize, last: bool, held: &mut Held) -> Image {
-+pub fn render(sc: &Scene, parts: &Vec<&Mesh>, metal: bool, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Rows, moment: usize, last: bool, held: &mut Held) -> Result<Image, String> {
+-pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Rows, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Image {
++pub fn render(sc: &Scene, parts: &Vec<&Mesh>, metal: bool, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Rows, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Result<Image, String> {
 +    // The CPU adds up the moments of motion blur.
 +    let metal = metal && last && moment == 0 && !sc.render.fast;
      let rs = &sc.render;

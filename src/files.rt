@@ -442,7 +442,9 @@ impl<'a> Fill<'a> {
             while let Some(s) = self.list.pop() {
                 if self.level(s, tol) {
                     let mut s = s;
-                    for _ in 0..3 {
+                    let mut nth = 0;
+                    while nth < 3 {
+                        nth = nth.up();
                         self.set(FLAT, s, g);
                         let b = self.of(TWIN, s);
                         if b != usize::MAX {

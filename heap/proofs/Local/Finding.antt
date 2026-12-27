@@ -1,0 +1,36 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `local/finding.rt`: looking in what ended heaps have left.
+from RattleGenerated.Prelude use ThisTarget
+mod Finding {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.specs.Layout use IsShape, Segment
+from Rattle.pool.specs.Pages use in_bin
+from Rattle.pool.specs.Segments use CanHold
+from Rattle.pool.specs.Sizes use IsBlockSize, bin_size, max_size
+from Rattle.pool.specs.Slots use Suits
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleLanguage.Value use Pointer
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Statements.Steps {𝓁} use Invariant
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use second, ◌⨾◌
+from RattleSpecs.Proofs.SepQuantifiers use give
+from RattleSpecs.Proofs.SepScript {𝓁} use ◌>>=◌, ◌>>◌
+from std.List use [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+can_hold : (s : Segment) (bin size : ℕ)
+    → IsShape s.page_shift s.page_size s.page_count
+    → Suits s bin
+    → (size ≡ bin_size bin) × IsBlockSize size × size ≤ max_size
+    → CanHold s size
+can_hold s bin size shape suits (is_size, is_block_size, most) =
+    let sized : ((s.page_size ≡ 65536) × size ≤ 8192) ⊎ ((s.page_size ≡ 524288) × 8192 < size) =
+      omega only (shape, suits, is_size) in
+    (is_block_size, omega only (sized, most), omega only (sized, is_block_size.0))
+

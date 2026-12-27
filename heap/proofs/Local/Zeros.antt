@@ -1,0 +1,41 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `local/zeros.rt`, and the search that it shares.
+from RattleGenerated.Prelude use ThisTarget
+mod Zeros {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use call, leave
+from Rattle.pool.crate.proofs.Calling.LocalCalls {𝓁} use to_local_free_delayed, to_local_search
+from Rattle.pool.crate.proofs.Calling.Waiting {𝓁} use to_local_sweep_if_due
+from Rattle.pool.crate.proofs.Calling.Zeros {𝓁} use in_local_reuse
+from Rattle.pool.specs.State use running
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Statements.Copies {𝓁} use past_copies
+from RattleSep.Statements.Steps {𝓁} use assigning, branching, returning
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, first, itself, ◌⨾◌
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub local-finding-reuse-by_hand : goals.local-finding-reuse
+  local-finding-reuse-by_hand = in_local_reuse λ _ _ here _ H size bin is_first is_bin. do
+    _ ← call (to_local_free_delayed here refl H running λ h. h) [ "pre" ] "pre" refl itself
+    found ← call (to_local_search here refl H size bin is_bin) [ "pre" ] "pre" refl itself
+    past_copies refl
+    assigning refl
+    assigning refl
+    _ ← branching refl λ _. do
+      past_copies refl
+      returning refl
+      leave _ [ "pre" ] refl found refl itself
+    have [ "pre" ] [ "pre" ] (first _)
+    _ ← call (to_local_sweep_if_due here refl H) [ "pre" ] "pre" refl itself
+    past_copies refl
+    returning refl
+    leave _ [ "pre" ] refl _ refl alone
+

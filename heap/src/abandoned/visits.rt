@@ -1,0 +1,135 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A visit takes a stack, and puts its segments back one by one. No thread waits for a stack that is away.
+
+use crate::hints::{self, AWAY, FREED, NOTHING};
+use crate::page::{self, Page};
+use crate::queue::{self, Link};
+use crate::segment::{self, Segment, lending};
+use crate::slots;
+use crate::stack::{self, Block};
+use core::operations;
+
+/// Frees the empty pages and segments, and marks what is left.
+pub fn look(at: usize)
+    requires { at < 4096 }
+{
+    unsafe {
+        let mut entry = arrive(at);
+        if operations::addr(entry) == 0 {
+            return;
+        }
+        hints::clear_notes(at);
+        while operations::addr(entry) != 0 {
+            let next = stack::next(entry);
+            let segment = segment::of(entry as *mut u8);
+            settle(segment, at);
+            entry = next;
+        }
+        hints::note_visit(at, false);
+    }
+}
+
+/// Unmaps it if it is empty, and otherwise puts it on its stack.
+#[inline(never)]
+pub unsafe fn settle(segment: *mut Segment, at: usize)
+    requires { at < 4096 }
+    requires* { specs.slots.waits segment }
+{
+    unsafe {
+        if !is_gone(segment, at, true) {
+            push(segment, at);
+        }
+    }
+}
+
+/// This is null if the stack is empty or away.
+fn arrive(at: usize) -> *mut Block
+    requires { at < 4096 }
+    ensures* { specs.pile specs.abandoned 0 result }
+{
+    let first = unsafe { stack::take(slots::top(at)) };
+    if unsafe { operations::addr(first) } == 0 {
+        hints::mark(AWAY, at, true);
+        if !slots::is_empty(at) {
+            hints::mark(FREED, at, true);
+        }
+    }
+    first
+}
+
+/// Whether it was empty, and so is unmapped. If not, the caller still has it.
+unsafe fn is_gone(segment: *mut Segment, at: usize, is_stale: bool) -> bool
+    requires { at < 4096 }
+    requires* { specs.slots.waits segment }
+    ensures* { specs.slots.unless_gone result segment }
+{
+    if !is_stale {
+        return false;
+    }
+    unsafe {
+        tidy(segment, at);
+        if (*segment).used != 0 {
+            return false;
+        }
+        hints::count_filled(false);
+        segment::unmap(segment);
+    }
+    true
+}
+
+/// Takes back the pages that heaps have returned, and frees the empty ones.
+unsafe fn tidy(segment: *mut Segment, at: usize)
+    requires { at < 4096 }
+    requires* { specs.slots.waits segment }
+    ensures* { specs.slots.waits segment }
+{
+    unsafe {
+        let mut index = 0;
+        while index < (*segment).page_count {
+            let page = &raw mut (*segment).pages[index];
+            lending::take_back(segment, page);
+            tidy_page(segment, page, at);
+            index += 1;
+        }
+    }
+}
+
+unsafe fn tidy_page(segment: *mut Segment, page: *mut Page, at: usize)
+    ghost e: { specs.Entry }
+    ghost j: { ℕ }
+    requires { (at < 4096) × (j < e.segment.page_count) }
+    requires* { specs.fact ((segment ≡ specs.header_of e.segment) × (page ≡ specs.page_header e.segment j)) }
+    requires* { specs.segment e }
+    ensures* { specs.slots.some_entry e.segment }
+{
+    unsafe {
+        if !lending::is_parked(page) {
+            return;
+        }
+        if !page::is_in_doubt(page::out(page)) {
+            return;
+        }
+        lending::unpark(page);
+        page::count_in(page);
+        page::collect(page);
+        if (*page).used == 0 {
+            page::clear(page);
+            return segment::return_page(segment, page);
+        }
+        let out = page::count_out(page);
+        lending::park(page);
+        if page::is_in_doubt(out) {
+            // Frees came meanwhile.
+            hints::mark(AWAY, at, true);
+        }
+    }
+}
+
+unsafe fn push(segment: *mut Segment, at: usize)
+    requires { at < 4096 }
+    requires* { specs.slots.waits segment }
+{
+    unsafe { stack::push(slots::top(at), &raw mut (*segment).abandoned) }
+}

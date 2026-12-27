@@ -1,4 +1,5 @@
-"""fur(): strands stay with the part, files warn, wrong values are told, and coats have their colour."""
+"""fur(): strands stay with the part, go into files if asked, wrong values are told, and coats have their colour."""
+from collections import Counter
 import math
 import os
 from pathlib import Path
@@ -7,6 +8,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 import zlib
+
+from test_rig import Glb
 
 BOB = os.environ.get("BOB", Path(__file__).resolve().parents[1] / "bazel-bin" / "bob")
 SIZE = 72
@@ -116,6 +119,85 @@ _arm = cyl(0.03, 0.2, z0=0, segs=16) | remesh(0.012) | mat("coat", color=(0.8,0.
                     files.append(path.read_bytes())
                 self.assertEqual(files[0], files[1], kind)
         self.assertNotIn("strands", evaluate(BALL + " | fur()\n").stdout)
+
+    def test_strands_go_into_files(self):
+        bare, g = Glb(BALL + "\n"), Glb(BALL + " | fur(length=0.03, tip=(1,1,1), export=400)\n")
+        self.assertEqual(g.errors, [])
+        self.assertNotIn("without its strands", g.out.stdout + g.out.stderr)
+        skin, *coat = g.doc["meshes"][0]["primitives"]
+        self.assertEqual(len(g.doc["meshes"]), 1)
+        self.assertTrue(1 < len(coat) < 9)
+        points = lambda g, p: g.data(p["attributes"]["POSITION"])
+        self.assertEqual(points(g, skin), points(bare, bare.doc["meshes"][0]["primitives"][0]))
+        count, tips = 0, 0
+        for p in coat:
+            ps, ix = points(g, p), [i[0] for i in g.data(p["indices"])]
+            count += len(ix) // 3
+            # Closed, and with normals that look out.
+            ns = g.data(p["attributes"]["NORMAL"])
+            edges = Counter((ps[a], ps[b]) for t in range(0, len(ix), 3) for a, b in ((ix[t], ix[t + 1]), (ix[t + 1], ix[t + 2]), (ix[t + 2], ix[t])))
+            self.assertTrue(all(edges[b, a] == n for (a, b), n in edges.items()))
+            self.assertTrue(all(0.9 < math.hypot(*n) < 1.1 for n in ns))
+            far = [math.hypot(*q) for q in ps]
+            self.assertGreater(min(far), 0.09)
+            self.assertLess(max(far), 0.15)
+            tips += sum(r > 0.115 for r in far)
+        self.assertGreater(tips, 100)
+        told = g.out.stdout + g.out.stderr
+        n = int(told.split(" strands of its fur")[0].split()[-1])
+        self.assertAlmostEqual(n, 400, delta=60)
+        self.assertIn(f"go into the file, {count} triangles", told)
+        self.assertGreaterEqual(count, 10 * n)
+        self.assertLessEqual(count, 18 * n)
+        # The formats for solids take them too.
+        with TemporaryDirectory() as d:
+            for kind in ("stl", "3mf", "step", "usda"):
+                r = evaluate(BALL + " | fur(length=0.03, export=20)\n", "--out", Path(d) / ("a." + kind))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("'export' must be 0 to 100000", evaluate(BALL + " | fur(export=1e6)\n").stderr)
+
+    def test_strands_in_files_bend_with_the_part(self):
+        arm = '''
+rig = skeleton([("upper",(0,0,0),(0,0,0.1)), ("lower",(0,0,0.1),(0,0,0.2),"upper")])
+_arm = cyl(0.03, 0.2, z0=0, segs=16) | remesh(0.012) | mat("coat", color=(0.8,0.5,0.2)) | fur(length=0.02, export=200)
+arm = _arm | bind(pose(rig, upper=(0,90*%s,0), lower=(0,-40*%s,0)))
+'''
+        g = Glb(arm % ("t", "t") + "render(frames=5, fps=5)\n")
+        with TemporaryDirectory() as d:
+            r = evaluate(arm % (0.6, 0.6), "--out", Path(d) / "a.stl")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            raw = (Path(d) / "a.stl").read_bytes()
+        near = set()
+        for i in range(struct.unpack_from("<I", raw, 80)[0]):
+            v = struct.unpack_from("<9f", raw, 84 + 50 * i + 12)
+            near.update(tuple(round(x * 1e4) for x in v[k:k + 3]) for k in (0, 3, 6))
+        ps = g.doc["meshes"][0]["primitives"]
+        self.assertGreater(len(ps), 1)
+        for p in list(ps):
+            ps[0] = p
+            for q in g.skin("arm", 0.6):
+                x, y, z = (round(x * 1e4) for x in q)
+                self.assertTrue(any((x + a, y + b, z + c) in near for a in (0, 1, -1) for b in (0, 1, -1) for c in (0, 1, -1)))
+
+    def test_a_file_looks_as_the_render(self):
+        cam = "camera((0,-0.9,0), (0,0,0), fov=17)\n" + EVEN + LOOK
+        with TemporaryDirectory() as d:
+            for op in ("", " | fur(length=0.02, export=4000)"):
+                r = evaluate(BALL + op + "\n" + cam, "--out", Path(d) / f"{len(op)}.glb", "--render", Path(d) / f"{len(op)}.png")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            files = sorted(Path(d).glob("*.glb"), key=lambda p: p.stat().st_size)
+            skin, coat = (picture(f'load("{p}", parts=true)\n' + cam) for p in files)
+            own = unpack((Path(d) / f"{len(op)}.png").read_bytes())
+        # The picture is the one without export=.
+        self.assertEqual(own, picture(BALL + " | fur(length=0.02)\n" + cam))
+        self.assertLess(apart(coat, own), 0.75 * apart(skin, own))
+
+    def test_a_part_that_is_not_seen_has_strands(self):
+        def coat(more):
+            return picture(BALL + more + "\ncamera((0,-0.9,0.1), (0,0,0), fov=17)\n" + EVEN + LOOK)
+        seen, unseen, none = coat(" | fur(length=0.02)"), coat(" | mat(alpha=0) | fur(length=0.02)"), coat(" | mat(alpha=0)")
+        self.assertLess(apart(seen, unseen), 10)
+        self.assertGreater(apart(none, unseen), 30)
 
     def test_wrong_values_are_told(self):
         for args, told in (("length=-1", "'length' must be 0 to"), ("density=50", "'density' must be 0 to 20"), ("lift=2", "'lift' must be 0 to 1"),
