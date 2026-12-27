@@ -463,13 +463,38 @@ fn stamps(paths: &[PathBuf]) -> Vec<(Option<SystemTime>, u64)> {
     paths.iter().map(|p| std::fs::metadata(p).map_or((None, 0), |m| (m.modified().ok(), m.len()))).collect()
 }
 
+const WATCHED_EXTS: &[&str] = &[".stl", ".obj", ".ply", ".off", ".3mf", ".glb", ".gltf", ".hdr", ".png", ".pipe"];
+
 /// Image and mesh files the script names in quotes: editing one reloads the scene too.
 fn inputs(src: &str) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    for s in src.split('"').skip(1).step_by(2) {
-        let l = s.to_ascii_lowercase();
-        if [".hdr", ".obj", ".stl"].iter().any(|x| l.ends_with(x)) {
-            v.push(PathBuf::from(s));
+    for line in src.lines() {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'#' => break,
+                q @ (b'"' | b'\'') => {
+                    let start = i + 1;
+                    i = start;
+                    while i < bytes.len() && bytes[i] != q {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        let s = &line[start..i];
+                        if s.len() <= 400
+                            && WATCHED_EXTS.iter().any(|x| s.len() > x.len() && s.as_bytes()[s.len() - x.len()..].eq_ignore_ascii_case(x.as_bytes()))
+                        {
+                            let p = PathBuf::from(s);
+                            if !v.contains(&p) {
+                                v.push(p);
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            }
         }
     }
     v
@@ -545,12 +570,16 @@ fn status(text: &str, error: bool) {
     unsafe { view_status(c.as_ptr(), error as i32) };
 }
 
-fn load(path: &Path, o: &Opts) -> Result<(Interp, String), Fail> {
-    let src = read_script(&path.to_string_lossy(), &[String::new(), String::new()])?;
+fn load(path: &Path, o: &Opts) -> (Option<String>, Result<Interp, Fail>) {
+    let src = match read_script(&path.to_string_lossy(), &[String::new(), String::new()]) {
+        Ok(s) => s,
+        Err(e) => return (None, Err(e)),
+    };
     let mut it = Interp::new();
-    eval_loaded(&mut it, &src, o, Real(0.0), 1, 30)?;
-    prepare_frame(&mut it, &src, o, Real(0.0), 1, 30, false)?;
-    Ok((it, src))
+    let r = eval_loaded(&mut it, &src, o, Real(0.0), 1, 30)
+        .and_then(|_| prepare_frame(&mut it, &src, o, Real(0.0), 1, 30, false))
+        .map(|_| it);
+    (Some(src), r)
 }
 
 /// Frame budget while the camera moves (30 fps), and the length of each refining pass once it
@@ -648,11 +677,14 @@ fn render_loop(path: PathBuf, o: Opts) {
             if forced || now != seen {
                 seen = now;
                 let t0 = Instant::now();
-                match load(&path, &o) {
-                    Ok((it, src)) => {
+                let (src, loaded) = load(&path, &o);
+                if let Some(src) = &src {
+                    watched = std::iter::once(path.clone()).chain(inputs(src)).collect();
+                    seen = stamps(&watched);
+                }
+                match loaded {
+                    Ok(it) => {
                         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        watched = std::iter::once(path.clone()).chain(inputs(&src)).collect();
-                        seen = stamps(&watched);
                         script_spp = it.scene.render.spp.max(1);
                         let mut st = s.state.lock().unwrap();
                         let (script_cam, framed, ground) = cameras(&it, st.height as f64 / st.width.max(1) as f64);
@@ -758,4 +790,60 @@ pub(super) fn run(args: &Vec<String>) -> Result<(), Fail> {
     // SAFETY: view_main runs the AppKit event loop on this, the main, thread and never returns.
     unsafe { view_main(title.as_ptr()) };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_watches_all_loaded_formats_quotes_and_ignores_comments() {
+        let src = r#"
+a = load("mesh#1.glb")
+b = load('alt.GLTF')
+c = load("part.3mf")
+d = load("scan.ply")
+e = load("shape.off")
+f = load("old.obj")
+g = load("print.stl")
+h = box(1) | mat(texture="albedo.png", bump_tex='bump.HDR')
+i = load("mesh#1.glb", part="lid")  # duplicate and comment with "ignored.glb" and 'apostrophe'
+j = "shared.pipe"
+# don't watch "commented.glb" or 'commented.png'
+k = ".glb"
+note = "readme.md"
+broken = "unclosed.glb
+l = load("after_unclosed.png")
+"#;
+        let got: Vec<String> = inputs(src).into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            got,
+            vec![
+                "mesh#1.glb",
+                "alt.GLTF",
+                "part.3mf",
+                "scan.ply",
+                "shape.off",
+                "old.obj",
+                "print.stl",
+                "albedo.png",
+                "bump.HDR",
+                "shared.pipe",
+                "after_unclosed.png",
+            ]
+        );
+    }
+
+    #[test]
+    fn load_returns_script_source_even_when_loaded_asset_is_missing() {
+        let dir = std::env::temp_dir().join(format!("bob-view-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("missing_asset.pipe");
+        std::fs::write(&script, "m = load(\"not_there_yet.glb\")\n").unwrap();
+        let o = parse_opts(&vec!["bob".to_owned(), "eval".to_owned(), script.to_string_lossy().into_owned()], 2).unwrap();
+        let (src, res) = load(&script, &o);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err());
+        assert_eq!(inputs(&src.expect("script source should still be returned")), vec![PathBuf::from("not_there_yet.glb")]);
+    }
 }

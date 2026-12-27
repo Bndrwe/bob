@@ -42,7 +42,7 @@ target/bob-metal view examples/material_spheres.pipe
 ```
 
 `view` opens a window that renders the script with the same Metal path tracer, so it shows
-what a final render gives. Saving the script, or a `.hdr`, `.obj` or `.stl` file it names,
+what a final render gives. Saving the script, or a mesh or texture file it names,
 evaluates it again within about 30 ms and keeps the camera where it was. Errors and warnings
 appear over the image. While the camera moves, the window lowers resolution and samples to
 hold about 30 fps on the current machine and scene. When it stops, short passes at full
