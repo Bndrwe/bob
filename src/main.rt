@@ -77,6 +77,9 @@ macro_rules! m {
     }};
 }
 
+#[global_allocator]
+static HEAP: pool::Heap = pool::Heap;
+
 mod anim;
 mod at;
 mod blend;
@@ -84,6 +87,7 @@ mod conv;
 mod cli;
 mod csg;
 mod decimate;
+mod coat;
 mod export;
 mod flat;
 mod files;

@@ -10,11 +10,11 @@ use crate::mesh::*;
 use crate::num::parse_f64;
 use crate::uv::{self, byte, decode_png, shrink};
 use crate::text::{fail, Fail, Words, find, has, is, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
-use crate::{export, files, read, render};
+use crate::{coat, export, files, read, render};
 use crate::conv::{Strict, ToF64, ToUsize};
 use crate::at::cold::{At, AtMut, StrSpan};
 
-const VERSION: &str = "1.3.1";
+const VERSION: &str = "1.3.2";
 const PROJECT_URL: &str = "https://github.com/Bndrwe/bob";
 
 #[derive(Drop)]
@@ -433,11 +433,19 @@ fn say_parts(ls: &Vec<Line>) {
     }
 }
 
+/// The file at `path`, opened as `how` says.
+#[unconfined]
+#[inline(never)]
+fn opened(how: &std::fs::OpenOptions, path: &str) -> std::io::Result<std::fs::File> {
+    how.open(path)
+}
+
 /// Writes a file, or adds to its end (a video, a frame at a time).
 #[unconfined]
+#[inline(never)]
 fn put_file(path: &str, data: &Vec<u8>, add: bool) -> Result<(), Fail> {
     use std::io::Write;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(!add).append(add).open(path).and_then(|mut f| f.write_all(data)).map_err(|e| io_failed("writing ", path, &e))
+    opened(std::fs::OpenOptions::new().write(true).create(true).truncate(!add).append(add), path).and_then(|mut f| f.write_all(data)).map_err(|e| io_failed("writing ", path, &e))
 }
 
 #[unconfined]
@@ -704,7 +712,7 @@ fn render_image(sc: &Scene, o: &Opts, sum: &mut render::Rows, moment: usize, las
         return Err(m!("nothing to render: the script makes no part, or only empty ones (names that start with _ are not parts)").fail());
     }
     let start = std::time::Instant::now();
-    let img = render::render(sc, &all, clock(), start, sum, moment, last, held);
+    let img = render::render(sc, &all, clock(), start, sum, moment, last, held, &mut Vec::new());
     if empty {
         // An empty first moment does not set the camera or the exposure for a part that enters later.
         (held.hi, held.view, held.gain) = (V3::splat(rl(-1e300)), V3::zero(), rl(0.0));
@@ -718,22 +726,43 @@ fn render_image(sc: &Scene, o: &Opts, sum: &mut render::Rows, moment: usize, las
 #[inline(never)]
 fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize) -> Result<render::Image, Fail> {
     let t = std::time::Instant::now();
-    prepare_frame(it, src, o, rl(k.f64()), n, fps, n > 1)?;
+    let now = rl(k.f64());
+    prepare_frame(it, src, o, now, n, fps, n > 1)?;
     // With shutter=, the frame is the mean of moments spread over the time that the shutter is open.
     let open = it.scene.render.shutter.min(rl(1.0));
     let moments = if open > rl(0.0) && !it.scene.render.fast { (it.scene.render.spp / 2).max(1).min(32) } else { 1 };
     let r = &it.scene.render;
-    let (look, mut air) = ((r.width, r.height, r.transparent, r.spp.plus(moments).minus(1) / moments), it.scene.air);
+    let (mut look, mut air) = ((r.width, r.height, r.transparent, r.spp), it.scene.air);
+    let (most, mut moments) = (moments, moments);
+    if most > 1 {
+        // As many as it takes for what moves to go 1.5 pixels between them, or 2 if they get few samples.
+        // In a box: a move of a scene copies 1,400 bytes.
+        let mut was = Box::new(Scene::new());
+        std::mem::swap(&mut *was, &mut it.scene);
+        std::mem::swap(&mut was.images, &mut it.scene.images);
+        let (mut far, mut at, mut r) = (rl(0.0), open * 0.4, Ok(()));
+        while at < open * 1.1 && r.is_ok() {
+            r = prepare_frame(it, src, o, now + at, n, fps, true);
+            far = fmax(far, render::travel(&was, &it.scene, &it.held) * open / at);
+            at = at + open * 0.6;
+        }
+        let_go(was);
+        r?;
+        let far = fmin(far, rl(99.0));
+        moments = (far / 1.5).to_usize().min((far / 2.0).to_usize().max(look.3 / 7)).min(most.minus(1)).plus(1);
+    }
+    look.3 = look.3.plus(moments).minus(1) / moments.max(1);
+    let count = moments.f64();
     let mut sum = Vec::new();
     let mut j = 0;
     loop {
-        if moments > 1 {
-            let at = open * (rl(j.f64()) + 0.5) / moments.f64() + k.f64();
+        if most > 1 {
+            let at = open * (rl(j.f64()) + 0.5) / count + now;
             prepare_frame(it, src, o, at, n, fps, true)?;
             let sc = &mut it.scene;
             let r = &mut sc.render;
             // What falls crosses the air for its part of the time.
-            r.shutter = open / moments.f64();
+            r.shutter = open / count;
             // One picture: its size, its samples, and whether it snows, stay as at its start.
             (r.width, r.height, r.transparent, r.spp) = look;
             if (sc.air.much > rl(0.0)) != (air.much > rl(0.0)) {
@@ -884,25 +913,25 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
     }
     for (j, t) in chosen.iter().zip(takes.iter_mut()) {
         let (name, m) = it.scene.parts.at(*j);
+        if m.mat.rest > 0 {
+            // Strands move with the part before, by its name without .fur and a digit.
+            t.name.truncate(name.len().minus(5));
+            t.key = m.mat.bind().map_or(2, |_| 0);
+        }
         if let Some(b) = m.mat.bind() {
             if b.mark == crate::rig::mark(&m.verts, 0) {
                 replace_by(&mut t.rest, m.dup());
-                t.rest.hold();
-                for (p, r) in t.rest.verts.iter_mut().zip(b.rest.iter()) {
-                    calm();
-                    *p = r.p;
-                }
-                t.rest.drape(None);
+                coat::unbend(&mut t.rest, b);
             } else {
-                once(&mut it.scene.warn, cat!(name, t!(": changed after bind(), so the GLB has it as a still; bind last")));
+                once(&mut it.scene.warn, cat!(name, m!(": changed after bind(), so the GLB has it as a still; bind last")));
             }
         }
     }
     let mut bad = Ok(());
     let mut still = String::new();
     let mut k = 0;
-    let mut scene = Scene::new();
-    std::mem::swap(&mut scene, &mut it.scene);
+    let mut scene = Box::new(Scene::new());
+    std::mem::swap(&mut *scene, &mut it.scene);
     let mut spans = std::mem::take(&mut scene.clips);
     it.posing = true;
     let named = !spans.is_empty();
@@ -935,7 +964,7 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
                     }.clone();
                     t.poses.put(p);
                     t.key = crate::rig::key(t.poses.at(k), t.key, true);
-                } else if t.path.len() == k && (named || last > 0) {
+                } else if t.path.len() == k && (named || last > 0) && t.key < 2 {
                     let m = match chosen.get(i) {
                         Some(j) => now.part(&t.name).and_then(|now| crate::anim::motion(&scene.parts.at(*j).1.verts, &now.verts)),
                         None => Some(export::seen(&now.camera)),
@@ -958,7 +987,7 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
     }
     it.pick = 0;
     it.posing = false;
-    std::mem::swap(&mut scene, &mut it.scene);
+    std::mem::swap(&mut *scene, &mut it.scene);
     let_go(scene);
     for t in takes.iter_mut() {
         if t.path.len() < k || t.key == 0 {
@@ -966,7 +995,7 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
         }
     }
     if !still.is_empty() && k > 1 {
-        once(&mut it.scene.warn, cat!(t!("the GLB has these as stills, for their shape changes over the frames:"), still));
+        once(&mut it.scene.warn, cat!(m!("the GLB has these as stills, for their shape changes over the frames:"), still));
     }
     free!(still);
     bad.map(|_| (takes, spans))
@@ -983,7 +1012,7 @@ fn animated(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize,
             it.scene.log.put(cat!(w!("clip "), &c.name, w!(": "), G(rl(c.n.minus(1).f64()) / fps.f64(), false), if c.loops { " s, repeats, " } else { " s, " }, Fixed(c.speed, 2), w!(" m/s")));
         }
         if c.open >= rl(0.002) {
-            once(&mut it.scene.warn, cat!(w!("clip "), &c.name, t!(" does not end as it starts: end it on its first pose, or tell clips(once=[\""), &c.name, w!("\"])")));
+            once(&mut it.scene.warn, cat!(w!("clip "), &c.name, m!(" does not end as it starts: end it on its first pose, or tell clips(once=[\""), &c.name, w!("\"])")));
         }
     }
     // Another file has the clips too.
@@ -992,6 +1021,66 @@ fn animated(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize,
     }
     free!(spans);
     Ok(data)
+}
+
+/// Adds the strands of the `chosen` parts whose fur() has export= to the scene, as parts. Gives what to write: `chosen`,
+/// each with its strands after it.
+#[unconfined]
+#[inline(never)]
+fn coats(sc: &mut Scene, chosen: &Vec<usize>, start: std::time::Instant, held: &mut Held) -> Result<Vec<usize>, Fail> {
+    let much = |sc: &Scene, i: usize| sc.parts.at(i).1.mat.fur().map_or(rl(0.0), |f| f.num[7]);
+    let all = chosen.iter().fold(rl(0.0), |n, i| n + much(sc, *i));
+    if all > rl(0.0) {
+        load_images(sc, &mut Vec::new())?;
+        if sc.images.is_empty() {
+            // As before, so that it can be asked again.
+            empty(&mut sc.tex);
+        }
+    }
+    let (mut out, mut sum) = (Vec::new(), Vec::new());
+    // The picture that comes with them is not kept.
+    let size = (std::mem::replace(&mut sc.render.width, 8), std::mem::replace(&mut sc.render.spp, 1));
+    for i in chosen {
+        out.put(*i);
+        let much = much(sc, *i);
+        if much <= rl(0.0) {
+            continue;
+        }
+        let m = sc.parts.at(*i).1.clone();
+        // They grow on the part at rest, and bend with it.
+        let mut rest = m.dup();
+        let bind = m.mat.bind().filter(|b| b.mark == crate::rig::mark(&m.verts, 0));
+        if let Some(b) = bind {
+            coat::unbend(&mut rest, b);
+        }
+        // At most 100,000 strands in all.
+        held.strands = much / fmax(all * 1e-5, rl(1.0)) / rest.area();
+        let mut one: Vec<&Mesh> = Vec::new();
+        one.put(&rest);
+        let mut hair = Vec::new();
+        let _ = render::render(sc, &one, clock(), start, &mut sum, 0, true, held, &mut hair);
+        free!(one);
+        let mut looks = coat::looks(&hair);
+        let (mut n, mut k) = (0usize, 0);
+        while k < looks.len() {
+            let mut t = coat::tubes(&hair, &looks, k, &rest, bind);
+            k = k.up();
+            n = n.plus(t.faces.len());
+            let name = cat!(&sc.parts.at(*i).0, w!(".fur"), k);
+            t.mat.name = cat!(&name);
+            out.put(sc.parts.len());
+            sc.parts.put((name, shared(t)));
+        }
+        let mut told = cat!(&sc.parts.at(*i).0);
+        put!(told, w!(": "), hair.last().map_or(0, |s| s.strand as usize), m!(" strands of its fur go into the file, "), n, m!(" triangles"));
+        sc.log.put(told);
+        free!(looks, hair);
+        let_go(rest);
+        let_go(m);
+    }
+    (sc.render.width, sc.render.spp) = size;
+    free!(sum);
+    Ok(out)
 }
 
 /// The parts that are written, by their numbers.
@@ -1024,14 +1113,26 @@ fn left_out(sc: &mut Scene, chosen: &Vec<usize>) {
     }
 }
 
-/// A number for the path of a file, the same for two of them once in 10^19.
+/// A number for a file, the same for two of them once in 10^19: of its place on the disk once it is
+/// there, as two paths can lead to it, else of its path.
+#[unconfined]
 #[inline(never)]
 fn path_key(path: &str) -> u64 {
-    path.as_bytes().iter().fold(5381, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29))
+    use std::os::{fd::AsRawFd, linux::fstat, unix::fs::OpenOptionsExt};
+    let mut stat = [0u8; 144];
+    // Opened only for its place (O_PATH), which needs no right to read it and does not wait at a pipe.
+    let there = match opened(std::fs::OpenOptions::new().read(true).custom_flags(1 << 21), path) {
+        Ok(f) => fstat(f.as_raw_fd().cast_unsigned(), &mut stat) == 0,
+        Err(_) => false,
+    };
+    // The disk and the number of the file on it come first.
+    let name = if there { &stat[..16] } else { path.as_bytes() };
+    name.iter().fold(5381, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29))
 }
 
 /// Stops a script with too many frames, and one that would write a file that has its key in `past`:
 /// a frame can have the name of another script's picture.
+#[unconfined]
 fn allowed(o: &Opts, n: usize, fps: usize, past: &Vec<u64>) -> Result<(), Fail> {
     if n < 1 || n > 10000 || fps < 1 || fps > 1000 {
         return Err(m!("frames must be 1 to 10000 and fps 1 to 1000").fail());
@@ -1114,27 +1215,33 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     } else if let Some(i) = sc.parts.iter().position(|p| is(&p.0, &sc.last)) {
         chosen.put(i);
     }
+    let many = it.scene.parts.len();
+    let mut all = coats(&mut it.scene, chosen, t0, &mut Held::new())?;
     for path in &o.outs {
         calm();
         let name = if o.format.is_empty() { st(path) } else { cat!('.', o.format) };
         let to = kind(&name, WRITES);
         let data = if to == 0 {
-            export::stl(&picked(&it.scene, &chosen).iter().map(|p| p.1).collect())
+            export::stl(&picked(&it.scene, &all).iter().map(|p| p.1).collect())
         } else if to == 1 {
-            export::obj(&picked(&it.scene, &chosen))
+            export::obj(&picked(&it.scene, &all))
         } else if to == 2 {
             if it.scene.uv_maps() {
                 load_images(&mut it.scene, &mut Vec::new())?;
             }
-            animated(&mut it, &chosen, src, o, n, fps)?
+            animated(&mut it, &all, src, o, n, fps)?
         } else if to < 99 {
-            files::write(to, &picked(&it.scene, &chosen), &it.scene.units)?
+            files::write(to, &picked(&it.scene, &all), &it.scene.units)?
         } else {
             return Err(words!(m!("unsupported output format: "), path));
         };
         write_file(path, &data)?;
         written.put(st(path));
     }
+    while it.scene.parts.len() > many {
+        let_go(it.scene.parts.pop());
+    }
+    free!(all);
     if !o.scene && !o.outs.is_empty() {
         left_out(&mut it.scene, &chosen);
     }
@@ -1145,14 +1252,14 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let sc = &it.scene;
     let mut warns = if o.quiet { found } else { warnings(sc, found) };
     if sc.has_coat_map() && o.outs.iter().any(|p| ends_with_ci(p, ".glb")) {
-        warns.put(t!("GLB export omits clearcoat_tex").text());
+        warns.put(cat!(m!("GLB export omits clearcoat_tex")));
     }
-    if !o.outs.is_empty() && picked(sc, &chosen).iter().any(|p| p.1.mat.fur().is_some()) {
-        warns.put(t!("fur() shows in renders only: the file has the part without its strands").text());
+    if !o.outs.is_empty() && picked(sc, &chosen).iter().any(|p| p.1.mat.fur().map_or(false, |f| f.num[7] <= rl(0.0))) {
+        warns.put(cat!(m!("fur() shows in renders only: the file has the part without its strands. fur(export=true) puts them in")));
     }
     let r = &sc.render;
     if r.fast && !o.renders.is_empty() && (r.shutter > rl(0.0) || sc.air.much > rl(0.0) || sc.camera.aperture > rl(0.0)) {
-        warns.put(t!("--fast draws no motion blur, lens blur, snow or rain").text());
+        warns.put(cat!(m!("--fast draws no motion blur, lens blur, snow or rain")));
     }
     let mut pj = String::new();
     let mut lines: Vec<Line> = Vec::new();
@@ -1183,7 +1290,6 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     if n > 1 && !o.renders.is_empty() {
         // The box round all the film shows, from a few of its frames.
         let mut held = Held::new();
-        held.film = true;
         // The highest that all of it is above in one of them.
         let mut top = rl(-1e300);
         let mut j = 0;
@@ -1241,7 +1347,11 @@ fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log,
         if o.full || !sc.lights.is_empty() {
             put!(j, w!(",\"lights\":"), sc.lights.len());
         }
-        for (key, xs) in [("warnings", warns), ("log", log), ("written", written)] {
+        let lists = [("warnings", warns), ("log", log), ("written", written)];
+        let mut k = 0;
+        while k < 3 {
+            let (key, xs) = lists[k];
+            k = k.up();
             if o.full || !xs.is_empty() {
                 put!(j, w!(",\""), key, w!("\":["));
                 for x in xs {
@@ -1350,7 +1460,10 @@ fn base(path: &str) -> &str {
 #[unconfined]
 #[inline(never)]
 fn read_bytes(what: &str, path: &str) -> Result<Vec<u8>, Fail> {
-    std::fs::read(path).map_err(|e| io_failed(what, path, &e))
+    use std::io::Read;
+    let mut data = Vec::new();
+    opened(std::fs::OpenOptions::new().read(true), path).and_then(|mut f| f.read_to_end(&mut data)).map_err(|e| io_failed(what, path, &e))?;
+    Ok(data)
 }
 
 /// Reads the files that a glTF names, which are to be beside it, and its parts.
@@ -1434,6 +1547,11 @@ fn finish(m: &mut Mesh, least: Real, why: &mut String) {
     if why.is_empty() {
         let (lo, hi) = m.bbox();
         weld(m, 1e-6 * fmax(least, hi.sub(lo).len()));
+        if m.verts.len() < n {
+            // The UVs go where the points are now.
+            m.hold();
+            m.drape(None);
+        }
     }
 }
 
@@ -1483,7 +1601,7 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
                     if !vt.is_empty() {
                         let mut g = line_face(line, vt.len(), 1);
                         has = has || !g.is_empty();
-                        uv::face(&f, &g, &m.verts, &vt, &mut on);
+                        uv::face(m, &f, &g, &vt, &mut on);
                         free!(g);
                     }
                     m.faces.put(f);
@@ -1502,13 +1620,10 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     if cut {
         put!(*why, ": the STL file is cut short");
     }
-    finish(m, rl(1.0), why);
-    if has && why.is_empty() {
+    if has {
         m.mat.set(None, on);
-        // On its triangles, however its faces are cut into them.
-        m.hold();
-        m.drape(None);
     }
+    finish(m, rl(1.0), why);
 }
 
 /// Evaluates the script, reading mesh files it asks for into `it.assets` and rerunning until

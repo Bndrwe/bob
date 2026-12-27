@@ -43,7 +43,7 @@ def prepare(work):
          "let args = fbx_given();\n    match fbx_main(&args) {")
     edit(cli, r"^    for path in &o\.outs \{$", r"""\g<0>
         if fbx_wanted(o, path) {
-            let data = fbx_file(&mut it, &chosen, src, o, n, fps)?;
+            let data = fbx_file(&mut it, &all, src, o, n, fps)?;
             write_file(path, &data)?;
             written.put(st(path));
             continue;
@@ -61,7 +61,7 @@ def rattle(work, target):
     for name in ("BUILD.bazel", "MODULE.bazel", ".bazelrc", ".bazelversion", "user.bazelrc"):
         if name != "user.bazelrc" or (ROOT / name).exists():  # your own options, if any
             shutil.copy(ROOT / name, work)
-    for name in ("tools/strip", "proofs"):
+    for name in ("tools/strip", "proofs", "heap"):
         shutil.copytree(ROOT / name, work / name)
     (work / "third_party").mkdir()
     (work / "third_party/rattle").symlink_to(checkout, target_is_directory=True)

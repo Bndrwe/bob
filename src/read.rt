@@ -9,7 +9,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::rig::Quat;
 use crate::num::parse_f64;
-use crate::text::{ends, find as find_text, has, nth, starts, is, parse_usize, st, which, Fail};
+use crate::text::{after, ends, find as find_text, has, nth, starts, is, parse_usize, st, which, Fail};
 use crate::uv::{byte, inflate};
 
 /// The parts of a file with their names.
@@ -138,7 +138,7 @@ pub struct Json<'a> {
 }
 
 /// The keys of glTF that are read. The first six are those of `Gltf::lists`.
-const KEYS: &str = "accessors bufferViews nodes meshes materials scenes extensionsRequired buffers uri bufferView buffer componentType count byteStride byteOffset normalized pbrMetallicRoughness extensions name baseColorFactor emissiveFactor metallicFactor roughnessFactor emissiveStrength transmissionFactor ior clearcoatFactor POSITION indices mode translation rotation scale matrix primitives material scene mesh attributes children";
+const KEYS: &str = "accessors bufferViews nodes meshes materials scenes extensionsRequired buffers uri bufferView buffer componentType count byteStride byteOffset normalized pbrMetallicRoughness extensions name baseColorFactor emissiveFactor metallicFactor roughnessFactor emissiveStrength transmissionFactor ior clearcoatFactor POSITION indices mode translation rotation scale matrix primitives material scene mesh attributes children TEXCOORD_0";
 
 /// The place of `w` in `KEYS`, found when Bob is built.
 const fn key(w: &str) -> usize {
@@ -401,8 +401,16 @@ impl<'a> Gltf<'a> {
             return out;
         }
         while out.len() < count {
-            let x = |k: usize| if k < n { number(b, i.wrapping_add(size.wrapping_mul(k)), t, false) / top } else { rl(0.0) };
-            out.put(v3(x(0), x(1), x(2)));
+            let mut x = [rl(0.0); 3];
+            let mut k = 0;
+            while k < n.min(3) {
+                x[k % 3] = number(b, i.wrapping_add(size.wrapping_mul(k)), t, false) / top;
+                k = k.up();
+            }
+            // Of a signed type the lowest number stands for -1 too, as the one above it.
+            let p = v3(x[0], x[1], x[2]).max(V3::splat(if top > 1.0 { rl(-1.0) } else { rl(-1e300) }));
+            // Two are a UV, as `More::uv` has them: here v runs down.
+            out.put(if n == 2 { v3(p.x, 1.0 - p.y, rl(1.0)) } else { p });
             i = i.wrapping_add(step);
         }
         out
@@ -428,11 +436,12 @@ impl<'a> Gltf<'a> {
         m.clearcoat = more(k!("clearcoatFactor"), 0.0);
     }
 
-    /// Adds one part of a mesh to `m`, where `at` puts it. Returns whether it is all there.
+    /// Adds one part of a mesh to `m`, where `at` puts it, with its UVs. Returns whether it is all there.
     #[inline(never)]
     fn primitive(&self, p: usize, at: &Mat, m: &mut Mesh) -> bool {
         let j = self.j;
-        for p in &self.values(j.int(j.get(p, k!("attributes")), k!("POSITION")), 3) {
+        let of = j.get(p, k!("attributes"));
+        for p in &self.values(j.int(of, k!("POSITION")), 3) {
             let q = at.point(*p);
             m.verts.put(v3(q.x, -q.z, q.y));
         }
@@ -455,6 +464,12 @@ impl<'a> Gltf<'a> {
         }
         let ok = !m.verts.is_empty() && !ids.is_empty();
         free!(ids);
+        let (mut vt, mut on) = (self.values(j.int(of, k!("TEXCOORD_0")), 2), Vec::new());
+        for f in if vt.is_empty() { &[] } else { m.faces.as_slice() } {
+            crate::uv::face(m, f, f, &vt, &mut on);
+        }
+        free!(vt);
+        m.mat.set(None, on);
         ok
     }
 
@@ -505,7 +520,10 @@ impl<'a> Gltf<'a> {
 #[inline(never)]
 pub fn gltf(j: &Json, files: &Vec<(String, Vec<u8>)>, bin: &[u8], got: &mut Loaded) {
     let mut g = Gltf { j, files, bin, lists: Vec::new() };
-    for k in 0..6usize {
+    let mut nth = 0usize;
+    while nth < 6 {
+        let k = nth;
+        nth = nth.up();
         g.lists.put(j.list(0, k));
     }
     got.bad = j.bad;
@@ -530,7 +548,8 @@ pub fn gltf(j: &Json, files: &Vec<(String, Vec<u8>)>, bin: &[u8], got: &mut Load
 
 // ------------------------------------------------------------------ zip and XML
 
-/// The text of the files in a zip archive whose names end in `.model`, each after a tag with its name.
+/// The text of the files in a zip archive whose names end in `.model`, each after a tag with its name. In front is the
+/// one that says which of them is the root.
 fn unzip(b: &[u8], got: &mut Loaded) -> String {
     let mut i = b.len().saturating_sub(22);
     while word(b, i) != 0x0605_4b50 && i > 0 {
@@ -545,7 +564,8 @@ fn unzip(b: &[u8], got: &mut Loaded) -> String {
         let name = text_of(b, at.plus(46), long);
         let stored = two(at.plus(10)) == 0;
         got.bad = got.bad || word(b, at) != 0x0201_4b50;
-        if ends(name, ".model") {
+        let rels = is(name, "_rels/.rels");
+        if rels || ends(name, ".model") {
             // `inflate` starts after two bytes. Nothing is packed closer than 1032 to 1.
             let from = from.plus(28).plus(two(from.plus(26))).plus(two(from.plus(28)));
             let z = b.get(from..from.plus(packed).plus(2)).unwrap_or(&[]);
@@ -555,7 +575,9 @@ fn unzip(b: &[u8], got: &mut Loaded) -> String {
             }
             let d = if stored { z.get(2..).unwrap_or(&[]).to_vec() } else { inflate(z, size) };
             got.bad = d.len() != size;
-            put!(out, "<file path=\"/", name, "\">", text_of(&d, 0, d.len()));
+            let rest = if rels { std::mem::take(&mut out) } else { String::new() };
+            put!(out, "<file path=\"/", name, "\">", text_of(&d, 0, d.len()), rest);
+            discard(rest);
             discard(d);
         }
         at = at.plus(46).plus(long).plus(two(at.plus(30))).plus(two(at.plus(32)));
@@ -603,11 +625,18 @@ fn attr<'a>(t: &'a str, key: &str) -> &'a str {
     let b = t.as_bytes();
     let mut i = 0;
     while let Some(k) = find_text(t, key, i) {
-        let q = k.plus(key.len());
+        let gap = |mut q: usize| {
+            while matches!(byte(b, q), 1..=32) {
+                q = q.up();
+            }
+            q
+        };
+        let q = gap(k.plus(key.len()));
         // A prefix may stand before it.
         if k > 0 && matches!(byte(b, k.minus(1)), 0..=32 | 58) && byte(b, q) == 61 {
-            let c = if byte(b, q.up()) == 39 { "'" } else { "\"" };
-            let from = q.plus(2);
+            let q = gap(q.up());
+            let c = if byte(b, q) == 39 { "'" } else { "\"" };
+            let from = q.up();
             return t.get(from..find_text(t, c, from).unwrap_or(from)).unwrap_or("");
         }
         i = q;
@@ -670,13 +699,16 @@ fn num(a: &str, key: &str) -> Real {
 /// What is read of a 3MF.
 #[derive(Drop)]
 struct Model<'a> {
-    /// The file that is read now, and the list of looks in it.
+    /// The root model, if the archive says which one it is; the file that is read now, its unit and the list of looks in it.
+    root: &'a str,
     file: &'a str,
+    unit: &'a str,
     list: &'a str,
     /// The objects: the file each is in, its number and its name; and its mesh.
     objects: Vec<(&'a str, &'a str, &'a str)>,
     meshes: Vec<BoxMesh>,
-    /// What objects are made of, and what is on the plate (`NO`): the object, and what goes where.
+    /// What objects are made of, and what is on the plate (`NO`), or on that of a file which is not the root (`NO - 1`): the
+    /// object, and what goes where.
     links: Vec<(usize, Place<'a>)>,
     /// The looks: file, list, name; and their colours.
     looks: Vec<(&'a str, &'a str, &'a str)>,
@@ -688,10 +720,20 @@ impl<'a> Model<'a> {
     #[inline(never)]
     fn tag(&mut self, tag: &str, a: &'a str, got: &mut Loaded) {
         let file = self.file;
-        let kind = which(tag, "vertex triangle item component object basematerials base model file");
+        let kind = which(tag, "vertex triangle item component object basematerials base model file Relationship");
         let path = attr(a, "path").get(1..).unwrap_or("");
+        if kind == 9 && ends(attr(a, "Type"), "/3dmodel") {
+            self.root = attr(a, "Target");
+        }
         if kind == 2 || kind == 3 {
-            let of = if kind == 2 { NO } else { self.meshes.len().wrapping_sub(1) };
+            let mut of = self.meshes.len().wrapping_sub(1);
+            if kind == 2 {
+                of = if self.root.is_empty() || is(after(self.root, b'/'), after(file, b'/')) { NO } else { NO - 1 };
+                if of == NO || got.unit.is_empty() {
+                    got.unit.clear();
+                    put!(got.unit, self.unit);
+                }
+            }
             self.links.put((of, Place { file: if path.is_empty() { file } else { path }, id: attr(a, "objectid"), at: matrix(attr(a, "transform")) }));
         }
         if kind == 4 {
@@ -721,8 +763,7 @@ impl<'a> Model<'a> {
             self.colors.put(hex(attr(a, "displaycolor").get(..7).unwrap_or("")).unwrap_or(V3::splat(rl(0.8))));
         }
         if kind == 7 {
-            got.unit.clear();
-            put!(got.unit, attr(a, "unit"));
+            self.unit = attr(a, "unit");
         }
         if let Some(m) = self.meshes.last_mut() {
             if kind == 0 {
@@ -748,13 +789,18 @@ impl<'a> Model<'a> {
 /// The parts of a 3MF, one for each mesh that is on its build plate, in the unit that it gives.
 pub fn mf3(b: &[u8], got: &mut Loaded) {
     let text = unzip(b, got);
-    let mut all = Box::new(Model { file: "", list: "", objects: Vec::new(), meshes: Vec::new(), links: Vec::new(), looks: Vec::new(), colors: Vec::new() });
+    let mut all = Box::new(Model { root: "", file: "", unit: "", list: "", objects: Vec::new(), meshes: Vec::new(), links: Vec::new(), looks: Vec::new(), colors: Vec::new() });
     let mut t = Tags { s: &text, i: 0 };
     while let Some((tag, a)) = t.next().filter(|_| !got.bad) {
         all.tag(tag, a, got);
     }
     let mut todo = Vec::new();
-    all.open(NO, &Mat::ident(), 0, &mut todo);
+    for of in [NO, NO - 1] {
+        // Only the plate of the root counts, if there is something on it.
+        if todo.is_empty() {
+            all.open(of, &Mat::ident(), 0, &mut todo);
+        }
+    }
     while let Some((deep, p)) = todo.pop() {
         let k = all.objects.iter().position(|o| is(o.1, p.id) && is(o.0, p.file)).unwrap_or(NO);
         // An object is not made of itself.
@@ -849,7 +895,9 @@ pub fn stl(b: &[u8], m: &mut Mesh) -> bool {
     for _ in 0..n {
         r.i = r.i.plus(12);
         let mut f = Vec::new();
-        for _ in 0..3 {
+        let mut nth = 0;
+        while nth < 3 {
+            nth = nth.up();
             let (x, y, z) = (r.next(6), r.next(6), r.next(6));
             f.put(m.add_vert(v3(x, y, z)));
         }

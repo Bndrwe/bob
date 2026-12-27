@@ -442,6 +442,7 @@ mod heat {
 
     /// Bends `m`, a coarser form of the rest shape that `b` is for, as `b` was. Each vertex takes the
     /// weights of the one in `from`.
+    #[inline(never)]
     pub fn rebind(m: &mut Mesh, b: &Bind, from: &Vec<u32>) {
         m.hold();
         let mut rest = room(from.len());

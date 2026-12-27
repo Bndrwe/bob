@@ -1,0 +1,118 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The same three, for looking in what ended heaps have left.
+from RattleGenerated.Prelude use ThisTarget
+mod Finding {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use and_scalar, only_starred
+from Rattle.core.specs.Lemmas.Steps.Fallible {𝓁} use asking_fallibly
+use Rattle.core.specs.Lemmas.Written
+use Rattle.pool.contracts {𝓁} as contracts
+use Rattle.pool.crate.contracts {𝓁} as private
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use
+    Body, Call, Here, Lists, Spec, a_bool, a_flag, a_pointer, any_in, any_out, arguments_read,
+    before, by_body, callee, calling, entered, giving, nothing_much, nth_flag, one_down,
+    starting_plain
+from Rattle.core.specs.Lemmas.Written use ghost_of
+from Rattle.pool.crate.proofs.Calling.Ghosts use passing_ghost
+use Rattle.pool.crate.src
+use Rattle.pool.specs as specs
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Value use Value, ptr
+from RattleOwnership.Formula {𝓁} use ftrue, ◌⋆◌
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_notes
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use bool_type, raw_pointer_type
+from RattleSep.Obtaining use learn
+from RattleSpecs.Accounts use Thread
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself, ◌⨾◌
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from RattleStatements.Goal {𝓁} use Budget
+from RattleStatements.Use {𝓁} use calls_function
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌∙◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  abbrev pub abandoned_give_up : (p : specs.Page) (is_left : Bool) → Spec
+  abandoned_give_up p is_left =
+      giving nothing_much
+        [ (raw_pointer_type, ptr (specs.page_at p)), (bool_type, Value.bool is_left) ]
+        (specs.known p ⋆ specs.unlinked (specs.page_at p) ⋆ specs.page_in p p.bin) λ _. ftrue
+
+  abbrev pub page_was_free : (p : specs.Page) → Spec
+  page_was_free p =
+      giving a_bool
+        [ (raw_pointer_type, ptr (specs.page_at p)) ]
+        (specs.living p) λ _. specs.living p
+
+  mod _ {uses : List Use} {B : Budget} {τ : Token} {t : Thread} (here : Here uses B t) where
+    pub to_abandoned_give_up :
+        Lists uses (calls_function contracts.abandoned-give_up-contract)
+        → (p : specs.Page) (is_left : Bool)
+        → Call B τ t (callee contracts.abandoned-give_up-contract) (abandoned_give_up p is_left)
+    to_abandoned_give_up listed p is_left =
+        calling here contracts.abandoned-give_up-contract (record {}) listed
+          (passing_ghost (record { p = p }) (abandoned_give_up p is_left))
+          (tt, refl) refl (one_down here)
+          (before refl
+            ⨾ only_starred
+                (and_scalar here.basics _ (ptr (specs.page_at p)) (and_scalar here.basics _
+                    (Value.bool is_left) itself))
+                λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_out here.basics nothing_much)
+
+    pub to_page_was_free :
+        Lists uses (calls_function contracts.page-was_free-contract)
+        → (p : specs.Page)
+        → Call B τ t (callee contracts.page-was_free-contract) (page_was_free p)
+    to_page_was_free listed p =
+        calling here contracts.page-was_free-contract (record {}) listed
+          (passing_ghost (record { p = p }) (page_was_free p)) (tt, refl) refl (one_down here)
+          (before refl
+            ⨾ only_starred (and_scalar here.basics _ (ptr (specs.page_at p)) itself)
+                λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_out here.basics a_bool)
+
+  pub in_abandoned_give_up :
+      ((B : Budget) (t : Thread) (here : Here goals.abandoned-give_up-uses B t) (τ : Token)
+          (p : specs.Page) (is_left : Bool)
+        → Body here τ src.abandoned-give_up (abandoned_give_up p is_left))
+      → goals.abandoned-give_up
+  in_abandoned_give_up body G B x uses _ _ =
+      starting_plain src.abandoned-give_up contracts.abandoned-give_up-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let p = (ghost_of g.0).p
+          let is_left = nth_flag g.0.values 1
+          have [ "pre" ] [ "arguments", "requires", "fact1", "pre" ] itself
+          are ←
+              learn [ "arguments" ]
+                (arguments_read G [ a_pointer, a_flag ] g.0.models g.0.values typed)
+          fact1 ← learn [ "fact1" ] itself
+          let here = entered goals.abandoned-give_up-uses G uses allocates suits
+          by_body here τ src.abandoned-give_up (abandoned_give_up p is_left) refl refl typed
+              (are ∙ λ along_it. [ ptr (fact1 along_it), Value.bool is_left ]) itself
+              (any_in G nothing_much)
+              (body B t here τ p is_left)
+
+  pub in_page_was_free :
+      ((B : Budget) (t : Thread) (here : Here goals.page-was_free-uses B t) (τ : Token)
+          (p : specs.Page)
+        → Body here τ src.page-was_free (page_was_free p))
+      → goals.page-was_free
+  in_page_was_free body G B x uses _ _ =
+      starting_plain src.page-was_free contracts.page-was_free-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let p = (ghost_of g.0).p
+          have [ "pre" ] [ "arguments", "requires", "fact1", "pre" ] itself
+          are ← learn [ "arguments" ] (arguments_read G [ a_pointer ] g.0.models g.0.values typed)
+          fact1 ← learn [ "fact1" ] itself
+          let here = entered goals.page-was_free-uses G uses allocates suits
+          by_body here τ src.page-was_free (page_was_free p) refl refl typed
+              (are ∙ λ along_it. [ ptr (fact1 along_it) ]) itself
+              (any_in G a_bool)
+              (body B t here τ p)
+

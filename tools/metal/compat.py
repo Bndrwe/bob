@@ -21,6 +21,13 @@ def translate(work: Path) -> None:
     shutil.copy(ROOT / "tools/native/elementary.rs", work)
 
 
+# rustc has no fstat: its own way to ask for the disk and the number of a file.
+PLACE = """    use std::os::unix::fs::MetadataExt;
+    let stat = std::fs::metadata(path).map_or(vec![], |m| [m.dev(), m.ino()].map(u64::to_ne_bytes).concat());
+    let there = !stat.is_empty();
+"""
+
+
 def convert(name: str, source: str) -> str:
     """Adapt one module by stem, using 'kernel' for kernel/src/lib.rt."""
     def edit(old: str, new: str, expected: int = 1) -> None:
@@ -47,12 +54,16 @@ def convert(name: str, source: str) -> str:
         # Bob's contracts are single-line annotations immediately before a body.
         source = re.sub(r"^    ensures \{ [^{}\n]+ \}$(?=\n\{)", "", source, flags=re.M)
     elif name == "main":
+        # The heap is Rattle's too: the other programs have that of their system.
+        edit("#[global_allocator]\nstatic HEAP: pool::Heap = pool::Heap;\n", "")
         edit("mod at;", "mod kernel;\nmod elementary;\nmod at;")
     elif name in ("mesh", "export"):
         edit("kernel::", "crate::kernel::")
     elif name == "cli":
         # Rattle's write-failure handler takes a message and a source location.
         edit("core::panicking::abort_at(", "write_failed(", 2)
+        start = source.index("    use std::os::{fd::AsRawFd, linux::fstat")
+        edit(source[start:source.index("    let name = if there {", start)], PLACE)
         edit("film.into_inner().2", 'film.into_inner().expect("a frame panicked").2')
         source += '\nfn write_failed(msg: &str, _: &[u8]) -> ! { panic!("{msg}") }\n'
     elif name == "lang":

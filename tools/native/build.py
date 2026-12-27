@@ -31,7 +31,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "target"
 sys.path.insert(0, str(HERE.parent / "metal"))
-from compat import translate  # noqa: E402
+from compat import PLACE, translate  # noqa: E402
 
 TARGETS = {
     "windows": ("x86_64-pc-windows-gnu", "bob-windows-x86_64.exe"),
@@ -95,6 +95,11 @@ def windows(work):
          ("b'.' | b'/')", "b'.' | b'/' | b'\\\\')"),
          ("after(path, b'/')", "path.split(['/', '\\\\']).last().unwrap_or(\"\")"),
          ("for a in std::env::args() {", "for a in crate::host::args() {"),
+         # Two spellings of a file that is there: its full path has the one on the disk.
+         (PLACE, """    let full = std::fs::canonicalize(path).ok();
+    let path = full.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
+    let (there, stat) = (false, [0u8; 16]);
+"""),
          ('memory("/proc/meminfo", "MemAvailable:")', "crate::host::memory().0"),
          ('memory("/proc/self/status", "VmHWM:")', "crate::host::memory().1"))
 

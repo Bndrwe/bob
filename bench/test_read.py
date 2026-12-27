@@ -91,6 +91,26 @@ class Read(unittest.TestCase):
         self.check(c, (-1, -8, 0), (0, -5, 2), 6)
         self.assertEqual(a["material"], 'red "one"')
 
+    def test_quantized_positions(self):
+        # Each VEC3 has a fourth component of padding for vertex alignment.
+        for kind, fmt, low, high, normalized, lo, hi in [
+                (5120, "b", -128, 127, True, -1, 1), (5122, "h", -32768, 32767, True, -1, 1),
+                (5121, "B", 0, 255, True, 0, 1), (5123, "H", 0, 65535, True, 0, 1),
+                (5120, "b", -2, 1, False, -2, 1), (5122, "h", -2, 1, False, -2, 1)]:
+            with self.subTest(kind=kind, normalized=normalized):
+                ext = ["KHR_mesh_quantization"]
+                doc, data = gltf([{"mesh": 0}], extensionsUsed=ext, extensionsRequired=ext)
+                row = struct.Struct("<4" + fmt)
+                coords = b"".join(row.pack(*(high if x else low for x in p), 0) for p in CORNERS)
+                positions, indices = doc["bufferViews"]
+                data = coords + data[indices["byteOffset"]:]
+                positions.update(byteLength=len(coords), byteStride=row.size)
+                indices["byteOffset"] = len(coords)
+                doc["buffers"][0]["byteLength"] = len(data)
+                doc["accessors"][0].update(componentType=kind, normalized=normalized, min=[low] * 3, max=[high] * 3)
+                part, = self.inspect("cube.glb", glb(doc, data)).values()
+                self.check(part, (lo, -hi, lo), (hi, -lo, hi), (hi - lo) ** 3)
+
     def test_gltf_with_its_data_beside_it_or_in_it(self):
         doc, data = gltf([{"name": "caf\u00e9", "mesh": 0}])
         (self.dir / "x.bin").write_bytes(data)
@@ -155,6 +175,49 @@ class Read(unittest.TestCase):
         self.assertEqual(parts["block"]["material"], "blue")
         self.check(parts["block_1"], (8, 0, 7), (10, 1, 10), 6)
         self.check(parts["in <&>"], (0, 0, 7), (1, 2, 10), 6)
+
+    def test_3mf_root_build(self):
+        # Only the root's build places objects. Keep the child available as a component.
+        root = ('<model unit="inch"><resources><object id="7"><components>'
+                '<component objectid="1" p:path="/3D/parts.model"/></components></object></resources>'
+                '<build><item objectid="7" transform="1 0 0 0 1 0 0 0 1 2 0 0"/></build></model>')
+        child = (f'<model unit="inch"><resources><object id="1" name="bar">{MESH}</object></resources>'
+                 '<build><item objectid="1"/></build></model>')
+        for target, reverse in [("/3D/main.model", False), ("3D/main.model", True), ("./3D/main.model", False),
+                                ("3D/../3D/main.model", False), ("/3D/./main.model", True),
+                                ("parts/v1/../../3D/./main.model", False)]:
+            # XML may have spaces round the equals sign.
+            gap = " \n" if target == "/3D/main.model" else ""
+            with self.subTest(target=target):
+                rels = ('<Relationships><Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" '
+                        f'Target{gap}={gap}"{target}" Id="m"/></Relationships>')
+                entries = [("3D/main.model", root), ("3D/parts.model", child), ("_rels/.rels", rels),
+                           ("3D/extra.model", '<model unit="millimeter"><resources/><build/></model>')]
+                path = self.dir / "assembly.3mf"
+                with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                    for name, text in reversed(entries) if reverse else entries:
+                        z.writestr(name, text)
+                run = self.bob("eval", "--json", "--full", "-", script=f'load("{path}", parts=true, to="mm")')
+                self.assertEqual(run.returncode, 0, run.stderr)
+                parts = json.loads(run.stdout)["parts"]
+                self.assertEqual(list(parts), ["bar"])
+                self.check(parts["bar"], (50.8, 0, 0), (76.2, 50.8, 76.2), 6 * 25.4 ** 3)
+
+    def test_3mf_root_that_is_not_there(self):
+        rels = '<Relationships><Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/a%20b.model"/></Relationships>'
+        path = self.dir / "odd.3mf"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("_rels/.rels", rels)
+            z.writestr("3D/a b.model", f'<model unit="inch"><resources><object id="1">{MESH}</object></resources><build><item objectid="1"/></build></model>')
+        self.assertEqual(len(self.inspect("odd.3mf", path.read_bytes())), 1)
+
+    def test_3mf_unit_without_relationships(self):
+        path = self.dir / "bar.3mf"
+        path.write_bytes(three_mf(f'<object id="1" name="bar">{MESH}</object>', '<item objectid="1"/>',
+                                  unit="inch", extra="<model><resources/><build/></model>"))
+        run = self.bob("eval", "--json", "--full", "-", script=f'load("{path}", parts=true, to="mm")')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.check(json.loads(run.stdout)["parts"]["bar"], (0, 0, 0), (25.4, 50.8, 76.2), 6 * 25.4 ** 3)
 
     def test_ply(self):
         head = ("ply\nformat {} 1.0\ncomment made by hand\nelement vertex 8\nproperty float x\nproperty double y\nproperty short z\n"

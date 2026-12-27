@@ -400,6 +400,35 @@ light("point",at=(0,1,2),power=2+amount)'''
         self.assertIn("skin weights", result.stdout)
         self.assertEqual(len(Document(self.path.read_bytes()).get("Deformer", "Skin")), 2)
 
+    def test_fur_follows_its_part(self):
+        coat = ' | mat("coat",color=(0.8,0.5,0.2)) | fur(length=0.02,export=100)'
+        doc = self.export('ball=sphere(0.1,segs=16)' + coat + '|rot(0,90*t,0)|move(t,0,0)\n'
+                          'inst(sphere(0.1,segs=16)' + coat + ',at=[(0,1,0),(0,2,0)],name="copy")\n'
+                          'inst(box(0.1),at=[(1,1,0),(1,2,0)],name="cube")\n'
+                          'group("toy/ball",["ball"],pivot=(0,0,0.1))\n'
+                          'rig=skeleton([("arm",(0,0,0),(0,0,0.1)),("hand",(0,0,0.1),(0,0,0.2),"arm")])\n'
+                          '_leg=cyl(0.03,0.2,z0=0,segs=16)' + coat + '\n'
+                          'leg=_leg|bind(pose(rig,hand=60*t))\nrender(frames=5,fps=5)', "--scene")
+        models = {n.label: n for n in doc.get("Model", "Mesh")}
+        up = lambda n: [c[2] for c in doc.links if c[0] == "OO" and c[1] == n.args[0]]
+        curves = {}
+        for c in doc.links:
+            if c[0] == "OP" and c[3].startswith("Lcl "):
+                curves.setdefault(c[2], set()).add(c[3])
+        for name in ("ball", "copy_0", "copy_1", "leg"):
+            coats = [n for k, n in models.items() if k.startswith(name + ".fur")]
+            self.assertGreater(len(coats), 1)
+            for n in coats:
+                self.assertEqual(up(n), up(models[name]))
+                self.assertEqual(curves.get(n.args[0]), curves.get(models[name].args[0]), n.label)
+        self.assertIn("Lcl Translation", curves[models["ball"].args[0]])
+        # Every part of the leg has a skin.
+        legs = sum(k.startswith("leg") for k in models)
+        self.assertEqual(len(doc.get("Deformer", "Skin")), legs)
+        # The copies of the plain box still share their mesh.
+        shared = [[c[1] for c in doc.links if c[0] == "OO" and c[2] == models[n].args[0]] for n in ("cube_0", "cube_1")]
+        self.assertEqual(*shared)
+
     def test_errors_leave_existing_file_intact(self):
         self.path.write_bytes(b"keep")
         for src, args in [('x=box(1) | mat(texture="missing.png")', []),

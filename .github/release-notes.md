@@ -1,28 +1,24 @@
-Bob 1.3.1
+Bob 1.3.2
 
-- **Render fast:** `--fast`, or `render(fast=true)`, draws the picture instead of ray tracing it. Tell your agent "render fast" and it uses it by itself. For drafts, quick looks and long videos; it leaves out motion blur, lens blur, snow and rain and says so.
-- **Fewer tokens:** an agent that follows Bob's own guide needs about 23 % fewer tokens than with 1.3 over ten typical jobs. `bob spec gear` explains one name instead of a whole topic, and through MCP a script is sent once and after that only its changes.
-- **Cleaner models:** flat faces with holes and curved cuts get even triangles instead of long thin fans, and often far fewer: a pipe flange went from 6,722 to 2,922, a set of gears from 12,400 to 6,552.
-- **Better bevels:** `bevel` after `inset` leaves no small pieces at the corners, and one cut that fails no longer costs the other edges their bevel.
-- **Faster pictures:** renders take about 17 % less time on average over 15 test scenes, with less noise.
-- **Faster video:** animations take about 14 % less time on average over 8 test scenes, with less flicker in most. The best of them renders 1.5 times as fast.
-- **Cleaner fur:** the colored specks in shaded fur are gone.
-- **Less memory:** scenes with many parts or photo textures need up to three quarters less memory to render, and characters and trees build faster.
-- **View as a page:** `bob-live scene.pipe --page scene.html` saves your model as one file to open and turn around in any browser. You can send the file to others too.
-- **Faster:** gears, arches, simplified meshes and bent or twisted parts build faster. Gears take about half the time, bent and twisted parts about a third.
-- **Better bends:** `deform` makes far fewer triangles and is closer to the exact shape when it bends or twists.
-- **Closed parts:** spheres with many overlapping cuts could end up with one open edge. They are now closed.
-- **Sections:** `section()` at the height of a flat face that was cut gives the right area.
-- **Older processors:** Bob now also runs on Intel and AMD processors without AVX2, on Linux and Windows. The installers pick the right file. These two programs give the same models but take 1.5 to 2 times as long, and are not proved.
-- **Lofts:** a cut through a loft with twisted sides leaves a closed part, and such parts build up to 2.6 times as fast.
-- **Renders:** pictures with fog, snow, rain or a sky no longer have slightly wrong colors at the right edge.
-- **GLB tools:** two meshes with the same name keep their own shapes, and a part shared by two scenes stays in both.
-- **Outlines:** growing an outline that has a nearly straight corner no longer loses a piece of it.
-- **Warnings:** `smooth_add`, `smooth_cut` and `smooth_intersect` say so when `voxel_size` is finer than they can use, as `remesh` does.
-- **Color converter:** `tools/srgb_convert.py` warns about colors given as a formula, which it cannot convert.
-- **Changed:** GLB files are now in metres, as the format asks, also for scripts with `units("mm")`. Such a part arrives 1000 times smaller than before, at its true size. If you scaled it down yourself, stop doing that.
-- **Changed:** with `--no-strict`, an outline in `extrude2d` that crosses itself is filled by the odd-even rule.
+- **Smaller:** the Linux program is 1,265,689 bytes, with every feature still in it.
+- **Motion blur:** films with `shutter=` take 51 to 79 % less time at 96 samples in three test films, with less noise.
+- **Faster pictures:** four test scenes take about 9 % less time on average, three of them with clearly less noise.
+- **Render fast is faster:** `--fast` takes about 20 % less time on average over 11 test scenes.
+- **Fur in files:** `fur(export=true)` puts strands into GLB, STL, OBJ and the other mesh files, as closed tubes. In a GLB they move with the skeleton.
+- **Loading:** OBJ files of quads with UVs load in about a quarter of the time, big PNG textures in a fifth less. `load()` now keeps the UVs of a GLB.
+- **Pictures for agents:** through MCP, a 1024x1024 render reaches the agent about 4 times as fast.
+- **Fur on hidden parts:** strands on a part with `alpha=0` are drawn.
+- **Bevels:** `bevel` on parts with very short edges gives the same solid wherever the part stands and however it is turned.
+- **Models far from the origin:** volumes, lofts and flat sketches stay right there.
+- **Empty cuts:** `shell` of an empty intersection stays empty.
+- **Reading files:** 3MF files made of several models, and GLB files with packed positions, load as they should.
+- **Batches:** two names of one file can no longer overwrite each other, also on drives that ignore upper and lower case. MCP refuses such script names before anything is written.
+- **MCP:** a part called `a_tip` before `a_0` no longer breaks the report.
+- **Live preview:** it says so when no port is free, and the same script started from another folder is a preview of its own.
+- **GLB tools:** faster, right tile sizes for scenes in millimetres, and a file that was cut short is refused. Wide textures keep their proportions. `glb_shapes.py` makes shapes of parts that move by a pivot, a group or `inst()`.
+- **Color converter:** quoted text, piped alpha values and named arguments are handled correctly.
+- **OptiX tool:** scenes with pivots load, and rounded edges stay round where two parts touch.
 
-Thanks to Rene Leonhardt, sep-zxy, eyverop, Simon Driescher, santoshtanugula and JaytheEternal for fixes, ideas and reports.
+Thanks to sangcodex, YichengQiao, Adam Hamilton and jzeng151 for fixes and reports.
 
-The proved program for 64-bit Linux is `bob-linux-x86_64` (1,273,785 bytes). Install: see the [README](https://github.com/bndrwe/bob#readme).
+The proved program for 64-bit Linux is `bob-linux-x86_64` (1,265,689 bytes). Install: see the [README](https://github.com/bndrwe/bob#readme).

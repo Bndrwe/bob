@@ -1,0 +1,55 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The empty pages that a heap was lent and keeps, and the counts that pace its lending.
+
+use crate::abandoned;
+use crate::page::Page;
+use crate::queue::{self, Link};
+use crate::segment::{self, lending};
+use crate::size::{MAX_PAGES, MEDIUM_PAGES};
+use core::operations;
+
+/// A blank page keeps its segment mapped, so they lie in no more than this many.
+pub const SEGMENTS: usize = 8;
+
+pub struct Lent {
+    /// Small pages, how many there are, and the fewest in this round.
+    pub blank: *mut Link,
+    pub blanks: usize,
+    pub fewest: usize,
+    pub sweeps: usize,
+
+    /// How many pages it holds that were lent with no blocks.
+    pub held: usize,
+
+    /// One medium page at most.
+    pub medium: *mut Link,
+
+    /// The segments that the small pages lie in, and how many lie in each.
+    pub segments: [usize; SEGMENTS],
+    pub counts: [usize; SEGMENTS],
+
+    /// How many of the heap's unfilled segments have small pages, and how many larger ones.
+    pub small_unfilled: usize,
+    pub larger_unfilled: usize,
+
+    /// How many pages it has gained.
+    pub gains: usize,
+}
+
+/// How many it has gained with this one, counted from `first`.
+pub unsafe fn note_gain(lent: *mut Lent, first: usize) -> usize
+    requires* { specs.lent lent }
+    ensures* { specs.lent lent }
+{
+    unsafe {
+        let gains = sum((*lent).gains, 1);
+        (*lent).gains = gains;
+        sum(gains, first)
+    }
+}
+
+fn sum(left: usize, right: usize) -> usize {
+    left.wrapping_add(right)
+}

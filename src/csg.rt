@@ -356,7 +356,10 @@ fn to_polys(m: &Mesh) -> Vec<(Poly, usize)> {
         let w = *ws.at(fi);
         if w == 1 || w == 2 {
             let (a, b) = quad_halves(f, w);
-            for t in [a, b] {
+            let mut j = 0;
+            while j < 2 {
+                let t = [a, b][j];
+                j = j.up();
                 let v = corners_of(&m.verts, t);
                 if let Some(mut p) = Poly::from_pts(v) {
                     p.tag = HALF;
@@ -817,7 +820,11 @@ pub fn pierced(m: &Mesh) -> bool {
     let mut hit = false;
     for (a, b, c) in &tris {
         if hit { break; }
-        for (p, q) in [(*a, *b), (*b, *c), (*c, *a)] {
+        let ends = [*a, *b, *c, *a];
+        let mut e = 0;
+        while e < 3 {
+            let (p, q) = (ends[e], ends[e + 1]);
+            e = e.up();
             let d = q.sub(p);
             grid.query(p.min(q), p.max(q), rl(0.0), &mut near);
             for id in &near {
@@ -1996,9 +2003,8 @@ pub fn area2(l: &Vec<(Real, Real)>) -> Real {
     let mut s = rl(0.0);
     let mut i = 0;
     while i < k {
-        let a = l[i];
-        let b = l[(i + 1) % k];
-        s += a.0 * b.1 - b.0 * a.1;
+        // Use a point of the loop as origin so a long translation cannot erase its area.
+        s += cross2(l[0], l[i], l[(i + 1) % k]);
         i = i.up();
     }
     s * 0.5
@@ -3622,7 +3628,10 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
     let mut near: Vec<u32> = Vec::new();
     let mut crossing: Vec<&Poly> = Vec::new();
     // A's faces against B, then B's against A. Coplanar parts are owned by A's side.
-    for of_b in [false, true] {
+    let mut turn = 0;
+    while turn < 2 {
+        let of_b = turn == 1;
+        turn = turn.up();
         let (mut i, end, olo, oend) = if of_b { (na, ps.len(), 0, na) } else { (0, na, na, ps.len()) };
         let (ray, (lo, hi)) = if of_b { (ray_a, abox) } else { (&*ray_b, bbox) };
         let keep_out = if of_b { op == Op::Union } else { op != Op::Intersect };

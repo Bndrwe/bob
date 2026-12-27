@@ -31,7 +31,8 @@ import sys
 import threading
 import time
 import zlib
-from itertools import accumulate
+from functools import reduce
+from operator import add, floordiv, mul
 from urllib.parse import urlsplit
 
 SERVER_VERSION = "0.1.0"
@@ -384,6 +385,7 @@ def png_read(data):
         raise ValueError("unsupported PNG format")
     raw = zlib.decompress(b"".join(idat))
     stride = w * ch
+    low, high = (int.from_bytes(b * stride, "little") for b in (b"\x7f", b"\x80"))
     rows, prev = [], bytes(stride)
     for y in range(h):
         f = raw[y * (stride + 1)]
@@ -391,10 +393,13 @@ def png_read(data):
         if f == 0:
             cur = bytes(line)
         elif f == 1:
-            cur = bytearray(stride)
-            for c in range(ch):
-                cur[c::ch] = bytes(v & 255 for v in accumulate(line[c::ch]))
-            cur = bytes(cur)
+            # The whole row as one number: add it to itself, moved on by 1, 2, 4, ... pixels.
+            x, by = int.from_bytes(line, "little"), 8 * ch
+            while by < 8 * stride:
+                t = x << by & low + high
+                x = (x & low) + (t & low) ^ (x ^ t) & high  # no carry from one byte to the next
+                by *= 2
+            cur = x.to_bytes(stride, "little")
         else:
             cur = bytearray(line)
             for i in range(stride):
@@ -416,6 +421,11 @@ def png_read(data):
     return w, h, ch, color, rows
 
 
+def add_up(rows):
+    """The sums of the columns. Only a few rows go in nested maps, as thousands overflow the stack."""
+    return list(reduce(lambda a, b: map(add, a, b), rows) if len(rows) < 10 else map(sum, zip(*rows)))
+
+
 def png_shrink(w, h, ch, rows, k):
     """Box-filters the image down by whole factors up to k, keeping at least 1 px per side.
     RGBA colour is weighted by alpha, as bob writes straight alpha, so transparent edges keep
@@ -424,50 +434,49 @@ def png_shrink(w, h, ch, rows, k):
     ow, oh = w // kx, h // ky
     # Fold partial boxes into the last column and row without changing preview dimensions.
     last_x = (ow - 1) * kx
+
+    def boxes(band):
+        if len(band) > 8:
+            band = [add_up(band)]
+        return add_up([r[x:last_x:kx] for r in band for x in range(kx)]) + [sum(sum(r[last_x:]) for r in band)]
+
+    def divide(sums, by, half):
+        return bytes(map(floordiv, map(add, sums, half), by))
+
     out = []
     for oy in range(oh):
         band = rows[oy * ky : h if oy == oh - 1 else (oy + 1) * ky]
-        line = bytearray(ow * ch)
-        if ch == 4:
-            for ox in range(ow):
-                left = ox * kx
-                right = w if ox == ow - 1 else left + kx
-                area = (right - left) * len(band)
-                s = [0, 0, 0, 0]
-                for r in band:
-                    for i in range(left * 4, right * 4, 4):
-                        a = r[i + 3]
-                        s[0] += r[i] * a
-                        s[1] += r[i + 1] * a
-                        s[2] += r[i + 2] * a
-                        s[3] += a
-                if s[3]:
-                    line[ox * 4 : ox * 4 + 3] = bytes((v + s[3] // 2) // s[3] for v in s[:3])
-                line[ox * 4 + 3] = (s[3] + area // 2) // area
-        else:
-            col = list(map(sum, zip(*band)))
-            area = kx * len(band)
-            last_area = (w - last_x) * len(band)
-            for c in range(ch):
-                parts = [col[j * ch + c : last_x * ch : kx * ch] for j in range(kx)]
-                line[c : (ow - 1) * ch : ch] = bytes((s + area // 2) // area for s in map(sum, zip(*parts)))
-                tail = sum(col[last_x * ch + c :: ch])
-                line[(ow - 1) * ch + c] = (tail + last_area // 2) // last_area
+        by = [kx * len(band)] * (ow - 1) + [(w - last_x) * len(band)]
+        half = [n >> 1 for n in by]
+        alpha = [r[3::4] for r in band] if ch == 4 else []
+        clear = any(a.strip(b"\xff") for a in alpha)
+        line = bytearray(b"\xff" * (ow * ch))
+        if clear:
+            sums = boxes(alpha)
+            line[3::4] = divide(sums, by, half)
+            by, half = [a or 1 for a in sums], [a >> 1 for a in sums]
+        for c in range(min(ch, 3)):
+            plane = [r[c::ch] for r in band]
+            if clear:
+                plane = [list(map(mul, p, a)) for p, a in zip(plane, alpha)]
+            line[c::ch] = divide(boxes(plane), by, half)
         out.append(bytes(line))
     return ow, oh, out
 
 
 def png_write(w, h, ch, color, rows):
     raw = bytearray()
-    for r in rows:  # Sub filter, as bob writes it
+    high = int.from_bytes(b"\x80" * (w * ch), "little")
+    for r in rows:  # Sub filter, as bob writes it: all bytes of a row at once, with no borrow between them
+        a, b = (int.from_bytes(v, "little") for v in (r, bytes(ch) + r[:-ch]))
         raw.append(1)
-        raw += bytes((a - b) & 255 for a, b in zip(r, bytes(ch) + r[:-ch]))
+        raw += ((a | high) - (b & ~high) ^ (a ^ ~b) & high).to_bytes(w * ch, "little")
 
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
     ihdr = struct.pack(">IIBBBBB", w, h, 8, color, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
 def png_for_agent(path, width=SHOW_WIDTH):
@@ -520,20 +529,21 @@ def fold_copies(parts):
         rest = {k: v for k, v in part.items() if k not in ("bbox_min", "bbox_max")}
         lo, hi = part.get("bbox_min"), part.get("bbox_max")
         r = runs[-1] if runs else None
-        if r and at is not None and lo and hi and r[4] and r[0] == stem and at == r[2] + 1 and rest == r[3]:
+        if r and r[2] is not None and at is not None and lo and hi and r[4] and r[0] == stem and at == r[2] + 1 and rest == r[3]:
             r[2], r[4], r[5] = at, list(map(min, r[4], lo)), list(map(max, r[5], hi))
             r[6].append((name, part))
         else:
             runs.append([stem, at, at, rest, lo, hi, [(name, part)]])
     out = {}
     for stem, first, last, rest, lo, hi, each in runs:
-        if len(each) < 3:
+        label = "%s_%s..%s" % (stem, first, last)
+        if len(each) < 3 or label in parts:
             out.update(each)
         else:
             sizes = [box_size(p) for _, p in each]
             same = all(abs(a - b) <= t + u for s, t in sizes for r, u in sizes[:1] for a, b in zip(s, r))
             head = {"copies": len(each)} if same else {"parts": len(each), "sizes": "vary"}
-            out["%s_%d..%d" % (stem, first, last)] = dict(head, **rest, bbox_min=lo, bbox_max=hi)
+            out[label] = dict(head, **rest, bbox_min=lo, bbox_max=hi)
     return out
 
 
@@ -723,6 +733,15 @@ def shape_args(args):
     return argv
 
 
+def case_insensitive(directory):
+    """Ask the export directory itself, without touching an existing output."""
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".bob-batch-", suffix=".A") as probe:
+            return os.path.exists(probe.name[:-1] + "a")
+    except OSError as e:
+        raise ToolError("cannot check file names in %s: %s" % (directory, e))
+
+
 def tool_batch(args, job):
     """Many models in one bob run: scripts {name: script}, each with every variant in sets."""
     scripts = args.get("scripts")
@@ -764,6 +783,14 @@ def tool_batch(args, job):
             os.makedirs(full, exist_ok=True)
         except OSError as e:
             raise ToolError("cannot create %s: %s" % (full, e))
+        # cwd and out_dir may be on volumes with different case rules.
+        seen = {}
+        for name in scripts:
+            other = seen.setdefault(name.lower(), name)
+            if other != name:
+                if case_insensitive(full):
+                    raise ToolError("%r and %r would write the same file in %s" % (other, name, full))
+                break
         argv += ["--out-dir", arg]
     for e in exts:
         argv += ["--ext", e]
@@ -773,9 +800,14 @@ def tool_batch(args, job):
     tmp = tempfile.mkdtemp(prefix=".bob-batch-", dir=cwd)
     try:
         for name, src in scripts.items():
-            with open(os.path.join(tmp, name + ".pipe"), "w", encoding="utf-8") as f:
-                f.write(src)
-            argv.append(bob_path(os.path.join(tmp, name + ".pipe"), cwd, mode)[0])
+            path = os.path.join(tmp, name + ".pipe")
+            try:
+                # Let the filesystem decide whether Frame and frame are distinct.
+                with open(path, "x", encoding="utf-8") as f:
+                    f.write(src)
+            except FileExistsError:
+                raise ToolError("%r: same file as another script here; choose distinct names" % name)
+            argv.append(bob_path(path, cwd, mode)[0])
         n = len(scripts) * max(1, len(sets))
         code, out, err = run_bob(argv, cwd, None, timeout_for(max(120, 30 * n)), job)
     finally:

@@ -20,7 +20,7 @@ pub struct Img {
     pub raw: Vec<u32>,
     /// Smaller copies of the picture that may follow (see `shrink`), after as many `tones` as there are: what
     /// each value of the first three is, in a file without the fourth.
-    pub px: Vec<V3>,
+    pub px: Vec<[f32; 3]>,
     pub tones: usize,
     /// Its path, after a 1 or 0 for whether it has those and one for whether it is a colour.
     pub of: String,
@@ -36,11 +36,15 @@ impl Img {
     pub fn at(&self, i: usize) -> V3 {
         // Past the smallest copy is the smallest.
         let i = i.min(self.len().minus(1));
-        let Some(c) = self.raw.get(i) else { return *self.px.at(i.minus(self.raw.len()).plus(self.tones)) };
+        let px = |i: usize| self.px.at(i).map(|x| rl(f64::from(x)));
+        let Some(c) = self.raw.get(i) else {
+            let [r, g, b] = px(i.minus(self.raw.len()).plus(self.tones));
+            return v3(r, g, b);
+        };
         let e = (c >> 24) as u64;
         let (r, g, b) = (*c & 255, (c >> 8) & 255, (c >> 16) & 255);
         if self.tones > 0 {
-            let of = |k: u32| self.px.at(k as usize).x;
+            let of = |k: u32| px(k as usize)[0];
             return v3(of(r), of(g), of(b));
         }
         v3(rl(r as f64), rl(g as f64), rl(b as f64)).mul(if e == 0 { rl(0.0) } else { rl(f64::from_bits(e.plus(887) << 52)) })
@@ -60,6 +64,12 @@ impl Img {
     #[inline(never)]
     fn pixel(&self, at: &(usize, usize, usize), x: usize, y: usize) -> V3 {
         self.at(at.0.plus(y.modulo(at.2).times(at.1)).plus(x.modulo(at.1)))
+    }
+
+    /// Adds a pixel to the smaller copies.
+    #[inline(never)]
+    pub fn add(&mut self, c: V3) {
+        self.px.push([c.x.to_f32(), c.y.to_f32(), c.z.to_f32()]);
     }
 
     /// How many pixels there are, those of the smaller copies too.
@@ -113,7 +123,7 @@ pub struct Material {
     pub fin: u8,
     pub fin_k: Real,
     /// In a render of a part that bind() bent: how far past its first record of a triangle in
-    /// `Ctx::edges` its corners before the bend are. 0: none.
+    /// `Ctx::edges` its corners before the bend are. 0: none. In a file, not 0: strands of the part before (see coat.rt).
     pub rest: u32,
     /// How much pieces that are alike differ in colour and gloss, 0..1; below 0: as the kind does.
     pub vary: Real,
@@ -148,8 +158,8 @@ pub struct More {
 pub struct Fur {
     /// length: of strands, 0: by the size of the part. density: 1 hides the skin; in a render, strands on a
     /// unit of area. thick: at the root, 0: by the length. From 0 to 1: lift, lying flat to standing;
-    /// clump, together in locks; curl; and jitter, how much they differ.
-    pub num: [Real; 7],
+    /// clump, together in locks; curl; and jitter, how much they differ. Last, about how many go into files.
+    pub num: [Real; 8],
     /// The way they lie, on the axes that the part was made on.
     pub lie: V3,
     /// Colours at the root and the tip; x below 0: the part's own.
@@ -472,11 +482,12 @@ impl Mesh {
     #[inline(never)]
     pub fn orient(&mut self) {
         // Six times the volume, with each face as a fan.
+        let o = self.verts.first().map_or(V3::zero(), |p| *p);
         let mut v = rl(0.0);
         for f in &self.faces {
             for i in 2..f.len() {
-                let (a, b, c) = (*f.at(0), *f.at(i.minus(1)), *f.at(i));
-                v += self.verts.at(a as usize).dot(self.verts.at(b as usize).cross(*self.verts.at(c as usize)));
+                let [a, b, c] = [*f.at(0), *f.at(i.minus(1)), *f.at(i)].map(|j| *self.verts.at(j as usize));
+                v += a.sub(o).dot(b.sub(a).cross(c.sub(a)));
             }
         }
         if v < rl(0.0) { self.invert(); }
@@ -741,6 +752,7 @@ impl Mesh {
         tri_volume(&vs, &ts)
     }
 
+    #[inline(never)]
     pub fn area(&self) -> Real {
         let (vs, ts) = self.tri_mesh();
         tri_area(&vs, &ts)
@@ -756,10 +768,13 @@ pub fn tri_points(vs: &Vec<V3>, t: &[u32; 3]) -> [V3; 3] {
 /// Signed volume enclosed by triangles.
 #[inline(never)]
 pub fn tri_volume(vs: &Vec<V3>, ts: &Vec<[u32; 3]>) -> Real {
+    // Form the tetrahedra about a vertex of the mesh, with the cross product
+    // of two local edges. World coordinates can dwarf the solid.
+    let o = vs.first().map_or(V3::zero(), |p| *p);
     let mut v = rl(0.0);
     for t in ts {
         let [a, b, c] = t.map(|i| *vs.at(i as usize));
-        v += a.dot(b.cross(c));
+        v += a.sub(o).dot(b.sub(a).cross(c.sub(a)));
     }
     v / 6.0
 }
@@ -792,7 +807,7 @@ fn bends(a: V3, b: V3, n: V3, l: Real) -> bool {
 
 /// warped_quad of quad f, or FLAT for one that is convex and planar with no corner on a side.
 #[inline(never)]
-fn quad_split(m: &Mesh, f: &Vec<u32>) -> usize {
+pub fn quad_split(m: &Mesh, f: &Vec<u32>) -> usize {
     let p0 = (*m.verts.at((*f.at(0)) as usize));
     let p1 = (*m.verts.at((*f.at(1)) as usize));
     let p2 = (*m.verts.at((*f.at(2)) as usize));
@@ -1808,15 +1823,7 @@ pub fn extrude2d(pts: &Vec<(Real, Real)>, z0: Real, z1: Real) -> BoxMesh {
     let (z0, z1) = (fmin(z0, z1), fmax(z0, z1));
     let mut m = Mesh::new();
     let n = pts.len();
-    let mut area = rl(0.0);
-    let mut i = 0;
-    while i < n {
-        let (x0, y0) = pts[i];
-        let (x1, y1) = pts[(i + 1) % n];
-        area += x0 * y1 - x1 * y0;
-        i = i.up();
-    }
-    let ccw = area > rl(0.0);
+    let ccw = crate::csg::area2(pts) > rl(0.0);
     let mut i = 0;
     while i < n {
         let (x, y) = if ccw { pts[i] } else { pts[n - 1 - i] };

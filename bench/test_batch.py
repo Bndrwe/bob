@@ -71,6 +71,48 @@ def test_frame_collision(d):
               "batch: first result survives, failed job writes nothing and next still succeeds")
 
 
+def test_frame_case(d):
+    # Two distinct scripts. Whether the still and frame zero share a file depends on the volume.
+    paths = []
+    for name, width, frames in [("chair", 32, 2), ("Chair_0000", 16, 1)]:
+        path = os.path.join(d, name + ".pipe")
+        with open(path, "w") as f:
+            f.write(f"render(size=({width},16),spp=1,frames={frames})\nb=box(1)\n")
+        paths.append(path)
+    for order in (paths, paths[::-1]):
+        out = tempfile.mkdtemp(dir=d)
+        code, lines, _ = bob("eval", "--out-dir", out, "--ext", "png", *order)
+        rows = list(map(json.loads, lines.splitlines()))
+        if os.path.exists(os.path.join(out, "CHAIR_0000.png")):
+            with open(os.path.join(out, "chair_0000.png"), "rb") as f:
+                width = struct.unpack(">I", f.read(20)[16:20])[0]
+            check(code == 1 and [r["ok"] for r in rows] == [True, False]
+                  and "batch already wrote" in rows[1]["error"] and width == (32 if order == paths else 16),
+                  "batch: a change of case cannot overwrite the first picture")
+        else:
+            check(code == 0 and [r["ok"] for r in rows] == [True, True]
+                  and sorted(os.listdir(out)) == ["Chair_0000.png", "chair_0000.png", "chair_0001.png"],
+                  "batch: keep both spellings on a case-sensitive volume")
+
+
+def test_linked_outputs(d):
+    # Two names of one file, as chair.png and Chair.png are on a Windows drive in WSL.
+    for name in ("one", "two", "three"):
+        with open(os.path.join(d, name + ".pipe"), "w") as f:
+            f.write(f"render(size=({dict(one=16, two=24, three=32)[name]},16),spp=1)\nb=box(1)\n")
+    for first, second in (("one", "two"), ("two", "one")):
+        out = tempfile.mkdtemp(dir=d)
+        a, b = (os.path.join(out, n + ".png") for n in ("one", "two"))
+        open(a, "w").close()
+        os.link(a, b)
+        code, lines, _ = bob("eval", "--out-dir", out, "--ext", "png", *(os.path.join(d, n + ".pipe") for n in (first, second, "three")))
+        rows = list(map(json.loads, lines.splitlines()))
+        with open(a, "rb") as f:
+            width = struct.unpack(">I", f.read(20)[16:20])[0]
+        check(code == 1 and [r["ok"] for r in rows] == [True, False, True] and "batch already wrote" in rows[1].get("error", "")
+              and width == (16 if first == "one" else 24), "batch: a second name of a file cannot overwrite it")
+
+
 def test_repeated_output(d):
     # Each frame after the first is appended. Asking twice must not lengthen the movie.
     path = os.path.join(d, "turn.pipe")
@@ -114,6 +156,9 @@ def main():
     d = tempfile.mkdtemp(prefix="bob_batch_test_")
     try:
         test_frame_collision(d)
+        test_frame_case(d)
+        if os.name != "nt":  # there only another spelling is found
+            test_linked_outputs(d)
         test_partial_sequence(d)
         test_repeated_output(d)
         # Every case (passing and failing) and example, in one batch and one by one.

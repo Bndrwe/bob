@@ -49,7 +49,10 @@ fn bends(root: &mut Vec<u32>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<bool> {
     let mut out = filled(n.len(), false);
     for e in bent {
         let (x, y) = (e[0] as usize / 3, e[1] as usize / 3);
-        for (x, y) in [(x, y), (y, x)] {
+        let mut j = 0;
+        while j < 2 {
+            let (x, y) = [(x, y), (y, x)][j];
+            j = j.up();
             let r = find(root, x);
             let m = *n.at(y);
             let f = first.at_mut(r);
@@ -121,7 +124,11 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
     renew(&mut fill, start.clone());
     for x in 0..nt {
         let o = x.times(3);
-        for (p, q) in [(o, o.plus(1)), (o.plus(1), o.plus(2)), (o.plus(2), o)] {
+        let mut e = 0;
+        while e < 3 {
+            let p = o.plus(e);
+            e = e.up();
+            let q = o.plus(e % 3);
             let (a, b) = (*out.idx.at(p) as usize, *out.idx.at(q));
             let mut k = fill.at(a).plus(1);
             *fill.at_mut(a) = k;
@@ -459,16 +466,8 @@ pub fn put_hex(s: &mut String, v: usize) {
 #[inline(never)]
 pub fn solid(kind: &str, name: &str, m: &Mesh, why: &mut String) {
     let r = report(m);
-    let (mut vs, ts) = m.tri_mesh();
-    // Near the origin the volume keeps its digits.
-    let o = vs.first().map_or(V3::zero(), |p| *p);
-    for p in &mut vs {
-        calm();
-        *p = p.sub(o);
-    }
-    let v = tri_volume(&vs, &ts);
     let leaks = !r.watertight && r.tris > 0;
-    if leaks || !v.is_finite() || v <= rl(0.0) {
+    if leaks || !r.volume.is_finite() || r.volume <= rl(0.0) {
         put!(*why, kind, w!(": part '"), name);
         if leaks {
             put!(*why, m!("' is not watertight ("), r.boundary_edges, w!(" open and "), r.nonmanifold_edges, m!(" non-manifold edges)"));
@@ -831,54 +830,61 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
     let mut pics: Vec<u32> = Vec::new();
     // Metres, which glTF counts in, in one unit of the script.
     let metres = scene.map_or(rl(1.0), |s| unit_mm(&s.units) * 0.001);
-    for (name, part) in parts {
+    // Where the origin of the node is, in the coordinates of its mesh.
+    let mut pv = V3::zero();
+    let furry = |i: usize| parts.get(i).map_or(false, |p| p.1.mat.rest > 0);
+    for (i, (name, part)) in parts.iter().enumerate() {
         calm();
-        let take = takes.iter().find(|t| !t.poses.is_empty() && same_text(&t.name, name));
-        let path = takes.iter().find(|t| !t.path.is_empty() && same_text(&t.name, name));
+        // The strands of a part are more of its mesh.
+        let coat = furry(i);
+        let take = takes.get(i).filter(|t| !t.poses.is_empty());
+        let path = takes.get(i).filter(|t| !t.path.is_empty());
         let part = take.map_or(*part, |t| &t.rest);
-        let g = if take.is_some() { "" } else { group_of(tags, name) };
-        let base_p = origin(tags, g);
-        let copy = if take.is_some() || path.is_some() { None } else { groups.and_then(|gs| gs.placements.at(pi).as_ref()) };
-        let default_mode = scene.map_or(0, |s| s.pivot_default);
-        let mut pivot = base_p;
-        if copy.is_none() && take.is_none() {
-            if g.is_empty() {
-                pivot = part_pivot(part, default_mode);
-            } else if part.pivot.is_some() {
-                pivot = part_pivot(part, 0);
-            }
-        }
-        if let Some(t) = path {
-            movers.put((pi, pivot, base_p, &t.path));
-        }
-        let mut pv = pivot;
-        put!(nodes, Sep, "{\"name\":", Quoted(name, false));
-        let shift = pivot.sub(base_p);
-        if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
-            put!(nodes, ",\"translation\":", Yup(shift));
-        }
-        if g.is_empty() {
-            put!(node_ids, Sep, pi);
-        } else {
-            grouped.push((g, pi));
-        }
         let mut m = part;
         let mut grp = None;
-        if let Some(copy) = copy {
-            // glTF matrices are column-major. Convert both the input and the
-            // output basis from Bob's Z-up to (x, z, -y). The offset is from
-            // the group's origin; the shared mesh is only moved to put its own pivot at
-            // the node's origin.
-            let a = &copy.transform.m;
-            m = copy.source.as_ref();
-            let base = pv;
-            pv = part_pivot(m, default_mode);
-            let t = yup(copy.transform.point(pv).sub(base));
-            let o = rl(0.0);
-            put!(nodes, w!(",\"matrix\":["), Jfs(&[a[0], a[8], -a[4], o, a[2], a[10], -a[6], o, -a[1], -a[9], a[5], o, t.x, t.y, t.z]), w!(",1]"));
-            grp = Some(copy.group);
+        if !coat {
+            let g = if take.is_some() { "" } else { group_of(tags, name) };
+            let base_p = origin(tags, g);
+            let copy = if take.is_some() || path.is_some() || furry(i.up()) { None } else { groups.and_then(|gs| gs.placements.at(pi).as_ref()) };
+            let default_mode = scene.map_or(0, |s| s.pivot_default);
+            let mut pivot = base_p;
+            if copy.is_none() && take.is_none() {
+                if g.is_empty() {
+                    pivot = part_pivot(part, default_mode);
+                } else if part.pivot.is_some() {
+                    pivot = part_pivot(part, 0);
+                }
+            }
+            if let Some(t) = path {
+                movers.put((pi, pivot, base_p, &t.path));
+            }
+            pv = pivot;
+            put!(nodes, Sep, "{\"name\":", Quoted(name, false));
+            let shift = pivot.sub(base_p);
+            if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
+                put!(nodes, ",\"translation\":", Yup(shift));
+            }
+            if g.is_empty() {
+                put!(node_ids, Sep, pi);
+            } else {
+                grouped.push((g, pi));
+            }
+            if let Some(copy) = copy {
+                // glTF matrices are column-major. Convert both the input and the
+                // output basis from Bob's Z-up to (x, z, -y). The offset is from
+                // the group's origin; the shared mesh is only moved to put its own pivot at
+                // the node's origin.
+                let a = &copy.transform.m;
+                m = copy.source.as_ref();
+                let base = pv;
+                pv = part_pivot(m, default_mode);
+                let t = yup(copy.transform.point(pv).sub(base));
+                let o = rl(0.0);
+                put!(nodes, w!(",\"matrix\":["), Jfs(&[a[0], a[8], -a[4], o, a[2], a[10], -a[6], o, -a[1], -a[9], a[5], o, t.x, t.y, t.z]), w!(",1]"));
+                grp = Some(copy.group);
+            }
+            pi = pi.plus(1);
         }
-        pi = pi.plus(1);
         if let Some(index) = grp.map(|gi| *emitted.at(gi)).filter(|i| *i < usize::MAX) {
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
@@ -894,11 +900,15 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         if let Some(gi) = grp {
             *emitted.at_mut(gi) = mi;
         }
-        put!(nodes, ",\"mesh\":", mi);
-        if let Some(t) = take {
-            put!(nodes, w!(",\"skin\":"), number(&mut skins, t));
+        if !coat {
+            put!(nodes, ",\"mesh\":", mi);
+            if let Some(t) = take {
+                put!(nodes, w!(",\"skin\":"), number(&mut skins, t));
+            }
+            put!(nodes, '}');
+            put!(meshes, if mi > 0 { "]}," } else { "" }, "{\"name\":", Quoted(name, false), w!(",\"primitives\":["));
+            mi = mi.plus(1);
         }
-        put!(nodes, '}');
         let mut src = take.map_or(Vec::new(), |t| t.corners());
         let soup = sh;
         let mut sh = weld(&soup, &mut src);
@@ -977,17 +987,16 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             put!(materials, Sep, mat);
             mat_keys.put(mat);
         }
-        put!(meshes, Sep, "{\"name\":", Quoted(name, false), t!(",\"primitives\":[{\"attributes\":{\"POSITION\":"), n_acc, ",\"NORMAL\":", n_nrm);
+        put!(meshes, Sep, t!("{\"attributes\":{\"POSITION\":"), n_acc, ",\"NORMAL\":", n_nrm);
         if take.is_some() {
             put!(meshes, w!(",\"JOINTS_0\":"), n_acc.plus(3), ",\"WEIGHTS_0\":", n_acc.plus(4));
         }
         if !sh.uv.is_empty() {
             put!(meshes, ",\"TEXCOORD_0\":", n_acc.plus(more));
         }
-        put!(meshes, "},\"indices\":", n_nrm.plus(1), ",\"material\":", mat_i, "}]}");
+        put!(meshes, "},\"indices\":", n_nrm.plus(1), ",\"material\":", mat_i, '}');
         n_acc = n_acc.plus(more).plus(if sh.uv.is_empty() { 0 } else { 1 });
         n_view = n_acc;
-        mi = mi.plus(1);
         free!(src);
     }
     // Lights and camera.
@@ -1104,7 +1113,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         put!(json, w!(",\"nodes\":["), nodes, ']');
     }
     if !bin.is_empty() {
-        put!(json, w!(",\"meshes\":["), meshes, "],\"materials\":[", materials,
+        put!(json, w!(",\"meshes\":["), meshes, "]}],\"materials\":[", materials,
             "],\"accessors\":[", accessors, "],\"bufferViews\":[", views,
             "],\"buffers\":[{\"byteLength\":", bin.len(), w!("}]"));
     }

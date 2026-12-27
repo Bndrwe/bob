@@ -46,7 +46,7 @@ mod walk {
     fn all(b: &Bvh, o: V3, d: V3, tmax: Real) -> (Option<(f64, u32)>, i32) {
         let (mut best, mut near, mut met) = (None, (u64::MAX, u32::MAX, u32::MAX), 0);
         for q in b.quads.iter() {
-            let mut at = [f64x4::splat(0.0); 3];
+            let mut at = [f64x4::splat(0.0); 4];
             let bits = meet(q, o, d, tmax, &mut at);
             for j in 0..4 {
                 if bits >> j & 1 == 0 {

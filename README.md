@@ -15,8 +15,8 @@
 line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
 
-- **Small:** one static binary of 1,273,785 bytes, no dependencies.
-- **Fast:** on Bob's 31-part benchmark set, up to 564x faster than Blender (258x on average) and
+- **Small:** one static binary of 1,265,689 bytes, no dependencies.
+- **Fast:** on Bob's 31-part benchmark set, up to 618x faster than Blender (253x on average) and
   up to 2.9x faster than Sculta 0.5.1 (1.9x on average) ([numbers and limits](#benchmarks)). Long scripts
   stay fast: a plate with 160 cuts, one after another, builds in about 0.05 s.
 - **Photoreal:** a CPU path tracer with HDRI and physical skies, real metals, glass, subsurface
@@ -126,7 +126,7 @@ and needs only the card's driver, or on Linux with an AMD card ROCm's HIP librar
 ([Windows](tools/gpu/README.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.1/bob-gpu-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.2/bob-gpu-linux-x86_64
 chmod +x ~/.local/bin/bob-gpu
 bob-gpu devices                             # the cards that it can use
 bob-gpu render --out house.png house.pipe
@@ -141,7 +141,7 @@ For FBX files with rigs, clips and blend shapes there is `bob-fbx`, a program of
 ([Windows and macOS](docs/FBX.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.1/bob-fbx-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.2/bob-fbx-linux-x86_64
 chmod +x ~/.local/bin/bob-fbx
 bob-fbx eval --scene --out scene.fbx scene.pipe
 ```
@@ -221,7 +221,9 @@ More scenes are in [examples/](examples).
   `connected`, `grounded`, `swing_clear`, `slide_clear` and sizes, volumes and sections.
 - **UVs:** `unwrap()` lays a part flat for picture textures; the GLB carries the UVs.
 - **Fur and grass:** `part | fur(length=, density=, curl=)` grows strands when the picture is made: coats, grass,
-  carpet or plush. They follow poses and bend in the `wind()`. GLB, STL and OBJ files leave the strands out.
+  carpet or plush. They follow poses and bend in the `wind()`. Files have the bare part, unless `fur(export=true)`
+  puts about 20,000 of the strands in (`export=N` for another number), thicker, as closed tubes in up to eight colours:
+  6 to 7 MB in a GLB. In a GLB they are part of the mesh and move with its bones. For a print they are mostly too thin.
 - **Weather:** `snow()`, `rain()` (it wets what faces up, with puddles) and `fog()` in real sizes and speeds,
   lit by the lamps and the sun of the scene, with halos and beams. Fur and weather render on the CPU.
 - **Buildings:** `mat("windows")` puts rooms and lamps behind the glass, and `grime=` ages brick and concrete.
@@ -324,24 +326,24 @@ it is not the same job. Every engine starts, builds the part and saves a GLB.
 
 | | Bob | Sculta 0.5.1 | Blender 4.0.2 |
 |---|---|---|---|
-| Whole run (start, build, save GLB) | 2.44 ms | 4.75 ms (1.9x slower) | 630 ms (258x slower) |
-| Modeling step only | 0.94 ms | 1.83 ms (2.0x slower) | 29.0 ms (31x slower) |
-| Peak memory | 1.76 MB | 8.04 MB (4.6x more) | 222 MB (126x more) |
-| Cold start | 1.06 ms | 1.73 ms | 452 ms |
+| Whole run (start, build, save GLB) | 2.45 ms | 4.74 ms (1.9x slower) | 620 ms (253x slower) |
+| Modeling step only | 0.92 ms | 1.80 ms (2.0x slower) | 28.3 ms (31x slower) |
+| Peak memory | 1.76 MB | 8.01 MB (4.5x more) | 223 MB (127x more) |
+| Cold start | 0.80 ms | 1.65 ms | 412 ms |
 | Program size | 1.27 MB | 7.28 MB | 149 MB, plus 466 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 
-Bob is faster than Sculta on all 31 parts (1.4x to 2.9x) and faster than Blender on every part's
-whole run (83x to 564x). The machine is shared, so single-part ratios carry some noise. These are
+Bob is faster than Sculta on all 31 parts (1.2x to 2.9x) and faster than Blender on every part's
+whole run (79x to 618x). The machine is shared, so single-part ratios carry some noise. These are
 Bob's own test parts, small and quick to build, so Blender's startup time dominates its numbers.
 
 The same scripts, unchanged, on Bob and on Sculta 0.5.1, from start to saved GLB (geometric mean):
 
 | | Bob is faster by | Faster on |
 |---|---|---|
-| Sculta's own cut tests | 2.1x | 8 of 8 |
-| Sculta's 100 larger models, up to 30 parts each | 1.9x | 100 of 100 |
+| Sculta's own cut tests | 2.2x | 8 of 8 |
+| Sculta's 100 larger models, up to 30 parts each | 2.0x | 100 of 100 |
 | Scripts that grow: cuts, joins, spheres, loops | 2.1x | 18 of 18 |
 
 A 400-point outline bevels in about 0.01 s, a plate with four 64-sided holes and `bevel(all)` builds
@@ -382,6 +384,8 @@ language. Every source file is `.rt`.
   run time and panic, as Rust would.
 - `kernel/`: Rattle with proved contracts for the closed-solid check and the GLB container. See
   [kernel/README.md](kernel/README.md).
+- `heap/`: the memory allocator, a smaller version of the one in Rattle's library, with its proofs. See
+  [heap/README.md](heap/README.md).
 
 ```sh
 ln -s /path/to/rattle third_party/rattle   # a checkout of anthropics/rattle, with build/rattle bootstrapped

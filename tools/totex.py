@@ -106,15 +106,12 @@ def main(a):
         # Radiance has no EXIF orientation tag, so bake it into the pixels.
         im = rgb8(ImageOps.exif_transpose(source))
     s = min(1.0, cap / max(im.size))
-    if s < 1:
-        im = im.resize((max(8, round(im.width * s)), max(8, round(im.height * s))), Image.LANCZOS)
-    w, h = im.size
+    # Only the scanline width needs 8 pixels for Radiance RLE. Bob needs 2 rows.
+    w, h = max(8, round(im.width * s)), max(2, round(im.height * s))
     if w > 32767:
         sys.exit("totex: the image is %d pixels wide; a Radiance scanline holds at most 32767. Lower --max." % w)
-    if w < 8 or h < 2:
-        # Bob needs 2 pixels on each side; Radiance run-length scanlines need 8 pixels of width.
-        im = im.resize((max(8, w), max(2, h)), Image.LANCZOS)
-    w, h = im.size
+    if (w, h) != im.size:
+        im = im.resize((w, h), Image.LANCZOS)
     lut = [v / 255 if "--linear" in a else ((v / 255) / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4) for v in range(256)]
     out = bytearray(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y %d +X %d\n" % (h, w))
     for row in rgbe_rows(im, lut):

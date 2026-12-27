@@ -1,0 +1,5 @@
+# check: all *
+# On edges shorter than the ends in which a fill narrows, the two ends of the fill crossed each other: the surface went
+# through itself, and the volume depended on where the part stood.
+B = torus(1, 0.4, segs=16, rings=12, rot=(90,30,0), at=(0.25,-0.5,-0.25)) | mirror(x) | bevel(all, 0.05)
+B_t = torus(1, 0.4, segs=16, rings=12, rot=(90,30,0), at=(0.25,-0.5,-0.25)) | mirror(x) | move(1,1,1) | bevel(all, 0.05)

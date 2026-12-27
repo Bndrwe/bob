@@ -358,6 +358,17 @@ def run_engine(binary, path):
     return d
 
 
+def statement(lines, ln):
+    """The line numbers of the statement that line `ln` is in, from its first line to its last pipe."""
+    more = lambda i: re.match(r"\s*(\||#|$)", lines[i])
+    a, b = ln, ln + 1
+    while a > 0 and more(a):
+        a -= 1
+    while b < len(lines) and more(b):
+        b += 1
+    return range(a, b)
+
+
 def run_script(src, sculta=True, bob=True):
     with tempfile.NamedTemporaryFile("w", suffix=".pipe", delete=False) as f:
         f.write(src)
@@ -366,8 +377,8 @@ def run_script(src, sculta=True, bob=True):
         b = run_engine(BOB, path) if bob else None
         s = run_engine(SCULTA, path) if sculta and HAVE_SCULTA else None
         # Sculta aborts the whole script on an empty boolean result (or other
-        # per-line invariant errors); drop that line and retry so the other
-        # parts can still be compared.
+        # per-line invariant errors); drop that part, with its pipes, and retry
+        # so the other parts can still be compared.
         lines = src.splitlines()
         # name -> "empty" | "skip" | "invalid" (ill-formed geometry) | "dep" (depends on a dropped part)
         dropped = {}
@@ -381,19 +392,26 @@ def run_script(src, sculta=True, bob=True):
             if not (0 <= ln < len(lines)) or lines[ln].startswith("#"):
                 break
             err = str(s.get("error", ""))
-            name = lines[ln].split("=")[0].strip()
+            taken = re.search(r"cannot redefine built-in '(\w+)'", err)
+            if taken:  # without this def its calls would go to Sculta's own function
+                lines = [re.sub(rf"\b{taken[1]}(?=\s*\()", "our_" + taken[1], l) for l in lines]
+            rows = [] if taken else statement(lines, ln)
+            name = lines[rows[0]].split("=")[0].strip() if rows else ""
             um = re.search(r"unknown identifier '([^']+)'", err)
-            if um:
+            if taken:
+                pass
+            elif um:
                 dropped[name] = "invalid" if dropped.get(um.group(1)) == "invalid" else "dep"
             elif "empty result" in err:
                 dropped[name] = "empty"
-            elif "matched 0 edges" in err or "found no flat top" in err:
-                dropped[name] = "skip"  # Sculta refuses a no-op; Bob treats it as identity
+            elif any(t in err for t in ("matched 0 edges", "found no flat top", "shell thickness exceeds part dimensions")):
+                dropped[name] = "skip"  # Sculta refuses a no-op or a shell of nothing; Bob's own checks still count
             else:
                 dropped[name] = "invalid"
                 if os.environ.get("FUZZ_DEBUG"):
                     print("sculta rejected:", err[:160], file=sys.stderr)
-            lines[ln] = "# dropped: " + lines[ln]
+            for i in rows:
+                lines[i] = "# dropped: " + lines[i]
             with open(path, "w") as f:
                 f.write("\n".join(lines) + "\n")
             s = run_engine(SCULTA, path)

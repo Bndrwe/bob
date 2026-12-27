@@ -1,7 +1,7 @@
 //! Which renderer a scene gets: the cards, the choice on the command line, and what still needs the CPU.
 use super::bridge;
 use crate::process;
-use super::{Held, Image, Mesh, Real, Rows, Scene};
+use super::{Hair, Held, Image, Mesh, Real, Rows, Scene};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Without a flag, a GPU renders if there is one.
@@ -27,15 +27,15 @@ pub fn devices() -> String {
 
 /// Bob's `render`. If nobody asked for a card, one that fails leaves this picture and the rest to the CPU.
 #[allow(clippy::too_many_arguments)]
-pub fn render(sc: &Scene, parts: &Vec<&Mesh>, gpu: bool, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Rows, moment: usize, last: bool, held: &mut Held) -> Result<Image, String> {
+pub fn render(sc: &Scene, parts: &Vec<&Mesh>, gpu: bool, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Rows, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Result<Image, String> {
     static LOST: AtomicBool = AtomicBool::new(false);
     let gpu = gpu && !LOST.load(Ordering::Relaxed);
-    let image = super::render_on(sc, parts, gpu, clock, start, sum, moment, last, held);
+    let image = super::render_on(sc, parts, gpu, clock, start, sum, moment, last, held, hair);
     match image {
         Err(e) if gpu && moment == 0 && !ASKED.load(Ordering::Relaxed) => {
             LOST.store(true, Ordering::Relaxed);
             eprintln!("note: rendering on the CPU, because the GPU did not\n  {e}");
-            super::render_on(sc, parts, false, clock, start, sum, moment, last, held)
+            super::render_on(sc, parts, false, clock, start, sum, moment, last, held, hair)
         }
         image => image,
     }
@@ -64,7 +64,9 @@ pub fn halves(scripts: &[String], variants: usize, exts: &[String]) -> Option<Re
     let mut stems = std::collections::HashSet::new();
     for script in scripts {
         let stem = std::path::Path::new(script).file_stem()?.to_str()?;
-        if !stems.insert(stem) {
+        // Different workers could write Gear.png and gear.png, or chair_0000.png
+        // and Chair_0000.png. Only the single-process check knows the volume.
+        if !stems.insert(stem.to_uppercase()) {
             return None;
         }
     }

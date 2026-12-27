@@ -32,8 +32,10 @@ def _normals(vertices, normals, ids, materials):
     # Bob splits vertices for GLB. Rejoin exact position matches inside each
     # part, normalizing signed zero before comparing the raw float32 triples.
     triangles[triangles == 0] = 0
-    positions = triangles.reshape(-1, 3).view("V12").ravel()
-    indices = np.unique(positions, return_inverse=True)[1].astype(np.uint64).reshape(-1, 3)
+    keys = np.empty((len(rounded), 3), dtype=[("id", np.uint32), ("pos", np.float32, 3)])
+    keys["id"] = ids[rounded, None]
+    keys["pos"] = triangles
+    indices = np.unique(keys.view("V16").ravel(), return_inverse=True)[1].astype(np.uint64).reshape(-1, 3)
     a = indices[:, [1, 2, 0]]
     b = indices[:, [2, 0, 1]]
     edges = ((np.minimum(a, b) << 32) | np.maximum(a, b)).ravel()
@@ -45,9 +47,7 @@ def _normals(vertices, normals, ids, materials):
     f = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
     f /= np.maximum(np.linalg.norm(f, axis=1, keepdims=True), 1e-30)
     i, j = left // 3, right // 3
-    hard = (ids[rounded[i]] == ids[rounded[j]]) & (
-        np.einsum("ij,ij->i", f[i], f[j]) < math.cos(math.radians(35))
-    )
+    hard = np.einsum("ij,ij->i", f[i], f[j]) < math.cos(math.radians(35))
     opposite = out[len(vertices) :].reshape(-1, 3, 3)
     opposite[rounded[i[hard]], left[hard] % 3] = f[j[hard]]
     opposite[rounded[j[hard]], right[hard] % 3] = f[i[hard]]

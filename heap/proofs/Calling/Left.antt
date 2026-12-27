@@ -1,0 +1,201 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The same three, for `abandoned.rt`, and the visits that it starts.
+from RattleGenerated.Prelude use ThisTarget
+mod Left {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use
+    and_scalar, nth_number, nth_pointer, only_starred, with_plain
+from Rattle.core.specs.Lemmas.Steps.Fallible {𝓁} use asking_fallibly
+use Rattle.core.specs.Lemmas.Written
+use Rattle.pool.contracts {𝓁} as contracts
+use Rattle.pool.crate.contracts {𝓁} as private
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use
+    Body, Call, Here, Lists, Spec, a_pointer, a_size, any_in, any_out, any_plain, arguments_read,
+    by_body, callee, calling, entered, giving, nothing_much, one_down, passing, starting_plain
+from Rattle.core.specs.Lemmas.Written use asked_possible
+use Rattle.pool.crate.src
+use Rattle.pool.specs as specs
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Value use Pointer, ptr
+from RattleOwnership.Formula {𝓁} use ftrue
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_notes
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use a_usize, raw_pointer_type
+from RattleSep.Obtaining use learn
+from RattleSep.Statements.Scalars use usize_type
+from RattleSpecs.Accounts use Thread
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself, ◌⨾◌
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from RattleStatements.Goal {𝓁} use Budget
+from RattleStatements.Use {𝓁} use calls_function
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+pub from Rattle.pool.crate.proofs.Calling.Lending {𝓁} use
+    to_lending_hand_back, to_lending_hand_back_blank
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  abbrev pub abandoned_leave : (segment : Pointer) → Spec
+  abandoned_leave segment =
+      giving nothing_much
+        [ (raw_pointer_type, ptr segment) ]
+        (specs.slots.waits segment) λ _. ftrue
+
+  abbrev pub abandoned_reclaim_for : (size : ℕ) → Spec
+  abandoned_reclaim_for size =
+      giving nothing_much
+        [ (usize_type, a_usize size) ]
+        ftrue λ _. ftrue
+
+  abbrev pub abandoned_reclaim_all : Spec
+  abandoned_reclaim_all =
+      giving nothing_much
+        []
+        ftrue λ _. ftrue
+
+  abbrev pub abandoned_reclaim_known : (address : ℕ) → Spec
+  abandoned_reclaim_known address =
+      giving nothing_much
+        [ (usize_type, a_usize address) ]
+        ftrue λ _. ftrue
+
+  abbrev pub abandoned_reclaim_in_turn : Spec
+  abandoned_reclaim_in_turn =
+      giving nothing_much
+        []
+        ftrue λ _. ftrue
+
+  abbrev pub abandoned_note_free : (address : ℕ) → Spec
+  abandoned_note_free address =
+      giving nothing_much
+        [ (usize_type, a_usize address) ]
+        ftrue λ _. ftrue
+
+  abbrev pub abandoned_visits_settle : (segment : Pointer) (at : ℕ) → Spec
+  abandoned_visits_settle segment at =
+      giving nothing_much
+        [ (raw_pointer_type, ptr segment), (usize_type, a_usize at) ]
+        (specs.slots.waits segment) λ _. ftrue
+
+  mod _ {uses : List Use} {B : Budget} {τ : Token} {t : Thread} (here : Here uses B t) where
+    pub to_abandoned_leave :
+        Lists uses (calls_function contracts.abandoned-leave-contract)
+        → (segment : Pointer)
+        → Call B τ t (callee contracts.abandoned-leave-contract) (abandoned_leave segment)
+    to_abandoned_leave listed segment =
+        calling here contracts.abandoned-leave-contract (record {}) listed
+          (passing tt (abandoned_leave segment)) (tt, refl) refl (one_down here)
+          (only_starred (and_scalar here.basics _ (ptr segment) itself)
+                λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_out here.basics nothing_much)
+
+    pub to_abandoned_reclaim_for :
+        Lists uses (calls_function contracts.abandoned-reclaim_for-contract)
+        → (size : ℕ)
+        → Call B τ t (callee contracts.abandoned-reclaim_for-contract) (abandoned_reclaim_for size)
+    to_abandoned_reclaim_for listed size =
+        calling here contracts.abandoned-reclaim_for-contract (record {}) listed
+          (passing tt (abandoned_reclaim_for size)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize size) itself
+            ⨾ with_plain λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_plain here.basics nothing_much)
+
+    pub to_abandoned_reclaim_all :
+        Lists uses (calls_function contracts.abandoned-reclaim_all-contract)
+        → Call B τ t (callee contracts.abandoned-reclaim_all-contract) abandoned_reclaim_all
+    to_abandoned_reclaim_all listed =
+        calling here contracts.abandoned-reclaim_all-contract (record {}) listed
+          (passing tt abandoned_reclaim_all) (tt, refl) refl (one_down here)
+          (itself
+            ⨾ with_plain λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_plain here.basics nothing_much)
+
+    pub to_abandoned_reclaim_known :
+        Lists uses (calls_function contracts.abandoned-reclaim_known-contract)
+        → (address : ℕ)
+        → Call B τ t (callee contracts.abandoned-reclaim_known-contract)
+            (abandoned_reclaim_known address)
+    to_abandoned_reclaim_known listed address =
+        calling here contracts.abandoned-reclaim_known-contract (record {}) listed
+          (passing tt (abandoned_reclaim_known address)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize address) itself
+            ⨾ with_plain λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_plain here.basics nothing_much)
+
+    pub to_abandoned_reclaim_in_turn :
+        Lists uses (calls_function contracts.abandoned-reclaim_in_turn-contract)
+        → Call B τ t (callee contracts.abandoned-reclaim_in_turn-contract) abandoned_reclaim_in_turn
+    to_abandoned_reclaim_in_turn listed =
+        calling here contracts.abandoned-reclaim_in_turn-contract (record {}) listed
+          (passing tt abandoned_reclaim_in_turn) (tt, refl) refl (one_down here)
+          (itself
+            ⨾ with_plain λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_plain here.basics nothing_much)
+
+    pub to_abandoned_note_free :
+        Lists uses (calls_function contracts.abandoned-note_free-contract)
+        → (address : ℕ)
+        → Call B τ t (callee contracts.abandoned-note_free-contract) (abandoned_note_free address)
+    to_abandoned_note_free listed address =
+        calling here contracts.abandoned-note_free-contract (record {}) listed
+          (passing tt (abandoned_note_free address)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize address) itself
+            ⨾ with_plain λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_plain here.basics nothing_much)
+
+    pub to_abandoned_visits_settle :
+        Lists uses (calls_function contracts.abandoned-visits-settle-contract)
+        → (segment : Pointer) (at : ℕ)
+        → at < 4096
+        → Call B τ t (callee contracts.abandoned-visits-settle-contract)
+            (abandoned_visits_settle segment at)
+    to_abandoned_visits_settle listed segment at asked =
+        calling here contracts.abandoned-visits-settle-contract (record {}) listed
+          (passing tt (abandoned_visits_settle segment at)) (tt, refl) refl (one_down here)
+          (only_starred
+                (and_scalar here.basics _ (ptr segment) (and_scalar here.basics _
+                    (a_usize at) itself))
+                λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ asked)
+          (any_out here.basics nothing_much)
+
+  pub in_abandoned_leave :
+      ((B : Budget) (t : Thread) (here : Here goals.abandoned-leave-uses B t) (τ : Token)
+          (segment : Pointer)
+        → Body here τ src.abandoned-leave (abandoned_leave segment))
+      → goals.abandoned-leave
+  in_abandoned_leave body G B x uses _ _ =
+      starting_plain src.abandoned-leave contracts.abandoned-leave-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let segment = nth_pointer g.0.values 0
+          have [ "pre" ] [ "arguments", "requires", "pre" ] itself
+          are ← learn [ "arguments" ] (arguments_read G [ a_pointer ] g.0.models g.0.values typed)
+          let here = entered goals.abandoned-leave-uses G uses allocates suits
+          by_body here τ src.abandoned-leave (abandoned_leave segment) refl refl typed
+              are itself (any_in G nothing_much)
+              (body B t here τ segment)
+
+  pub in_abandoned_visits_settle :
+      ((B : Budget) (t : Thread) (here : Here goals.abandoned-visits-settle-uses B t) (τ : Token)
+          (segment : Pointer) (at : ℕ)
+        → at < 4096
+        → Body here τ src.abandoned-visits-settle (abandoned_visits_settle segment at))
+      → goals.abandoned-visits-settle
+  in_abandoned_visits_settle body G B x uses _ _ =
+      starting_plain src.abandoned-visits-settle contracts.abandoned-visits-settle-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let segment = nth_pointer g.0.values 0
+          let at = nth_number g.0.models 1
+          have [ "pre" ] [ "arguments", "requires", "pre" ] itself
+          are ←
+              learn [ "arguments" ]
+                (arguments_read G [ a_pointer, a_size ] g.0.models g.0.values typed)
+          asked ← learn [ "requires" ] (asked_possible _)
+          let here = entered goals.abandoned-visits-settle-uses G uses allocates suits
+          by_body here τ src.abandoned-visits-settle
+              (abandoned_visits_settle segment at) refl refl typed
+              are itself (any_in G nothing_much)
+              (body B t here τ segment at asked.1.0)

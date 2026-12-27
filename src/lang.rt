@@ -870,14 +870,14 @@ pub struct Held {
     pub alone: Real,
     /// How many threads render a picture, if not 0.
     pub threads: usize,
-    /// Whether these are the pictures of a film.
-    pub film: bool,
+    /// If not 0, how many strands to a unit of area are made for a file, in place of a picture.
+    pub strands: Real,
 }
 
 impl Held {
     #[inline(never)]
     pub fn new() -> Held {
-        Held { lo: V3::splat(rl(1e300)), hi: V3::splat(rl(-1e300)), gain: rl(0.0), view: V3::zero(), shared: rl(0.0), alone: rl(0.0), threads: 0, film: false }
+        Held { lo: V3::splat(rl(1e300)), hi: V3::splat(rl(-1e300)), gain: rl(0.0), view: V3::zero(), shared: rl(0.0), alone: rl(0.0), threads: 0, strands: rl(0.0) }
     }
 }
 
@@ -2079,7 +2079,7 @@ fn mesh_val(m: BoxMesh) -> Value {
 }
 
 #[inline(never)]
-fn shared(m: BoxMesh) -> Shared {
+pub fn shared(m: BoxMesh) -> Shared {
     Arc::new(m)
 }
 
@@ -3350,19 +3350,15 @@ impl Interp {
         let (ratio, n) = (a.num(1, w!("ratio"), rl(f64::NAN)), a.num(99, w!("faces"), n));
         let b = m.mat.bind().cloned().filter(|b| b.mark == rig::mark(&m.verts, 0));
         if let Some(b) = &b {
-            m.hold();
-            for (p, r) in m.verts.iter_mut().zip(b.rest.iter()) {
-                *p = r.p;
-            }
-            m.drape(None);
+            crate::coat::unbend(m, b);
         }
         let mut from = Vec::new();
         let (stuck, lost) = crate::decimate::decimate(m, ratio, n, &mut from)?;
         if stuck {
-            self.note(words!(t!("decimate stopped early to keep the part whole")));
+            self.note(words!(m!("decimate stopped early to keep the part whole")));
         }
         if lost {
-            self.note(words!(t!("decimate changed the shape: use more faces")));
+            self.note(words!(m!("decimate changed the shape: use more faces")));
         }
         if let Some(b) = &b {
             rig::rebind(m, b, &from);
@@ -3468,7 +3464,7 @@ impl Interp {
                 if let Some(t) = ts.first() {
                     let (tm, rm) = (&t.mat.name, &base.mat.name);
                     if !w!("default").is(tm) && !is(tm, rm) {
-                        self.note(words!(w!("add: mat \""), tm, t!("\" lost, the union keeps \""), rm, '"'));
+                        self.note(words!(w!("add: mat \""), tm, m!("\" lost, the union keeps \""), rm, '"'));
                     }
                 }
                 self.owed.put((Op::Union, ts, self.line));
@@ -3914,7 +3910,7 @@ impl Interp {
                 m = ops::bevel(&m, &sel, w, segs);
                 free!(sel);
                 if n == m.verts.len() {
-                    self.note(words!(f, t!(" changed nothing: no such edges (rims face z), or no width")));
+                    self.note(words!(f, m!(" changed nothing: no such edges (rims face z), or no width")));
                 }
                 m
             }
@@ -3935,7 +3931,7 @@ impl Interp {
                 match ops::shell(&m, t, open) {
                     Some(r) if !is_watertight(&m) || is_watertight(&r) => r,
                     _ => {
-                        self.note(words!(name, w!(": thickness "), fmt_num(t), t!(" is more than the walls have room for (the inner surface folds through itself); part left solid")));
+                        self.note(words!(name, w!(": thickness "), fmt_num(t), m!(" is more than the walls have room for (the inner surface folds through itself); part left solid")));
                         return Ok(Some(m));
                     }
                 }
@@ -3949,7 +3945,7 @@ impl Interp {
                 let t = a.num(1, w!("t"), rl(0.1));
                 let (r, ok) = ops::offset_inward(&m, -t);
                 if !ok {
-                    self.note(words!(w!("offset: "), fmt_num(t), t!(" is more than the part has room for: faces turn inside out (above 0, remesh() after it mends them)")));
+                    self.note(words!(w!("offset: "), fmt_num(t), m!(" is more than the part has room for: faces turn inside out (above 0, remesh() after it mends them)")));
                 }
                 r
             }
@@ -3983,7 +3979,7 @@ impl Interp {
                 // Which picture has which number depends on what came before.
                 self.timed = self.timed || m.mat.ti != [0; 5];
                 if a.kw(w!("faces")).is_some() {
-                    self.note(words!(t!("mat(faces=) is not supported: the material covers the whole part")));
+                    self.note(words!(m!("mat(faces=) is not supported: the material covers the whole part")));
                 }
                 m
             }
@@ -4031,7 +4027,7 @@ impl Interp {
                 a.pos.truncate(1);
                 a.kw.clear();
                 if name != "intent" {
-                    self.note(words!(name, t!(": left out, the shape is the same")));
+                    self.note(words!(name, m!(": left out, the shape is the same")));
                 }
                 m
             }
@@ -4319,21 +4315,25 @@ fn fur(m: &mut Material, a: &Args) {
     let lie = a.vec3(99, w!("lie"), vf(0.0, 0.0, -1.0)).norm();
     let color = a.col(99, w!("color"), V3::splat(rl(-1.0)));
     let mut c = Fur {
-        num: [0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 0.4].map(rl),
+        num: [0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 0.4, 0.0].map(rl),
         lie: crate::render::turned(lie, &m.axes(), &AXES),
         color,
         tip: a.col(99, w!("tip"), color),
         mid: V3::zero(),
         first: 0,
     };
-    const NAMES: &[Word] = &[Word(pack("length")), Word(pack("density")), Word(pack("thick")), Word(pack("lift")), Word(pack("clump")), Word(pack("curl")), Word(pack("jitter"))];
+    const NAMES: &[Word] = &[Word(pack("length")), Word(pack("density")), Word(pack("thick")), Word(pack("lift")), Word(pack("clump")), Word(pack("curl")), Word(pack("jitter")), Word(pack("export"))];
     let mut i = 0;
-    while i < 7 {
+    while i < 8 {
         let name = *NAMES.at(i);
-        let x = a.num(i.plus(1), name, c.num[i % 7]);
-        let most = rl(if i > 2 { 1.0 } else if i == 1 { 20.0 } else { 1e6 });
-        c.num[i % 7] = if clamp(x, rl(0.0), most) == x { x } else { a.fail(bad_arg(a.fname, &name.text(), m!("0 to "), &cat!(most)), most) };
+        let x = a.num(i.plus(1), name, c.num[i % 8]);
+        let most = rl(if i == 7 { 1e5 } else if i > 2 { 1.0 } else if i == 1 { 20.0 } else { 1e6 });
+        c.num[i % 8] = if clamp(x, rl(0.0), most) == x { x } else { a.fail(bad_arg(a.fname, &name.text(), m!("0 to "), &cat!(most)), most) };
         i = i.up();
+    }
+    if c.num[7] == rl(1.0) {
+        // export=true
+        c.num[7] = rl(20000.0);
     }
     m.set_fur(c);
 }
@@ -5424,7 +5424,8 @@ fn sketch(name: &str, a: &Args) -> Result<Option<Value>, Fail> {
             o.put((u * c - v * s + at.x, u * s + v * c + at.y));
         }
         ls = Vec::new();
-        ls.put(flat::tidy(&o));
+        let outline = flat::tidy(&o);
+        if outline.len() >= 3 { ls.put(outline); } else { discard(outline); }
         free!(o);
     } else {
         ls = loops_at(a, 0, if k > 7 { w!("a") } else { w!("points") });
@@ -5970,7 +5971,7 @@ fn no_crossing(f: &str, what: &str, l: &Vec<(Real, Real)>, strict: bool, warn: &
         if strict {
             return Err(words!(f, w!(": the "), what, m!(" crosses itself, so the surface would pass through itself")));
         }
-        warn.put(cat!(Line(line), w!(": "), f, w!(": the "), what, t!(" crosses itself, so the surface passes through itself (built: --no-strict)")));
+        warn.put(cat!(Line(line), w!(": "), f, w!(": the "), what, m!(" crosses itself, so the surface passes through itself (built: --no-strict)")));
     }
     Ok(())
 }
@@ -6066,7 +6067,10 @@ pub fn spec_text(t: &str) -> String {
     // of names in the core. Where one after the core is about it, those set in below it belong to it.
     let core = find(x, "\n@", 0).unwrap_or(0);
     let mut out = String::new();
-    for own in [true, false] {
+    let mut turn = 0;
+    while turn < 2 {
+        let own = turn == 0;
+        turn = turn.up();
         // How far the line that is about it is set in.
         let (mut i, mut on) = (0, 9);
         while i < x.len() {

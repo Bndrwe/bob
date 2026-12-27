@@ -1,0 +1,94 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The same three, for the counts that pace a heap's lending.
+from RattleGenerated.Prelude use ThisTarget
+mod Tally {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Steps.Fallible {𝓁} use asking_fallibly
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use
+    and_scalar, nth_number, nth_pointer, only_starred, with_plain
+use Rattle.core.specs.Lemmas.Written
+use Rattle.pool.contracts {𝓁} as contracts
+use Rattle.pool.crate.contracts {𝓁} as private_contracts
+use Rattle.pool.crate.goals {𝓁} as goals
+from Rattle.pool.crate.proofs.Calling.Bodies {𝓁} use
+    Body, Call, Here, Lists, Spec, a_pointer, a_size, any_in, any_out, any_plain, arguments_read,
+    by_body, callee, calling, entered, giving, one_down, passing, starting_plain
+use Rattle.pool.crate.src
+use Rattle.pool.specs as specs
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Value use Pointer, ptr
+from RattleOwnership.Formula {𝓁} use ftrue
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_notes
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use a_usize, raw_pointer_type
+from RattleSep.Obtaining use learn
+from RattleSep.Statements.Scalars use usize_type
+from RattleSpecs.Accounts use Thread
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself, ◌⨾◌
+from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
+from RattleStatements.Goal {𝓁} use Budget
+from RattleStatements.Use {𝓁} use calls_function
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+
+  abbrev pub lent_note_gain : (lent : Pointer) (first : ℕ) → Spec
+  lent_note_gain lent first =
+      giving a_size
+        [ (raw_pointer_type, ptr lent), (usize_type, a_usize first) ]
+        (specs.lent lent) λ _. specs.lent lent
+
+  abbrev pub lent_sum : (left : ℕ) (right : ℕ) → Spec
+  lent_sum left right =
+      giving a_size
+        [ (usize_type, a_usize left), (usize_type, a_usize right) ]
+        ftrue λ _. ftrue
+
+  mod _ {uses : List Use} {B : Budget} {τ : Token} {t : Thread} (here : Here uses B t) where
+
+    pub to_lent_note_gain :
+        Lists uses (calls_function contracts.lent-note_gain-contract)
+        → (lent : Pointer) (first : ℕ)
+        → Call B τ t (callee contracts.lent-note_gain-contract) (lent_note_gain lent first)
+    to_lent_note_gain listed lent first =
+        calling here contracts.lent-note_gain-contract (record {}) listed
+          (passing tt (lent_note_gain lent first)) (tt, refl) refl (one_down here)
+          (only_starred (and_scalar here.basics _ (ptr lent) (and_scalar here.basics _
+              (a_usize first) itself))
+                λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_out here.basics a_size)
+
+    pub to_lent_sum :
+        Lists uses (calls_function private_contracts.lent-sum-contract)
+        → (left : ℕ) (right : ℕ)
+        → Call B τ t (callee private_contracts.lent-sum-contract) (lent_sum left right)
+    to_lent_sum listed left right =
+        calling here private_contracts.lent-sum-contract (record {}) listed
+          (passing tt (lent_sum left right)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize left) (and_scalar here.basics _ (a_usize right) itself)
+            ⨾ with_plain λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
+          (any_plain here.basics a_size)
+
+  pub in_lent_note_gain :
+      ((B : Budget) (t : Thread) (here : Here goals.lent-note_gain-uses B t) (τ : Token)
+          (lent : Pointer) (first : ℕ)
+        → Body here τ src.lent-note_gain (lent_note_gain lent first))
+      → goals.lent-note_gain
+  in_lent_note_gain body G B x uses _ _ =
+      starting_plain src.lent-note_gain contracts.lent-note_gain-contract B x refl
+        λ allocates g τ t _ suits typed. do
+          let lent = nth_pointer g.0.values 0
+          let first = nth_number g.0.models 1
+          have [ "pre" ] [ "arguments", "requires", "pre" ] itself
+          are ←
+              learn [ "arguments" ]
+                (arguments_read G [ a_pointer, a_size ] g.0.models g.0.values typed)
+          let here = entered goals.lent-note_gain-uses G uses allocates suits
+          by_body here τ src.lent-note_gain (lent_note_gain lent first) refl refl typed
+              are itself (any_in G a_size)
+              (body B t here τ lent first)
+
