@@ -15,8 +15,8 @@
 如果你想支持 Bob 的后续开发，欢迎[请我喝杯咖啡](https://buymeacoffee.com/bndrw88)。
 有关安装配置和功能的问题，请参阅 [FAQ](docs/FAQ.md)。
 
-- **小巧。** 单个静态二进制文件只有 1,273,785 字节，无需任何依赖。
-- **速度快。** 在 Bob 的 31 个部件基准测试中，速度最高可达 Blender 的 564 倍（平均 258 倍）、
+- **小巧。** 单个静态二进制文件只有 1,265,689 字节，无需任何依赖。
+- **速度快。** 在 Bob 的 31 个部件基准测试中，速度最高可达 Blender 的 618 倍（平均 253 倍）、
   Sculta 0.5.1 的 2.9 倍（平均 1.9 倍），详见[测试数据与局限](#基准测试)。
   长脚本也跑得快，在一块板上连续切削 160 次，构建只需约 0.05 秒。
 - **照片级真实感。** CPU 路径追踪器支持 HDRI、物理天空、逼真的金属和玻璃、次表面散射、
@@ -115,7 +115,7 @@ irm https://raw.githubusercontent.com/bndrwe/bob/main/tools/install.ps1 | iex
 以下命令适用于 Linux（另见 [Windows 说明](tools/gpu/README.md)）。
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.1/bob-gpu-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.2/bob-gpu-linux-x86_64
 chmod +x ~/.local/bin/bob-gpu
 bob-gpu devices                             # the cards that it can use
 bob-gpu render --out house.png house.pipe
@@ -130,7 +130,7 @@ Windows 上的 AMD 显卡和其他型号的 AMD 显卡都还没试过，因此�
 以下命令适用于 Linux（另见 [Windows 和 macOS 说明](docs/FBX.md)）。
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.1/bob-fbx-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.2/bob-fbx-linux-x86_64
 chmod +x ~/.local/bin/bob-fbx
 bob-fbx eval --scene --out scene.fbx scene.pipe
 ```
@@ -204,7 +204,10 @@ bob spec        # the language; bob spec gear for one name, bob spec all for eve
   还支持 `connected`、`grounded`、`swing_clear` 和 `slide_clear` 等检查，也能检查尺寸、体积和截面。
 - **UV。** `unwrap()` 会把部件展开到平面上，方便贴图。导出的 GLB 会保留 UV。
 - **毛发与草。** `part | fur(length=, density=, curl=)` 会在渲染时生成一根根毛发，用来表现皮毛、草地、地毯或绒毛。
-  它们会随姿态变化，也会在 `wind()` 产生的风中弯曲。导出的 GLB、STL 和 OBJ 文件不包含这些毛发。
+  它们会随姿态变化，也会在 `wind()` 产生的风中弯曲。默认只导出不带毛发的部件。
+  用 `fur(export=true)` 可一并导出约 20,000 根毛发（用 `export=N` 指定其他数量）。
+  导出时，毛发会加粗并转成封闭的管状几何体，最多有八种颜色，在 GLB 中占 6 到 7 MB。
+  这些毛发是 GLB 网格的一部分，会随骨骼运动。实际打印时，大部分毛发仍然过细。
 - **天气。** `snow()`、`rain()` 和 `fog()` 按真实的尺寸和速度模拟雪、雨和雾。雨水会打湿朝上的表面并形成水洼。
   场景中的灯光和阳光会照亮这些天气效果，形成光晕和光束。毛发和天气均由 CPU 渲染。
 - **建筑。** `mat("windows")` 能在玻璃后面布置房间和灯具，`grime=` 能让砖墙和混凝土显出陈旧感。
@@ -292,24 +295,24 @@ Blender 插件 `tools/blender/bob_import.py` 能把这些着色器和实拍贴�
 
 | | Bob | Sculta 0.5.1 | Blender 4.0.2 |
 |---|---|---|---|
-| 全程耗时（启动、构建、保存 GLB） | 2.44 ms | 4.75 ms（Bob 的 1.9 倍） | 630 ms（Bob 的 258 倍） |
-| 仅建模耗时 | 0.94 ms | 1.83 ms（Bob 的 2.0 倍） | 29.0 ms（Bob 的 31 倍） |
-| 峰值内存 | 1.76 MB | 8.04 MB（Bob 的 4.6 倍） | 222 MB（Bob 的 126 倍） |
-| 冷启动 | 1.06 ms | 1.73 ms | 452 ms |
+| 全程耗时（启动、构建、保存 GLB） | 2.45 ms | 4.74 ms（Bob 的 1.9 倍） | 620 ms（Bob 的 253 倍） |
+| 仅建模耗时 | 0.92 ms | 1.80 ms（Bob 的 2.0 倍） | 28.3 ms（Bob 的 31 倍） |
+| 峰值内存 | 1.76 MB | 8.01 MB（Bob 的 4.5 倍） | 223 MB（Bob 的 127 倍） |
+| 冷启动 | 0.80 ms | 1.65 ms | 412 ms |
 | 程序大小 | 1.27 MB | 7.28 MB | 149 MB，另有 466 MB 的库文件 |
 | 脚本长度（单词和符号数） | 70 | 70（同一份脚本） | 719（含必需的 bpy 辅助函数） |
 | 封闭实体 | 32 / 32 | 32 / 32 | 32 / 32 |
 
-在全部 31 个部件上，Bob 都比 Sculta 快，速度为后者的 1.4 至 2.9 倍。
-按全程耗时比较，Bob 在每个部件上也都比 Blender 快，速度为后者的 83 至 564 倍。
+在全部 31 个部件上，Bob 都比 Sculta 快，速度为后者的 1.2 至 2.9 倍。
+按全程耗时比较，Bob 在每个部件上也都比 Blender 快，速度为后者的 79 至 618 倍。
 由于使用共享机器，单个部件的速度比会有一定波动。这些是 Bob 自己的测试部件，体量小、构建快，因此 Blender 的耗时主要花在启动上。
 
 以下在 Bob 和 Sculta 0.5.1 上原样运行相同脚本，统计从启动到保存 GLB 的耗时，取几何平均值。
 
 | | 速度比（Bob / Sculta） | Bob 更快的用例数 |
 |---|---|---|
-| Sculta 自己的切削测试 | 2.1 倍 | 8 / 8 |
-| Sculta 的 100 个较大模型，每个最多 30 个部件 | 1.9 倍 | 100 / 100 |
+| Sculta 自己的切削测试 | 2.2 倍 | 8 / 8 |
+| Sculta 的 100 个较大模型，每个最多 30 个部件 | 2.0 倍 | 100 / 100 |
 | 规模递增的脚本（切削、合并、球体、循环） | 2.1 倍 | 18 / 18 |
 
 给含 400 个点的轮廓倒角约需 0.01 秒。在一块板上开四个 64 边形孔并应用 `bevel(all)`，构建约需 0.03 秒，孔沿保持精确。
@@ -345,6 +348,7 @@ Bob 使用 Anthropic 开发的、经过形式化验证的系统编程语言 [Rat
   `bazel build //:bob_proved` 会证明所有运算符、索引访问、类型转换和浮点运算都是安全的。
   如果边界取决于输入，`src/at.rt` 和 `src/conv.rt` 会在运行时检查，越界时像 Rust 一样触发 panic。
 - `kernel/` 中的 Rattle 代码为封闭实体检查和 GLB 容器提供了经过证明的契约。详见 [kernel/README.md](kernel/README.md)。
+- `heap/` 包含 Rattle 库中内存分配器的精简版及其形式化证明。详见 [heap/README.md](heap/README.md)。
 
 ```sh
 ln -s /path/to/rattle third_party/rattle   # a checkout of anthropics/rattle, with build/rattle bootstrapped
