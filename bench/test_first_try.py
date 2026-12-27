@@ -126,6 +126,32 @@ class FirstTry(unittest.TestCase):
         self.warned("a = box(1)\nb = box(1, at=(1.001,0,0))\n",
                     'parts "a" and "b" almost touch (gap 0.0010); join them with add() or move one')
 
+    def test_gap_check_shown_parts(self):
+        near = 'a = box(1)\nb = box(1, at=(1.01,0,0))\n'
+        eight = near + ''.join(f'p{i} = box(1, at=({3*i+5},0,0))\n' for i in range(6))
+        nine = eight + 'p6 = box(1, at=(23,0,0))\n'
+        checked = self.ok(eight, "--full")
+        self.assertIn("gap 0.0100", checked["warnings"][0])
+        self.assertEqual(checked["gap_check"], dict(tested=1, screened=27, skipped=0))
+        self.assertNotIn("gap_check", self.ok(eight))
+        skipped = self.ok(nine, "--strict")
+        self.assertNotIn("warnings", skipped)
+        self.assertEqual(skipped["gap_check"], dict(tested=0, screened=0, skipped=36, reason="part_limit"))
+        # The joined pair replaces two inputs, leaving eight shown parts again.
+        joined = self.ok(nine + 'pair = join(p0,p1)\n', "--full")
+        self.assertEqual(joined["gap_check"], checked["gap_check"])
+        self.assertEqual(joined["warnings"], checked["warnings"])
+
+    def test_gap_check_vertex_limit(self):
+        large = 'a = cyl(0.5,1,segs=500)\nb = cyl(0.5,1,segs=500,at=(1.01,0,0))\n'
+        mixed = self.ok(large + 'c = box(1,at=(-1.01,0,0))\n')
+        self.assertIn('"a" and "c" almost touch', mixed["warnings"][0])
+        self.assertEqual(mixed["gap_check"], dict(tested=1, screened=1, skipped=1, reason="vertex_limit"))
+        self.assertEqual(self.ok(large.replace("500", "499"), "--full")["gap_check"],
+                         dict(tested=1, screened=0, skipped=0))
+        self.assertEqual(self.ok(large.replace("1.01", "4"), "--full")["gap_check"],
+                         dict(tested=0, screened=1, skipped=0))
+
     def test_a_piece_held_twice(self):
         half = "_h = box(1, at=(3,0,0))\n"
         self.warned(half + "a = join(_h, _h | mirror(x))", "doubled", "mirror()")

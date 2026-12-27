@@ -4614,13 +4614,21 @@ fn hue(name: &str, c: V3, known: bool) -> Option<V3> {
     if hit { Some(out.mul_far(k).min(V3::splat(rl(0.9)))) } else { None }
 }
 
+#[derive(Drop)]
+pub struct GapCheck {
+    pub tested: usize,
+    pub screened: usize,
+    pub skipped: usize,
+    pub part_limit: bool,
+}
+
 /// The warnings of a finished run: `out`, those found while running, then each shown part left
 /// empty, then each pair of shown parts (not used in another) that come within 2% of the
 /// smaller one's size without touching or overlapping, like a handle ending just off its cup:
 /// most likely a mistake. The pairs share one warning, and are skipped above 8 shown parts and for
 /// large meshes. A part with faces that lie on others, the same way round, holds something twice.
 #[inline(never)]
-pub fn warnings(sc: &Scene, mut out: Vec<String>) -> Vec<String> {
+pub fn warnings(sc: &Scene, mut out: Vec<String>, gaps: &mut GapCheck) -> Vec<String> {
     let ps = &sc.parts;
     for (n, m) in ps {
         let bad = if m.faces.is_empty() {
@@ -4634,15 +4642,20 @@ pub fn warnings(sc: &Scene, mut out: Vec<String>) -> Vec<String> {
             out.put(cat!(w!("part \""), n, w!("\" is "), bad));
         }
     }
+    let shown = ps.iter().filter(|p| sc.shown(&p.0)).count();
+    if shown > 8 {
+        gaps.part_limit = true;
+        gaps.skipped = shown.times(shown.minus(1)) / 2;
+        return out;
+    }
     let (mut near, mut pairs) = (String::new(), 0usize);
-    let few = ps.iter().filter(|p| sc.shown(&p.0)).count() <= 8;
     let mut tris = Vec::new();
     while tris.len() < ps.len() {
         calm();
         tris.push((Vec::new(), Vec::new()));
     }
     let mut i = 0;
-    while few && i < ps.len() {
+    while i < ps.len() {
         let (na, a) = ps.far(i);
         let mut j = i.up();
         while j < ps.len() {
@@ -4650,24 +4663,27 @@ pub fn warnings(sc: &Scene, mut out: Vec<String>) -> Vec<String> {
             let (al, ah) = a.bbox();
             let (bl, bh) = b.bbox();
             let t = fmin(ah.sub(al).len(), bh.sub(bl).len()) * 0.02;
-            if sc.shown(na)
-                && sc.shown(nb)
-                && boxes_overlap(al, ah, bl, bh, t)
-                && a.verts.len().times(b.verts.len()) < 1000000
-            {
-                // Each part is cut into triangles once.
-                for k in [i, j] {
-                    if tris.far(k).0.is_empty() {
-                        renew(tris.at_mut(k), ps.far(k).1.tri_mesh());
+            if sc.shown(na) && sc.shown(nb) {
+                if !boxes_overlap(al, ah, bl, bh, t) {
+                    gaps.screened = gaps.screened.up();
+                } else if a.verts.len().times(b.verts.len()) >= 1000000 {
+                    gaps.skipped = gaps.skipped.up();
+                } else {
+                    gaps.tested = gaps.tested.up();
+                    // Each part is cut into triangles once.
+                    for k in [i, j] {
+                        if tris.far(k).0.is_empty() {
+                            renew(tris.at_mut(k), ps.far(k).1.tri_mesh());
+                        }
                     }
-                }
-                let d = clearance(tris.far(i), tris.far(j), t, t * 1e-4);
-                if d > t * 1e-4 && d < t && !any_inside(a, b) && !any_inside(b, a) {
-                    pairs = pairs.up();
-                    if pairs < 4 {
-                        put!(near, if pairs > 1 { ", \"" } else { "parts \"" }, na, w!("\" and \""), nb, t!("\" almost touch (gap "), Fixed(d, 4), ')');
-                    } else if pairs == 4 {
-                        put!(near, w!(" and more pairs"));
+                    let d = clearance(tris.far(i), tris.far(j), t, t * 1e-4);
+                    if d > t * 1e-4 && d < t && !any_inside(a, b) && !any_inside(b, a) {
+                        pairs = pairs.up();
+                        if pairs < 4 {
+                            put!(near, if pairs > 1 { ", \"" } else { "parts \"" }, na, w!("\" and \""), nb, t!("\" almost touch (gap "), Fixed(d, 4), ')');
+                        } else if pairs == 4 {
+                            put!(near, w!(" and more pairs"));
+                        }
                     }
                 }
             }
