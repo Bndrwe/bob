@@ -1826,6 +1826,109 @@ def run_candidate_suite(runner, fx, colors, args, *, use_metal):
             "drop_ink_color_cpu": {"mae": round(d_col["mae"], 4), "max_abs": d_col["max_abs"]},
         }
 
+    # --- 10d. Rotated object-space substrates preserve rotation frame under ink_tex ---
+    if want("rotated_substrate"):
+        ink_col = args.ink_color_arg
+        satin_r = args.satin_rough
+        rig_rp = (
+            'world(color=(0.75,0.78,0.82),strength=0.9)\n'
+            'light("area",at=(-1.4,-2.4,1.6),look=(0,0,0),size=(2.0,1.2),power=45)\n'
+            'light("area",at=(1.6,-2.0,1.0),look=(0,0,0),size=(1.4,1.0),power=25)\n'
+            'camera((0,-2.6,0.0),(0,0,0),fov=42)\n'
+            f'render(size=(64,64),spp={max(spp, 16)},bounces=3,seed=19,threads=1,denoise=false,exposure=0,bloom=0,transparent=false,ground=false)\n'
+        )
+        rig_rb = (
+            'world(color=(0.55,0.57,0.60),strength=0.75)\n'
+            'light("area",at=(-1.4,-1.8,1.8),look=(0,0,0.7),size=(2.0,0.6),power=70)\n'
+            'light("area",at=(1.5,-1.5,1.1),look=(0,0,0.7),size=(1.6,0.5),power=45)\n'
+            'camera((0,-1.85,1.95),(0,0,0.7),fov=42)\n'
+            f'render(size=(64,64),spp={max(spp, 16)},bounces=3,seed=31,threads=1,denoise=false,exposure=0,bloom=0,transparent=false,ground=false)\n'
+        )
+        rot_cases = [
+            ("stripes_rot", 'load("plate_uv.obj") | rot(30,30,25)', 'color=(0.9,0.2,0.1),color2=(0.95,0.95,0.95),shader="stripes",scale=12,roughness=0.6', rig_rp),
+            ("checker_rot", 'load("plate_uv.obj") | rot(30,30,25)', 'color=(0.1,0.2,0.8),color2=(0.95,0.92,0.85),shader="checker",scale=8,roughness=0.6', rig_rp),
+            ("sunburst_rot", 'load("cyl_uv.obj") | rot(30,30,25)', 'color=(0.82,0.84,0.88),metallic=1,roughness=0.22,aniso=0.92,brush="sunburst"', rig_rb),
+            ("spun_rot", 'load("cyl_uv.obj") | rot(30,30,25)', 'color=(0.82,0.84,0.88),metallic=1,roughness=0.22,aniso=0.92,brush="spun"', rig_rb),
+            ("gradient_rot", 'load("plate_uv.obj") | rot(30,30,25)', 'color=(0.1,0.2,0.8),color2=(0.9,0.6,0.1),shader="gradient",roughness=0.6', rig_rp),
+            ("brick_rot_tilted", 'load("plate_uv.obj") | rot(30,30,25)', 'color=(0.7,0.25,0.2),color2=(0.85,0.82,0.78),shader="brick",scale=8,roughness=0.7', rig_rp),
+            ("brick_rot_z", 'load("plate_uv.obj") | rot(0,0,25)', 'color=(0.7,0.25,0.2),color2=(0.85,0.82,0.78),shader="brick",scale=8,roughness=0.7', rig_rp),
+            ("albedo_tex_rot", 'load("plate_uv.obj") | rot(30,30,25)', 'texture="exist_albedo.png",roughness=0.6', rig_rp),
+            ("normal_tex_rot", 'load("plate_uv.obj") | rot(30,30,25)', 'color=(0.9,0.2,0.1),color2=(0.95,0.95,0.95),shader="stripes",scale=12,normal_tex="exist_normal.png",bump=1.0,roughness=0.6', rig_rp),
+        ]
+        rot_report = {"transparent_vs_bare": {}, "opaque_vs_ref": {}, "partial_vs_bare": {}}
+        bare_rot = {}
+        for rname, mesh_expr, mat_expr, rig_r in rot_cases:
+            bc, bg = render_pair(f"rot_{rname}_bare", f'p = {mesh_expr} | mat({mat_expr})\n{rig_r}')
+            tc, tg = render_pair(
+                f"rot_{rname}_trans",
+                f'p = {mesh_expr} | mat({mat_expr}, {ink}="all_trans_hidden.png", uv=true)\n{rig_r}',
+                check_auto=True,
+            )
+            mc = metrics(bc, tc)
+            check(mc["mae"] < 0.5 and mc["max_abs"] <= 2, f"rotated {rname} all-trans ink altered bare substrate (CPU): {mc}")
+            entry = {"cpu": {"mae": round(mc["mae"], 5), "max_abs": mc["max_abs"]}}
+            if use_metal:
+                mg = metrics(bg, tg)
+                check(mg["mae"] < 1.0 and mg["max_abs"] <= 4, f"rotated {rname} all-trans ink altered bare substrate (Metal): {mg}")
+                entry["metal"] = {"mae": round(mg["mae"], 5), "max_abs": mg["max_abs"]}
+            rot_report["transparent_vs_bare"][rname] = entry
+            bare_rot[rname] = (bc, bg)
+
+        # Transparent ink_tex + ink_color on rotated stripes & sunburst must also match bare.
+        for rname, mesh_expr, mat_expr, rig_r in rot_cases:
+            if rname not in ("stripes_rot", "sunburst_rot"):
+                continue
+            bc, bg = bare_rot[rname]
+            tcc, tcg = render_pair(
+                f"rot_{rname}_trans_col",
+                f'p = {mesh_expr} | mat({mat_expr}, {ink}="mask_all_trans_black.png", {ink_col}="#f5f0e6", uv=true)\n{rig_r}',
+            )
+            mc = metrics(bc, tcc)
+            check(mc["mae"] < 0.5 and mc["max_abs"] <= 2, f"rotated {rname} all-trans + {ink_col} altered bare substrate (CPU): {mc}")
+            if use_metal:
+                mg = metrics(bg, tcg)
+                check(mg["mae"] < 1.0 and mg["max_abs"] <= 4, f"rotated {rname} all-trans + {ink_col} altered bare substrate (Metal): {mg}")
+
+            # Fix bevel radius on both sides because auto-bevel uses the part's AABB, which differs
+            # between a substrate that turns() and a plain sk=0 dielectric reference that does not.
+            oc, og = render_pair(
+                f"rot_{rname}_opaque",
+                f'p = {mesh_expr} | mat({mat_expr}, round=0.005, {ink}="opaque_teal.png", uv=true)\n{rig_r}',
+            )
+            rc, rg = render_pair(
+                f"rot_{rname}_satin_ref",
+                f'p = {mesh_expr} | mat(color="#2891aa", metallic=0, roughness={satin_r}, ior=1.5, round=0.005)\n{rig_r}',
+            )
+            omc = metrics(oc, rc)
+            check(omc["mae"] < 0.8 and omc["max_abs"] <= 3, f"rotated {rname} opaque ink != dielectric satin ref (CPU): {omc}")
+            o_entry = {"cpu_mae": round(omc["mae"], 5), "cpu_max": omc["max_abs"]}
+            if use_metal:
+                omg = metrics(og, rg)
+                check(omg["mae"] < 2.0 and omg["psnr"] > 33.0, f"rotated {rname} opaque ink != dielectric satin ref (Metal): {omg}")
+                o_entry["metal_mae"] = round(omg["mae"], 5)
+                o_entry["metal_max"] = omg["max_abs"]
+            rot_report["opaque_vs_ref"][rname] = o_entry
+
+            pc, pg = render_pair(
+                f"rot_{rname}_partial",
+                f'p = {mesh_expr} | mat({mat_expr}, {ink}="partial_hidden_mag.png", uv=true)\n{rig_r}',
+            )
+            pmc = metrics(bc, pc)
+            check(pmc["mae"] > 1.0, f"rotated {rname} partial ink had no visible effect (CPU): {pmc}")
+            p_entry = {"cpu_mae": round(pmc["mae"], 5), "cpu_max": pmc["max_abs"]}
+            if use_metal:
+                pmg = metrics(bg, pg)
+                check(pmg["mae"] > 1.0, f"rotated {rname} partial ink had no visible effect (Metal): {pmg}")
+                p_entry["metal_mae"] = round(pmg["mae"], 5)
+                p_entry["metal_max"] = pmg["max_abs"]
+            rot_report["partial_vs_bare"][rname] = p_entry
+
+        # Confirm non-ink normal_tex keeps its existing world-space behaviour on rotated stripes.
+        non_ink_diff = metrics(bare_rot["stripes_rot"][0], bare_rot["normal_tex_rot"][0])
+        check(non_ink_diff["mae"] > 1.0, f"non-ink normal_tex unexpectedly altered existing turns() behavior: {non_ink_diff}")
+        rot_report["non_ink_stripes_vs_normal_tex_cpu"] = {"mae": round(non_ink_diff["mae"], 4), "max_abs": non_ink_diff["max_abs"]}
+        report["groups"]["rotated_substrate"] = {"status": "PASS", **rot_report}
+
     # --- 11. Existing materials preserved (no ink_tex) ---
     if want("existing"):
         rig_e = plate_rig(64, 64, max(spp, 12))
