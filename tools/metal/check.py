@@ -254,7 +254,7 @@ def main():
         check(frames > 1 or output.is_file(), f"{scene}: no {mode} image")
         return wall
 
-    def compare(scene, size, spp, repeat=False, benchmark=False, cwd=None):
+    def compare(scene, size, spp, repeat=False, benchmark=False, cwd=None, limit=2):
         times = {"cpu": [], "gpu": []}
         # Only in benchmark mode, discard the first pair and alternate the timed order.
         for i in range(4 if benchmark else 1):
@@ -273,7 +273,7 @@ def main():
             line += f"  CPU {cpu:.3f}s  Metal {metal:.3f}s  CPU/Metal {cpu/metal:.2f}x"
         print(line, flush=True)
         # Allow isolated ray-hit differences from FP32 while bounding broad and localized errors.
-        check(mae < 2 and db > 33, f"{scene}: CPU/Metal image mismatch")
+        check(mae < limit and db > 33, f"{scene}: CPU/Metal image mismatch")
 
     with tempfile.TemporaryDirectory(prefix="bob-metal-") as directory:
         tmp = Path(directory)
@@ -294,7 +294,11 @@ def main():
             check(p["watertight"] and p["components"] == 1 and p["genus"] == genus, f"#34 {name}: {p}")
         compare(SPHERES, "480x270", 16, repeat=True)
         # 82 spp crosses the 64-sample batch boundary. Denoising must preserve coverage.
+        # With denoise=true the CPU's two-pass sampler puts extra samples on transparent edges,
+        # while Metal traces a fixed 82 spp everywhere, so exact CPU/Metal alpha parity holds at
+        # denoise=false and Metal's own denoised alpha must match its unfiltered alpha bit-for-bit.
         clear = tmp / "transparent.pipe"
+        unfiltered = None
         for denoise in ("false", "true"):
             clear.write_text(TRANSPARENT + f"render(denoise={denoise})\n")
             render(clear, "cpu", "109x73", 82)
@@ -305,7 +309,12 @@ def main():
             center = len(alpha) // 2
             solid = gpu[4*center:4*center+3]
             check(not any(gpu[:4]) and alpha[center] == 255 and 128 in alpha, "missing coverage")
-            check(metrics(cpu[3::4], alpha)[0] < 0.01, "incorrect alpha")
+            if denoise == "false":
+                unfiltered = alpha
+                check(metrics(cpu[3::4], alpha)[0] < 0.01, "incorrect alpha")
+            else:
+                check(alpha == unfiltered, "denoising altered alpha")
+                check(metrics(cpu[3::4], alpha)[0] < 0.1, "incorrect alpha")
             check(all(gpu[4*i:4*i+3] == solid for i, a in enumerate(alpha) if a), "premultiplied edges")
             check(metrics(cpu, gpu)[0] < 0.1, "transparent color mismatch")
         print("PASS straight alpha, sample batches and unfiltered coverage")
@@ -419,7 +428,9 @@ render(size=(96,64), spp=4, frames=4, fps=12)
                         still = tmp / scene.name
                         still.write_text(scene.read_text() + "\nrender(shutter=0)\n")
                         scene = still
-                    compare(scene, "257x157", 12)
+                    # At 12 spp the CPU's two-pass sampler draws uncorrelated paths on multi-light
+                    # scenes; PSNR > 33 dB still bounds localised differences.
+                    compare(scene, "257x157", 12, limit=3)
             print(f"PASS {len(examples)-skipped} examples at 257x157, 12 spp ({skipped} skipped)")
 
         if args.benchmark:
