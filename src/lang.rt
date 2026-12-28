@@ -16,6 +16,7 @@ use crate::mend::*;
 use crate::nedo;
 use crate::unwrap::unwrap;
 use crate::ops;
+use crate::retopo;
 use crate::rig::{self, Rig};
 use std::sync::Arc;
 use crate::num::parse_f64;
@@ -3853,7 +3854,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -3962,9 +3963,17 @@ impl Interp {
             }
             /* subsurf subdivide */ 17 | 18 => {
                 let l = count_of(a, 1, w!("levels"), rl(1.0), 0.0, 4.0)?;
+                let smooth = if k == 18 { a.boolean(2, w!("smooth"), true) } else { a.boolean(99, w!("smooth"), true) };
                 // crease= an angle in degrees, or true for Sculta's 20 (true reads as 1).
-                let c = a.num(2, w!("crease"), rl(0.0));
-                ops::subsurf(&m, l, if c == rl(1.0) { rl(20.0) } else { c })
+                let c = a.num(if k == 18 { 3 } else { 2 }, w!("crease"), rl(0.0));
+                if !c.is_finite() || c < rl(0.0) || c > rl(180.0) {
+                    return Err(m!("subdivide: crease must be 0..180").fail());
+                }
+                let (out, capped) = retopo::subdivide(&m, l, smooth, if c == rl(1.0) { rl(20.0) } else { c });
+                if capped {
+                    self.note(words!(m!("subdivide stopped before exceeding 200000 tris")));
+                }
+                out
             }
             /* align */ 19 => {
                 let ax = a.axis(1, 2);
@@ -4274,6 +4283,40 @@ impl Interp {
                 nedo::solve(&mut m, &collider, mdl, is_cloth, steps, gravity, stiffness, margin, layers)?;
                 let_go(collider);
                 m
+            }
+            /* smooth_mesh */ 49 => {
+                let it = a.num(1, w!("iters"), rl(5.0));
+                let lam = a.num(2, w!("lambda"), rl(0.5));
+                let mu = a.num(3, w!("mu"), rl(-0.53));
+                if !(it.is_finite() && it == it.floor() && it >= rl(0.0) && it <= rl(64.0)
+                    && lam.is_finite() && lam > rl(0.0) && lam <= rl(1.0)
+                    && mu.is_finite() && mu >= rl(-1.0) && mu < rl(0.0))
+                {
+                    return Err(m!("smooth_mesh: iters 0..64, 0 < lambda <= 1, -1 <= mu < 0").fail());
+                }
+                retopo::smooth_mesh(&mut m, it.to_usize(), lam, mu);
+                m
+            }
+            /* retopo */ 50 => {
+                let tt = a.num(1, w!("target_tris"), rl(0.0));
+                let ratio = a.num(2, w!("ratio"), rl(0.5));
+                let voxel = a.num(3, w!("voxel"), rl(0.0));
+                let si = a.num(4, w!("smooth_iters"), rl(4.0));
+                if !(tt.is_finite() && tt == tt.floor() && tt >= rl(0.0) && tt <= rl(1_000_000.0)
+                    && ratio.is_finite() && ratio > rl(0.0) && ratio <= rl(1.0)
+                    && voxel.is_finite() && voxel >= rl(0.0)
+                    && si.is_finite() && si == si.floor() && si >= rl(0.0) && si <= rl(64.0))
+                {
+                    return Err(m!("retopo: target_tris >= 0, 0 < ratio <= 1, voxel >= 0, smooth_iters 0..64").fail());
+                }
+                let (out, stuck, lost) = retopo::retopo(&m, tt.to_usize(), ratio, voxel, si.to_usize(), &mut self.scene.warn)?;
+                if stuck {
+                    self.note(words!(m!("decimate stopped early to keep the part whole")));
+                }
+                if lost {
+                    self.note(words!(m!("decimate changed the shape: use more faces")));
+                }
+                out
             }
             _ => m,
         }))

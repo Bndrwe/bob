@@ -335,10 +335,11 @@ pub fn check(sc: &Scene, reports: &[Report], ridx: &[usize], domain: u8) -> Lint
             );
         }
 
-        // Check 2 & Check 4.
+        // Check 2, Check 4 & topology_qa.
         if !emp {
             check_sharp(name, m, r, *los.at(si), *his.at(si), &mut issues);
             check_silhouette(name, m, r, *los.at(si), *his.at(si), m_scale, &mut issues);
+            crate::retopo::check_topology_qa(name, m, r, *los.at(si), *his.at(si), &mut issues);
         }
 
         // Check 3b: XY unsupported cantilever >50% of span over supporters.
