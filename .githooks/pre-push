@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Local pre-push gate (<2s, diff-filtered). Zero new GitHub Actions workflows.
+set -euo pipefail
+
+START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+# 1. Determine base ref for diff filtering
+if git rev-parse --verify '@{u}' >/dev/null 2>&1; then
+  BASE='@{u}'
+elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+  BASE="$(git merge-base HEAD origin/main)"
+elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+  BASE='HEAD~1'
+else
+  BASE="$(git hash-object -t tree /dev/null)"
+fi
+
+CHANGED="$(git diff --name-only --diff-filter=ACMRT "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=ACMRT "$BASE" HEAD)"
+ADDED="$(git diff --name-only --diff-filter=A "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=A "$BASE" HEAD)"
+DELETED="$(git diff --name-only --diff-filter=D "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=D "$BASE" HEAD)"
+
+fail() {
+  echo "FAIL pre-push: $1" >&2
+  exit 1
+}
+
+# 2. Zero new GitHub Actions workflows
+if echo "$ADDED" | grep -q '^\.github/workflows/'; then
+  fail "new workflow under .github/workflows/ is forbidden by Swarm v3 policy"
+fi
+
+# 3. License & artifact hygiene
+if echo "$DELETED" | grep -qx 'LICENSE'; then
+  fail "LICENSE file cannot be deleted"
+fi
+if echo "$CHANGED" | grep -qE '(^graphify-out/|^target/|\.cbm\.db$|^/tmp/bob-runs)'; then
+  fail "cache/temp artifact detected in push diff"
+fi
+
+# 4. Reject large binaries >5MB in changed files
+MAX_BYTES=$((5 * 1024 * 1024))
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  [ -f "$f" ] || continue
+  sz=$(wc -c < "$f" | tr -d ' ')
+  if [ "$sz" -gt "$MAX_BYTES" ]; then
+    fail "file exceeds 5MB limit: $f (${sz} bytes)"
+  fi
+done <<< "$CHANGED"
+
+# 5. Diff-filtered formatting / syntax checks
+RS_FILES="$(echo "$CHANGED" | grep '\.rs$' || true)"
+if [ -n "$RS_FILES" ]; then
+  if [ -f Cargo.toml ] && command -v cargo >/dev/null 2>&1; then
+    cargo fmt --check || fail "cargo fmt --check failed"
+  elif command -v rustfmt >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    rustfmt --edition 2021 --check $RS_FILES || fail "rustfmt --check failed"
+  fi
+fi
+
+PY_FILES="$(echo "$CHANGED" | grep '\.py$' || true)"
+if [ -n "$PY_FILES" ]; then
+  python3 -c 'import ast, pathlib, sys
+for f in sys.argv[1:]:
+    ast.parse(pathlib.Path(f).read_text(encoding="utf-8"), filename=f)
+' $PY_FILES || fail "python syntax check failed"
+fi
+
+# 6. Metal struct field parity check when renderer/Rattle sources change
+if echo "$CHANGED" | grep -qE '^(src/.*\.rt|tools/metal/.*\.rs)$'; then
+  if [ -f tools/metal/check.py ]; then
+    python3 tools/metal/check.py --fields || fail "tools/metal/check.py --fields failed"
+  fi
+fi
+
+END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+ELAPSED=$((END_MS - START_MS))
+COUNT=$(printf '%s\n' "$CHANGED" | sed '/^$/d' | wc -l | tr -d ' ')
+echo "PASS pre-push (${COUNT} file(s) checked in ${ELAPSED}ms)"
