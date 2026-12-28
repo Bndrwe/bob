@@ -233,6 +233,25 @@ render(frames=4, fps=4, size=(480,480))'''
             values = curve.value("KeyValueFloat")
             self.assertEqual((values[0], values[-1]), (first, last))
 
+    def test_indexed_uvs_follow_the_triangulation(self):
+        # Affine UVs let us check every corner, including an added fan centre.
+        for points in [[(0,0), (2,0), (2,2), (1,1), (0,2)],
+                       [(0,0), (1,0), (2,0), (2,2), (0,2)],
+                       [(0,0), (0,2), (2,2), (2,0)]]:
+            vertices = [(x, y, 0) for x, y in points]
+            uv = [(0.1+x/4, 0.8-y/4) for x, y in points]
+            face = list(range(len(points)))
+            script = f"mesh({vertices},[{face}],uvs={uv}) | move(1,2,0)"
+            mesh, = self.export(script).get("Geometry", "Mesh")
+            coords = mesh.value("Vertices")
+            out = mesh["LayerElementUV"].value("UV")
+            for i, index in enumerate(mesh.value("PolygonVertexIndex")):
+                j = 3 * (index if index >= 0 else ~index)
+                self.assertAlmostEqual(out[2*i], 0.1 + (coords[j]/100-1)/4)
+                self.assertAlmostEqual(out[2*i+1], 0.8 - (coords[j+1]/100-2)/4)
+            if len(points) == 4:
+                self.assertEqual(mesh["LayerElementNormal"].value("Normals")[2::3], (-1,) * 6)
+
     def test_open_plane_and_flip(self):
         for op, sign in [("", 1), (" | flip()", -1)]:
             mesh, = self.export("plane(2,4,t=0)" + op).get("Geometry", "Mesh")

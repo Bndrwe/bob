@@ -213,6 +213,28 @@ impl<'a> Near<'a> {
     }
 }
 
+/// Use the actual triangulation, including ears of concave faces. A fan
+/// around an added centroid has its centre first and visits the rim once.
+#[inline(never)]
+pub fn indexed(m: &mut Mesh, vt: &mut Vec<V3>) {
+    let (vs, ts) = m.tri_mesh();
+    let mut out = room(ts.len().times(6));
+    for (i, t) in ts.iter().enumerate() {
+        if t[0] as usize == vt.len() {
+            let mut j = i;
+            let mut sum = V3::zero();
+            while j < ts.len() && ts.at(j)[0] == t[0] {
+                sum = sum.add(*vt.at(ts.at(j)[1] as usize));
+                j = j.up();
+            }
+            vt.put(sum.mul(rl(1.0) / j.minus(i).f64()));
+        }
+        three_more(&mut out, corners(&vs, t));
+        three_more(&mut out, corners(vt, t));
+    }
+    m.mat.set(None, out);
+}
+
 /// Adds the triangles that face `f` of `m` is cut into, with their points and the UVs that `g` gives it of `vt`, to `out`.
 #[inline(never)]
 pub fn face(m: &Mesh, f: &Vec<u32>, g: &Vec<u32>, vt: &Vec<V3>, out: &mut Vec<V3>) {
