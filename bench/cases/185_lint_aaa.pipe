@@ -1,0 +1,42 @@
+# AAA architectural pavilion fixture using stdlib/arch_aaa.pipe — must pass fuzz.py and eval --lint --domain arch with 0 issues.
+# check: all *
+include("stdlib/arch_aaa.pipe")
+
+# Grounded beveled stone plinth (z0=0).
+plinth = box(5.8, 4.6, 0.36, z0=0) | bevel(all, 0.04) | mat("concrete", color="#8c867c", roughness=0.85) | unwrap()
+
+# Main masonry body with recessed front doorway and side/front window cutouts.
+_door_cut = box(1.2, 0.9, 1.95, z0=0.34, at=(0, -2.0, 0))
+_win_cut = box(1.05, 0.9, 1.32, z0=1.28, at=[(-1.65, -2.0, 0), (1.65, -2.0, 0)])
+walls = box(5.4, 4.2, 3.0, z0=0.34) | bevel(all, 0.025) | cut(_door_cut) | cut(_win_cut) | mat("brick", color="#c6b9a2", color2="#9e9585", grime=0.35) | unwrap()
+
+# Corner masonry quoins wrapping all four corners of the walls.
+corner_quoins = join([
+  quoins(height=2.95, width=0.42, short=0.26, course=0.36, gap=0.014, bev=0.012) | move(-2.73, -2.13, 0.35),
+  quoins(height=2.95, width=0.42, short=0.26, course=0.36, gap=0.014, bev=0.012) | rot(0, 0, 90) | move(2.73, -2.13, 0.35),
+  quoins(height=2.95, width=0.42, short=0.26, course=0.36, gap=0.014, bev=0.012) | rot(0, 0, 180) | move(2.73, 2.13, 0.35),
+  quoins(height=2.95, width=0.42, short=0.26, course=0.36, gap=0.014, bev=0.012) | rot(0, 0, 270) | move(-2.73, 2.13, 0.35)
+]) | mat("concrete", color="#b8afa0", roughness=0.8) | unwrap()
+
+# Arched stone voussoirs framing the front entry doorway.
+door_arch = arch_voussoirs(span=1.22, depth=0.36, rise=0.58, count=9, thick=0.22, bev=0.012) | move(0, -2.02, 2.02) | mat("concrete", color="#aea596", roughness=0.78) | unwrap()
+
+# Recessed windows with mullions and projecting sills on front facade.
+windows = join([
+  recessed_window(w=1.08, h=1.36, depth=0.28, frame=0.07, mullion=0.042, sill_out=0.09, bev=0.01) | move(-1.65, -2.06, 1.26),
+  recessed_window(w=1.08, h=1.36, depth=0.28, frame=0.07, mullion=0.042, sill_out=0.09, bev=0.01) | move(1.65, -2.06, 1.26)
+]) | mat("walnut", color="#4e3829", roughness=0.55) | unwrap()
+
+# Half-timbered structural frame across the front facade, split around doorway and clear of windows.
+timber = timber_frame(w=4.74, h=2.95, depth=0.18, post=0.16, brace=true, bev=0.012, door_w=1.28, rail_z=0.72) | move(0, -2.08, 0.35) | mat("wood", color="#5a3f2b", roughness=0.65) | unwrap()
+
+# Beveled gable roof core resting solidly on top of walls.
+roof_core = extrude2d([(-2.35, 0), (2.35, 0), (0, 1.32)], -2.85, 2.85) | bevel(all, 0.03) | rot(90, 0, 90) | move(0, 0, 3.32) | mat("wood", color="#4f3a2a", roughness=0.7) | unwrap()
+
+# Overlapping clay roof tiles on both pitched slopes.
+roof_tiles_front = roof_tiles(span=5.8, slope=2.68, pitch=29.3, cols=10, rows=5, tile_t=0.045, bev=0.008) | move(0, -2.35, 3.30) | mat("clay", color="#9c4a32", roughness=0.72) | unwrap()
+roof_tiles_back = roof_tiles(span=5.8, slope=2.68, pitch=29.3, cols=10, rows=5, tile_t=0.045, bev=0.008) | rot(0, 0, 180) | move(0, 2.35, 3.30) | mat("clay", color="#9c4a32", roughness=0.72) | unwrap()
+
+world(physical=2.0, sun=(-0.55, -0.7, 0.85), strength=1.0)
+camera((5.8, -8.2, 4.0), (0, 0, 2.1), fov=38)
+render(size=(800, 600), spp=32)
