@@ -1,0 +1,424 @@
+// Compositional PBR texture graph (OpenKTG / Werkkzeug3 style, 0B per material in binary).
+// Compiles a semicolon/newline register recipe once to `Vec<Op>` (<=64 ops, <=4096 B), then
+// evaluates per texel on fixed `[Real; 16]` (`r0..r15`) + `[V3; 4]` (`c0..c3`) with 0 alloc/pixel.
+
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64};
+use crate::lang::hex;
+use crate::math::*;
+use crate::mesh::Img;
+use crate::num::parse_f64;
+use crate::texgen::{fbm2, hash2u, init_img, pack_srgb, smoothstep, to_u8, voronoi2, wrap_i};
+use crate::texgen_foliage::{bake_normals, fbm_xy, shrink_alpha_coverage};
+use crate::text::{which, Fail};
+use crate::uv::shrink;
+
+const MAX_RECIPE: usize = 4096;
+const MAX_OPS: usize = 64;
+const OP_FBM: u8 = 0; const OP_RIDGED: u8 = 1; const OP_VORONOI: u8 = 2; const OP_RADIAL: u8 = 3;
+const OP_GRAD: u8 = 4; const OP_BARB: u8 = 5; const OP_WARP: u8 = 6; const OP_REMAP: u8 = 7;
+const OP_ADD: u8 = 8; const OP_MUL: u8 = 9; const OP_MIX: u8 = 10; const OP_MIN: u8 = 11;
+const OP_MAX: u8 = 12; const OP_RAMP: u8 = 13;
+
+#[derive(Clone, Copy)]
+struct Val { reg: u8, lit: Real }
+
+impl Val {
+    #[inline(always)] fn num(x: Real) -> Val { Val { reg: 255, lit: x } }
+    #[inline(always)] fn r(i: u8) -> Val { Val { reg: i, lit: rl(0.0) } }
+    #[inline(always)] fn get(self, regs: &[Real; 16]) -> Real {
+        if self.reg < 16 { *regs.at(self.reg as usize) } else { self.lit }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Op {
+    kind: u8, dst: u8, flags: u8,
+    a: Val, b: Val, c: Val, d: Val, e: Real,
+    c0: V3, c1: V3, c2: V3,
+    px: usize, py: usize, seed: u32,
+}
+
+impl Op {
+    #[inline(always)]
+    fn blank(kind: u8, dst: u8, seed: u32) -> Op {
+        let z = Val::num(rl(0.0));
+        Op { kind, dst, flags: 0, a: z, b: z, c: z, d: z, e: rl(0.0), c0: V3::zero(), c1: V3::zero(), c2: V3::zero(), px: 0, py: 0, seed }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sinks { h: u8, ao: u8, rough: u8, rgb: u8, alpha: u8 }
+
+#[inline(always)]
+fn slice<'a>(s: &'a str, lo: usize, hi: usize) -> &'a str { s.get(lo..hi).unwrap_or("") }
+
+#[inline(never)]
+fn trim<'a>(s: &'a str) -> &'a str {
+    let b = s.as_bytes();
+    let (mut lo, mut hi) = (0usize, b.len());
+    while lo < hi && b.get(lo).is_some_and(|c| *c <= b' ') { lo = lo.up(); }
+    while hi > lo && b.get(hi.minus(1)).is_some_and(|c| *c <= b' ') { hi = hi.minus(1); }
+    slice(s, lo, hi)
+}
+
+#[inline(never)] fn find_byte(s: &str, ch: u8) -> Option<usize> {
+    let b = s.as_bytes();
+    for i in 0..b.len() { if b.get(i) == Some(&ch) { return Some(i); } }
+    None
+}
+#[inline(never)] fn parse_reg(s: &str, prefix: u8, limit: usize) -> Option<u8> {
+    let b = trim(s).as_bytes();
+    if b.len() < 2 || b.len() > 3 || b.first() != Some(&prefix) { return None; }
+    let mut v = 0usize;
+    for i in 1..b.len() {
+        let d = *b.get(i)?;
+        if d < b'0' || d > b'9' { return None; }
+        v = v.times(10).plus((d - b'0') as usize);
+    }
+    if v < limit { Some(v as u8) } else { None }
+}
+#[inline(never)] fn parse_real(s: &str) -> Option<Real> { parse_f64(trim(s)).filter(|f| f.is_finite()).map(rl) }
+#[inline(never)] fn parse_int(s: &str, lo: i64, hi: i64) -> Option<i64> {
+    let x = parse_real(s)?;
+    if x != x.floor() { return None; }
+    let n = x.to_i64_in();
+    if n >= lo && n <= hi { Some(n) } else { None }
+}
+#[inline(never)] fn parse_val(s: &str) -> Option<Val> { parse_reg(s, b'r', 16).map(Val::r).or_else(|| parse_real(s).map(Val::num)) }
+#[inline(never)] fn parse_scale(s: &str) -> Option<Real> { parse_real(s).filter(|x| *x >= rl(0.1) && *x <= rl(256.0)) }
+#[inline(never)] fn period(s: Real) -> usize { if s >= rl(1.0) && (s - s.round()).abs() < rl(1e-5) { s.round().to_usize().max(1) } else { 0 } }
+
+#[inline(never)]
+fn split_args<'a>(s: &'a str, out: &mut [&'a str; 6]) -> Option<usize> {
+    let s = trim(s);
+    if s.is_empty() { return Some(0); }
+    let (b, mut n, mut start) = (s.as_bytes(), 0usize, 0usize);
+    for i in 0..=b.len() {
+        if i == b.len() || b.get(i) == Some(&b',') {
+            if n >= 6 { return None; }
+            let part = trim(slice(s, start, i));
+            if part.is_empty() { return None; }
+            *out.at_mut(n) = part;
+            n = n.up();
+            start = i.up();
+        }
+    }
+    Some(n)
+}
+
+#[inline(never)]
+fn parse_call<'a>(rhs: &'a str) -> Option<(&'a str, &'a str)> {
+    let rhs = trim(rhs);
+    let lp = find_byte(rhs, b'(')?;
+    let b = rhs.as_bytes();
+    if b.last() != Some(&b')') || lp == 0 { return None; }
+    Some((trim(slice(rhs, 0, lp)), slice(rhs, lp.up(), b.len().minus(1))))
+}
+
+#[inline(never)]
+fn err_syn() -> Fail { m!("pbr_graph: invalid recipe syntax, op or bounds").fail() }
+
+#[inline(never)]
+fn compile_assign(lhs: &str, rhs: &str, idx: usize, seed: u32) -> Result<Op, Fail> {
+    let (is_col, dst) = if let Some(r) = parse_reg(lhs, b'r', 16) { (false, r) }
+        else if let Some(c) = parse_reg(lhs, b'c', 4) { (true, c) }
+        else { return Err(err_syn()); };
+    let mut args = [""; 6];
+    let (op_name, arg_str) = parse_call(rhs).ok_or_else(err_syn)?;
+    let argc = split_args(arg_str, &mut args).ok_or_else(err_syn)?;
+    let ok = which(op_name, "fbm ridged voronoi radial grad barb remap add mul mix min max ramp");
+    let mut op = Op::blank(0, dst, hash32(seed ^ (idx as u32).wrapping_mul(0x9E37_79B1)));
+    if is_col {
+        if ok == 12 && (argc == 3 || argc == 4) {
+            op.kind = OP_RAMP;
+            op.a = parse_val(args[0]).ok_or_else(err_syn)?;
+            op.c0 = hex(args[1]).ok_or_else(err_syn)?;
+            op.c1 = hex(args[2]).ok_or_else(err_syn)?;
+            if argc == 4 { op.c2 = hex(args[3]).ok_or_else(err_syn)?; op.flags = 1; }
+            return Ok(op);
+        }
+        if ok == 9 && argc == 3 {
+            op.kind = OP_MIX; op.flags = 2;
+            op.a = Val::r(parse_reg(args[0], b'c', 4).ok_or_else(err_syn)?);
+            op.b = Val::r(parse_reg(args[1], b'c', 4).ok_or_else(err_syn)?);
+            op.c = parse_val(args[2]).ok_or_else(err_syn)?;
+            return Ok(op);
+        }
+        return Err(err_syn());
+    }
+    match ok {
+        0 | 1 if argc == 3 => {
+            let (sx, sy, oct) = (parse_scale(args[0]).ok_or_else(err_syn)?, parse_scale(args[1]).ok_or_else(err_syn)?, parse_int(args[2], 1, 6).ok_or_else(err_syn)?);
+            op.kind = if ok == 0 { OP_FBM } else { OP_RIDGED };
+            (op.a, op.b, op.c, op.px, op.py) = (Val::num(sx), Val::num(sy), Val::num(rl(oct as f64)), period(sx), period(sy));
+        }
+        2 if argc == 4 => {
+            let (sx, sy) = (parse_scale(args[0]).ok_or_else(err_syn)?, parse_scale(args[1]).ok_or_else(err_syn)?);
+            let (md, st) = (parse_int(args[2], 0, 3).ok_or_else(err_syn)?, parse_int(args[3], 0, 1).ok_or_else(err_syn)?);
+            op.kind = OP_VORONOI;
+            (op.a, op.b, op.c, op.d, op.px, op.py) = (Val::num(sx), Val::num(sy), Val::num(rl(md as f64)), Val::num(rl(st as f64)), period(sx), period(sy));
+        }
+        3 if argc == 4 => {
+            let (cx, cy, rx, ry) = (parse_real(args[0]).ok_or_else(err_syn)?, parse_real(args[1]).ok_or_else(err_syn)?, parse_real(args[2]).ok_or_else(err_syn)?, parse_real(args[3]).ok_or_else(err_syn)?);
+            if rx <= rl(0.0) || rx > rl(256.0) || ry <= rl(0.0) || ry > rl(256.0) { return Err(err_syn()); }
+            op.kind = OP_RADIAL;
+            (op.a, op.b, op.c, op.d) = (Val::num(cx), Val::num(cy), Val::num(rx), Val::num(ry));
+        }
+        4 if argc == 3 => {
+            let (ax, fr, ph) = (parse_int(args[0], 0, 3).ok_or_else(err_syn)?, parse_real(args[1]).ok_or_else(err_syn)?, parse_real(args[2]).ok_or_else(err_syn)?);
+            if fr < rl(0.01) || fr > rl(256.0) { return Err(err_syn()); }
+            op.kind = OP_GRAD;
+            (op.a, op.b, op.c) = (Val::num(rl(ax as f64)), Val::num(fr), Val::num(ph));
+        }
+        5 if argc == 4 => {
+            let (fr, sl, rc, md) = (parse_real(args[0]).ok_or_else(err_syn)?, parse_real(args[1]).ok_or_else(err_syn)?, parse_real(args[2]).ok_or_else(err_syn)?, parse_int(args[3], 0, 1).ok_or_else(err_syn)?);
+            if fr < rl(1.0) || fr > rl(256.0) || sl < rl(-8.0) || sl > rl(8.0) || rc < rl(0.001) || rc > rl(0.5) { return Err(err_syn()); }
+            op.kind = OP_BARB;
+            (op.a, op.b, op.c, op.d) = (Val::num(fr), Val::num(sl), Val::num(rc), Val::num(rl(md as f64)));
+        }
+        6 if argc == 5 => {
+            op.kind = OP_REMAP;
+            op.a = parse_val(args[0]).ok_or_else(err_syn)?;
+            op.b = Val::num(parse_real(args[1]).ok_or_else(err_syn)?);
+            op.c = Val::num(parse_real(args[2]).ok_or_else(err_syn)?);
+            op.d = Val::num(parse_real(args[3]).ok_or_else(err_syn)?);
+            op.e = parse_real(args[4]).ok_or_else(err_syn)?;
+        }
+        7 | 8 | 10 | 11 if argc == 2 => {
+            op.kind = if ok == 7 { OP_ADD } else if ok == 8 { OP_MUL } else if ok == 10 { OP_MIN } else { OP_MAX };
+            op.a = parse_val(args[0]).ok_or_else(err_syn)?;
+            op.b = parse_val(args[1]).ok_or_else(err_syn)?;
+        }
+        9 if argc == 3 => {
+            op.kind = OP_MIX;
+            op.a = parse_val(args[0]).ok_or_else(err_syn)?;
+            op.b = parse_val(args[1]).ok_or_else(err_syn)?;
+            op.c = parse_val(args[2]).ok_or_else(err_syn)?;
+        }
+        _ => return Err(err_syn()),
+    }
+    Ok(op)
+}
+
+#[inline(never)]
+fn compile(recipe: &str, seed: u32) -> Result<(Vec<Op>, Sinks), Fail> {
+    if recipe.is_empty() || recipe.len() > MAX_RECIPE {
+        return Err(m!("pbr_graph: recipe must be 1..=4096 bytes").fail());
+    }
+    let mut ops: Vec<Op> = Vec::new();
+    let mut sinks = Sinks { h: 255, ao: 255, rough: 255, rgb: 255, alpha: 255 };
+    let (b, mut stmts, mut start) = (recipe.as_bytes(), 0usize, 0usize);
+    for i in 0..=b.len() {
+        calm();
+        if i < b.len() && b.get(i) != Some(&b';') && b.get(i) != Some(&b'\n') && b.get(i) != Some(&b'\r') { continue; }
+        let stmt = trim(slice(recipe, start, i));
+        start = i.up();
+        if stmt.is_empty() { continue; }
+        stmts = stmts.up();
+        if let Some(eq) = find_byte(stmt, b'=') {
+            let (lhs, rhs) = (trim(slice(stmt, 0, eq)), trim(slice(stmt, eq.up(), stmt.len())));
+            let sk = which(lhs, "h ao rough rgb alpha");
+            if sk != usize::MAX {
+                if sk == 3 { sinks.rgb = parse_reg(rhs, b'c', 4).ok_or_else(err_syn)?; }
+                else {
+                    let r = parse_reg(rhs, b'r', 16).ok_or_else(err_syn)?;
+                    if sk == 0 { sinks.h = r; } else if sk == 1 { sinks.ao = r; } else if sk == 2 { sinks.rough = r; } else { sinks.alpha = r; }
+                }
+                continue;
+            }
+            if ops.len() >= MAX_OPS { return Err(m!("pbr_graph: at most 64 ops per recipe").fail()); }
+            ops.put(compile_assign(lhs, rhs, ops.len(), seed)?);
+        } else {
+            let mut args = [""; 6];
+            let (op_name, arg_str) = parse_call(stmt).ok_or_else(err_syn)?;
+            let argc = split_args(arg_str, &mut args).ok_or_else(err_syn)?;
+            let sk = which(op_name, "warp alpha");
+            if sk == 0 && (argc == 0 || argc == 3) {
+                if ops.len() >= MAX_OPS { return Err(m!("pbr_graph: at most 64 ops per recipe").fail()); }
+                let mut op = Op::blank(OP_WARP, 0, 0);
+                if argc == 0 { op.flags = 4; }
+                else {
+                    op.a = Val::r(parse_reg(args[0], b'r', 16).ok_or_else(err_syn)?);
+                    op.b = Val::r(parse_reg(args[1], b'r', 16).ok_or_else(err_syn)?);
+                    let amp = parse_real(args[2]).ok_or_else(err_syn)?;
+                    if amp < rl(-10.0) || amp > rl(10.0) { return Err(err_syn()); }
+                    op.c = Val::num(amp);
+                }
+                ops.put(op);
+            } else if sk == 1 && argc == 1 {
+                sinks.alpha = parse_reg(args[0], b'r', 16).ok_or_else(err_syn)?;
+            } else { return Err(err_syn()); }
+        }
+    }
+    if stmts == 0 { return Err(err_syn()); }
+    Ok((ops, sinks))
+}
+
+#[inline(never)]
+fn eval_ridged(x: Real, y: Real, px: usize, py: usize, oct: usize, seed: u32) -> Real {
+    let (mut sum, mut amp, mut norm, mut w) = (rl(0.0), rl(0.5), rl(0.0), rl(1.0));
+    let (mut qx, mut qy, mut rx, mut ry, mut s, mut k) = (x, y, px, py, seed, 0usize);
+    while k < oct {
+        let n = if rx == ry { fbm2(qx, qy, rx, 1, s) } else { fbm_xy(qx, qy, rx, ry, 1, s) };
+        let r = rl(1.0) - (n * 2.0 - 1.0).abs();
+        let rw = r * r * w;
+        w = clamp(rw * 1.8, rl(0.15), rl(1.0));
+        sum += rw * amp; norm += amp;
+        (qx, qy, rx, ry, amp) = (qx * 2.0, qy * 2.0, rx.times(2), ry.times(2), amp * 0.5);
+        s = s.wrapping_add(0x27D4_EB2D); k = k.up();
+    }
+    clamp(sum / fmax(norm, rl(1e-9)), rl(0.0), rl(1.0))
+}
+
+/// Overlapping imbricated avian/reptilian scales on staggered lattice (upper rows overlap lower).
+#[inline(never)]
+fn eval_scales(x: Real, y: Real, px: usize, py: usize, stag: bool, seed: u32) -> Real {
+    let (ix, iy) = (x.floor().to_i64_in(), y.floor().to_i64_in());
+    let (mut out_h, mut dy) = (rl(0.0), -1i64);
+    while dy <= 1 {
+        let cy = iy.wrapping_add(dy);
+        let shift = if stag && (cy & 1) != 0 { rl(0.5) } else { rl(0.0) };
+        let (mut row_h, mut row_m, mut dx) = (rl(0.0), rl(0.0), -1i64);
+        while dx <= 1 {
+            let cx = ix.wrapping_add(dx);
+            let h1 = hash2u(wrap_i(cx, px), wrap_i(cy, py), seed);
+            let h2 = hash32(h1 ^ 0x517C_C1B7);
+            let jx = rl((h1 >> 8).f64() * (0.14 / 16777216.0)) - 0.07;
+            let jy = rl((h2 >> 8).f64() * (0.10 / 16777216.0)) - 0.05;
+            let hid = rl(((h1 ^ h2) >> 8).f64() * (1.0 / 16777216.0));
+            let (lx, ly) = (x - (rl(cx as f64) + 0.5 + shift + jx), y - (rl(cy as f64) + 0.5 + jy));
+            let ry = (ly + 0.08) / 0.68;
+            let tip = fmax(rl(1.0) - rl(0.28) * clamp(-ry, rl(0.0), rl(1.0)), rl(0.28));
+            let rx = lx / (rl(0.55) * tip);
+            let d = (rx * rx + ry * ry).sqrt();
+            let m = smoothstep(rl(1.02), rl(0.84), d);
+            if m > rl(0.0) {
+                let dome = m * (rl(0.30) + rl(0.48) * clamp(rl(1.0) - d * d, rl(0.0), rl(1.0)) + rl(0.22) * clamp(rl(0.55) - ry * 0.45, rl(0.15), rl(1.0))) * (rl(0.88) + rl(0.20) * hid);
+                if dome > row_h { row_h = dome; }
+                if m > row_m { row_m = m; }
+            }
+            dx += 1;
+        }
+        out_h = out_h * (rl(1.0) - row_m) + row_h;
+        dy += 1;
+    }
+    clamp(out_h, rl(0.0), rl(1.0))
+}
+
+/// Feather rachis + angled fine barbs + notched vane outline (`mode=0` alpha, `mode=1` height).
+#[inline(never)]
+fn eval_barb(u: Real, v: Real, freq: Real, slope: Real, rachis: Real, mode: usize, aa: Real, seed: u32) -> Real {
+    let dx = u - (rl(0.5) + rl(0.014) * ((v - 0.15) * PI).sin());
+    let ax = dx.abs();
+    let rw = fmax(rachis * (rl(1.0) - rl(0.85) * clamp(v, rl(0.0), rl(1.0))), rl(0.002));
+    let sv = smoothstep(rl(0.02), rl(0.045), v) * (rl(1.0) - smoothstep(rl(0.91), rl(0.955), v));
+    let shaft_a = (rl(1.0) - smoothstep(rw - aa, rw + aa, ax)) * sv;
+    let vt = clamp((v - 0.13) / 0.83, rl(0.0), rl(1.0));
+    let env = rl(0.37) * (vt.sqrt() * PI).sin().powf(rl(0.76)) * (rl(0.85) + rl(0.25) * (rl(1.0) - vt));
+    let bc = (v - ax * slope) * freq;
+    let ridge = ((bc - bc.floor()) * PI).sin();
+    if mode == 0 {
+        let nn = fbm2(bc * 0.085, if dx >= rl(0.0) { rl(1.3) } else { rl(5.7) }, 0, 2, seed);
+        let notch = smoothstep(rl(0.64), rl(0.84), nn) * rl(0.38) * smoothstep(rl(0.08), rl(0.24), vt) * (rl(1.0) - smoothstep(rl(0.82), rl(0.96), vt));
+        let hw = fmax(env * (rl(1.0) - notch) - (rl(1.0) - ridge) * 0.011, rl(0.0));
+        let va = (rl(1.0) - smoothstep(hw - aa, hw + aa, ax)) * smoothstep(rl(0.12), rl(0.15), v) * (rl(1.0) - smoothstep(rl(0.94), rl(0.97), v));
+        let fray = rl(1.0) - smoothstep(rl(0.84), rl(1.0), ax / fmax(hw, rl(1e-4))) * (rl(1.0) - smoothstep(rl(0.06), rl(0.24), ridge)) * 0.45;
+        return clamp(fmax(shaft_a, va * fray), rl(0.0), rl(1.0));
+    }
+    let xr = clamp(ax / fmax(env, rl(0.04)), rl(0.0), rl(1.0));
+    let vane_h = clamp(rl(0.26) + rl(0.18) * (rl(1.0) - xr * xr) + rl(0.24) * ridge, rl(0.0), rl(0.68));
+    let sc = clamp(rl(1.0) - (ax / fmax(rw, rl(1e-5))) * (ax / fmax(rw, rl(1e-5))), rl(0.0), rl(1.0)).sqrt();
+    clamp(vane_h * (rl(1.0) - shaft_a) + (rl(0.74) + rl(0.26) * sc) * shaft_a, rl(0.0), rl(1.0))
+}
+
+/// Compiles and bakes `[albedo, roughness, normal]` PBR maps from a compositional register script.
+#[inline(never)]
+pub fn bake(recipe: &str, res: usize, seed: u32, rough_def: Real, bump: Real, alpha_cutoff: Real) -> Result<[Img; 3], Fail> {
+    let (mut ops, sinks) = compile(recipe, seed)?;
+    let (mut alb, mut rgh) = (init_img(res, true, String::new()), init_img(res, false, String::new()));
+    let has_a = sinks.alpha < 16;
+    alb.has_alpha = has_a;
+    let mut heights: Vec<f32> = room(res.times(res));
+    let inv = rl(1.0) / rl(res.f64());
+    let aa = inv * 1.35;
+    for y in 0..res {
+        calm();
+        let v = rl(1.0) - (rl(y.f64()) + 0.5) * inv;
+        for x in 0..res {
+            let u = (rl(x.f64()) + 0.5) * inv;
+            let (mut wu, mut wv, mut regs, mut cols) = (u, v, [rl(0.0); 16], [V3::zero(); 4]);
+            for op in &ops {
+                let dst = op.dst as usize;
+                match op.kind {
+                    OP_FBM => {
+                        let (sx, sy, oct) = (op.a.lit, op.b.lit, op.c.lit.to_usize());
+                        *regs.at_mut(dst) = if op.px == op.py { fbm2(wu * sx, wv * sy, op.px, oct, op.seed) } else { fbm_xy(wu * sx, wv * sy, op.px, op.py, oct, op.seed) };
+                    }
+                    OP_RIDGED => *regs.at_mut(dst) = eval_ridged(wu * op.a.lit, wv * op.b.lit, op.px, op.py, op.c.lit.to_usize(), op.seed),
+                    OP_VORONOI => {
+                        let (sx, sy, md, st) = (op.a.lit, op.b.lit, op.c.lit.to_usize(), op.d.lit > rl(0.5));
+                        *regs.at_mut(dst) = if md == 3 {
+                            eval_scales(wu * sx, wv * sy, op.px, op.py, st, op.seed)
+                        } else {
+                            let (f1, f2, cid) = voronoi2(wu * sx, wv * sy, if op.px == op.py { op.px } else { 0 }, op.seed, st);
+                            if md == 0 { clamp(f1, rl(0.0), rl(1.0)) } else if md == 1 { clamp(f2 - f1, rl(0.0), rl(1.0)) } else { cid }
+                        };
+                    }
+                    OP_RADIAL => {
+                        let (dx, dy) = ((wu - op.a.lit) / fmax(op.c.lit, rl(1e-9)), (wv - op.b.lit) / fmax(op.d.lit, rl(1e-9)));
+                        *regs.at_mut(dst) = clamp(rl(1.0) - (dx * dx + dy * dy).sqrt(), rl(0.0), rl(1.0));
+                    }
+                    OP_GRAD => {
+                        let (ax, fr, ph) = (op.a.lit.to_usize(), op.b.lit, op.c.lit);
+                        *regs.at_mut(dst) = if ax == 0 { clamp(wu * fr + ph, rl(0.0), rl(1.0)) }
+                            else if ax == 1 { clamp(wv * fr + ph, rl(0.0), rl(1.0)) }
+                            else if ax == 2 { clamp((wu * 2.0 - 1.0).abs() * fr + ph, rl(0.0), rl(1.0)) }
+                            else { rl(0.5) + rl(0.5) * ((wv * fr + ph) * (PI * 2.0)).sin() };
+                    }
+                    OP_BARB => *regs.at_mut(dst) = eval_barb(wu, wv, op.a.lit, op.b.lit, op.c.lit, op.d.lit.to_usize(), aa, op.seed),
+                    OP_WARP => if (op.flags & 4) != 0 { (wu, wv) = (u, v); } else {
+                        wu = wu + (op.a.get(&regs) - 0.5) * op.c.lit;
+                        wv = wv + (op.b.get(&regs) - 0.5) * op.c.lit;
+                    },
+                    OP_REMAP => {
+                        let (val, lo, hi, olo, ohi) = (op.a.get(&regs), op.b.lit, op.c.lit, op.d.lit, op.e);
+                        let span = hi - lo;
+                        let den = if span >= rl(0.0) { fmax(span, rl(1e-9)) } else { -fmax(-span, rl(1e-9)) };
+                        *regs.at_mut(dst) = olo + (ohi - olo) * clamp((val - lo) / den, rl(0.0), rl(1.0));
+                    }
+                    OP_ADD => *regs.at_mut(dst) = op.a.get(&regs) + op.b.get(&regs),
+                    OP_MUL => *regs.at_mut(dst) = op.a.get(&regs) * op.b.get(&regs),
+                    OP_MIX => {
+                        let t = clamp(op.c.get(&regs), rl(0.0), rl(1.0));
+                        if (op.flags & 2) != 0 { *cols.at_mut(dst) = (*cols.at(op.a.reg as usize)).lerp(*cols.at(op.b.reg as usize), t); }
+                        else { let va = op.a.get(&regs); *regs.at_mut(dst) = va + (op.b.get(&regs) - va) * t; }
+                    }
+                    OP_MIN => *regs.at_mut(dst) = fmin(op.a.get(&regs), op.b.get(&regs)),
+                    OP_MAX => *regs.at_mut(dst) = fmax(op.a.get(&regs), op.b.get(&regs)),
+                    OP_RAMP => {
+                        let t = clamp(op.a.get(&regs), rl(0.0), rl(1.0));
+                        *cols.at_mut(dst) = if (op.flags & 1) != 0 {
+                            if t < rl(0.5) { op.c0.lerp(op.c1, t * 2.0) } else { op.c1.lerp(op.c2, (t - 0.5) * 2.0) }
+                        } else { op.c0.lerp(op.c1, t) };
+                    }
+                    _ => {}
+                }
+            }
+            let h = if sinks.h < 16 { clamp(*regs.at(sinks.h as usize), rl(0.0), rl(1.0)) } else { rl(0.5) };
+            let ao = if sinks.ao < 16 { clamp(*regs.at(sinks.ao as usize), rl(0.0), rl(1.0)) } else { rl(1.0) };
+            let r_val = if sinks.rough < 16 { clamp(*regs.at(sinks.rough as usize), rl(0.01), rl(1.0)) } else { rough_def };
+            let col = (if sinks.rgb < 4 { *cols.at(sinks.rgb as usize) } else { V3::splat(rl(0.5)) }).mul(ao);
+            heights.put(h.to_f32());
+            if has_a { alb.raw.push(pack_srgb(col) | (to_u8(clamp(*regs.at(sinks.alpha as usize), rl(0.0), rl(1.0))) << 24)); }
+            else { alb.raw.push(pack_srgb(col)); }
+            let rv = to_u8(r_val);
+            rgh.raw.push(rv | (rv << 8) | (rv << 16));
+        }
+    }
+    let nrm = bake_normals(&heights, res, bump, alpha_cutoff <= rl(0.0));
+    free!(heights, ops);
+    if has_a { shrink_alpha_coverage(&mut alb, alpha_cutoff); } else { shrink(&mut alb); }
+    shrink(&mut rgh);
+    Ok([alb, rgh, nrm])
+}

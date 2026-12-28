@@ -1,0 +1,44 @@
+# Bob Organic Compositional PBR Material Stdlib (MIT, 0B in src/) — pure `def` macros, zero top-level emitted parts.
+# Usage: include("stdlib/materials/organic_pbr.pipe")
+# Pipe onto any part: `card | mat_feather_card(res=256, seed=1)`
+
+# Bird feather alpha-cutout card: tapered ivory rachis + angled fine barbs + notched vane outline + fbm banding + coverage mips.
+def mat_feather_card(m, res=256, seed=1, c_base="#3d281a", c_tip="#c9a574", c_shaft="#e8dec8") = m | pbr_graph(
+  "r0=fbm(2,3,2);r1=fbm(3,2,2);warp(r0,r1,0.018);r2=barb(72,0.65,0.020,0);r3=barb(72,0.65,0.020,1);warp();"
+  + "r4=fbm(4,10,4);r5=grad(1,1,0);r6=grad(3,6,0.20);r7=mix(r4,r6,0.58);r8=mix(r5,r7,0.52);"
+  + "r8=remap(r8,0.24,0.82,0.0,1.0);r9=remap(r3,0.70,0.76,0,1);c0=ramp(r8," + c_base + "," + c_tip + ");"
+  + "c1=ramp(r5," + c_shaft + ",#f6f0e2);c2=mix(c0,c1,r9);r10=remap(r3,0.24,0.70,0.48,1.0);"
+  + "r11=remap(r3,0.26,0.92,0.76,0.34);h=r3;ao=r10;rough=r11;rgb=c2;alpha=r2",
+  res=res, seed=seed, rough=0.58, bump=0.72, alpha_cutoff=0.5, double_sided=true
+)
+
+# Overlapping avian/reptilian leg scales: warped voronoi(mode=3,stag=1) + F2-F1 crevice AO + micro-grain roughness.
+def mat_leg_scales(m, res=256, seed=2, c1="#7a5e32", c2="#3b2b14") = m | pbr_graph(
+  "r0=fbm(6,6,2);r1=fbm(6,6,2);warp(r0,r1,0.016);r2=voronoi(18,22,3,1);r3=voronoi(36,36,1,1);r4=voronoi(18,18,2,1);warp();"
+  + "r5=fbm(48,48,3);r6=mix(r2,r5,0.09);r7=remap(r2,0.06,0.52,0.18,1.0);r8=remap(r3,0.0,0.26,0.82,1.0);"
+  + "r9=mul(r7,r8);r10=mix(r2,r4,0.18);r10=remap(r10,0.10,0.88,0.0,1.0);c0=ramp(r10," + c2 + "," + c1 + ");"
+  + "r11=remap(r6,0.12,0.92,0.82,0.30);r12=mix(r11,r5,0.18);h=r6;ao=r9;rough=r12;rgb=c0",
+  res=res, seed=seed, rough=0.46, bump=0.78
+)
+
+# Glossy fleshy comb/wattle skin: 4-oct fbm + fine voronoi pores + ridged fleshy folds + glossy specular + cavity AO.
+def mat_comb_skin(m, res=256, seed=3, c1="#b82420", c2="#6e1112") = m | pbr_graph(
+  "r0=fbm(12,12,4);r1=ridged(10,10,4);r2=voronoi(46,46,0,0);r3=remap(r2,0.06,0.32,0.0,1.0);"
+  + "r4=voronoi(24,24,1,0);r5=remap(r4,0.0,0.28,0.68,1.0);r6=mix(r0,r1,0.46);"
+  + "r7=mix(0.55,1.0,r3);r7=mul(r6,r7);r8=remap(r7,0.08,0.82,0.34,1.0);r8=mul(r8,r5);"
+  + "r9=mix(r6,r3,0.34);r9=remap(r9,0.18,0.84,0.0,1.0);c0=ramp(r9," + c2 + "," + c1 + ");"
+  + "r10=remap(r7,0.14,0.86,0.52,0.22);h=r7;ao=r8;rough=r10;rgb=c0",
+  res=res, seed=seed, rough=0.38, bump=0.72
+)
+
+# Fractured mossy stone: ridged + voronoi fractured stone + crevice/upward moss mask blending rock & moss ramps.
+def mat_moss_rock(m, res=256, seed=4, c_rock="#5a5650", c_moss="#2d4c1c") = m | pbr_graph(
+  "r0=ridged(12,12,5);r1=voronoi(18,18,1,0);r2=fbm(36,36,4);r3=remap(r1,0.0,0.22,0.0,1.0);"
+  + "r4=mix(r0,r2,0.30);r5=mix(0.30,1.0,r3);r4=mul(r4,r5);r6=grad(1,1,0);r7=fbm(10,10,4);"
+  + "r8=remap(r3,0.0,0.46,1.0,0.0);r8=mul(r8,r7);r9=mul(r6,r7);r8=max(r8,r9);r10=mul(r7,0.42);r8=add(r8,r10);"
+  + "r9=remap(r8,0.46,0.68,0.0,1.0);r11=mul(r2,0.42);r11=add(r11,0.36);r12=mix(r4,r11,r9);"
+  + "c0=ramp(r4,#262420," + c_rock + ",#908b80);c1=ramp(r2,#182c0e," + c_moss + ",#5e7e2d);"
+  + "c2=mix(c0,c1,r9);r13=remap(r4,0.05,0.70,0.30,1.0);r14=remap(r4,0.10,0.90,0.88,0.56);"
+  + "r15=mix(r14,0.95,r9);h=r12;ao=r13;rough=r15;rgb=c2",
+  res=res, seed=seed, rough=0.78, bump=0.76
+)

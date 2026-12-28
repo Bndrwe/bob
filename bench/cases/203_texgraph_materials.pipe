@@ -1,0 +1,37 @@
+# Compositional PBR texture graph showcase (OpenKTG / Werkkzeug3 style, 0B per material)
+# check: leg_scales_cyl comb_skin_orb moss_rock_orb
+include("stdlib/materials/organic_pbr.pipe")
+
+feather_card = plane(0.62, 1.06)
+  | subdivide(levels=3, smooth=false)
+  | deform("bend", axis=y, angle=24)
+  | mat_feather_card(res=256, seed=1)
+  | rot(86, 0, -14)
+  | align_z0(0)
+  | move(-1.58, 0.0, 0.0)
+
+leg_scales_cyl = cone(0.31, 0.25, 0.94, segs=40, z0=0)
+  | bevel(top_rim, 0.03, segs=3)
+  | smooth(50)
+  | mat_leg_scales(res=256, seed=2)
+  | move(-0.54, 0.0, 0.0)
+
+comb_skin_orb = sphere(0.42, segs=40, rings=24, z0=0)
+  | smooth(55)
+  | mat_comb_skin(res=256, seed=3)
+  | move(0.54, 0.0, 0.0)
+
+moss_rock_orb = icosphere(0.43, 3)
+  | displace("ridged", amp=0.045, scale=2.8, seed=4, octaves=4)
+  | smooth(48)
+  | align_z0(0)
+  | mat_moss_rock(res=256, seed=4)
+  | move(1.60, 0.0, 0.0)
+
+ground(color=(0.76, 0.74, 0.70), roughness=0.88)
+world(color=(0.18, 0.20, 0.24))
+light("area", at=(-2.6, -3.2, 3.6), look=(0.0, 0.0, 0.48), size=2.4, power=260)
+light("area", at=(2.8, -2.0, 2.2), look=(0.0, 0.0, 0.45), size=1.8, power=110)
+light("area", at=(0.0, 2.6, 2.4), look=(0.0, 0.0, 0.50), size=2.2, power=95)
+camera((0.0, -5.6, 1.45), (0.0, 0.0, 0.48), fov=35)
+render(size=(1024, 768), spp=48, denoise=true)

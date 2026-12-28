@@ -53,7 +53,7 @@ fn vnoise2(x: Real, y: Real, per: usize, seed: u32) -> Real {
 
 /// 2D fractal Brownian motion in [0, 1], doubling period per octave when `per > 0`.
 #[inline(never)]
-fn fbm2(x: Real, y: Real, per: usize, oct: usize, seed: u32) -> Real {
+pub(crate) fn fbm2(x: Real, y: Real, per: usize, oct: usize, seed: u32) -> Real {
     let (mut sum, mut amp, mut norm) = (rl(0.0), rl(0.5), rl(0.0));
     let (mut px, mut py, mut p) = (x, y, per);
     let mut s = seed;
@@ -73,7 +73,7 @@ fn fbm2(x: Real, y: Real, per: usize, oct: usize, seed: u32) -> Real {
 
 /// 2D Voronoi returning `(f1, f2, cell_hash)` on a lattice periodic with `per` when `per > 0`.
 #[inline(never)]
-fn voronoi2(x: Real, y: Real, per: usize, seed: u32, stagger: bool) -> (Real, Real, Real) {
+pub(crate) fn voronoi2(x: Real, y: Real, per: usize, seed: u32, stagger: bool) -> (Real, Real, Real) {
     let (xi, yi) = (x.floor(), y.floor());
     let (ix, iy) = (xi.to_i64_in(), yi.to_i64_in());
     let (mut f1, mut f2, mut cid) = (rl(1e9), rl(1e9), rl(0.0));
