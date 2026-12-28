@@ -934,7 +934,7 @@ pub fn fbm(p: V3, oct: usize) -> Real {
     fbm_d(p, oct, rl(0.0)).0
 }
 
-fn voronoi(p: V3) -> Real {
+pub fn voronoi(p: V3) -> Real {
     let xi = (p.x.floor()).to_i64_in() as i64;
     let yi = (p.y.floor()).to_i64_in() as i64;
     let zi = (p.z.floor()).to_i64_in() as i64;

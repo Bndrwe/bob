@@ -9,13 +9,131 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::num::parse_f64;
 use crate::uv::{self, byte, decode_png, shrink};
-use crate::text::{fail, Fail, Words, find, has, is, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
-use crate::{coat, export, files, read, render};
+use crate::text::{fail, Fail, Words, find, has, is, parse_i64, parse_usize, st, after, ends, nth, starts, trim, word, Fixed, Piece, Quoted, Sep, lower, which};
+use crate::{coat, export, files, lint, read, render};
 use crate::conv::{Strict, ToF64, ToUsize};
 use crate::at::cold::{At, AtMut, StrSpan};
 
+/// Linter CLI flags (`--lint` in bit 0, `--domain` in bits 1..3), kept out of `Opts` for build-patch compatibility.
+static LINT_MODE: AtomicUsize = AtomicUsize::new(0);
+static LINT_OUT: Mutex<Option<lint::LintReport>> = Mutex::new(None);
+
+fn lint_on() -> bool {
+    (LINT_MODE.load(Ordering::Relaxed) & 1) != 0
+}
+
+fn lint_domain() -> u8 {
+    ((LINT_MODE.load(Ordering::Relaxed) >> 1) & 3) as u8
+}
+
+#[unconfined]
+#[inline(never)]
+fn stash_lint(r: Option<lint::LintReport>) {
+    if let Ok(mut g) = LINT_OUT.lock() {
+        *g = r;
+    }
+}
+
+#[unconfined]
+#[inline(never)]
+fn take_lint() -> Option<lint::LintReport> {
+    LINT_OUT.lock().ok().and_then(|mut g| g.take())
+}
+
 const VERSION: &str = "1.3.2";
 const PROJECT_URL: &str = "https://github.com/Bndrwe/bob";
+
+/// Export options outside `Opts` so platform patches keep exact struct context:
+/// bit 0 = `--auto-uv`, bit 1 = `--tangents` (bits 0|1), bit 2 = LOD export.
+static EXPORT_FLAGS: AtomicUsize = AtomicUsize::new(0);
+static LOD_RATIOS: Mutex<Vec<Real>> = Mutex::new(Vec::new());
+
+fn export_flags() -> u8 {
+    (EXPORT_FLAGS.load(Ordering::Relaxed) & 255) as u8
+}
+
+fn set_export_flags(f: u8) {
+    EXPORT_FLAGS.store(f as usize, Ordering::Relaxed);
+}
+
+#[inline(never)]
+fn reset_export_opts() {
+    set_export_flags(0);
+    if let Ok(mut v) = LOD_RATIOS.try_lock() {
+        v.clear();
+    }
+}
+
+#[inline(never)]
+fn lod_ratios() -> Vec<Real> {
+    let mut out = Vec::new();
+    if let Ok(v) = LOD_RATIOS.try_lock() {
+        for r in v.iter() {
+            out.put(*r);
+        }
+    }
+    out
+}
+
+#[inline(never)]
+fn set_default_lods() {
+    if let Ok(mut v) = LOD_RATIOS.try_lock() {
+        if v.is_empty() {
+            v.put(rl(0.5));
+            v.put(rl(0.25));
+        }
+    }
+}
+
+#[inline(never)]
+fn parse_lod_ratios(s: &str) -> Result<(), Fail> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at <= s.len() {
+        let end = find(s, ",", at).unwrap_or(s.len());
+        let seg = s.span(at, end);
+        let Some(r) = parse_f64(seg) else {
+            return Err(words!("--lod-ratios expects floats in (0, 1), not '", s, "'"));
+        };
+        if !(r.is_finite() && r > 0.0 && r < 1.0) {
+            return Err(words!("--lod-ratios expects floats in (0, 1), not '", s, "'"));
+        }
+        out.put(rl(r));
+        if end == s.len() {
+            break;
+        }
+        at = end.up();
+    }
+    if out.is_empty() {
+        return Err(words!("--lod-ratios needs at least one ratio in (0, 1)"));
+    }
+    if let Ok(mut v) = LOD_RATIOS.try_lock() {
+        *v = out;
+    }
+    Ok(())
+}
+
+/// Index of the last `.` in the filename (before any `/`), or `path.len()` if none.
+#[inline(never)]
+fn stem_end(path: &str) -> usize {
+    // Its last dot, if that isn't the one of a folder.
+    let b = path.as_bytes();
+    let mut i = b.len();
+    while i > 0 && !matches!(b.at(i.minus(1)), b'.' | b'/') {
+        i = i.minus(1);
+    }
+    if i > 0 && *b.at(i.minus(1)) == b'.' { i.minus(1) } else { b.len() }
+}
+
+/// `out.ext` for LOD0 (`lvl == 0`), `out_lod1.ext`, `out_lod2.ext`, ...
+#[inline(never)]
+fn lod_path(path: &str, lvl: usize) -> String {
+    if lvl == 0 {
+        return st(path);
+    }
+    let i = stem_end(path);
+    cat!(path.span(0, i), w!("_lod"), lvl, path.span(i, path.len()))
+}
 
 #[derive(Drop)]
 struct Opts {
@@ -232,11 +350,33 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
                 o.size = (w, if at < v.len() { n(v.as_str().span(at.up(), v.len()))? } else { w });
             }
             _ => {
-                if starts(a, "--") {
+                if w!("--lint").is(a) {
+                    LINT_MODE.fetch_or(1, Ordering::Relaxed);
+                } else if w!("--domain").is(a) {
+                    i = i.up();
+                    let d = args.get(i).ok_or_else(|| words!(a, " needs a value"))?.as_str();
+                    let dk = which(d, "prop arch furniture");
+                    if dk > 2 {
+                        return Err(words!(m!("--domain expects arch, prop or furniture, not '"), d, w!("'")));
+                    }
+                    let cur = LINT_MODE.load(Ordering::Relaxed) & 1;
+                    LINT_MODE.store(cur | (dk << 1), Ordering::Relaxed);
+                } else if is(a, "--auto-uv") {
+                    set_export_flags(export_flags() | 1);
+                } else if is(a, "--tangents") {
+                    set_export_flags(export_flags() | 3);
+                } else if is(a, "--lods") {
+                    set_default_lods();
+                } else if is(a, "--lod-ratios") {
+                    i = i.up();
+                    let val = args.get(i).ok_or_else(|| words!(a, " needs a value"))?;
+                    parse_lod_ratios(val)?;
+                } else if starts(a, "--") {
                     return Err(words!("unknown option ", a));
+                } else {
+                    renew(&mut o.script, st(a));
+                    o.scripts.put(st(a));
                 }
-                renew(&mut o.script, st(a));
-                o.scripts.put(st(a));
             }
         }
         i = i.up();
@@ -248,6 +388,156 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
 #[inline(never)]
 fn utf8(path: &str, b: Vec<u8>) -> Result<String, Fail> {
     String::from_utf8(b).map_err(|_| words!("reading ", path, m!(": stream did not contain valid UTF-8")))
+}
+
+/// Directory part of a path (without trailing slash), or `""`.
+#[inline(never)]
+fn dir_of(path: &str) -> &str {
+    let b = path.as_bytes();
+    let mut i = b.len();
+    while i > 0 && *b.at(i.minus(1)) != b'/' && *b.at(i.minus(1)) != b'\\' {
+        i = i.minus(1);
+    }
+    if i == 0 { "" } else if i == 1 { path.get(0..1).unwrap_or("") } else { path.get(0..i.minus(1)).unwrap_or("") }
+}
+
+/// Joins directory `dir` and relative path `rel`.
+#[inline(never)]
+fn join_dir(dir: &str, rel: &str) -> String {
+    if dir.is_empty() {
+        st(rel)
+    } else if ends(dir, "/") || ends(dir, "\\") {
+        cat!(dir, rel)
+    } else {
+        cat!(dir, '/', rel)
+    }
+}
+
+/// Parses a top-level `include("path.pipe")` line and returns the quoted path, if any.
+#[inline(never)]
+fn parse_include(line: &str) -> Option<&str> {
+    let t = trim(line);
+    if !starts(t, "include(") {
+        return None;
+    }
+    let rest = trim(t.get(8..).unwrap_or(""));
+    let b = rest.as_bytes();
+    if b.len() < 3 {
+        return None;
+    }
+    let q = *b.at(0);
+    if q != b'"' && q != b'\'' {
+        return None;
+    }
+    let mut i = 1;
+    while i < b.len() && *b.at(i) != q {
+        i = i.up();
+    }
+    if i >= b.len() {
+        return None;
+    }
+    let after_q = trim(rest.get(i.up()..).unwrap_or(""));
+    if !starts(after_q, ")") {
+        return None;
+    }
+    let tail = trim(after_q.get(1..).unwrap_or(""));
+    if !tail.is_empty() && !starts(tail, "#") {
+        return None;
+    }
+    rest.get(1..i)
+}
+
+/// Resolves `inc` searching `base_dir`, `cwd`, and ancestors up to 6 levels.
+/// Rejects absolute paths, drive letters, backslashes, `..` traversal, and non-`.pipe` files.
+#[unconfined]
+#[inline(never)]
+fn resolve_include(inc: &str, base_dir: &str) -> Result<(String, Vec<u8>), Fail> {
+    if inc.is_empty()
+        || starts(inc, "/")
+        || has(inc, "\\")
+        || has(inc, ":")
+        || has(inc, "..")
+        || !ends(inc, ".pipe")
+    {
+        return Err(words!(m!("unsafe include path (must be relative .pipe without ..): "), inc));
+    }
+    // 1. Search base_dir and its ancestors.
+    let mut dir = st(base_dir);
+    let mut step = 0usize;
+    while !dir.is_empty() && step < 8 {
+        calm();
+        let mut cand = join_dir(&dir, inc);
+        if let Ok(data) = read_bytes("reading include ", &cand) {
+            free!(dir);
+            return Ok((cand, data));
+        }
+        free!(cand);
+        let mut parent = st(dir_of(&dir));
+        if is(&parent, &dir) {
+            free!(parent);
+            break;
+        }
+        renew(&mut dir, parent);
+        step = step.up();
+    }
+    free!(dir);
+    // 2. Search cwd and its parent directories.
+    let mut up = String::new();
+    let mut k = 0usize;
+    while k < 6 {
+        calm();
+        let mut cand = cat!(&up, inc);
+        if let Ok(data) = read_bytes("reading include ", &cand) {
+            free!(up);
+            return Ok((cand, data));
+        }
+        free!(cand);
+        put!(up, w!("../"));
+        k = k.up();
+    }
+    free!(up);
+    Err(words!(m!("include not found: "), inc))
+}
+
+/// Expands top-level `include("path.pipe")` directives up to `depth <= 4`.
+#[unconfined]
+#[inline(never)]
+fn expand_includes(mut src: String, base_dir: &str, depth: usize) -> Result<String, Fail> {
+    if !has(&src, "include(") {
+        return Ok(src);
+    }
+    let mut out = String::new();
+    let mut i = 0usize;
+    let n = src.len();
+    while i < n {
+        calm();
+        let end = find(&src, "\n", i).unwrap_or(n);
+        let line = src.get(i..end).unwrap_or("");
+        if let Some(inc) = parse_include(line) {
+            if depth >= 4 {
+                let err = words!(m!("include depth exceeds 4: "), inc);
+                free!(out, src);
+                return Err(err);
+            }
+            let (mut found_path, bytes) = resolve_include(inc, base_dir)?;
+            let text = utf8(&found_path, bytes)?;
+            let mut sub_dir = st(dir_of(&found_path));
+            let mut expanded = expand_includes(text, &sub_dir, depth.up())?;
+            put!(out, &expanded);
+            if !ends(&expanded, "\n") {
+                put!(out, '\n');
+            }
+            free!(expanded, sub_dir, found_path);
+        } else {
+            put!(out, line);
+            if end < n {
+                put!(out, '\n');
+            }
+        }
+        i = if end < n { end.up() } else { n };
+    }
+    free!(src);
+    Ok(out)
 }
 
 /// The script at `path`. One for a mesh file adds its parts.
@@ -266,9 +556,10 @@ fn read_script(path: &str, units: &[String; 2]) -> Result<String, Fail> {
     } else if w!("-").is(path) {
         let mut b = Vec::new();
         std::io::stdin().read_to_end(&mut b).map_err(|e| words!("reading stdin: ", e))?;
-        utf8("stdin", b)
+        expand_includes(utf8("stdin", b)?, "", 0)
     } else {
-        utf8(path, read_bytes("reading ", path)?)
+        let text = utf8(path, read_bytes("reading ", path)?)?;
+        expand_includes(text, dir_of(path), 0)
     }
 }
 
@@ -513,13 +804,7 @@ pub fn set_var(prog: &mut Vec<Stmt>, s: &str) -> Result<(), Fail> {
 /// `out.png` as `out_0007.png` for frame 7.
 #[inline(never)]
 fn numbered(path: &str, k: usize) -> String {
-    // Its last dot, if that isn't the one of a folder.
-    let b = path.as_bytes();
-    let mut i = b.len();
-    while i > 0 && !matches!(b.at(i.minus(1)), b'.' | b'/') {
-        i = i.minus(1);
-    }
-    i = if i > 0 && *b.at(i.minus(1)) == b'.' { i.minus(1) } else { b.len() };
+    let i = stem_end(path);
     let d = cat!(k.plus(10000));
     cat!(path.span(0, i), '_', d.as_str().span(1, 5), path.span(i, path.len()))
 }
@@ -1005,7 +1290,7 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
 #[unconfined]
 fn animated(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps: usize) -> Result<Vec<u8>, Fail> {
     let (takes, mut spans) = film(it, chosen, src, o, n, fps)?;
-    let data = export::glb(&picked(&it.scene, chosen), Some(&it.scene), &takes, &mut spans, fps);
+    let data = export::glb(&picked(&it.scene, chosen), Some(&it.scene), &takes, &mut spans, fps, export_flags());
     for c in &spans {
         calm();
         if !c.name.is_empty() {
@@ -1138,6 +1423,7 @@ fn allowed(o: &Opts, n: usize, fps: usize, past: &Vec<u64>) -> Result<(), Fail> 
         return Err(m!("frames must be 1 to 10000 and fps 1 to 1000").fail());
     }
     let m = o.outs.len();
+    let mut lods = lod_ratios();
     let (mut i, mut k) = (0, 0);
     while i < m.plus(o.renders.len()) {
         let path = if i < m { o.outs.at(i) } else { o.renders.at(i.minus(m)) };
@@ -1147,12 +1433,23 @@ fn allowed(o: &Opts, n: usize, fps: usize, past: &Vec<u64>) -> Result<(), Fail> 
         if past.iter().any(|p| *p == key) {
             return Err(words!(m!("batch already wrote "), f));
         }
+        if i < m {
+            for lvl in 1..lods.len().up() {
+                let mut lf = lod_path(path, lvl);
+                let lkey = path_key(&lf);
+                if past.iter().any(|p| *p == lkey) {
+                    return Err(words!(m!("batch already wrote "), lf));
+                }
+                free!(lf);
+            }
+        }
         k = k.up();
         if !many || k == n {
             (i, k) = (i.up(), 0);
         }
         free!(f);
     }
+    free!(lods);
     Ok(())
 }
 
@@ -1217,6 +1514,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     }
     let many = it.scene.parts.len();
     let mut all = coats(&mut it.scene, chosen, t0, &mut Held::new())?;
+    let ef = export_flags();
     for path in &o.outs {
         calm();
         let name = if o.format.is_empty() { st(path) } else { cat!('.', o.format) };
@@ -1231,13 +1529,67 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
             }
             animated(&mut it, &all, src, o, n, fps)?
         } else if to < 99 {
-            files::write(to, &picked(&it.scene, &all), &it.scene.units)?
+            files::write(to, &picked(&it.scene, &all), &it.scene.units, ef)?
         } else {
             return Err(words!(m!("unsupported output format: "), path));
         };
         write_file(path, &data)?;
         written.put(st(path));
     }
+    let mut lods = lod_ratios();
+    if !lods.is_empty() && !o.outs.is_empty() {
+        let lod_ef = ef | 4;
+        for (li, ratio) in lods.iter().enumerate() {
+            calm();
+            let lvl = li.up();
+            let mut copies: Vec<(String, BoxMesh)> = Vec::new();
+            for idx in &all {
+                let (pname, orig) = it.scene.parts.at(*idx);
+                let mut copy = orig.dup();
+                let (lo, hi) = copy.bbox();
+                if !copy.faces.is_empty() && hi.sub(lo).len() > rl(0.0) {
+                    let b = copy.mat.bind().cloned().filter(|b| b.mark == crate::rig::mark(&copy.verts, 0));
+                    if let Some(b) = &b {
+                        coat::unbend(&mut copy, b);
+                    }
+                    let mut from = Vec::new();
+                    let _ = crate::decimate::decimate(&mut copy, *ratio, rl(f64::NAN), &mut from);
+                    if let Some(b) = &b {
+                        crate::rig::rebind(&mut copy, b, &from);
+                    }
+                    free!(from);
+                }
+                copies.put((st(pname), copy));
+            }
+            let mut lod_parts: Vec<(&str, &Mesh)> = Vec::with_capacity(copies.len());
+            for (pname, cm) in &copies {
+                let _ = lod_parts.push_within_capacity((pname.as_str(), &**cm));
+            }
+            for path in &o.outs {
+                calm();
+                let name = if o.format.is_empty() { st(path) } else { cat!('.', o.format) };
+                let to = kind(&name, WRITES);
+                let lp = lod_path(path, lvl);
+                let data = if to == 0 {
+                    export::stl(&lod_parts.iter().map(|p| p.1).collect())
+                } else if to == 1 {
+                    export::obj(&lod_parts)
+                } else if to == 2 {
+                    let mut empty_spans: Vec<Clip> = Vec::new();
+                    export::glb(&lod_parts, Some(&it.scene), &Vec::new(), &mut empty_spans, fps, lod_ef)
+                } else if to < 99 {
+                    files::write(to, &lod_parts, &it.scene.units, lod_ef)?
+                } else {
+                    return Err(words!(m!("unsupported output format: "), path));
+                };
+                write_file(&lp, &data)?;
+                written.put(lp);
+            }
+            free!(lod_parts);
+            free!(copies);
+        }
+    }
+    free!(lods);
     while it.scene.parts.len() > many {
         let_go(it.scene.parts.pop());
     }
@@ -1263,11 +1615,13 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     }
     let mut pj = String::new();
     let mut lines: Vec<Line> = Vec::new();
+    let do_lint = lint_on();
     // The checks of each part; what a copy of it elsewhere shows of them is the same.
     let (mut known, mut reports): (Vec<&Mesh>, Vec<Report>) = (Vec::new(), Vec::new());
+    let mut ridx: Vec<usize> = Vec::new();
     for (n, m) in &sc.parts {
         calm();
-        if o.quiet {
+        if o.quiet && !do_lint {
             // Only what went wrong while building and writing.
             continue;
         }
@@ -1279,13 +1633,22 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
                 known.len().minus(1)
             }
         };
-        let r = reports.at(i);
-        if o.json {
-            put!(pj, Sep, part_json(n, m, r, o.full, false).0);
-        } else {
-            lines.put(line_of(n, m, r));
+        if do_lint {
+            ridx.put(i);
+        }
+        if !o.quiet {
+            let r = reports.at(i);
+            if o.json {
+                put!(pj, Sep, part_json(n, m, r, o.full, false).0);
+            } else {
+                lines.put(line_of(n, m, r));
+            }
         }
     }
+    if do_lint {
+        stash_lint(Some(lint::check(sc, &reports, &ridx, lint_domain())));
+    }
+    free!(ridx);
     let t1 = std::time::Instant::now();
     if n > 1 && !o.renders.is_empty() {
         // The box round all the film shows, from a few of its frames.
@@ -1330,9 +1693,16 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
 #[unconfined]
 #[inline(never)]
 fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log, written]: [&Vec<String>; 3], pj: &str, lines: &Vec<Line>, mut stats: String) {
+    let lr = if lint_on() { take_lint() } else { None };
     if o.quiet {
         for w in warns {
             complain_as("warning: ", w);
+        }
+        if let Some(lr) = lr {
+            let mut ls = String::new();
+            lint::put_text(&lr, &mut ls);
+            say(&ls);
+            free!(ls);
         }
         return;
     }
@@ -1379,6 +1749,9 @@ fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log,
         if o.full || !stats.is_empty() {
             put!(j, w!(",\"render\":"), Quoted(&stats, true));
         }
+        if let Some(lr) = lr {
+            lint::put_json(&lr, &mut j);
+        }
         put!(j, w!("}\n"));
         say_s(j);
     } else {
@@ -1395,6 +1768,12 @@ fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log,
         }
         for w in written {
             say_s(words!(w!("wrote "), w, '\n'));
+        }
+        if let Some(lr) = lr {
+            let mut ls = String::new();
+            lint::put_text(&lr, &mut ls);
+            say(&ls);
+            free!(ls);
         }
     }
     free!(stats);
@@ -1626,19 +2005,70 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     finish(m, rl(1.0), why);
 }
 
-/// Evaluates the script, reading mesh files it asks for into `it.assets` and rerunning until
-/// every requested mesh is loaded.
+/// Resolves a validated relative mesh path against the script's folder, falling back to CWD.
+#[unconfined]
+#[inline(never)]
+fn resolve_mesh_path(script: &str, path: &str) -> String {
+    if !script.is_empty() && !is(script, "-") {
+        let dir_len = script.len().minus(base(script).len());
+        if dir_len > 0 {
+            let mut cand = cat!(script.span(0, dir_len), path);
+            if std::path::Path::new(&cand).is_file() {
+                return cand;
+            }
+            free!(cand);
+        }
+    }
+    st(path)
+}
+
+/// Reads and validates a `.nedo` v1 neural weights file (capped at 2 MB).
+#[unconfined]
+#[inline(never)]
+fn load_nedo(path: String) -> Result<crate::nedo::Model, Fail> {
+    if !crate::nedo::safe_nedo_path(&path) {
+        return Err(words!(path, m!(": unsafe weights path")));
+    }
+    let mut data = Vec::new();
+    let cap = (crate::nedo::MAX_NEDO_BYTES.plus(1)) as u64;
+    opened(std::fs::OpenOptions::new().read(true), &path)
+        .and_then(|f| f.take(cap).read_to_end(&mut data))
+        .map_err(|e| io_failed("reading ", &path, &e))?;
+    let r = crate::nedo::parse(path, &data);
+    free!(data);
+    r
+}
+
+/// Evaluates the script, reading mesh files it asks for into `it.assets` and `.nedo` weights
+/// into `it.weights`, rerunning until every requested file is loaded.
 #[unconfined]
 #[inline(never)]
 fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) -> Result<(), Fail> {
     let mut rounds = 0;
     let mut res = eval_at(it, src, o, f, n, fps);
-    while !it.missing_assets.is_empty() && rounds < 1000 {
+    while (!it.missing_assets.is_empty() || !it.missing_weights.is_empty()) && rounds < 1000 {
         let wanted = std::mem::take(&mut it.missing_assets);
+        let wanted_w = std::mem::take(&mut it.missing_weights);
         let mut added = false;
-        for (path, line) in &wanted {
+        for (path, line, safe) in &wanted {
             if !it.assets.iter().any(|f| is(&f.path, path)) {
-                it.assets.put(load_file(st(path)).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
+                let disk = if *safe {
+                    safe_mesh_path(path).map_err(|e| words!(w!("line "), line, w!(": "), e))?;
+                    resolve_mesh_path(&o.script, path)
+                } else {
+                    st(path)
+                };
+                let mut loaded = load_file(disk).map_err(|e| words!(w!("line "), line, w!(": "), e))?;
+                if *safe {
+                    loaded.path = st(path);
+                }
+                it.assets.put(loaded);
+                added = true;
+            }
+        }
+        for (path, line) in &wanted_w {
+            if !it.weights.iter().any(|w| is(&w.path, path)) {
+                it.weights.put(load_nedo(st(path)).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
                 added = true;
             }
         }
@@ -1772,6 +2202,8 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
                 }
                 i += 1;
             }
+            LINT_MODE.store(0, Ordering::Relaxed);
+            reset_export_opts();
             let mut o = parse_opts(args, 2)?;
             if w!("convert").is(&args[1]) {
                 // The first file to the others.

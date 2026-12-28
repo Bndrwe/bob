@@ -1723,6 +1723,114 @@ pub fn make_terrain(sx: Real, sy: Real, height: Real, res: usize, seed: Real, oc
     m
 }
 
+/// Deterministic SplitMix64 value in [0, 1) for procedural branching, local to `mesh` to avoid a cycle with `lang`.
+#[inline(never)]
+fn branch_rand(k: u64, seed: Real) -> Real {
+    let mix = |x: u64| -> u64 {
+        let x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^ (x >> 31)
+    };
+    let s = (seed + 0.0).get().to_bits();
+    rl((mix(k ^ mix(s)) >> 11).f64_in()) * (rl(1.0) / 9007199254740992.0)
+}
+
+/// Procedural tree and root generator: iterative BFS queue of limbs swept as rounded watertight
+/// tubes along organic 4-point polylines and merged without CSG booleans.
+#[inline(never)]
+pub fn make_branch(seed: Real, depth: usize, h: Real, r: Real, spread: Real, taper: Real, twist: Real, forks: usize, segs: usize, roots: usize) -> BoxMesh {
+    let mut out = Mesh::new();
+    let max_limbs = 512usize.min(120000usize.over(segs.times(20)));
+    let mut unit_ring = circle(rl(1.0), segs);
+    // Queue items: (p0, dir, len, r0, lvl, id)
+    let mut q: Vec<(V3, V3, Real, Real, usize, u64)> = room(max_limbs.min(64));
+    let mut next_id: u64 = 1;
+    q.put((V3::zero(), vf(0.0, 0.0, 1.0), h, r, 0, 0));
+    if roots > 0 {
+        let rlvl = if depth > 1 { depth.minus(1) } else { depth };
+        let mut i = 0;
+        while i < roots && q.len() < max_limbs {
+            let rid = next_id;
+            next_id = next_id.wrapping_add(1);
+            let rb = rid.wrapping_mul(17);
+            let az = 2.0 * PI * (i.f64()) / (roots.f64()) + (branch_rand(rb.wrapping_add(1), seed) - 0.5) * 0.4;
+            let down = -(0.32 + 0.28 * branch_rand(rb.wrapping_add(2), seed));
+            let rdir = v3(az.cos(), az.sin(), down).norm();
+            let rp0 = v3(az.cos() * r * 0.3, az.sin() * r * 0.3, r * 0.15);
+            let rlen = h * (0.28 + 0.14 * branch_rand(rb.wrapping_add(3), seed));
+            let rr0 = r * (0.48 + 0.16 * branch_rand(rb.wrapping_add(4), seed));
+            q.put((rp0, rdir, rlen, rr0, rlvl, rid));
+            i = i.up();
+        }
+    }
+    let mut path: Vec<V3> = room(4);
+    let mut radii: Vec<Real> = room(4);
+    let r_min = r * 0.04;
+    let mut head = 0;
+    while head < q.len() {
+        calm();
+        let (p0, dir, len, r0, lvl, id) = *q.at(head);
+        head = head.up();
+        let dir = dir.norm();
+        let r1 = fmax(r0 * taper, r_min);
+        let rm1 = r0 + (r1 - r0) * (1.0 / 3.0);
+        let rm2 = r0 + (r1 - r0) * (2.0 / 3.0);
+        let u = perp(dir);
+        let v = dir.cross(u).norm();
+        let base = id.wrapping_mul(17);
+        let bend_ang = branch_rand(base.wrapping_add(5), seed) * 2.0 * PI;
+        let bend_dir = u.mul(bend_ang.cos()).add(v.mul(bend_ang.sin()));
+        let side_dir = u.mul(-bend_ang.sin()).add(v.mul(bend_ang.cos()));
+        let bend_mag = len * (0.03 + 0.07 * branch_rand(base.wrapping_add(6), seed));
+        let sway_mag = len * (branch_rand(base.wrapping_add(7), seed) - 0.5) * 0.06;
+        let embed = if id > 0 { r0 * 0.35 } else { rl(0.0) };
+        let q0 = p0.sub(dir.mul(embed));
+        let q1 = p0.add(dir.mul(len * (1.0 / 3.0))).add(bend_dir.mul(bend_mag));
+        let q2 = p0.add(dir.mul(len * (2.0 / 3.0))).add(bend_dir.mul(bend_mag * 0.65)).add(side_dir.mul(sway_mag));
+        let q3 = p0.add(dir.mul(len)).add(bend_dir.mul(bend_mag * 0.25));
+        path.clear();
+        path.put(q0);
+        path.put(q1);
+        path.put(q2);
+        path.put(q3);
+        radii.clear();
+        radii.put(r0);
+        radii.put(rm1);
+        radii.put(rm2);
+        radii.put(r1);
+        let mut limb = sweep(&path, &unit_ring, &radii, twist * 180.0, false, false, V3::zero(), 1);
+        if !limb.faces.is_empty() {
+            out.take(&mut limb);
+        }
+        let_go(limb);
+        if lvl < depth {
+            let tip_dir = q3.sub(q2).norm();
+            let az0 = branch_rand(base.wrapping_add(8), seed) * 2.0 * PI;
+            let mut i = 0;
+            while i < forks && q.len() < max_limbs {
+                let cid = next_id;
+                next_id = next_id.wrapping_add(1);
+                let cb = cid.wrapping_mul(17);
+                let az = az0 + rl(i.f64()) * 2.39996 + (branch_rand(cb.wrapping_add(1), seed) - 0.5) * 0.45;
+                let tilt = clamp(spread + (branch_rand(cb.wrapping_add(2), seed) - 0.5) * 0.25, rl(0.0), rl(1.5));
+                let local = v3(tilt.sin() * az.cos(), tilt.sin() * az.sin(), tilt.cos());
+                let cdir = if tip_dir.z <= rl(-0.9999) {
+                    v3(local.x, -local.y, -local.z)
+                } else {
+                    turn(local, vf(0.0, 0.0, 1.0), tip_dir)
+                };
+                let clen = len * clamp(taper + (branch_rand(cb.wrapping_add(3), seed) - 0.5) * 0.16, rl(0.45), rl(0.92));
+                q.put((q3, cdir, clen, r1, lvl.up(), cid));
+                i = i.up();
+            }
+        }
+    }
+    free!(unit_ring, path, radii, q);
+    out.smooth = rl(50.0);
+    out
+}
+
 pub fn make_torus(big_r: Real, r: Real, segs: usize, rings: usize) -> BoxMesh {
     let mut m = Mesh::new();
     let mut i = 0;

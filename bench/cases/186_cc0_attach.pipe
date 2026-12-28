@@ -1,0 +1,7 @@
+# handmade case: CC0 import_mesh + morph + surface attach
+# check: all *
+_base = import_mesh("bench/fixtures/cc0_mount.obj", repair=true)
+_wide = _base | scale(1.15, 1.15, 1.08)
+pedestal = _base | morph(_wide, weight=0.5, clamp=true) | mat("brushed_steel")
+cap = cyl(0.18, 0.24, segs=24) | bevel(top_rim, 0.03, segs=3) | attach(pedestal, anchor="bottom", align_normal=true, offset=0.0) | mat("brass")
+flange = box(0.14, 0.14, 0.06) | attach(pedestal, at=(0.50, 0.0, 0.42), anchor="bottom", align_normal=true, offset=0.0, rot=(0, 0, 45)) | mat("copper")

@@ -1,0 +1,6 @@
+# Adaptive sparse 8x8x8 remesh above 1/128 (1/256 and 1/384).
+# check: all *
+A = sphere(1) | remesh(2/256)
+A_t = sphere(1) | move(3,-2,1) | remesh(voxel_size=2/256)
+T = torus(1,0.25) | remesh(2.5/256)
+B = box(1,0.25,0.125) | remesh(1/384)

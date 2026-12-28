@@ -34,7 +34,7 @@ class Remesh(unittest.TestCase):
         for dims in ("1,0.25,0.125", "0.125,1,0.25", "0.25,0.125,1"):
             with self.subTest(dims=dims):
                 p = self.part(f"box({dims}) | remesh(0.00001)")
-                self.assertEqual(p["faces"], 2 * (128 * 32 + 32 * 16 + 16 * 128))
+                self.assertEqual(p["faces"], 2 * (512 * 128 + 128 * 64 + 64 * 512))
                 self.assertAlmostEqual(p["volume"], 1 / 32, delta=1e-6)
 
     @unittest.skipUnless(os.environ.get("SCULTA"), "set SCULTA for the strict STL check")
@@ -113,7 +113,7 @@ class Remesh(unittest.TestCase):
         self.assertIn("remesh: what is thinner than a voxel", warnings("box(2,2,0.01) | remesh(0.1)"))
         self.assertIn("thinner", warnings("(sphere(5) + cyl(0.05,20)) | remesh(0.5)"))
         w = warnings("sphere(1) | remesh(0.001)")
-        self.assertIn("voxel_size is too fine, 1/128 of the part is used", w)
+        self.assertIn("voxel_size is too fine, 1/512 of the part is used", w)
         self.assertNotIn("thinner", w)
         for shape in ("box(1) | rot(30,40,50) | remesh()", "torus(1,0.2) | remesh()", "sphere(1) | remesh(0.1)"):
             self.assertEqual(warnings(shape), "", shape)
