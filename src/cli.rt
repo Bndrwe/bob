@@ -113,18 +113,25 @@ fn parse_lod_ratios(s: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Index of the last `.` in the filename (before any `/`), or `path.len()` if none.
+#[inline(never)]
+fn stem_end(path: &str) -> usize {
+    // Its last dot, if that isn't the one of a folder.
+    let b = path.as_bytes();
+    let mut i = b.len();
+    while i > 0 && !matches!(b.at(i.minus(1)), b'.' | b'/') {
+        i = i.minus(1);
+    }
+    if i > 0 && *b.at(i.minus(1)) == b'.' { i.minus(1) } else { b.len() }
+}
+
 /// `out.ext` for LOD0 (`lvl == 0`), `out_lod1.ext`, `out_lod2.ext`, ...
 #[inline(never)]
 fn lod_path(path: &str, lvl: usize) -> String {
     if lvl == 0 {
         return st(path);
     }
-    let b = path.as_bytes();
-    let mut i = b.len();
-    while i > 0 && !matches!(b.at(i.minus(1)), b'.' | b'/') {
-        i = i.minus(1);
-    }
-    i = if i > 0 && *b.at(i.minus(1)) == b'.' { i.minus(1) } else { b.len() };
+    let i = stem_end(path);
     cat!(path.span(0, i), w!("_lod"), lvl, path.span(i, path.len()))
 }
 
@@ -797,13 +804,7 @@ pub fn set_var(prog: &mut Vec<Stmt>, s: &str) -> Result<(), Fail> {
 /// `out.png` as `out_0007.png` for frame 7.
 #[inline(never)]
 fn numbered(path: &str, k: usize) -> String {
-    // Its last dot, if that isn't the one of a folder.
-    let b = path.as_bytes();
-    let mut i = b.len();
-    while i > 0 && !matches!(b.at(i.minus(1)), b'.' | b'/') {
-        i = i.minus(1);
-    }
-    i = if i > 0 && *b.at(i.minus(1)) == b'.' { i.minus(1) } else { b.len() };
+    let i = stem_end(path);
     let d = cat!(k.plus(10000));
     cat!(path.span(0, i), '_', d.as_str().span(1, 5), path.span(i, path.len()))
 }
