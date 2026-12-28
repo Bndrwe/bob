@@ -139,7 +139,12 @@ fn material(m: &Material, tex: Place) -> RawMat {
     } else {
         0
     };
-    let flags = (m.brush as u32 & 3) | ((m.double_sided as u32) << 2) | (cutoff << 8);
+    let pom_u16 = if m.pom > super::rl(0.0) {
+        ((m.pom.to_f32().clamp(0.0, 0.25) * (65535.0 / 0.25)).round() as u32).clamp(1, 65535)
+    } else {
+        0
+    };
+    let flags = (m.brush as u32 & 3) | ((m.double_sided as u32) << 2) | (cutoff << 8) | (pom_u16 << 16);
     RawMat {
         fields: [
             xyz(m.color, m.alpha.to_f32()),

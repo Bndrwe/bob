@@ -8,11 +8,11 @@ inline float3 limit_energy(float3 v, float cap) {
 // eval_material() at p on triangle tri. A part that bind() bent has it as it was before the bend, so
 // that patterns and brushed grooves stay on it.
 inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 p, thread float3 &n,
-                       uint tri, float3 d, float fp, float pix) {
+                       uint tri, float3 d, float fp, float pix, thread PomInfo &pom_out) {
     uint rest = as_type<uint>(raw.sssRadius.w);
     Sheet sheet;
     sheet.at = sheet.u = sheet.v = 0.0f;
-    if (rest == 0u && raw.pattern.w >= 0.0f) return eval_material(raw, p, n, d, fp, sc.info, sc.pixels, sheet);
+    if (rest == 0u && raw.pattern.w >= 0.0f) return eval_material(raw, p, n, d, fp, sc.info, sc.pixels, sheet, pom_out);
     const device float4 *v = sc.vertices + 3u * tri;
     const device float4 *first = sc.edges + 3u * as_type<uint>(sc.attrs[tri].n1.w), *r = first + rest;
     float3 e1 = v[1].xyz - v[0].xyz, e2 = v[2].xyz - v[0].xyz, q = p - v[0].xyz;
@@ -33,15 +33,20 @@ inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 
             sheet.v = unit_or_z(turn < 0.0f ? -v : v);
         }
     }
-    if (rest == 0u) return eval_material(raw, p, n, d, fp, sc.info, sc.pixels, sheet);
+    if (rest == 0u) return eval_material(raw, p, n, d, fp, sc.info, sc.pixels, sheet, pom_out);
     float3 a = r[0].xyz, r1 = r[1].xyz - a, r2 = r[2].xyz - a;
     float3x3 from = transpose(triangle_frame(e1, e2)), to = triangle_frame(r1, r2);
     n = to * (from * n);
     sheet.u = to * (from * sheet.u);
     sheet.v = to * (from * sheet.v);
-    Mat m = eval_material(raw, a + r1*uv.x + r2*uv.y, n, to * (from * d), fp, sc.info, sc.pixels, sheet);
+    Mat m = eval_material(raw, a + r1*uv.x + r2*uv.y, n, to * (from * d), fp, sc.info, sc.pixels, sheet, pom_out);
     m.bt = transpose(from) * (transpose(to) * m.bt);
     n = transpose(from) * (transpose(to) * n);
+    if (pom_out.img > 0u) {
+        pom_out.t = transpose(from) * (transpose(to) * pom_out.t);
+        pom_out.b = transpose(from) * (transpose(to) * pom_out.b);
+        pom_out.n = transpose(from) * (transpose(to) * pom_out.n);
+    }
     return m;
 }
 
@@ -73,7 +78,8 @@ inline LightSample emissive_sample(const thread Scene &sc, float3 p, thread Rng 
     float3 le = raw.emission.xyz;
     if (raw.pattern.x != 0.0f || raw.images.x > 0) {
         float3 n = ng;
-        le = material_at(sc, raw, q, n, e.tri, wi, 1000.0f, 0.0f).emit;
+        PomInfo unused_pom;
+        le = material_at(sc, raw, q, n, e.tri, wi, 1000.0f, 0.0f, unused_pom).emit;
     }
     return {wi, dist * (1.0f - 1e-5f), le / pdf, pdf};
 }
@@ -317,12 +323,13 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
     float3 n = s.n;
     float fp = travel * cfg.params.z * (1.0f + 300.0f * blur);
     uint most = cfg.frame.w;
+    PomInfo pom = { float3(0.0f), float3(0.0f), float3(0.0f), float3(0.0f), 1.0f, 0.0f, 0u };
 #ifdef BOB_FUR
     Mat m;
     if (s.strand) {
         m = strand_material(sc, s);
     } else {
-        m = material_at(sc, raw, s.p, n, s.tri, d, fp, travel * cfg.params.z);
+        m = material_at(sc, raw, s.p, n, s.tri, d, fp, travel * cfg.params.z, pom);
         m.base *= s.vcol * s.ao;
         m.strand = false;
 #ifdef BOB_AIR
@@ -331,7 +338,7 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
 #endif
     }
 #else
-    Mat m = material_at(sc, raw, s.p, n, s.tri, d, fp, travel * cfg.params.z);
+    Mat m = material_at(sc, raw, s.p, n, s.tri, d, fp, travel * cfg.params.z, pom);
     m.base *= s.vcol * s.ao;
 #endif
     if (blur > 0.0f && m.transmission <= 0.0f) {
@@ -465,8 +472,9 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
             ? raw.sssColor.xyz * s.ao
             : float3(min(m.base.x * 1.15f, 1.0f), min(m.base.y * 1.10f, 1.0f), m.base.z * 0.70f);
         m.base *= 1.0f - trans_w;
-    } else if (raw.fx.w > 0.0f && s.front && max3(raw.sssRadius.xyz) > travel * cfg.params.z * 4.0f && !scatter(sc,raw,m,s,n,wo,beta,rng)) {
-        return false;
+    } else if (raw.fx.w > 0.0f && s.front && max3(raw.sssRadius.xyz) > travel * cfg.params.z * 4.0f) {
+        if (!scatter(sc,raw,m,s,n,wo,beta,rng)) return false;
+        if (m.lam) pom.img = 0u;
     }
     float3 probs = lobe_probs(m,dot(n,wo));
     float3 po = s.p + s.ng * epsilon_at(s.p);
@@ -521,6 +529,9 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
 #endif
         if (max3(light) <= 0.0f) continue;
         light *= visibility(sc, dot(way, s.ng) < 0.0f ? po_back : po, way, dist);
+        if (pom.img > 0u && dot(way, s.ng) > 0.0f) {
+            light *= pom_shadow(pom, sc.info[pom.img - 1u], sc.pixels, way);
+        }
         // One light in place of many counts for them only after the limit.
         if (max3(light) > 0.0f) L += limit_energy(light, bounce >= 1 ? cfg.params.y : 0.0f) * many;
     }

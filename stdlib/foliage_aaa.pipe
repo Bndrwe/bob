@@ -69,8 +69,8 @@ def shrub_bush(seed=73, h=0.64, r=0.055, res=256, cards=5, _t=shrub_wood(seed=se
   shrub_canopy(_t, seed=seed + 7, cards=cards, size=h * 0.65, res=res)
 ]
 
-# 0KB-texture 3D V-folded grass meadow patch (~5.5K tris, <150 KB --compact GLB).
-def grass_bed(w=2.4, d=2.4, blades=550, h=0.25, width=0.021, bend=0.38, clump=0.62, seed=31) = grass_patch(
+# 0KB-texture 3D V-folded rosette meadow grass patch (~6.8K tris, <150 KB --compact GLB).
+def grass_bed(w=2.4, d=2.4, blades=380, h=0.25, width=0.017, bend=0.40, clump=0.68, seed=31) = grass_patch(
   w=w, d=d, blades=blades, h=h, width=width, bend=bend, clump=clump,
   c_root=(0.11, 0.22, 0.05), c_tip=(0.38, 0.58, 0.14), seed=seed
 )

@@ -332,8 +332,8 @@ pub fn make_canopy_cards(
     Ok((out, capped))
 }
 
-/// Generates a 0KB-texture 3D grass patch of clumped V-folded, 3-vert-wide x 3-seg tapered curved
-/// blades (10 tris/blade, double_sided, subsurface=0.32, More::vcol sRGB root->tip + A=AO/wind).
+/// Generates a 0KB-texture 3D meadow grass patch of rosette-clumped, 5-seg V-folded gravity-arching
+/// blades + dry straw thatch layer (18 tris/blade, double_sided, sss=0.35, roughness=0.42, COLOR_0).
 #[inline(never)]
 pub fn make_grass_patch(
     w: Real,
@@ -349,104 +349,110 @@ pub fn make_grass_patch(
 ) -> (BoxMesh, bool) {
     let sbits = (seed + 0.0).get().to_bits();
     let seed_u32 = hash32((sbits as u32) ^ ((sbits >> 32) as u32));
-    let max_blades = MAX_CANOPY_TRIS / 10;
+    let max_blades = MAX_CANOPY_TRIS / 18;
     let capped = blades > max_blades;
     let count = blades.min(max_blades);
     let mut out = Mesh::new();
-    let mut vcol: Vec<[u8; 4]> = room(count.times(10));
-    let mut vnrm: Vec<V3> = room(count.times(10));
-    let n_clumps = (count / 10).clamp(4, 96);
+    let mut vcol: Vec<[u8; 4]> = room(count.times(16));
+    let mut vnrm: Vec<V3> = room(count.times(16));
+    let n_clumps = (count / 18).clamp(3, 64);
     let mut cx: Vec<Real> = room(n_clumps);
     let mut cy: Vec<Real> = room(n_clumps);
     let mut ci = 0usize;
     while ci < n_clumps {
-        cx.put((card_rand(seed_u32, ci as u32, 1, 11) - 0.5) * w * 0.90);
-        cy.put((card_rand(seed_u32, ci as u32, 2, 13) - 0.5) * d * 0.90);
+        cx.put((card_rand(seed_u32, ci as u32, 1, 11) - 0.5) * w * 0.86);
+        cy.put((card_rand(seed_u32, ci as u32, 2, 13) - 0.5) * d * 0.86);
         ci = ci.up();
     }
-    let dry_root = crate::lang::lin(vf(0.24, 0.21, 0.08));
-    let dry_tip = crate::lang::lin(vf(0.56, 0.48, 0.16));
+    let dry_root = crate::lang::lin(vf(0.18, 0.13, 0.05));
+    let dry_tip = crate::lang::lin(vf(0.52, 0.44, 0.18));
     let clump_f = clamp(clump, rl(0.0), rl(1.0));
-    let tuft_base = fmin(w, d) * 0.11;
+    let bn_s = clamp(bend / 0.40, rl(0.0), rl(1.4));
+    let bend_f = clamp(bn_s * bn_s, rl(0.10), rl(1.85));
+    let tuft_r = fmin(w, d) * 0.065;
+    let golden = rl(2.399_963_229_728_653);
+    let ts = [rl(0.0), rl(0.22), rl(0.44), rl(0.66), rl(0.85)];
+    let ws = [rl(0.88), rl(1.00), rl(0.86), rl(0.60), rl(0.28)];
     let mut bi = 0usize;
     while bi < count {
         calm();
         let id = bi as u32;
+        let k = bi.modulo(n_clumps);
+        let in_k = (bi / n_clumps) as u32;
         let ux = (card_rand(seed_u32, id, 1, 21) - 0.5) * w;
         let uy = (card_rand(seed_u32, id, 2, 23) - 0.5) * d;
-        let k = bi.modulo(n_clumps);
-        let ta = card_rand(seed_u32, id, 3, 29) * rl(6.283_185_307_179_586);
-        let tr = tuft_base * card_rand(seed_u32, id, 4, 31).sqrt();
+        let ta = rl(in_k.f64()) * golden + card_rand(seed_u32, id, 3, 29) * 0.55;
+        let rad_f = card_rand(seed_u32, id, 4, 31).sqrt();
+        let tr = tuft_r * rad_f;
         let bx = clamp(ux + (*cx.at(k) + ta.cos() * tr - ux) * clump_f, -w * 0.5, w * 0.5);
         let by = clamp(uy + (*cy.at(k) + ta.sin() * tr - uy) * clump_f, -d * 0.5, d * 0.5);
         let rad_ang = (by - *cy.at(k)).atan2(bx - *cx.at(k));
         let r_az = card_rand(seed_u32, id, 5, 37) * rl(6.283_185_307_179_586);
-        let az = r_az + (rad_ang - r_az) * (clump_f * 0.35);
+        let az = r_az + (rad_ang - r_az) * (clump_f * 0.85);
         let (ca, sa) = (az.cos(), az.sin());
-        let dir = vf(ca.get(), sa.get(), 0.0);
-        let side = vf(-sa.get(), ca.get(), 0.0);
-        let r_h = card_rand(seed_u32, id, 6, 41);
-        let r_w = card_rand(seed_u32, id, 7, 43);
-        let r_b = card_rand(seed_u32, id, 8, 47);
-        let r_dry = card_rand(seed_u32, id, 9, 53);
-        let r_lum = card_rand(seed_u32, id, 10, 59);
-        let bh = h * (rl(0.62) + rl(0.76) * r_h);
-        let bw = width * (rl(0.78) + rl(0.44) * r_w);
-        let bb = bend * (rl(0.55) + rl(0.90) * r_b);
-        let dry_w = if r_dry > rl(0.80) { (r_dry - 0.80) * 2.8 } else { rl(0.0) };
-        let lscale = rl(0.82) + rl(0.36) * r_lum;
-        let br = c_root.lerp(dry_root, dry_w).mul(lscale);
-        let bt = c_tip.lerp(dry_tip, dry_w).mul(lscale);
+        let (dir0, side0) = (vf(ca.get(), sa.get(), 0.0), vf(-sa.get(), ca.get(), 0.0));
+        let (r_h, r_w, r_b) = (card_rand(seed_u32, id, 6, 41), card_rand(seed_u32, id, 7, 43), card_rand(seed_u32, id, 8, 47));
+        let (r_dry, r_lum, r_tw) = (card_rand(seed_u32, id, 9, 53), card_rand(seed_u32, id, 10, 59), card_rand(seed_u32, id, 11, 61));
+        let is_thatch = r_dry < rl(0.22);
+        let bh = if is_thatch { h * (rl(0.44) + rl(0.28) * r_h) } else { h * (rl(0.74) + rl(0.61) * r_h) * (rl(1.06) - rl(0.10) * rad_f) };
+        let bw = width * (rl(0.70) + rl(0.65) * r_w) * (if is_thatch { rl(0.62) } else { rl(1.0) });
+        let a0 = if is_thatch { rl(0.62) + rl(0.42) * r_b } else { (rl(0.05) + rl(0.35) * rad_f + rl(0.11) * r_b) * clamp(bend_f, rl(0.28), rl(1.25)) };
+        let ang = if is_thatch {
+            (rl(1.18) + rl(0.62) * r_b) * clamp(bend_f, rl(0.55), rl(1.30))
+        } else {
+            (rl(0.36) + rl(0.46) * r_b + (rl(0.84) + rl(0.34) * r_b) * rad_f) * bend_f
+        };
+        let twist = (r_tw - 0.5) * 1.05;
+        let sway = (card_rand(seed_u32, id, 12, 67) - 0.5) * 0.20;
+        let lscale = rl(0.86) + rl(0.34) * r_lum;
+        let hue_s = rl(0.85) + rl(0.30) * r_tw;
+        let dry_tip_w = if !is_thatch && r_dry > rl(0.76) { rl(0.22) + rl(0.26) * ((r_dry - 0.76) * 4.1) } else { rl(0.0) };
+        let br = if is_thatch { dry_root.mul(lscale) } else { v3(c_root.x * hue_s, c_root.y, c_root.z * (rl(1.12) - rl(0.22) * r_tw)).mul(lscale) };
+        let bt_base = if is_thatch { dry_tip.mul(lscale) } else { v3(c_tip.x * hue_s, c_tip.y * (rl(0.94) + rl(0.16) * r_lum), c_tip.z * (rl(1.08) - rl(0.20) * r_tw)).mul(lscale) };
+        let bt = bt_base.lerp(dry_tip.mul(lscale), dry_tip_w);
         let base = out.verts.len();
-        let root_p = v3(bx, by, rl(0.0));
-        let ts = [rl(0.0), rl(0.35), rl(0.70)];
+        let mut p = v3(bx, by, rl(0.0));
+        let mut t_prev = rl(0.0);
         let mut s = 0usize;
-        while s < 3 {
+        while s < 5 {
             let t = ts[s];
-            let fwd = bh * bb * t * t;
-            let up = bh * (t - rl(0.30) * bb * bb * t * t * t);
-            let hw = bw * 0.5 * (rl(1.0) - rl(0.76) * t * t);
-            let vfold = hw * 0.42;
-            let spine = root_p.add(dir.mul(fwd)).add(v3(rl(0.0), rl(0.0), up));
-            let tang = dir.mul(rl(2.0) * bb * t).add(v3(rl(0.0), rl(0.0), rl(1.0) - rl(0.90) * bb * bb * t * t)).norm_in();
-            let bn = side.cross(tang).norm_in();
-            let blend_up = bn.lerp(vf(0.0, 0.0, 1.0), rl(0.45) + rl(0.25) * t).norm_in();
-            let c_lin = br.lerp(bt, t * (rl(1.22) - rl(0.22) * t));
-            let rgba = [
-                to_byte(crate::render::srgb(c_lin.x)),
-                to_byte(crate::render::srgb(c_lin.y)),
-                to_byte(crate::render::srgb(c_lin.z)),
-                to_byte(rl(0.25) + rl(0.75) * t),
-            ];
-            let pts = [
-                spine.sub(side.mul(hw)).add(bn.mul(vfold)),
-                spine,
-                spine.add(side.mul(hw)).add(bn.mul(vfold)),
-            ];
-            let ns = [
-                blend_up.sub(side.mul(rl(0.32))).norm_in(),
-                blend_up,
-                blend_up.add(side.mul(rl(0.32))).norm_in(),
-            ];
-            for k in 0..3 {
-                out.add_vert(pts[k]);
-                vnrm.put(ns[k]);
+            if s > 0 {
+                let tm = (t_prev + t) * 0.5;
+                let phi_m = a0 + ang * tm * (rl(0.68) + rl(0.32) * tm);
+                let dir_m = dir0.mul(phi_m.sin()).add(side0.mul(sway * tm)).add(v3(rl(0.0), rl(0.0), phi_m.cos())).norm_in();
+                p = p.add(dir_m.mul(bh * (t - t_prev)));
+                p.z = fmax(p.z, rl(0.012));
+                t_prev = t;
+            }
+            let phi = a0 + ang * t * (rl(0.68) + rl(0.32) * t);
+            let tang = dir0.mul(phi.sin()).add(side0.mul(sway * t)).add(v3(rl(0.0), rl(0.0), phi.cos())).norm_in();
+            let roll = twist * t;
+            let bn0 = tang.cross(side0).norm_in();
+            let side = side0.mul(roll.cos()).add(bn0.mul(roll.sin())).norm_in();
+            let bn = tang.cross(side).norm_in();
+            let hw = bw * 0.5 * ws[s];
+            let vfold = hw * 0.48 * (rl(1.0) - rl(0.30) * t);
+            let blend_up = bn.lerp(vf(0.0, 0.0, 1.0), rl(0.28) + rl(0.18) * t).norm_in();
+            let ct = if t > rl(0.62) && dry_tip_w > rl(0.0) { br.lerp(bt_base, t).lerp(bt, (t - 0.62) * 2.6) } else { br.lerp(bt_base, t * (rl(1.22) - rl(0.22) * t)) };
+            let ao = if is_thatch { rl(0.16) + rl(0.42) * t } else { rl(0.18) + rl(0.82) * t };
+            let rgba = [to_byte(crate::render::srgb(ct.x)), to_byte(crate::render::srgb(ct.y)), to_byte(crate::render::srgb(ct.z)), to_byte(ao)];
+            let pts = [p.sub(side.mul(hw)).add(bn.mul(vfold)), p, p.add(side.mul(hw)).add(bn.mul(vfold))];
+            let ns = [blend_up.sub(side.mul(rl(0.42))).norm_in(), blend_up, blend_up.add(side.mul(rl(0.42))).norm_in()];
+            for j in 0..3 {
+                out.add_vert(pts[j]);
+                vnrm.put(ns[j]);
                 vcol.put(rgba);
             }
             s = s.up();
         }
-        // Apex tip vertex (index 9).
-        let tip_p = root_p.add(dir.mul(bh * bb)).add(v3(rl(0.0), rl(0.0), bh * (rl(1.0) - rl(0.30) * bb * bb)));
+        let phi_end = a0 + ang * rl(0.925) * (rl(0.68) + rl(0.32) * rl(0.925));
+        let dir_end = dir0.mul(phi_end.sin()).add(side0.mul(sway)).add(v3(rl(0.0), rl(0.0), phi_end.cos())).norm_in();
+        let mut tip_p = p.add(dir_end.mul(bh * 0.15));
+        tip_p.z = fmax(tip_p.z, rl(0.012));
         out.add_vert(tip_p);
-        vnrm.put(vf(0.0, 0.0, 1.0));
-        vcol.put([
-            to_byte(crate::render::srgb(bt.x)),
-            to_byte(crate::render::srgb(bt.y)),
-            to_byte(crate::render::srgb(bt.z)),
-            255u8,
-        ]);
-        // 2 lower quads x 2 wings (8 tris) + 2 apex tris = 10 tris/blade.
-        for seg in 0..2usize {
+        vnrm.put(dir_end.lerp(vf(0.0, 0.0, 1.0), rl(0.55)).norm_in());
+        vcol.put([to_byte(crate::render::srgb(bt.x)), to_byte(crate::render::srgb(bt.y)), to_byte(crate::render::srgb(bt.z)), if is_thatch { 150u8 } else { 255u8 }]);
+        for seg in 0..4usize {
             let r0 = base.plus(seg.times(3));
             let r1 = r0.plus(3);
             out.tri(r0.u32(), r0.plus(1).u32(), r1.plus(1).u32());
@@ -454,17 +460,17 @@ pub fn make_grass_patch(
             out.tri(r0.plus(1).u32(), r0.plus(2).u32(), r1.plus(2).u32());
             out.tri(r0.plus(1).u32(), r1.plus(2).u32(), r1.plus(1).u32());
         }
-        let top = base.plus(6);
-        let tip = base.plus(9).u32();
+        let top = base.plus(12);
+        let tip = base.plus(15).u32();
         out.tri(top.u32(), top.plus(1).u32(), tip);
         out.tri(top.plus(1).u32(), top.plus(2).u32(), tip);
         bi = bi.up();
     }
     free!(cx, cy);
     out.mat.color = V3::splat(rl(1.0));
-    out.mat.roughness = rl(0.58);
+    out.mat.roughness = rl(0.43);
     out.mat.double_sided = true;
-    out.mat.sss = rl(0.32);
+    out.mat.sss = rl(0.35);
     out.mat.set_attr(Some(vcol), Some(vnrm));
     out.smooth = rl(60.0);
     (out, capped)

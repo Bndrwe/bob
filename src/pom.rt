@@ -1,0 +1,144 @@
+// Steep Parallax Occlusion Mapping (POM), soft POM self-shadowing, and normal+height mipmaps.
+
+use crate::conv::{Strict, ToF64};
+use crate::math::*;
+use crate::mesh::Img;
+use crate::uv::smaller;
+
+/// Stack-only POM hit state carried from material evaluation into direct-light self-shadowing.
+#[derive(Clone, Copy)]
+pub struct PomInfo {
+    pub uv: V3,
+    pub h0: Real,
+    pub pom: Real,
+    pub t: V3,
+    pub b: V3,
+    pub n: V3,
+    pub img: usize,
+}
+
+impl PomInfo {
+    #[inline(always)]
+    pub fn none() -> PomInfo {
+        let z = V3::zero();
+        PomInfo { uv: z, h0: rl(1.0), pom: rl(0.0), t: z, b: z, n: z, img: 0 }
+    }
+}
+
+#[inline(always)]
+fn onb_t(n: V3) -> V3 {
+    let s = if n.z >= rl(0.0) { rl(1.0) } else { rl(-1.0) };
+    let a = rl(-1.0) / (s + n.z);
+    v3(rl(1.0) + s * n.x * n.x * a, s * n.x * n.y * a, -s * n.x)
+}
+
+/// 2x2 box-averaged normal (re-normalized) + 2x2 box-averaged height (`alpha_mip`) pyramid.
+#[inline(never)]
+pub fn shrink_normal_height(im: &mut Img) {
+    let mut from = (0usize, im.w, im.h);
+    if from.1 == 0 || from.2 == 0 { return; }
+    while from.1.max(from.2) > 1 {
+        let to = smaller(from);
+        for ty in 0..to.2 {
+            calm();
+            let (sy0, sy1) = (ty.times(2).min(from.2.minus(1)), ty.times(2).up().min(from.2.minus(1)));
+            for tx in 0..to.1 {
+                let (sx0, sx1) = (tx.times(2).min(from.1.minus(1)), tx.times(2).up().min(from.1.minus(1)));
+                let ids = [
+                    from.0.plus(sy0.times(from.1)).plus(sx0), from.0.plus(sy0.times(from.1)).plus(sx1),
+                    from.0.plus(sy1.times(from.1)).plus(sx0), from.0.plus(sy1.times(from.1)).plus(sx1),
+                ];
+                let (mut nsum, mut hsum) = (V3::zero(), rl(0.0));
+                for idx in ids {
+                    let c = im.at(idx);
+                    nsum = nsum.add(v3(c.x * 2.0 - 1.0, c.y * 2.0 - 1.0, c.z * 2.0 - 1.0));
+                    hsum += im.alpha_at(idx);
+                }
+                let nn = if nsum.len2() > rl(1e-12) { nsum.norm_in() } else { vf(0.0, 0.0, 1.0) };
+                im.add(v3(nn.x * 0.5 + 0.5, nn.y * 0.5 + 0.5, nn.z * 0.5 + 0.5));
+                im.alpha_mip.push(clamp(hsum * 0.25, rl(0.0), rl(1.0)).to_f32());
+            }
+        }
+        from = to;
+    }
+}
+
+#[inline(never)]
+fn around_h(im: &Img, at: (usize, usize, usize), u: Real, v: Real) -> Real {
+    let (w, h) = (rl(at.1.f64()), rl(at.2.f64()));
+    im.blend_alpha(at, (u - u.floor()) * w + w - 0.5, (v.floor() + 1.0 - v) * h + h - 0.5)
+}
+
+/// Bilinear mipmapped height lookup from `ti[4]` alpha channel, matching Metal `pom_sample_h`.
+#[inline(never)]
+pub fn sample_h(im: &Img, u: Real, v: Real, fp: Real) -> Real {
+    if !im.has_alpha || im.w == 0 || im.h == 0 || !u.is_finite() || !v.is_finite() { return rl(1.0); }
+    let (w, h) = (rl(im.w.f64()), rl(im.h.f64()));
+    let (mut n, mut at) = (fp * fmax(w, h), (0usize, im.w, im.h));
+    while n >= rl(2.0) && at.0 < im.len() { at = smaller(at); n = n * 0.5; }
+    let h0 = around_h(im, at, u, v);
+    let t = clamp(n - 1.0, rl(0.0), rl(1.0));
+    if t > rl(0.0) { h0 + (around_h(im, smaller(at), u, v) - h0) * t } else { h0 }
+}
+
+/// Steep POM raymarch (8..16 layers) + 4-step binary refinement + linear interpolation.
+#[inline(never)]
+pub fn march(im: &Img, img_id: usize, uv: &[V3; 3], n: V3, d: V3, pom: Real) -> PomInfo {
+    if pom <= rl(0.0) || uv[0].z <= rl(0.0) || !im.has_alpha || im.w == 0 || im.h == 0 {
+        return PomInfo::none();
+    }
+    let nb = n.norm();
+    let tp = uv[1].sub(nb.mul(uv[1].dot(nb)));
+    let t = if tp.len2() > rl(1e-12) { tp.norm() } else { onb_t(nb) };
+    let bp = uv[2].sub(nb.mul(uv[2].dot(nb))).sub(t.mul(uv[2].dot(t)));
+    let b = if bp.len2() > rl(1e-12) { bp.norm() } else { nb.cross(t) };
+    let v = d.neg();
+    let vz = fmax(v.dot(nb), rl(0.15));
+    let scale = pom / vz;
+    let (du_tot, dv_tot) = (-v.dot(t) * scale, -v.dot(b) * scale);
+    let steps = clamp((rl(16.0) - rl(8.0) * clamp(vz, rl(0.0), rl(1.0))).round(), rl(8.0), rl(16.0)).to_usize();
+    let inv_s = rl(1.0) / rl(steps.f64());
+    let (du, dv, fp) = (du_tot * inv_s, dv_tot * inv_s, uv[0].z);
+    let (mut cu, mut cv, mut cl) = (uv[0].x, uv[0].y, rl(0.0));
+    let mut cd = rl(1.0) - sample_h(im, cu, cv, fp);
+    let (mut pu, mut pv, mut pl, mut pd) = (cu, cv, cl, cd);
+    for _ in 0..steps {
+        if cl >= cd { break; }
+        (pu, pv, pl, pd) = (cu, cv, cl, cd);
+        (cu, cv, cl) = (cu + du, cv + dv, cl + inv_s);
+        cd = rl(1.0) - sample_h(im, cu, cv, fp);
+    }
+    let (out_u, out_v, h0) = if cl <= rl(0.0) {
+        (cu, cv, clamp(rl(1.0) - cd, rl(0.0), rl(1.0)))
+    } else {
+        let (mut lu, mut lv, mut ll, mut ld) = (pu, pv, pl, pd);
+        let (mut hu, mut hv, mut hl, mut hd) = (cu, cv, cl, cd);
+        for _ in 0..4 {
+            let (mu, mv, ml) = ((lu + hu) * 0.5, (lv + hv) * 0.5, (ll + hl) * 0.5);
+            let md = rl(1.0) - sample_h(im, mu, mv, fp);
+            if ml < md { (lu, lv, ll, ld) = (mu, mv, ml, md); } else { (hu, hv, hl, hd) = (mu, mv, ml, md); }
+        }
+        let (before, after) = (ld - ll, hl - hd);
+        let w = clamp(before / fmax(before + after, rl(1e-6)), rl(0.0), rl(1.0));
+        let (fu, fv) = (lu + (hu - lu) * w, lv + (hv - lv) * w);
+        (fu, fv, clamp(sample_h(im, fu, fv, fp), rl(0.0), rl(1.0)))
+    };
+    PomInfo { uv: v3(out_u, out_v, fp), h0, pom, t, b, n: nb, img: img_id }
+}
+
+/// 8-step soft POM self-shadowing along tangent-space direct light direction `wi`.
+#[inline(never)]
+pub fn self_shadow(info: &PomInfo, im: &Img, wi: V3) -> Real {
+    if info.img == 0 || info.pom <= rl(0.0) || info.h0 >= rl(0.999) { return rl(1.0); }
+    let lz = wi.dot(info.n);
+    if lz <= rl(1e-4) { return rl(1.0); }
+    let dh = rl(1.0) - info.h0;
+    let sc = info.pom * dh / fmax(lz, rl(0.15));
+    let (su, sv, mut occ) = (wi.dot(info.t) * sc, wi.dot(info.b) * sc, rl(0.0));
+    for i in 0..8usize {
+        let t = (rl(i.f64()) + 0.5) * 0.125;
+        let pen = (sample_h(im, info.uv.x + su * t, info.uv.y + sv * t, info.uv.z) - (info.h0 + dh * t)) * (rl(1.0) - t) * 4.5;
+        if pen > occ { occ = pen; }
+    }
+    clamp(rl(1.0) - occ, rl(0.0), rl(1.0))
+}

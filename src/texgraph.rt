@@ -416,7 +416,7 @@ pub fn bake(recipe: &str, res: usize, seed: u32, rough_def: Real, bump: Real, al
             rgh.raw.push(rv | (rv << 8) | (rv << 16));
         }
     }
-    let nrm = bake_normals(&heights, res, bump, alpha_cutoff <= rl(0.0));
+    let nrm = bake_normals(&heights, res, bump * rl(res.f64() / 128.0), alpha_cutoff <= rl(0.0));
     free!(heights, ops);
     if has_a { shrink_alpha_coverage(&mut alb, alpha_cutoff); } else { shrink(&mut alb); }
     shrink(&mut rgh);

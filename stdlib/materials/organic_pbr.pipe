@@ -13,26 +13,26 @@ def mat_feather_card(m, res=256, seed=1, c_base="#3d281a", c_tip="#c9a574", c_sh
 )
 
 # Overlapping avian/reptilian leg scales: warped voronoi(mode=3,stag=1) + F2-F1 crevice AO + micro-grain roughness.
-def mat_leg_scales(m, res=256, seed=2, c1="#7a5e32", c2="#3b2b14") = m | pbr_graph(
+def mat_leg_scales(m, res=256, seed=2, c1="#7a5e32", c2="#3b2b14", pom=0) = m | pbr_graph(
   "r0=fbm(6,6,2);r1=fbm(6,6,2);warp(r0,r1,0.016);r2=voronoi(18,22,3,1);r3=voronoi(36,36,1,1);r4=voronoi(18,18,2,1);warp();"
   + "r5=fbm(48,48,3);r6=mix(r2,r5,0.09);r7=remap(r2,0.06,0.52,0.18,1.0);r8=remap(r3,0.0,0.26,0.82,1.0);"
   + "r9=mul(r7,r8);r10=mix(r2,r4,0.18);r10=remap(r10,0.10,0.88,0.0,1.0);c0=ramp(r10," + c2 + "," + c1 + ");"
   + "r11=remap(r6,0.12,0.92,0.82,0.30);r12=mix(r11,r5,0.18);h=r6;ao=r9;rough=r12;rgb=c0",
-  res=res, seed=seed, rough=0.46, bump=0.78
+  res=res, seed=seed, rough=0.46, bump=0.78, pom=pom
 )
 
 # Glossy fleshy comb/wattle skin: 4-oct fbm + fine voronoi pores + ridged fleshy folds + glossy specular + cavity AO.
-def mat_comb_skin(m, res=256, seed=3, c1="#b82420", c2="#6e1112") = m | pbr_graph(
+def mat_comb_skin(m, res=256, seed=3, c1="#b82420", c2="#6e1112", pom=0) = m | pbr_graph(
   "r0=fbm(12,12,4);r1=ridged(10,10,4);r2=voronoi(46,46,0,0);r3=remap(r2,0.06,0.32,0.0,1.0);"
   + "r4=voronoi(24,24,1,0);r5=remap(r4,0.0,0.28,0.68,1.0);r6=mix(r0,r1,0.46);"
   + "r7=mix(0.55,1.0,r3);r7=mul(r6,r7);r8=remap(r7,0.08,0.82,0.34,1.0);r8=mul(r8,r5);"
   + "r9=mix(r6,r3,0.34);r9=remap(r9,0.18,0.84,0.0,1.0);c0=ramp(r9," + c2 + "," + c1 + ");"
   + "r10=remap(r7,0.14,0.86,0.52,0.22);h=r7;ao=r8;rough=r10;rgb=c0",
-  res=res, seed=seed, rough=0.38, bump=0.72
+  res=res, seed=seed, rough=0.38, bump=0.72, pom=pom
 )
 
 # Fractured mossy stone: ridged + voronoi fractured stone + crevice/upward moss mask blending rock & moss ramps.
-def mat_moss_rock(m, res=256, seed=4, c_rock="#5a5650", c_moss="#2d4c1c") = m | pbr_graph(
+def mat_moss_rock(m, res=256, seed=4, c_rock="#5a5650", c_moss="#2d4c1c", pom=0) = m | pbr_graph(
   "r0=ridged(12,12,5);r1=voronoi(18,18,1,0);r2=fbm(36,36,4);r3=remap(r1,0.0,0.22,0.0,1.0);"
   + "r4=mix(r0,r2,0.30);r5=mix(0.30,1.0,r3);r4=mul(r4,r5);r6=grad(1,1,0);r7=fbm(10,10,4);"
   + "r8=remap(r3,0.0,0.46,1.0,0.0);r8=mul(r8,r7);r9=mul(r6,r7);r8=max(r8,r9);r10=mul(r7,0.42);r8=add(r8,r10);"
@@ -40,5 +40,125 @@ def mat_moss_rock(m, res=256, seed=4, c_rock="#5a5650", c_moss="#2d4c1c") = m | 
   + "c0=ramp(r4,#262420," + c_rock + ",#908b80);c1=ramp(r2,#182c0e," + c_moss + ",#5e7e2d);"
   + "c2=mix(c0,c1,r9);r13=remap(r4,0.05,0.70,0.30,1.0);r14=remap(r4,0.10,0.90,0.88,0.56);"
   + "r15=mix(r14,0.95,r9);h=r12;ao=r13;rough=r15;rgb=c2",
-  res=res, seed=seed, rough=0.78, bump=0.76
+  res=res, seed=seed, rough=0.78, bump=0.76, pom=pom
+)
+
+# High-contrast crystalline fractured granite + speckled crusty sage lichen + iron-oxide weathering + hairline POM fissures (ZERO Voronoi crack grids, ZERO blurry moss paint).
+def mat_granite_fractured(m, res=1024, seed=14, pom=0.045, bump=0.95) = m | pbr_graph(
+  "r0=fbm(4,4,3);r1=fbm(4,4,3);warp(r0,r1,0.042);r2=ridged(4,3,4);r3=ridged(11,9,3);warp();"
+  + "r4=remap(r2,0.78,0.96,1.0,0.02);r5=remap(r3,0.84,0.98,1.0,0.28);r6=mul(r4,r5);"
+  + "r7=voronoi(248,248,2,0);r8=voronoi(135,135,2,0);r9=voronoi(248,248,0,0);"
+  + "r10=ridged(24,24,4);r11=fbm(140,140,3);"
+  + "r12=mix(r7,r8,0.44);r12=mix(r12,r11,0.24);"
+  + "r13=remap(r7,0.15,0.26,0.0,1.0);"
+  + "c0=ramp(r12,#4a4039,#8c7361,#c4b6a7);c1=ramp(r11,#0e0c0a,#241f1b,#3b342f);c0=mix(c1,c0,r13);"
+  + "r14=remap(r8,0.80,0.92,0.0,0.76);c1=ramp(r11,#b4aba0,#dcd5cc);c0=mix(c0,c1,r14);"
+  + "r14=fbm(7,7,4);r15=remap(r2,0.62,0.92,0.0,0.80);r14=remap(r14,0.46,0.78,0.0,0.58);r15=max(r15,r14);"
+  + "c1=ramp(r12,#4d2a12,#854e24,#ad7646);c0=mix(c0,c1,r15);"
+  + "c1=ramp(r11,#0a0806,#181410);c0=mix(c1,c0,r6);"
+  + "r14=fbm(10,10,4);r15=fbm(84,84,3);r14=mix(r14,r15,0.44);r14=remap(r14,0.57,0.66,0.0,1.0);r14=mul(r14,r6);"
+  + "c2=ramp(r15,#5c664c,#828d6c,#a7b090);c0=mix(c0,c2,r14);"
+  + "r1=mix(r10,r9,0.34);r1=mix(r1,r11,0.24);r1=remap(r1,0.10,0.90,0.44,1.0);r1=mul(r1,r6);"
+  + "r15=mul(r14,0.12);r1=mix(r1,0.86,r15);"
+  + "r0=remap(r1,0.04,0.68,0.14,1.0);r2=remap(r13,0.0,1.0,0.93,0.79);r2=mix(r2,0.96,r14);"
+  + "r3=remap(r6,0.0,1.0,0.96,0.0);r2=max(r2,r3);h=r1;ao=r0;rough=r2;rgb=c0",
+  res=res, seed=seed, rough=0.86, bump=bump, pom=pom
+)
+
+# High-contrast crystalline fractured granite without upper-face lichen (for lower/shaded blocks & angular talus stones).
+def mat_granite_raw(m, res=512, seed=17, pom=0.042, bump=0.94) = m | pbr_graph(
+  "r0=fbm(4,4,3);r1=fbm(4,4,3);warp(r0,r1,0.042);r2=ridged(4,3,4);r3=ridged(11,9,3);warp();"
+  + "r4=remap(r2,0.78,0.96,1.0,0.03);r5=remap(r3,0.84,0.98,1.0,0.30);r6=mul(r4,r5);"
+  + "r7=voronoi(240,240,2,0);r8=voronoi(130,130,2,0);r9=voronoi(240,240,0,0);"
+  + "r10=ridged(24,24,4);r11=fbm(125,125,3);"
+  + "r12=mix(r7,r8,0.44);r12=mix(r12,r11,0.24);"
+  + "r13=remap(r7,0.15,0.26,0.0,1.0);"
+  + "c0=ramp(r12,#443a34,#846b5a,#baa99a);c1=ramp(r11,#0e0c0a,#231e1a,#39322d);c0=mix(c1,c0,r13);"
+  + "r14=remap(r8,0.80,0.92,0.0,0.74);c1=ramp(r11,#aaa196,#d1c9bf);c0=mix(c0,c1,r14);"
+  + "r14=fbm(7,7,4);r15=remap(r2,0.62,0.92,0.0,0.82);r14=remap(r14,0.42,0.76,0.0,0.62);r15=max(r15,r14);"
+  + "c1=ramp(r12,#482711,#7c4821,#a36d40);c0=mix(c0,c1,r15);"
+  + "c1=ramp(r11,#0a0806,#17130f);c0=mix(c1,c0,r6);"
+  + "r1=mix(r10,r9,0.34);r1=mix(r1,r11,0.24);r1=remap(r1,0.10,0.90,0.44,1.0);r1=mul(r1,r6);"
+  + "r0=remap(r1,0.04,0.68,0.14,1.0);r2=remap(r13,0.0,1.0,0.93,0.79);"
+  + "r3=remap(r6,0.0,1.0,0.96,0.0);r2=max(r2,r3);h=r1;ao=r0;rough=r2;rgb=c0",
+  res=res, seed=seed, rough=0.86, bump=bump, pom=pom
+)
+
+# Velvety matte dark-olive crevice moss for physical 3D moss cushions tucked strictly inside granite fracture crevices.
+def mat_crevice_moss(m, res=512, seed=18, pom=0.036, bump=0.95) = m | pbr_graph(
+  "r0=fbm(28,28,4);r1=voronoi(210,210,0,0);r2=ridged(110,110,4);r3=fbm(240,240,3);"
+  + "r4=mix(r0,r1,0.46);r4=mix(r4,r2,0.30);r4=mix(r4,r3,0.24);"
+  + "r5=remap(r4,0.10,0.88,0.0,1.0);c0=ramp(r5,#121806,#2e3b11,#566424);"
+  + "r6=remap(r4,0.08,0.80,0.18,0.96);r7=remap(r4,0.10,0.90,0.98,0.94);"
+  + "h=r5;ao=r6;rough=r7;rgb=c0",
+  res=res, seed=seed, rough=0.97, bump=bump, pom=pom
+)
+
+# Fine pebbled reticulate avian keratin skin (sides/back of tarsus, ankle webbing & toe sides) — subtle dusty pale-ochre/pinkish-grey scales + earthy creases.
+def mat_avian_reticulate(m, res=512, seed=15, pom=0.008, bump=0.62) = m | pbr_graph(
+  "r0=fbm(10,12,3);r1=fbm(12,10,3);warp(r0,r1,0.018);r2=voronoi(180,210,3,1);r3=voronoi(240,250,3,1);r4=voronoi(180,210,1,1);r5=voronoi(180,210,2,1);warp();"
+  + "r6=fbm(140,140,3);r7=mix(r2,r3,0.34);r7=mix(r7,r6,0.26);r7=remap(r7,0.06,0.94,0.34,0.94);"
+  + "r8=remap(r4,0.0,0.22,0.48,1.0);r9=remap(r2,0.06,0.46,0.62,1.0);r9=mul(r8,r9);"
+  + "r10=fbm(14,22,3);r11=mix(r7,r5,0.22);r11=mix(r11,r10,0.30);r11=remap(r11,0.16,0.90,0.0,1.0);"
+  + "c0=ramp(r11,#5c3f1e,#a27a42,#c9a25e);c1=ramp(r10,#8c7264,#b09886);c0=mix(c0,c1,0.32);"
+  + "c2=ramp(r6,#3d2b18,#574028);r12=remap(r4,0.0,0.18,0.0,1.0);c0=mix(c2,c0,r12);"
+  + "r13=remap(r7,0.34,0.94,0.88,0.68);r14=remap(r12,0.0,1.0,0.93,0.0);r13=max(r13,r14);"
+  + "h=r7;ao=r9;rough=r13;rgb=c0",
+  res=res, seed=seed, rough=0.76, bump=bump, pom=pom
+)
+
+# Warm honey-amber/ochre waxy-matte keratin for curved anterior avian scute plates (longitudinal micro-grain + subtle dusty mottling).
+def mat_avian_scute(m, res=512, seed=16, pom=0.014, bump=0.68) = m | pbr_graph(
+  "r0=fbm(10,42,4);r1=ridged(22,74,3);r2=fbm(84,120,3);r3=fbm(14,18,3);"
+  + "r4=mix(r0,r1,0.38);r4=mix(r4,r2,0.24);r5=remap(r4,0.12,0.90,0.44,0.96);"
+  + "r6=remap(r4,0.14,0.88,0.58,1.0);r7=mix(r4,r3,0.38);r7=remap(r7,0.14,0.86,0.0,1.0);"
+  + "c0=ramp(r7,#5c3a18,#ad762c,#cfa04c);c1=ramp(r3,#8c775b,#c9ba9e);c0=mix(c0,c1,0.24);"
+  + "r8=remap(r4,0.12,0.90,0.70,0.50);h=r5;ao=r6;rough=r8;rgb=c0",
+  res=res, seed=seed, rough=0.60, bump=bump, pom=pom
+)
+
+# Gently weathered dusty ochre-taupe keratin for lowest ankle-joint scute plates (organic ground-dust gradient).
+def mat_avian_scute_dusty(m, res=256, seed=19, pom=0.015, bump=0.72) = m | pbr_graph(
+  "r0=fbm(10,38,4);r1=ridged(20,68,3);r2=fbm(72,108,3);r3=fbm(14,18,3);"
+  + "r4=mix(r0,r1,0.38);r4=mix(r4,r2,0.26);r5=remap(r4,0.12,0.90,0.44,0.94);"
+  + "r6=remap(r4,0.14,0.88,0.54,1.0);r7=mix(r4,r3,0.40);r7=remap(r7,0.14,0.86,0.0,1.0);"
+  + "c0=ramp(r7,#4f3b22,#967a4c,#c4ae82);r8=remap(r4,0.12,0.90,0.78,0.58);"
+  + "h=r5;ao=r6;rough=r8;rgb=c0",
+  res=res, seed=seed, rough=0.68, bump=bump, pom=pom
+)
+
+# Subtle translucent pale cream-ivory keratin lower overlapping lip of each avian scute (never chalk-white!).
+def mat_avian_scute_lip(m, res=256, seed=20, pom=0.008, bump=0.52) = m | pbr_graph(
+  "r0=fbm(14,48,3);r1=fbm(64,96,3);r2=mix(r0,r1,0.38);r3=remap(r2,0.14,0.88,0.0,1.0);"
+  + "c0=ramp(r3,#a68c60,#cbb58b,#dad0b4);r4=remap(r2,0.14,0.88,0.64,0.48);"
+  + "r5=remap(r2,0.0,1.0,0.78,0.94);h=r2;ao=r5;rough=r4;rgb=c0",
+  res=res, seed=seed, rough=0.56, bump=bump, pom=pom
+)
+
+# Crisp thin dark dirt-filled crevice tucked under overlapping avian scute lips.
+def mat_avian_crease(m, res=128, seed=21, pom=0.005, bump=0.58) = m | pbr_graph(
+  "r0=fbm(24,48,3);r1=remap(r0,0.15,0.85,0.0,1.0);c0=ramp(r1,#1e140a,#342314,#4e3720);"
+  + "r2=remap(r0,0.15,0.85,0.95,0.86);r3=remap(r0,0.0,1.0,0.24,0.40);h=r0;ao=r3;rough=r2;rgb=c0",
+  res=res, seed=seed, rough=0.92, bump=bump, pom=pom
+)
+
+# Weathered matte horn/taupe-grey avian keratin claw (roughness 0.65-0.74, metallic 0, subtle longitudinal keratin ridges).
+def mat_avian_claw(m, res=256, seed=22, pom=0.009, bump=0.60) = m | pbr_graph(
+  "r0=fbm(8,48,3);r1=ridged(14,76,3);r2=fbm(48,96,3);r3=mix(r0,r1,0.44);r3=mix(r3,r2,0.24);"
+  + "r4=remap(r3,0.14,0.88,0.0,1.0);c0=ramp(r4,#3d3025,#736150,#a08f7b);"
+  + "r5=remap(r3,0.14,0.88,0.74,0.65);r6=remap(r3,0.14,0.88,0.68,1.0);"
+  + "h=r3;ao=r6;rough=r5;rgb=c0",
+  res=res, seed=seed, rough=0.69, bump=bump, pom=pom
+)
+
+# Soft rounded-tip alpha-cutout warm russet-tan plumage card for feathered avian hock/drumstick cuff (broad rounded vane + silky barbs, zero pointed triangles!).
+def mat_avian_hock_feather(m, res=256, seed=23, c_base="#3d200e", c_mid="#854f27", c_tip="#c28c56", c_shaft="#62381a") = m | pbr_graph(
+  "r0=fbm(5,7,2);r1=fbm(7,5,2);warp(r0,r1,0.028);r2=radial(0.50,0.46,0.45,0.46);r3=barb(148,0.44,0.006,1);warp();"
+  + "r4=fbm(22,64,3);r5=mix(r2,r3,0.16);r5=mix(r5,r4,0.14);r10=remap(r5,0.20,0.44,0.0,1.0);"
+  + "r11=grad(1,1,0);r12=remap(r11,0.0,0.14,0.0,1.0);r10=mul(r10,r12);"
+  + "r6=fbm(10,26,4);r7=mix(r6,r11,0.48);r7=remap(r7,0.12,0.88,0.0,1.0);"
+  + "r8=remap(r3,0.80,0.90,0.0,0.16);c0=ramp(r7," + c_tip + "," + c_mid + "," + c_base + ");"
+  + "c1=ramp(r11," + c_mid + "," + c_shaft + ");c2=mix(c0,c1,r8);r9=remap(r3,0.18,0.78,0.62,1.0);"
+  + "r13=remap(r3,0.20,0.92,0.95,0.85);h=r3;ao=r9;rough=r13;rgb=c2;alpha=r10",
+  res=res, seed=seed, rough=0.90, bump=0.64, alpha_cutoff=0.38, double_sided=true
 )

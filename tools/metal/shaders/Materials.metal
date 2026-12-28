@@ -236,41 +236,7 @@ inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p,
     return mat_photo4(im, pixels, p, offset, n, scale).xyz;
 }
 
-// Where a picture lies on a surface by its UVs, as Ctx::uv in render.rt: at.xy the place, at.z how much
-// of the picture a pixel covers (0 = this surface has none), and the ways u and v run.
-struct Sheet { float3 at, u, v; };
-
-inline float4 mat_pixel4(ImageInfo im, const device float4 *pixels, uint3 copy, float x, float y) {
-    uint i = copy.x + (uint(y) % copy.z) * copy.y + uint(x) % copy.y;
-    // Past the smallest copy is the smallest.
-    return pixels[im.offset + min(i, max(im.length, 1u) - 1u)];
-}
-
-// Bilinear lookup of a repeating picture (RGBA). A copy is where it starts, its width and height.
-inline float4 mat_around4(ImageInfo im, const device float4 *pixels, uint3 copy, float2 uv) {
-    float x = fract(uv.x) * float(copy.y) + float(copy.y) - 0.5f;
-    float y = (1.0f - fract(uv.y)) * float(copy.z) + float(copy.z) - 0.5f;
-    return mix(mix(mat_pixel4(im, pixels, copy, x, y), mat_pixel4(im, pixels, copy, x + 1.0f, y), fract(x)),
-               mix(mat_pixel4(im, pixels, copy, x, y + 1.0f), mat_pixel4(im, pixels, copy, x + 1.0f, y + 1.0f), fract(x)), fract(y));
-}
-
-inline uint3 mat_smaller(uint3 copy) { return uint3(copy.x + copy.y*copy.z, max(copy.y/2u, 1u), max(copy.z/2u, 1u)); }
-
-// sheet() in uv.rt: between the two copies whose texels are about as big as what the ray covers (RGBA).
-inline float4 mat_sheet4(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
-    if (!im.width || !im.height || !im.length) return float4(0.0f, 0.0f, 0.0f, 1.0f);
-    float2 uv = sheet.at.xy + float2(dot(offset, sheet.u) / float(im.width), dot(offset, sheet.v) / float(im.height));
-    if (!isfinite(uv.x) || !isfinite(uv.y)) return float4(0.0f, 0.0f, 0.0f, 1.0f);
-    float n = sheet.at.z * float(max(im.width, im.height));
-    uint3 copy = uint3(0u, im.width, im.height);
-    for (; n >= 2.0f && copy.x < im.length; n *= 0.5f) copy = mat_smaller(copy);
-    float4 c = mat_around4(im, pixels, copy, uv);
-    return n > 1.0f ? mix(c, mat_around4(im, pixels, mat_smaller(copy), uv), saturate(n - 1.0f)) : c;
-}
-
-inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
-    return mat_sheet4(im, pixels, sheet, offset).xyz;
-}
+// Sheet and mat_sheet/mat_sheet4 live in Shared.metal alongside PomInfo/POM helpers.
 
 // Match turn() in render.rt. The transpose maps noise gradients back to the part.
 constant float3x3 mat_turn = float3x3(float3(0.0f, -0.8f, -0.6f),
@@ -314,7 +280,8 @@ inline void mat_finish(const device RawMat &m, float3 p, float fp, thread Mat &o
 // Pattern space uses the part's bounding-box centre. Texture maps use world space.
 inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
                          float3 d, float fp, const device ImageInfo *info,
-                         const device float4 *pixels, thread const Sheet &sheet) {
+                         const device float4 *pixels, thread const Sheet &sheet,
+                         thread PomInfo &pom_out) {
     Mat out;
     out.base = m.color.xyz;
     out.emit = m.emission.xyz;
@@ -437,11 +404,18 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     // Pictures: by the UVs of the surface if it has them, else boxed.
     float tile = m.pattern.w < 0.0f ? 1.0f : max(m.pattern.w, 1e-3f);
     bool laid = sheet.at.z > 0.0f;
-#define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sheet, offset) : mat_photo(info[(i)-1u], pixels, pw, offset, n, tile))
     uint more = as_type<uint>(m.sssColor.w), coat = more & 0xffffu, tilt = more >> 16;
+    Sheet sh = sheet;
+    pom_out = { float3(0.0f), float3(0.0f), float3(0.0f), float3(0.0f), 1.0f, 0.0f, 0u };
+    float pom = float(m.images.w >> 16u) * (0.25f / 65535.0f);
+    if (pom > 0.0f && tilt > 0u && laid) {
+        pom_out = pom_march(info[tilt - 1u], pixels, tilt, sheet, n, d, pom);
+        if (pom_out.img > 0u) sh.at = pom_out.uv;
+    }
+#define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sh, offset) : mat_photo(info[(i)-1u], pixels, pw, offset, n, tile))
     float tex_alpha = 1.0f;
     if (m.images.x > 0) {
-        float4 c4 = laid ? mat_sheet4(info[m.images.x - 1u], pixels, sheet, float3(0.0f))
+        float4 c4 = laid ? mat_sheet4(info[m.images.x - 1u], pixels, sh, float3(0.0f))
                          : mat_photo4(info[m.images.x - 1u], pixels, pw, float3(0.0f), n, tile);
         out.base = c4.xyz * m.color.xyz;
         out.emit *= c4.xyz;

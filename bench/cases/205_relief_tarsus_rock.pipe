@@ -1,0 +1,687 @@
+# P0 Blocker 2 Macro 3D Relief Scene 2: Anatomically Real Avian Tarsus (Thin Crescent Scutes + Reticulate Skin)
+# beside a Multi-Faceted Weathered Granite Outcrop + Broken Talus Rocks + 3D Meadow Grass.
+# Grounded cleanly at z0=0. Zero thick boxy armor tiles, zero CAD-box rock wedges, zero blurry clouds.
+# check: tarsus_core tarsus_scutes granite_boulder
+include("stdlib/materials/organic_pbr.pipe")
+
+# ---- 1. Anatomically Leaning Slender Avian Tarsus + Articulated Toes + Inter-digital Webbing + Grounded Hallux ----
+_tx = -0.24
+_ty = -0.02
+
+# Anatomical tarsometatarsus spine (~13 deg backward lean + subtle medial stance lean, slender mid-shaft, widened ankle & hock flares)
+def _t_z(u) = 0.026 + 0.286 * u
+def _t_x(u) = _tx - 0.022 * u - 0.004 * sin(u * pi)
+def _t_y(u) = _ty - 0.006 + 0.064 * u + 0.010 * u * u
+def _t_rx(u) = 0.0245 + 0.0095 * ((1.0 - u) ** 2.6) + 0.0050 * (u ** 3) + 0.0012 * sin(u * pi)
+def _t_ry(u) = 0.0290 + 0.0100 * ((1.0 - u) ** 2.6) + 0.0060 * (u ** 3) + 0.0015 * sin(u * pi)
+
+# Slender anatomical watertight tarsus shaft (closed tube so SDF smooth_add is 100% solid!) + spur nub + widened metatarsal ankle swell
+_shaft = tube(
+  [(_t_x(k / 18.0), _t_y(k / 18.0), _t_z(k / 18.0)) for k in range(19)],
+  [(_t_rx(k / 18.0) + _t_ry(k / 18.0)) * 0.48 for k in range(19)],
+  segs=24
+)
+
+_spur_nub = sphere(1.0, segs=14, rings=10)
+  | scale(0.0075, 0.0095, 0.0085)
+  | rot(10, 0, -28)
+  | move(_t_x(0.42) + 0.017, _t_y(0.42) + 0.022, _t_z(0.42))
+
+_ankle_pad = sphere(1.0, segs=22, rings=12)
+  | scale(0.031, 0.034, 0.024)
+  | align_z0(0)
+  | move(_tx, _ty - 0.008, 0.0)
+
+# Parametric articulated curved toe helpers (shared by toe tubes, plantar pads, claw sheaths, dorsal scutes, pale lips & claws!)
+def _toe_px(x0, y0, x1, y1, bow, t) = (
+  x0 + (x1 - x0) * t + ((y0 - y1) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2)) * bow * sin(t * pi)
+)
+def _toe_py(x0, y0, x1, y1, bow, t) = (
+  y0 + (y1 - y0) * t + ((x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2)) * bow * sin(t * pi)
+)
+def _toe_pz(z0, z1, arch, t) = z0 + (z1 - z0) * (t ** 0.68) + arch * sin(t * pi)
+def _toe_pr(r0, r1, knuck, t) = r0 + (r1 - r0) * t + 0.0020 * (sin(t * pi * knuck) ** 2)
+
+# Middle toe (Digit III — longest, 3 phalanx knuckles, subtle organic curve hugging dirt)
+_m_x0 = _tx + 0.002
+_m_y0 = _ty - 0.018
+_m_x1 = _tx + 0.018
+_m_y1 = _ty - 0.228
+_m_bow = 0.009
+
+# Inner toe (Digit II — medial, 2 phalanx knuckles)
+_i_x0 = _tx + 0.016
+_i_y0 = _ty - 0.014
+_i_x1 = _tx + 0.124
+_i_y1 = _ty - 0.140
+_i_bow = -0.007
+
+# Outer toe (Digit IV — lateral, 3 phalanx knuckles)
+_o_x0 = _tx - 0.016
+_o_y0 = _ty - 0.013
+_o_x1 = _tx - 0.134
+_o_y1 = _ty - 0.148
+_o_bow = 0.008
+
+# Rear Hallux (Digit I — posterior-medial, higher ankle attachment curving down solidly onto soil)
+_h_x0 = _tx + 0.005
+_h_y0 = _ty + 0.014
+_h_x1 = _tx + 0.032
+_h_y1 = _ty + 0.118
+_h_bow = -0.005
+
+def _hallux_z(t) = 0.0108 + 0.0235 * ((1.0 - t) ** 1.65)
+
+_toe_mid = tube(
+  [(_toe_px(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, k / 12.0),
+    _toe_py(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, k / 12.0),
+    _toe_pz(0.024, 0.0108, 0.0012, k / 12.0)) for k in range(13)],
+  [_toe_pr(0.0200, 0.0102, 3.0, k / 12.0) for k in range(13)],
+  segs=20
+)
+
+_toe_in = tube(
+  [(_toe_px(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, k / 10.0),
+    _toe_py(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, k / 10.0),
+    _toe_pz(0.022, 0.0104, 0.0011, k / 10.0)) for k in range(11)],
+  [_toe_pr(0.0182, 0.0098, 2.0, k / 10.0) for k in range(11)],
+  segs=20
+)
+
+_toe_out = tube(
+  [(_toe_px(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, k / 10.0),
+    _toe_py(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, k / 10.0),
+    _toe_pz(0.022, 0.0104, 0.0012, k / 10.0)) for k in range(11)],
+  [_toe_pr(0.0185, 0.0098, 3.0, k / 10.0) for k in range(11)],
+  segs=20
+)
+
+_toe_hallux = tube(
+  [(_toe_px(_h_x0, _h_y0, _h_x1, _h_y1, _h_bow, k / 8.0),
+    _toe_py(_h_x0, _h_y0, _h_x1, _h_y1, _h_bow, k / 8.0),
+    _hallux_z(k / 8.0)) for k in range(9)],
+  [_toe_pr(0.0160, 0.0092, 2.0, k / 8.0) for k in range(9)],
+  segs=18
+)
+
+# Soft pebbled inter-digital webbing cushions bridging toe bases naturally (thick enough for seamless SDF smooth_add!)
+def _web_sheet(ax0, ay0, ax1, ay1, abow, bx0, by0, bx1, by1, bbow) = (
+  sheet(
+    [
+      [
+        (
+          _toe_px(ax0, ay0, ax1, ay1, abow, 0.04 + 0.24 * (vj / 4.0)) * (1.0 - ui / 4.0)
+            + _toe_px(bx0, by0, bx1, by1, bbow, 0.04 + 0.24 * (vj / 4.0)) * (ui / 4.0),
+          _toe_py(ax0, ay0, ax1, ay1, abow, 0.04 + 0.24 * (vj / 4.0)) * (1.0 - ui / 4.0)
+            + _toe_py(bx0, by0, bx1, by1, bbow, 0.04 + 0.24 * (vj / 4.0)) * (ui / 4.0),
+          (0.016 - 0.006 * (vj / 4.0)) - 0.0040 * (1.0 - (2.0 * ui / 4.0 - 1.0) ** 2) * (0.35 + 0.65 * (vj / 4.0))
+        )
+        for ui in range(5)
+      ]
+      for vj in range(5)
+    ],
+    t=0.0075
+  )
+)
+
+_web_in_mid = _web_sheet(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, _m_x0, _m_y0, _m_x1, _m_y1, _m_bow)
+_web_mid_out = _web_sheet(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, _o_x0, _o_y0, _o_x1, _o_y1, _o_bow)
+
+# Flat plantar pads resting solidly on the soil (z=0) under every phalanx knuckle + tapered fleshy claw-sheath collars wrapping each claw root
+def _plantar_pad(px, py, rx, ry, rz) = (
+  sphere(1.0, segs=14, rings=8) | scale(rx, ry, rz) | align_z0(0) | move(px, py, 0.0)
+)
+
+def _claw_sheath(x0, y0, x1, y1, z_tip, r_tip) = (
+  tube(
+    [
+      (x1 - (x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * 0.010,
+       y1 - (y1 - y0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * 0.010,
+       z_tip + 0.0005),
+      (x1 + (x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * 0.004,
+       y1 + (y1 - y0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * 0.004,
+       z_tip + 0.0018),
+      (x1 + (x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * 0.014,
+       y1 + (y1 - y0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * 0.014,
+       z_tip + 0.0020)
+    ],
+    [r_tip * 1.16, r_tip * 1.06, r_tip * 0.72],
+    segs=16
+  )
+)
+
+_toe_pads = join([
+  _plantar_pad(_toe_px(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.28), _toe_py(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.28), 0.0130, 0.020, 0.0078),
+  _plantar_pad(_toe_px(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.60), _toe_py(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.60), 0.0120, 0.018, 0.0072),
+  _plantar_pad(_toe_px(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.88), _toe_py(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.88), 0.0105, 0.015, 0.0064),
+  _plantar_pad(_toe_px(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, 0.42), _toe_py(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, 0.42), 0.0120, 0.017, 0.0072),
+  _plantar_pad(_toe_px(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, 0.84), _toe_py(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, 0.84), 0.0102, 0.014, 0.0064),
+  _plantar_pad(_toe_px(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, 0.36), _toe_py(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, 0.36), 0.0120, 0.017, 0.0072),
+  _plantar_pad(_toe_px(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, 0.82), _toe_py(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, 0.82), 0.0102, 0.014, 0.0064),
+  _plantar_pad(_toe_px(_h_x0, _h_y0, _h_x1, _h_y1, _h_bow, 0.78), _toe_py(_h_x0, _h_y0, _h_x1, _h_y1, _h_bow, 0.78), 0.0095, 0.013, 0.0058),
+  _claw_sheath(_m_x0, _m_y0, _m_x1, _m_y1, 0.0108, 0.0104),
+  _claw_sheath(_i_x0, _i_y0, _i_x1, _i_y1, 0.0104, 0.0098),
+  _claw_sheath(_o_x0, _o_y0, _o_x1, _o_y1, 0.0104, 0.0098),
+  _claw_sheath(_h_x0, _h_y0, _h_x1, _h_y1, 0.0108, 0.0092),
+])
+
+# Continuous organic SDF smooth_add foot: watertight shaft + widened metatarsal knuckle + toes + inter-digital webbing + fleshy claw sheaths!
+tarsus_core = _shaft
+  | smooth_add(_ankle_pad, 0.010, voxel_size=0.0022)
+  | smooth_add(_toe_mid, 0.009, voxel_size=0.0022)
+  | smooth_add(_toe_in, 0.009, voxel_size=0.0022)
+  | smooth_add(_toe_out, 0.009, voxel_size=0.0022)
+  | smooth_add(_toe_hallux, 0.008, voxel_size=0.0022)
+  | smooth_add(join([_web_in_mid, _web_mid_out]), 0.008, voxel_size=0.0022)
+  | smooth_add(_toe_pads, 0.006, voxel_size=0.0022)
+  | smooth_add(_spur_nub, 0.005, voxel_size=0.0022)
+  | smooth(65)
+  | unwrap(55)
+  | align_z0(0)
+  | mat_avian_reticulate(res=512, seed=301, pom=0.008, bump=0.60)
+
+# ---- 2. TWO INTERLOCKING COLUMNS OF CURVED ARCHED SCUTES + DELICATE PALE KERATIN LIPS + CRISP DARK DIRT CREASES ----
+def _scute_dr(v, edge, amp) = (
+  (-0.0012 + 0.0012 * edge) if v == 0 else
+  (amp * 0.72 * edge) if v == 1 else
+  (amp * 1.04 * edge) if v == 2 else
+  (amp * 1.12 * edge) if v == 3 else
+  (0.0002 + amp * 0.56 * edge)
+)
+
+# Main arched domed scute plate on tarsus (hugging exact leaning _t_x/_t_y/_t_z spine!)
+def _tarsus_scute(u_bot, du, a_mid, a_half, amp=0.0026) = (
+  sheet(
+    [
+      [
+        (
+          _t_x(clamp(u_bot + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
+            + (_t_rx(clamp(u_bot + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
+               + _scute_dr(vj, max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), amp))
+              * sin(radians(a_mid + a_half * (2.0 * ui / 8.0 - 1.0))),
+          _t_y(clamp(u_bot + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
+            - (_t_ry(clamp(u_bot + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
+               + _scute_dr(vj, max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), amp))
+              * cos(radians(a_mid + a_half * (2.0 * ui / 8.0 - 1.0))),
+          _t_z(clamp(u_bot + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
+        )
+        for ui in range(9)
+      ]
+      for vj in range(5)
+    ],
+    t=0.0012
+  ) | smooth(68) | unwrap(55)
+)
+
+# Delicate thin (11%) translucent pale cream keratin lower lip hugging the exact arched lower edge of each tarsus scute
+def _tarsus_scute_lip(u_bot, du, a_mid, a_half, amp=0.0026) = (
+  sheet(
+    [
+      [
+        (
+          _t_x(clamp(u_bot + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
+            + (_t_rx(clamp(u_bot + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
+               + 0.0004 + amp * (0.86 - 0.24 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+              * sin(radians(a_mid + a_half * 0.94 * (2.0 * ui / 8.0 - 1.0))),
+          _t_y(clamp(u_bot + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
+            - (_t_ry(clamp(u_bot + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
+               + 0.0004 + amp * (0.86 - 0.24 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+              * cos(radians(a_mid + a_half * 0.94 * (2.0 * ui / 8.0 - 1.0))),
+          _t_z(clamp(u_bot + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
+        )
+        for ui in range(9)
+      ]
+      for vj in range(3)
+    ],
+    t=0.0008
+  ) | smooth(68) | unwrap(55)
+)
+
+# Crisp razor-thin dark dirt-filled crease directly beneath each overlapping tarsus scute lip
+def _tarsus_scute_crease(u_bot, du, a_mid, a_half, amp=0.0026) = (
+  sheet(
+    [
+      [
+        (
+          _t_x(clamp(u_bot - du * (0.01 + 0.06 * (vj / 1.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 1.0))
+            + (_t_rx(clamp(u_bot - du * (0.01 + 0.06 * (vj / 1.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 1.0))
+               + 0.0007 + amp * 0.32 * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+              * sin(radians(a_mid + a_half * 0.96 * (2.0 * ui / 8.0 - 1.0))),
+          _t_y(clamp(u_bot - du * (0.01 + 0.06 * (vj / 1.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 1.0))
+            - (_t_ry(clamp(u_bot - du * (0.01 + 0.06 * (vj / 1.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 1.0))
+               + 0.0007 + amp * 0.32 * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+              * cos(radians(a_mid + a_half * 0.96 * (2.0 * ui / 8.0 - 1.0))),
+          _t_z(clamp(u_bot - du * (0.01 + 0.06 * (vj / 1.0)) - du * 0.30 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 1.0))
+        )
+        for ui in range(9)
+      ]
+      for vj in range(2)
+    ],
+    t=0.0006
+  ) | smooth(60) | unwrap(55)
+)
+
+# Two neat interlocking anterior columns meeting in a crisp zigzag seam down center-front, leaving sides/back pebbled reticulate!
+_ant_l_upper = [
+  _tarsus_scute(0.03 + k * 0.068, 0.075 * (0.88 + 0.14 * sin((k / 13.0) * pi)), -23.0 + (rand(k, seed=11) - 0.5) * 3.0, 30.0, amp=0.0026)
+  for k in range(3, 14)
+]
+_ant_r_upper = [
+  _tarsus_scute(0.064 + k * 0.068, 0.075 * (0.88 + 0.14 * sin(((k + 0.5) / 13.0) * pi)), 23.0 + (rand(k, seed=13) - 0.5) * 3.0, 30.0, amp=0.0026)
+  for k in range(2, 13)
+]
+
+_ant_l_ankle = [
+  _tarsus_scute(0.03 + k * 0.068, 0.075 * (0.88 + 0.14 * sin((k / 13.0) * pi)), -23.0 + (rand(k, seed=11) - 0.5) * 3.0, 30.0, amp=0.0026)
+  for k in range(0, 3)
+]
+_ant_r_ankle = [
+  _tarsus_scute(0.064 + k * 0.068, 0.075 * (0.88 + 0.14 * sin(((k + 0.5) / 13.0) * pi)), 23.0 + (rand(k, seed=13) - 0.5) * 3.0, 30.0, amp=0.0026)
+  for k in range(0, 2)
+]
+
+_ant_lips = (
+  [_tarsus_scute_lip(0.03 + k * 0.068, 0.075 * (0.88 + 0.14 * sin((k / 13.0) * pi)), -23.0 + (rand(k, seed=11) - 0.5) * 3.0, 30.0, amp=0.0026) for k in range(14)]
+  + [_tarsus_scute_lip(0.064 + k * 0.068, 0.075 * (0.88 + 0.14 * sin(((k + 0.5) / 13.0) * pi)), 23.0 + (rand(k, seed=13) - 0.5) * 3.0, 30.0, amp=0.0026) for k in range(13)]
+)
+
+_ant_creases = (
+  [_tarsus_scute_crease(0.03 + k * 0.068, 0.075 * (0.88 + 0.14 * sin((k / 13.0) * pi)), -23.0 + (rand(k, seed=11) - 0.5) * 3.0, 30.0, amp=0.0026) for k in range(14)]
+  + [_tarsus_scute_crease(0.064 + k * 0.068, 0.075 * (0.88 + 0.14 * sin(((k + 0.5) / 13.0) * pi)), 23.0 + (rand(k, seed=13) - 0.5) * 3.0, 30.0, amp=0.0026) for k in range(13)]
+)
+
+# Parametric dorsal arched toe scute + delicate pale keratin lip + crisp dark crease wrapped onto any curved toe spine
+def _toe_scute_on(x0, y0, x1, y1, bow, z0, z1, arch, r0, r1, knuck, t_start, dt, amp=0.0024) = (
+  sheet(
+    [
+      [
+        (
+          _toe_px(x0, y0, x1, y1, bow, clamp(t_start + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
+            + (((y0 - y1) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2))
+               * ((_toe_pr(r0, r1, knuck, clamp(t_start + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
+                   + 0.0016 + _scute_dr(vj, max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), amp))
+                  * sin(radians(76.0 * (2.0 * ui / 8.0 - 1.0))))),
+          _toe_py(x0, y0, x1, y1, bow, clamp(t_start + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
+            + (((x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2))
+               * ((_toe_pr(r0, r1, knuck, clamp(t_start + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
+                   + 0.0016 + _scute_dr(vj, max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), amp))
+                  * sin(radians(76.0 * (2.0 * ui / 8.0 - 1.0))))),
+          _toe_pz(z0, z1, arch, clamp(t_start + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
+            + (_toe_pr(r0, r1, knuck, clamp(t_start + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
+               + 0.0016 + _scute_dr(vj, max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), amp))
+              * cos(radians(76.0 * (2.0 * ui / 8.0 - 1.0)))
+        )
+        for ui in range(9)
+      ]
+      for vj in range(5)
+    ],
+    t=0.0014
+  ) | smooth(68) | unwrap(55)
+)
+
+def _toe_scute_lip_on(x0, y0, x1, y1, bow, z0, z1, arch, r0, r1, knuck, t_start, dt, amp=0.0024) = (
+  sheet(
+    [
+      [
+        (
+          _toe_px(x0, y0, x1, y1, bow, clamp(t_start + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
+            + (((y0 - y1) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2))
+               * ((_toe_pr(r0, r1, knuck, clamp(t_start + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
+                   + 0.0017 + amp * (0.84 - 0.22 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+                  * sin(radians(72.0 * (2.0 * ui / 8.0 - 1.0))))),
+          _toe_py(x0, y0, x1, y1, bow, clamp(t_start + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
+            + (((x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2))
+               * ((_toe_pr(r0, r1, knuck, clamp(t_start + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
+                   + 0.0017 + amp * (0.84 - 0.22 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+                  * sin(radians(72.0 * (2.0 * ui / 8.0 - 1.0))))),
+          _toe_pz(z0, z1, arch, clamp(t_start + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
+            + (_toe_pr(r0, r1, knuck, clamp(t_start + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
+               + 0.0017 + amp * (0.84 - 0.22 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+              * cos(radians(72.0 * (2.0 * ui / 8.0 - 1.0)))
+        )
+        for ui in range(9)
+      ]
+      for vj in range(3)
+    ],
+    t=0.0008
+  ) | smooth(68) | unwrap(55)
+)
+
+def _toe_scute_crease_on(x0, y0, x1, y1, bow, z0, z1, arch, r0, r1, knuck, t_start, dt, amp=0.0024) = (
+  sheet(
+    [
+      [
+        (
+          _toe_px(x0, y0, x1, y1, bow, clamp(t_start + dt * (1.00 + 0.05 * (vj / 1.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 0.99))
+            + (((y0 - y1) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2))
+               * ((_toe_pr(r0, r1, knuck, clamp(t_start + dt * (1.00 + 0.05 * (vj / 1.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 0.99))
+                   + 0.0018 + amp * 0.72 * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+                  * sin(radians(60.0 * (2.0 * ui / 8.0 - 1.0))))),
+          _toe_py(x0, y0, x1, y1, bow, clamp(t_start + dt * (1.00 + 0.05 * (vj / 1.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 0.99))
+            + (((x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2))
+               * ((_toe_pr(r0, r1, knuck, clamp(t_start + dt * (1.00 + 0.05 * (vj / 1.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 0.99))
+                   + 0.0018 + amp * 0.72 * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+                  * sin(radians(60.0 * (2.0 * ui / 8.0 - 1.0))))),
+          _toe_pz(z0, z1, arch, clamp(t_start + dt * (1.00 + 0.05 * (vj / 1.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 0.99))
+            + (_toe_pr(r0, r1, knuck, clamp(t_start + dt * (1.00 + 0.05 * (vj / 1.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 8.0 - 1.0) ** 2), 0.0, 0.99))
+               + 0.0018 + amp * 0.72 * max(0.0, 1.0 - (2.0 * ui / 8.0 - 1.0) ** 2))
+              * cos(radians(60.0 * (2.0 * ui / 8.0 - 1.0)))
+        )
+        for ui in range(9)
+      ]
+      for vj in range(2)
+    ],
+    t=0.0006
+  ) | smooth(60) | unwrap(55)
+)
+
+# Articulated dorsal toe scutes + delicate pale keratin lips + crisp dark creases hugging every toe spine cleanly into the claw sheath
+_mid_toe_scutes = [_toe_scute_on(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.024, 0.0108, 0.0012, 0.0200, 0.0102, 3.0, 0.09 + k * 0.088, 0.100, amp=0.0022) for k in range(10)]
+_mid_toe_lips = [_toe_scute_lip_on(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.024, 0.0108, 0.0012, 0.0200, 0.0102, 3.0, 0.09 + k * 0.088, 0.100, amp=0.0022) for k in range(10)]
+_mid_toe_creases = [_toe_scute_crease_on(_m_x0, _m_y0, _m_x1, _m_y1, _m_bow, 0.024, 0.0108, 0.0012, 0.0200, 0.0102, 3.0, 0.09 + k * 0.088, 0.100, amp=0.0022) for k in range(9)]
+
+_in_toe_scutes = [_toe_scute_on(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, 0.022, 0.0104, 0.0011, 0.0182, 0.0098, 2.0, 0.10 + k * 0.122, 0.136, amp=0.0021) for k in range(7)]
+_in_toe_lips = [_toe_scute_lip_on(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, 0.022, 0.0104, 0.0011, 0.0182, 0.0098, 2.0, 0.10 + k * 0.122, 0.136, amp=0.0021) for k in range(7)]
+_in_toe_creases = [_toe_scute_crease_on(_i_x0, _i_y0, _i_x1, _i_y1, _i_bow, 0.022, 0.0104, 0.0011, 0.0182, 0.0098, 2.0, 0.10 + k * 0.122, 0.136, amp=0.0021) for k in range(6)]
+
+_out_toe_scutes = [_toe_scute_on(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, 0.022, 0.0104, 0.0012, 0.0185, 0.0098, 3.0, 0.10 + k * 0.122, 0.136, amp=0.0021) for k in range(7)]
+_out_toe_lips = [_toe_scute_lip_on(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, 0.022, 0.0104, 0.0012, 0.0185, 0.0098, 3.0, 0.10 + k * 0.122, 0.136, amp=0.0021) for k in range(7)]
+_out_toe_creases = [_toe_scute_crease_on(_o_x0, _o_y0, _o_x1, _o_y1, _o_bow, 0.022, 0.0104, 0.0012, 0.0185, 0.0098, 3.0, 0.10 + k * 0.122, 0.136, amp=0.0021) for k in range(6)]
+
+_hallux_scutes = [_toe_scute_on(_h_x0, _h_y0, _h_x1, _h_y1, _h_bow, 0.032, 0.0108, -0.003, 0.0160, 0.0092, 2.0, 0.12 + k * 0.20, 0.22, amp=0.0020) for k in range(4)]
+_hallux_lips = [_toe_scute_lip_on(_h_x0, _h_y0, _h_x1, _h_y1, _h_bow, 0.032, 0.0108, -0.003, 0.0160, 0.0092, 2.0, 0.12 + k * 0.20, 0.22, amp=0.0020) for k in range(4)]
+
+tarsus_scutes = join(_ant_l_upper + _ant_r_upper + _mid_toe_scutes + _in_toe_scutes + _out_toe_scutes + _hallux_scutes)
+  | mat_avian_scute(res=512, seed=302, pom=0.014, bump=0.68)
+
+tarsus_scutes_ankle = join(_ant_l_ankle + _ant_r_ankle)
+  | mat_avian_scute_dusty(res=256, seed=312, pom=0.013, bump=0.66)
+
+tarsus_scute_lips = join(_ant_lips + _mid_toe_lips + _in_toe_lips + _out_toe_lips + _hallux_lips)
+  | mat_avian_scute_lip(res=256, seed=313, pom=0.007, bump=0.50)
+
+tarsus_scute_creases = join(_ant_creases + _mid_toe_creases + _in_toe_creases + _out_toe_creases)
+  | mat_avian_crease(res=128, seed=314, pom=0.005, bump=0.54)
+
+# ---- 2b. Soft Rounded Feathered Drumstick / Hock Cuff (broad rounded-tip overlapping russet-tan feathers hugging the leg, ZERO spiky triangles!) ----
+def _hc_z(u) = 0.294 + 0.150 * u
+def _hc_x(u) = _t_x(1.0) - 0.010 * u
+def _hc_y(u) = _t_y(1.0) + 0.024 * u
+def _hc_r(u) = 0.031 + 0.056 * sin(u * pi * 0.60)
+
+hock_core = join([
+  loft(
+    [
+      [
+        (_hc_x(k / 10.0) + _hc_r(k / 10.0) * sin(radians(360.0 * j / 24)),
+         _hc_y(k / 10.0) - (_hc_r(k / 10.0) * 1.06) * cos(radians(360.0 * j / 24)),
+         _hc_z(k / 10.0))
+        for j in range(24)
+      ]
+      for k in range(11)
+    ],
+    closed=true
+  ),
+  sphere(0.084, segs=20, rings=10) | scale(1.0, 1.06, 0.54) | move(_hc_x(1.0), _hc_y(1.0), _hc_z(1.0)),
+]) | smooth(65) | unwrap(55)
+  | pbr_graph(
+      "r0=fbm(18,96,4);r1=ridged(28,128,3);r2=mix(r0,r1,0.42);r3=remap(r2,0.14,0.88,0.0,1.0);"
+      + "c0=ramp(r3,#361b0b,#784520,#b27a46);r4=remap(r2,0.1,0.9,0.96,0.86);h=r2;rough=r4;rgb=c0",
+      res=256, seed=306, rough=0.92, bump=0.66, pom=0.008
+    )
+
+# 3 broad, rounded-tip soft spoon-cupped russet-tan feather card templates hugging the rounded drumstick contour
+_f_card_a = plane(0.040, 0.058)
+  | deform("bend", axis=x, angle=20)
+  | deform("bend", axis=y, angle=16)
+  | mat_avian_hock_feather(res=256, seed=310, c_base="#4a2711", c_mid="#945a2c", c_tip="#cc945a", c_shaft="#6d401e")
+
+_f_card_b = plane(0.046, 0.064)
+  | deform("bend", axis=x, angle=22)
+  | deform("bend", axis=y, angle=-16)
+  | mat_avian_hock_feather(res=256, seed=311, c_base="#522c14", c_mid="#a26534", c_tip="#d6a56e", c_shaft="#784824")
+
+_f_card_c = plane(0.032, 0.046)
+  | deform("bend", axis=x, angle=24)
+  | deform("bend", axis=y, angle=14)
+  | mat_avian_hock_feather(res=256, seed=315, c_base="#42220e", c_mid="#864f26", c_tip="#bf8750", c_shaft="#62381a")
+
+# Hug the drumstick contour smoothly: tilt_deg > 90 tucks the rounded soft tip INWARD toward the tarsus cuff!
+def _place_feather(card, u, ang_deg, r_off, tilt_deg, sc) = (
+  card
+    | scale(sc, sc, sc)
+    | rot(0, 0, 180)
+    | rot(tilt_deg, 0, 0)
+    | rot(0, 0, ang_deg)
+    | move(
+        _hc_x(u) + (_hc_r(u) + r_off + 0.002) * sin(radians(ang_deg)),
+        _hc_y(u) - (_hc_r(u) * 1.06 + r_off + 0.002) * cos(radians(ang_deg)),
+        _hc_z(u)
+      )
+)
+
+# 5 soft densely-overlapping rings of broad rounded-tip russet-tan plumage cards wrapping the feathered drumstick cuff
+hock_feathers = join(
+  # Tier 0: soft rounded lower fringe hugging the top of the scaly tarsus
+  [_place_feather(_f_card_c, 0.07, i * 16.36 + (rand(i, seed=71) - 0.5) * 6.0, -0.002, 114.0 + (rand(i, seed=72) - 0.5) * 5.0, 0.90 + 0.14 * rand(i, seed=73)) for i in range(22)]
+  # Tier 1: lower rounded drumstick soft russet-tan feathers
+  + [_place_feather(_f_card_a, 0.23, i * 15.0 + 7.5 + (rand(i, seed=74) - 0.5) * 6.0, -0.001, 108.0 + (rand(i, seed=75) - 0.5) * 5.0, 0.98 + 0.14 * rand(i, seed=76)) for i in range(24)]
+  # Tier 2: mid plump warm russet-tan plumage
+  + [_place_feather(_f_card_b, 0.43, i * 15.0 + (rand(i, seed=77) - 0.5) * 6.0, 0.000, 102.0 + (rand(i, seed=78) - 0.5) * 5.0, 1.06 + 0.14 * rand(i, seed=79)) for i in range(24)]
+  # Tier 3: upper drumstick plumage
+  + [_place_feather(_f_card_a, 0.65, i * 15.0 + 7.5 + (rand(i, seed=80) - 0.5) * 6.0, 0.000, 96.0 + (rand(i, seed=81) - 0.5) * 5.0, 1.10 + 0.14 * rand(i, seed=82)) for i in range(24)]
+  # Tier 4: upper crown plumage
+  + [_place_feather(_f_card_b, 0.86, i * 18.0 + (rand(i, seed=83) - 0.5) * 6.0, 0.000, 90.0 + (rand(i, seed=84) - 0.5) * 5.0, 1.14 + 0.12 * rand(i, seed=85)) for i in range(20)]
+)
+
+# ---- 3. Matte Weathered Horn/Taupe-Grey Curved Keratin Claws seated deeply inside tapered fleshy claw sheaths (z0=0) ----
+def _claw_on(x0, y0, x1, y1, z_tip, r_base, len_c) = (
+  tube(
+    [
+      (x1 - (x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * 0.014,
+       y1 - (y1 - y0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * 0.014,
+       z_tip + 0.0010),
+      (x1 + (x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * (len_c * 0.28),
+       y1 + (y1 - y0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * (len_c * 0.28),
+       z_tip + 0.0046),
+      (x1 + (x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * (len_c * 0.66),
+       y1 + (y1 - y0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * (len_c * 0.66),
+       z_tip * 0.68),
+      (x1 + (x1 - x0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * len_c,
+       y1 + (y1 - y0) / sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * len_c,
+       0.0016)
+    ],
+    [r_base * 0.96, r_base * 0.78, r_base * 0.48, 0.0018],
+    segs=16
+  ) | unwrap(55)
+)
+
+claws = join([
+  _claw_on(_m_x0, _m_y0, _m_x1, _m_y1, 0.0108, 0.0104, 0.062),
+  _claw_on(_i_x0, _i_y0, _i_x1, _i_y1, 0.0104, 0.0096, 0.052),
+  _claw_on(_o_x0, _o_y0, _o_x1, _o_y1, 0.0104, 0.0096, 0.054),
+  _claw_on(_h_x0, _h_y0, _h_x1, _h_y1, 0.0108, 0.0088, 0.042),
+]) | smooth(55)
+   | mat_avian_claw(res=256, seed=303, pom=0.009, bump=0.60)
+
+# ---- 4. TRUE MULTI-BLOCK FRACTURED CRYSTALLINE GRANITE OUTCROP + CREVICE MOSS + ANGULAR TALUS ----
+def _clip_plane(rx, ry, rz, d, cx=0.0, cy=0.0, cz=0.08) = (
+  box(2.0, 2.0, 2.0, z0=0)
+    | move(0, 0, d)
+    | rot(rx, ry, rz)
+    | move(cx, cy, cz)
+)
+
+# Irregular weathered fractured granite sub-block: 5 asymmetrical geological cleavage cuts + organic edge chipping -> EVERY block has a unique non-cuboid silhouette from 0, 90 & 180 deg!
+def _gblock(wx, wy, wz, rx, ry, rz, sd, x, y, z) = (
+  box(wx, wy, wz, z0=0)
+    # 1. Natural tilted top cleavage shelf (10-20 deg)
+    | cut(_clip_plane(12 + 16 * (rand(sd, seed=1) - 0.5), -10 + 16 * (rand(sd, seed=2) - 0.5), 360 * rand(sd, seed=21), wz * 0.46, 0.0, 0.0, wz * 0.50))
+    # 2. Asymmetric upper-edge fracture spall (breaks straight top-to-side 90-deg rim!)
+    | cut(_clip_plane(42 + 22 * (rand(sd, seed=3) - 0.5), -30 + 24 * (rand(sd, seed=4) - 0.5), 360 * rand(sd, seed=17), min(wx, wy) * (0.48 + 0.14 * rand(sd, seed=15)), wx * 0.22 * (rand(sd, seed=18) - 0.5), wy * 0.22 * (rand(sd, seed=19) - 0.5), wz * 0.54))
+    # 3. Opposite-quadrant diagonal corner chip (eliminates cuboid corner silhouette!)
+    | cut(_clip_plane(48 + 20 * (rand(sd, seed=5) - 0.5), 28 + 20 * (rand(sd, seed=6) - 0.5), 140 + 180 * rand(sd, seed=22), min(wx, wy) * (0.50 + 0.14 * rand(sd, seed=23)), -wx * 0.20 * (rand(sd, seed=24) - 0.5), -wy * 0.20 * (rand(sd, seed=25) - 0.5), wz * 0.48))
+    # 4. Oblique side-wall cleavage tilt (breaks parallel vertical box wall!)
+    | cut(_clip_plane(74 + 14 * (rand(sd, seed=7) - 0.5), 16 * (rand(sd, seed=8) - 0.5), 360 * rand(sd, seed=26), min(wx, wy) * (0.44 + 0.10 * rand(sd, seed=27)), 0.0, 0.0, wz * 0.42))
+    # 5. Secondary oblique flank cleavage on opposing side (unique tapered geological prism!)
+    | cut(_clip_plane(72 + 16 * (rand(sd, seed=9) - 0.5), -14 * (rand(sd, seed=10) - 0.5), 180 + 120 * rand(sd, seed=28), min(wx, wy) * (0.46 + 0.10 * rand(sd, seed=29)), 0.0, 0.0, wz * 0.36))
+    | bevel(all, 0.011, segs=2)
+    | subdivide(levels=2, smooth=false)
+    | unwrap(38, 0.003)
+    | displace("ridged", amp=0.0078, scale=5.8, seed=sd, octaves=3)
+    | displace("noise", amp=0.0048, scale=13.5, seed=sd + 101, octaves=3)
+    | smooth(20)
+    | rot(rx, ry, rz)
+    | move(x, y, z)
+)
+
+# Outcrop origin & cohesive geological joint strike rotation (-30 deg around Z so intersecting fracture seams run diagonally like real jointed granite!)
+_ox = 0.30
+_oy = 0.04
+_ostrike = -30.0
+
+# Upper & sunlit interlocking fractured granite blocks (8 varied-proportion blocks separated by REAL 2-3.5 cm physical 3D fracture crevices + stepped ledges + overhang + sunlit lichen!)
+granite_boulder = join([
+  # 1. Main crown slab (broad fractured upper plateau)
+  _gblock(0.195, 0.165, 0.155, 5, -6, 2, 41, 0.042, 0.075, 0.138),
+  # 2. Prominent jutting upper-front-left overhang block (seated firmly on inner support while casting crisp overhang shadow!)
+  _gblock(0.125, 0.125, 0.118, 8, -8, -4, 42, -0.075, -0.052, 0.118),
+  # 3. Upper-left long terraced ridge slab (separated by crisp 2.5 cm fracture crevice)
+  _gblock(0.155, 0.175, 0.132, 4, 7, -3, 43, -0.182, 0.055, 0.095),
+  # 4. Upper-right broad fractured shoulder massif (seated solidly onto mid-right buttress, 0 floating gap in 090/180!)
+  _gblock(0.170, 0.165, 0.165, -4, -6, 4, 44, 0.188, 0.058, 0.092),
+  # 5. Mid-center-right wedged interlocking block (creates deep diagonal crevice against overhang & front-center!)
+  _gblock(0.140, 0.135, 0.130, 3, -5, 3, 48, 0.068, -0.042, 0.072),
+  # 6. Recessed inner support rock (keeps deep crevice dark & solid without blocking the 2.5 cm crevice mouth!)
+  _gblock(0.165, 0.150, 0.130, 2, 3, -2, 49, -0.015, -0.012, 0.0) | align_z0(0),
+  # 7. Back-center tall rear massif block (seated at z=0)
+  _gblock(0.205, 0.160, 0.258, -4, 3, -2, 45, 0.025, 0.200, 0.0) | align_z0(0),
+  # 8. Mid-left blocky buttress (seated at z=0)
+  _gblock(0.165, 0.155, 0.175, 3, 5, 3, 46, -0.188, -0.045, 0.0) | align_z0(0),
+]) | rot(0, 0, _ostrike) | move(_ox, _oy, 0.0)
+   | mat_granite_fractured(res=1024, seed=304, pom=0.045, bump=0.95)
+
+# Lower, foreground & flank fractured granite blocks (6 tightly interlocking blocks seated at z=0 -> stepped base ledges + deep 2-3.5 cm moss-lined crevices!)
+granite_base_blocks = join([
+  # 9. Signature foreground-center low jutting angular corner block (real 2.5 cm moss-lined crevice behind it!)
+  _gblock(0.138, 0.122, 0.108, 6, -4, 8, 51, -0.008, -0.178, 0.0) | align_z0(0),
+  # 10. Foreground-left stepped lower ledge block (wide low slab)
+  _gblock(0.162, 0.132, 0.128, 4, 5, -4, 52, -0.158, -0.138, 0.0) | align_z0(0),
+  # 11. Foreground-right stepped lower ledge block
+  _gblock(0.162, 0.145, 0.126, -3, -6, 5, 53, 0.135, -0.132, 0.0) | align_z0(0),
+  # 12. Mid-right stepped buttress (seated at z=0, supports upper-right shoulder cleanly, closes lower 090 notch)
+  _gblock(0.175, 0.165, 0.178, -4, -5, -3, 47, 0.188, -0.045, 0.0) | align_z0(0),
+  # 13. Back-left shoulder buttress
+  _gblock(0.178, 0.155, 0.218, 3, 5, -3, 54, -0.165, 0.175, 0.0) | align_z0(0),
+  # 14. Back-right flank buttress
+  _gblock(0.175, 0.155, 0.208, -4, -4, 4, 55, 0.190, 0.172, 0.0) | align_z0(0),
+]) | rot(0, 0, _ostrike) | move(_ox, _oy, 0.0)
+   | mat_granite_raw(res=1024, seed=305, pom=0.042, bump=0.94)
+
+# Physical 3D dark-olive velvety matte moss cushions tucked STRICTLY INSIDE the open mouths of the deep 3D fracture crevices & base seams (granular fuzzy pillows, ZERO painted moss!)
+def _moss_bit(rx, ry, rz, x, y, z, rotz, sd) = (
+  sphere(1.0, segs=16, rings=9)
+    | scale(rx, ry, rz)
+    | displace("ridged", amp=0.0055, scale=78.0, seed=sd, octaves=3)
+    | smooth(10)
+    | unwrap(55)
+    | rot(0, 0, rotz)
+    | move(x, y, max(z, rz + 0.008))
+)
+
+def _moss_seam(x, y, z, ang, len, sd) = join([
+  _moss_bit(len * 0.44, 0.019, 0.018, x, y, z, ang, sd),
+  _moss_bit(len * 0.36, 0.017, 0.016, x + len * 0.34 * cos(radians(ang)), y + len * 0.34 * sin(radians(ang)), z - 0.002, ang + 20, sd + 17),
+  _moss_bit(len * 0.36, 0.017, 0.016, x - len * 0.32 * cos(radians(ang)), y - len * 0.32 * sin(radians(ang)), z + 0.002, ang - 18, sd + 31),
+])
+
+granite_crevice_moss = join([
+  # Signature dark-olive moss cushions packed snugly along the diagonal crevices between front-center, overhang, mid-center-right & front-right!
+  _moss_seam(-0.072, -0.118, 0.118, 22, 0.062, 71),
+  _moss_seam(-0.006, -0.108, 0.112, -10, 0.060, 72),
+  _moss_seam(0.058, -0.098, 0.122, 36, 0.066, 73),
+  _moss_seam(0.118, -0.068, 0.132, 32, 0.060, 74),
+  _moss_seam(0.068, -0.145, 0.095, 62, 0.052, 75),
+  # Crevice between upper-left slab, overhang & mid-left buttress
+  _moss_seam(-0.145, -0.068, 0.132, 16, 0.060, 76),
+  _moss_seam(-0.102, -0.002, 0.162, -24, 0.056, 77),
+  # Crevice between crown, upper-right shoulder & mid-center-right
+  _moss_seam(0.122, 0.018, 0.175, -32, 0.058, 78),
+  _moss_seam(0.168, -0.022, 0.142, 22, 0.054, 79),
+  # Crevice between crown, upper-left & back massif blocks
+  _moss_seam(-0.062, 0.135, 0.205, 14, 0.058, 80),
+  _moss_seam(0.105, 0.138, 0.202, -16, 0.056, 81),
+  # Base-seam moss tufts wedged cleanly where lower blocks meet the packed dirt
+  _moss_seam(-0.085, -0.195, 0.016, 28, 0.050, 82),
+  _moss_seam(0.062, -0.192, 0.016, -24, 0.048, 83),
+  _moss_seam(-0.235, -0.095, 0.016, 72, 0.052, 84),
+  _moss_seam(0.232, -0.092, 0.016, -58, 0.050, 85),
+]) | rot(0, 0, _ostrike) | move(_ox, _oy, 0.0)
+   | mat_crevice_moss(res=512, seed=308, pom=0.036, bump=0.95)
+
+# 26 varied angular fractured granite talus stones & gravel pebbles scattered naturally on packed dirt around the outcrop (0 floating, irregular broken chunks!)
+def _talus(sx, sy, sz, sd, x, y, rz) = (
+  box(sx * 1.40, sy * 1.35, sz * 1.15, z0=0)
+    | cut(_clip_plane(18 + 14 * (rand(sd, seed=1) - 0.5), -16 + 14 * (rand(sd, seed=2) - 0.5), 18, sz * 0.52, 0.0, 0.0, sz * 0.48))
+    | cut(_clip_plane(46, -34, 22, min(sx, sy) * 0.55, sx * 0.25, -sy * 0.22, sz * 0.52))
+    | subdivide(levels=2, smooth=false)
+    | unwrap(32, 0.005)
+    | displace("ridged", amp=0.11 * sz, scale=7.5 / max(sx, 0.015), seed=sd, octaves=3)
+    | smooth(12)
+    | align_z0(0)
+    | rot(0, 0, rz)
+    | move(x, y, 0.0)
+)
+
+granite_talus = join([
+  # Chunky angular broken granite cobbles near the outcrop skirt
+  _talus(0.058, 0.042, 0.032, 91, 0.03, -0.20, 22),
+  _talus(0.054, 0.038, 0.030, 92, 0.49, -0.19, -35),
+  _talus(0.048, 0.034, 0.026, 93, 0.34, -0.26, 48),
+  _talus(0.044, 0.032, 0.024, 94, 0.01, -0.06, 14),
+  _talus(0.046, 0.035, 0.026, 95, 0.56, -0.08, 65),
+  _talus(0.042, 0.031, 0.024, 96, 0.16, -0.27, -18),
+  _talus(0.040, 0.030, 0.023, 97, 0.55, 0.14, 112),
+  _talus(0.045, 0.034, 0.025, 98, 0.08, 0.28, -42),
+  # Medium angular granite fragments
+  _talus(0.032, 0.024, 0.018, 99, 0.10, -0.30, 74),
+  _talus(0.034, 0.025, 0.019, 100, 0.25, -0.30, -58),
+  _talus(0.030, 0.022, 0.017, 101, 0.42, -0.27, 15),
+  _talus(0.033, 0.023, 0.018, 102, 0.53, -0.23, -72),
+  _talus(0.029, 0.021, 0.015, 103, 0.00, -0.26, 110),
+  _talus(0.031, 0.023, 0.016, 104, 0.60, 0.02, 34),
+  _talus(0.028, 0.020, 0.015, 105, 0.29, 0.31, -24),
+  # Fine angular granite gravel & pebbles scattered outward into packed dirt
+  _talus(0.021, 0.015, 0.011, 106, 0.18, -0.33, 41),
+  _talus(0.019, 0.014, 0.010, 107, 0.38, -0.32, -63),
+  _talus(0.022, 0.016, 0.011, 108, 0.47, -0.29, 86),
+  _talus(0.018, 0.013, 0.009, 109, 0.07, -0.34, -15),
+  _talus(0.020, 0.014, 0.010, 110, 0.59, -0.15, 52),
+  _talus(0.017, 0.012, 0.009, 111, 0.31, -0.35, 128),
+  _talus(0.023, 0.016, 0.012, 112, -0.02, -0.15, -46),
+  _talus(0.016, 0.011, 0.008, 113, 0.23, -0.36, 19),
+  _talus(0.015, 0.011, 0.008, 114, 0.44, -0.34, -84),
+  _talus(0.014, 0.010, 0.007, 115, 0.14, -0.35, 53),
+  _talus(0.016, 0.012, 0.008, 116, 0.35, -0.36, -31),
+]) | mat_granite_raw(res=512, seed=309, pom=0.035, bump=0.90)
+
+# ---- 5. Lush 3D V-folded wild meadow grass & sedge tufts framing the granite outcrop & avian foot (z0=0) ----
+grass_back = grass_patch(w=2.6, d=1.4, blades=1800, h=0.28, width=0.013, bend=0.44, clump=0.52,
+                         c_root=(0.04, 0.11, 0.02), c_tip=(0.24, 0.44, 0.10), seed=51) | move(0.05, 0.88, 0.0)
+grass_mid_l = grass_patch(w=1.1, d=1.1, blades=900, h=0.18, width=0.011, bend=0.46, clump=0.56,
+                          c_root=(0.04, 0.11, 0.02), c_tip=(0.23, 0.42, 0.09), seed=53) | move(-0.88, 0.18, 0.0)
+grass_mid_r = grass_patch(w=1.1, d=1.2, blades=900, h=0.20, width=0.011, bend=0.45, clump=0.56,
+                          c_root=(0.04, 0.11, 0.02), c_tip=(0.22, 0.40, 0.09), seed=52) | move(0.92, 0.12, 0.0)
+grass_front_r = grass_patch(w=0.90, d=0.65, blades=480, h=0.11, width=0.010, bend=0.50, clump=0.62,
+                            c_root=(0.05, 0.12, 0.02), c_tip=(0.25, 0.44, 0.10), seed=54) | move(0.48, -0.48, 0.0)
+grass_front_l = grass_patch(w=0.85, d=0.65, blades=460, h=0.10, width=0.009, bend=0.52, clump=0.62,
+                            c_root=(0.05, 0.12, 0.02), c_tip=(0.24, 0.43, 0.10), seed=55) | move(-0.68, -0.44, 0.0)
+
+# Natural outdoor daylight + dramatic raking warm afternoon sun for bold rock cleavage contrast & delicate crescent scute shading
+ground(color=(0.28, 0.21, 0.14), color2=(0.14, 0.10, 0.06), roughness=0.96, shader="noise", scale=42, bump=0.95)
+world(physical=2.2, sun=(-0.86, -0.38, 0.30), strength=0.64, fog=0.015, fog_color=(0.74, 0.77, 0.80), fog_height=18)
+light("area", at=(-1.9, -1.1, 1.15), look=(0.02, 0.0, 0.18), size=(0.55, 0.55), power=175, color="#ffeed4")
+light("area", at=(1.8, -1.2, 1.65), look=(0.02, 0.0, 0.18), size=(1.6, 1.4), power=55, color="#c8dcff")
+light("area", at=(0.3, 1.9, 1.5), look=(0.02, 0.0, 0.18), size=(1.4, 1.2), power=95, color="#ffebd2")
+camera((-0.34, -1.10, 0.32), (0.02, 0.02, 0.16), fov=35)
+render(size=(768, 768), spp=32, denoise=true, round=0)

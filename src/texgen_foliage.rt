@@ -141,6 +141,7 @@ fn around_alpha(im: &Img, at: (usize, usize, usize), u: Real, v: Real) -> Real {
 #[inline(never)]
 pub(crate) fn bake_normals(heights: &Vec<f32>, res: usize, bump: Real, wrap: bool) -> Img {
     let mut nrm = init_img(res, false, String::new());
+    nrm.has_alpha = true;
     let strength = fmax(bump, rl(0.0)) * 5.0;
     let at_h = |ix: usize, iy: usize| rl(f64::from(*heights.at(iy.times(res).plus(ix))));
     for y in 0..res {
@@ -153,10 +154,11 @@ pub(crate) fn bake_normals(heights: &Vec<f32>, res: usize, bump: Real, wrap: boo
             let gx = ((at_h(xp, ym) + 2.0 * at_h(xp, y) + at_h(xp, yp)) - (at_h(xm, ym) + 2.0 * at_h(xm, y) + at_h(xm, yp))) * 0.125;
             let gy = ((at_h(xm, ym) + 2.0 * at_h(x, ym) + at_h(xp, ym)) - (at_h(xm, yp) + 2.0 * at_h(x, yp) + at_h(xp, yp))) * 0.125;
             let n = v3(-gx * strength, -gy * strength, rl(1.0)).norm_in();
-            nrm.raw.push(pack_lin(v3(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5)));
+            let h = clamp(at_h(x, y), rl(0.0), rl(1.0));
+            nrm.raw.push(pack_lin(v3(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5)) | (to_u8(h) << 24));
         }
     }
-    shrink(&mut nrm);
+    crate::pom::shrink_normal_height(&mut nrm);
     nrm
 }
 

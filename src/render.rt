@@ -1090,7 +1090,7 @@ fn grain(x: V3, up: V3) -> [V3; 3] {
 
 /// `tex` = (part centre, half height): patterns live in object space so
 /// they stick to the part, and the gradient spans the part's height.
-fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs: &Vec<Img>, uv: &[V3; 3]) -> (Mat, V3) {
+fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs: &Vec<Img>, uv: &[V3; 3]) -> (Mat, V3, crate::pom::PomInfo) {
     let mut base = m.color;
     let mut rough = m.roughness;
     let mut metallic = m.metallic;
@@ -1209,8 +1209,9 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
         rough += m.rough_var * 0.3 * smooth_step(rl(0.3), rl(0.85), if fp > rl(0.1) { rl(0.515) } else { fbm(turn(pw.sub(tex.0)).mul(rl(30.0)), 5) });
     }
     let mut coat = m.clearcoat;
+    let mut pom_info = crate::pom::PomInfo::none();
     if m.ti != [0; 5] {
-        (base, rough, nn, coat) = photo(m, imgs, pw, nn, base, rough, uv, &mut emit);
+        (base, rough, nn, coat, pom_info) = photo(m, imgs, pw, nn, d, base, rough, uv, &mut emit);
     }
     (
         Mat {
@@ -1235,6 +1236,7 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
             lam: 0,
         },
         nn,
+        pom_info,
     )
 }
 
@@ -1362,8 +1364,17 @@ fn inside(o: &V3, e: &V3, wide: Real, bay: Real, r: Real) -> (Real, Real) {
 /// tilting the normal. They lie by `uv` (see `Ctx::uv`) if the surface has it, else boxed.
 /// The light the surface gives off, `emit`, shows the picture too.
 #[inline(never)]
-fn photo(m: &Material, imgs: &Vec<Img>, p: V3, n: V3, base: V3, rough: Real, uv: &[V3; 3], emit: &mut V3) -> (V3, Real, V3, Real) {
-    let t = |k: usize, off: V3| tri(imgs, (*m.ti.at(k)) as usize, p, off, n, if m.tscale < rl(0.0) { rl(1.0) } else { m.tscale }, uv);
+fn photo(m: &Material, imgs: &Vec<Img>, p: V3, n: V3, d: V3, base: V3, rough: Real, uv: &[V3; 3], emit: &mut V3) -> (V3, Real, V3, Real, crate::pom::PomInfo) {
+    let mut uv_eff = *uv;
+    let mut pom_info = crate::pom::PomInfo::none();
+    if m.pom > rl(0.0) && m.ti[4] > 0 && uv[0].z > rl(0.0) {
+        let im = imgs.at((m.ti[4] as usize).minus(1));
+        pom_info = crate::pom::march(im, m.ti[4] as usize, uv, n, d, m.pom);
+        if pom_info.img > 0 {
+            uv_eff[0] = pom_info.uv;
+        }
+    }
+    let t = |k: usize, off: V3| tri(imgs, (*m.ti.at(k)) as usize, p, off, n, if m.tscale < rl(0.0) { rl(1.0) } else { m.tscale }, &uv_eff);
     let mut r = (base, rough, n, m.clearcoat);
     if m.ti[0] > 0 {
         let c = t(0, V3::zero());
@@ -1378,7 +1389,7 @@ fn photo(m: &Material, imgs: &Vec<Img>, p: V3, n: V3, base: V3, rough: Real, uv:
     }
     let k = if m.ti[4] > 0 { 4 } else { 2 };
     if m.ti[k] > 0 {
-        let (t1, t2) = if uv[0].z > rl(0.0) { (uv[1], uv[2]) } else { onb(n) };
+        let (t1, t2) = if uv_eff[0].z > rl(0.0) { (uv_eff[1], uv_eff[2]) } else { onb(n) };
         let c = t(k, V3::zero());
         // Slopes along the tangents: of a normal map (OpenGL style, v up), or of the heights.
         let g = if k == 4 {
@@ -1389,7 +1400,7 @@ fn photo(m: &Material, imgs: &Vec<Img>, p: V3, n: V3, base: V3, rough: Real, uv:
         };
         r.2 = n.sub_far(&t1.mul_far(g.x).add_far(&t2.mul_far(g.y)).mul_far(g.z)).norm();
     }
-    r
+    (r.0, r.1, r.2, r.3, pom_info)
 }
 
 /// Triplanar (box) lookup of picture i (1-based) at world point p moved by `off` texels: one
@@ -2365,6 +2376,12 @@ impl<'a> Ctx<'a> {
     /// directions turn with the triangle, there and back.
     #[inline(never)]
     fn material(&self, mat: usize, p: V3, n: V3, on: (usize, Real, Real), d: V3, fp: Real, pix: Real) -> (Mat, V3) {
+        let (x, n, _) = self.material_pom(mat, p, n, on, d, fp, pix);
+        (x, n)
+    }
+
+    #[inline(never)]
+    fn material_pom(&self, mat: usize, p: V3, n: V3, on: (usize, Real, Real), d: V3, fp: Real, pix: Real) -> (Mat, V3, crate::pom::PomInfo) {
         let (m, tex, mut uv) = (self.mats.at(mat), self.tex.at(mat), self.uv(mat, on, pix));
         if uv[0].z <= rl(0.0) && fp > pix * 2.0 {
             uv[0].z = rl(-1.0);
@@ -2381,9 +2398,14 @@ impl<'a> Ctx<'a> {
             *x = turned(*x, &from, &to);
         }
         (uv[1], uv[2]) = (v[2], v[3]);
-        let (mut x, n) = eval_material(m, a.add(e1.mul(on.1)).add(e2.mul(on.2)), v[0], tex, v[1], fp, self.imgs, &uv);
+        let (mut x, n, mut pom_info) = eval_material(m, a.add(e1.mul(on.1)).add(e2.mul(on.2)), v[0], tex, v[1], fp, self.imgs, &uv);
         x.bt = turned(x.bt, &to, &from);
-        (x, turned(n, &to, &from))
+        if pom_info.img > 0 {
+            pom_info.t = turned(pom_info.t, &to, &from);
+            pom_info.b = turned(pom_info.b, &to, &from);
+            pom_info.n = turned(pom_info.n, &to, &from);
+        }
+        (x, turned(n, &to, &from), pom_info)
     }
 }
 
@@ -2667,6 +2689,7 @@ struct Here<'a> {
     beta: V3,
     bounce: usize,
     fur: bool,
+    pom: crate::pom::PomInfo,
 }
 
 /// What the path at s gets of the light `ls`, if nothing is in its way; it stands for `many`.
@@ -2698,7 +2721,8 @@ fn send(c: &Ctx, s: &Here, ls: &LightSample, many: Real, rng: &mut Rng, st: &mut
         return zero;
     }
     let w = if ls.pdf > rl(0.0) { power_heuristic(ls.pdf, pdf_opaque(s.m, s.n, s.wo, ls.wi, s.lp, of)) } else { rl(1.0) };
-    acc(zero, v.hadamard(shadow(c, s.p, ls.wi, ls.dist, st).mul(more)).mul(w), s.bounce >= 1, c.clamp)
+    let pom_s = if s.pom.img > 0 { crate::pom::self_shadow(&s.pom, c.imgs.at(s.pom.img.minus(1)), ls.wi) } else { rl(1.0) };
+    acc(zero, v.hadamard(shadow(c, s.p, ls.wi, ls.dist, st).mul(more)).mul(w * pom_s), s.bounce >= 1, c.clamp)
 }
 
 /// Returns (radiance, denoiser albedo, denoiser normal, and how far off). The guide
@@ -2841,7 +2865,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         if bounce == 0 {
             far = travel;
         }
-        let (mut m, n) = if s.on.0 < STRAND { c.material(s.mat, s.p, s.n, s.on, d, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix) } else { (c.hair(&s), s.n) };
+        let (mut m, n, mut pom_info) = if s.on.0 < STRAND { c.material_pom(s.mat, s.p, s.n, s.on, d, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix) } else { (c.hair(&s), s.n, crate::pom::PomInfo::none()) };
         let mut hit_ao = rl(1.0);
         if s.on.0 < STRAND && c.ground.map_or(true, |(_, gm)| s.mat != gm) {
             let at = c.bvh.attrs.at(s.on.0);
@@ -3009,6 +3033,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
                         beta = beta.hadamard(w).mul(rl(2.0));
                         (sp, sng, n, wo) = (p, g, ns, ns);
                         m.lam = 1;
+                        pom_info.img = 0;
                     }
                     None => break,
                 }
@@ -3048,7 +3073,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             }
         }
         let mark = if few || picks < all { rng.f() } else { rl(0.0) };
-        let here = Here { m: &m, n, ng: sng, wo, p: po, pb, trans_w, trans_tint, lp, beta, bounce, fur };
+        let here = Here { m: &m, n, ng: sng, wo, p: po, pb, trans_w, trans_tint, lp, beta, bounce, fur, pom: pom_info };
         let mut i = 0;
         while i < picks {
             let (mut k, mut many) = (i, rl(1.0));

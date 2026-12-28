@@ -4576,6 +4576,7 @@ impl Interp {
                 let bump = a.num(5, w!("bump"), rl(0.45));
                 let alpha_cutoff = a.num(6, w!("alpha_cutoff"), rl(0.0));
                 let double_sided = a.boolean(7, w!("double_sided"), false);
+                let pom = a.num(8, w!("pom"), rl(0.0));
                 if !res_f.is_finite()
                     || res_f != res_f.floor()
                     || res_f < rl(16.0)
@@ -4589,8 +4590,11 @@ impl Interp {
                     || !alpha_cutoff.is_finite()
                     || alpha_cutoff < rl(0.0)
                     || alpha_cutoff > rl(1.0)
+                    || !pom.is_finite()
+                    || pom < rl(0.0)
+                    || pom > rl(0.25)
                 {
-                    return Err(m!("pbr_graph: res 16..=1024, rough/alpha_cutoff 0..=1, bump >= 0 and finite args").fail());
+                    return Err(m!("pbr_graph: res 16..=1024, rough/alpha_cutoff 0..=1, pom 0..=0.25, bump >= 0 and finite args").fail());
                 }
                 if self.scene.tex.len().plus(3) > 255 {
                     return Err(m!("pbr_graph: at most 255 textures per scene").fail());
@@ -4623,6 +4627,7 @@ impl Interp {
                 m.mat.set_shader("");
                 m.mat.roughness = rough;
                 m.mat.bump = bump;
+                m.mat.pom = pom;
                 m.mat.ti[0] = base.plus(1) as u8;
                 m.mat.ti[1] = base.plus(2) as u8;
                 m.mat.ti[4] = base.plus(3) as u8;
@@ -4917,6 +4922,13 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
             return Err(m!("mat: alpha_cutoff must be a number in 0..=1").fail());
         }
         m.alpha_cutoff = c;
+    }
+    if let Some(v) = a.kw(w!("pom")) {
+        let p = match v { Value::Num(x) => *x, _ => rl(f64::NAN) };
+        if !p.is_finite() || p < rl(0.0) || p > rl(0.25) {
+            return Err(m!("mat: pom must be a number in 0..=0.25").fail());
+        }
+        m.pom = p;
     }
     m.emissive = a.col(99, w!("emissive"), m.emissive);
     if let Some(Value::Num(s)) = a.kw(w!("emission")) {

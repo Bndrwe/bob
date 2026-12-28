@@ -1,0 +1,147 @@
+# P0 Blocker 2 Macro 3D Relief Scene 1: Real 3D Dressed Ashlar Stone Masonry Wall + POM Crevices + Matte Moss
+# Zero painted cones, zero blobby displacement, zero Voronoi cliche. Grounded cleanly at z0=0.
+# check: plinth mortar_core coping_cap
+
+# 1. Grounded chamfered limestone plinth at z0=0 (unwrap(20) + flat() + round=0 = crisp chiseled edges, 0 diagonal seams)
+plinth = box(1.78, 0.50, 0.145, z0=0)
+  | bevel(top_rim, 0.022, segs=1)
+  | bevel(vertical, 0.012, segs=1)
+  | flat()
+  | unwrap(20)
+  | pbr_graph(
+      "r0=fbm(14,7,4);r1=ridged(22,12,4);r2=fbm(64,36,4);r3=fbm(130,84,3);"
+      + "r11=remap(r1,0.74,0.98,0.88,0.16);r4=mix(r11,r2,0.28);r4=mix(r4,r3,0.22);r4=mix(r4,r0,0.18);"
+      + "r5=grad(1,1,0);r6=remap(r5,0.0,0.35,0.68,1.0);r7=remap(r4,0.20,0.90,0.0,1.0);"
+      + "c0=ramp(r7,#4f483d,#787062,#9e9585);r8=remap(r4,0.15,0.78,0.56,1.0);"
+      + "r9=mul(r6,r8);r10=remap(r4,0.1,0.9,0.95,0.84);h=r4;ao=r9;rough=r10;rgb=c0",
+      res=512, seed=101, rough=0.90, bump=0.58, pom=0.015
+    )
+
+# 2. Recessed rough sandy lime-mortar structural core (visible inside every bed & head joint)
+mortar_core = box(1.54, 0.340, 0.875, z0=0.140)
+  | flat()
+  | unwrap(20)
+  | pbr_graph(
+      "r0=fbm(44,34,4);r1=fbm(120,100,3);r2=ridged(24,20,4);"
+      + "r11=remap(r2,0.76,0.98,0.86,0.20);r3=mix(r0,r1,0.52);r3=mix(r3,r11,0.22);"
+      + "r4=remap(r3,0.18,0.86,0.0,1.0);c0=ramp(r4,#38332b,#5c5549,#7c7365);"
+      + "r5=remap(r3,0.10,0.78,0.44,0.90);r6=remap(r3,0.1,0.9,0.97,0.91);h=r3;ao=r5;rough=r6;rgb=c0",
+      res=512, seed=102, rough=0.95, bump=0.65, pom=0.018
+    )
+
+# 3. Staggered courses of real individual beveled 3D dressed ashlar stones
+# Sharp narrow hairline sedimentary veins (remap ridged 0.74..0.98 -> 0.90..0.12) + crisp 512px mineral grit + POM
+_stone_recipe_warm = (
+  "r0=fbm(6,3,3);r1=fbm(8,4,3);warp(r0,r1,0.014);r2=grad(3,10,0.15);r3=ridged(18,10,4);warp();"
+  + "r4=fbm(56,38,4);r12=fbm(128,96,3);r13=remap(r3,0.74,0.98,0.90,0.12);"
+  + "r5=mix(r13,r2,0.16);r5=mix(r5,r4,0.32);r5=mix(r5,r12,0.24);"
+  + "r6=remap(r5,0.20,0.88,0.0,1.0);r7=grad(1,1,0);r8=fbm(14,14,4);"
+  + "r14=remap(r7,0.80,0.99,0.0,1.0);r15=remap(r8,0.50,0.76,0.0,1.0);r9=mul(r14,r15);r14=mul(r9,0.48);"
+  + "c0=ramp(r6,#5a4b37,#8a785e,#b2a083);c1=ramp(r12,#1c2c12,#33491e,#4c632e);"
+  + "c2=mix(c0,c1,r14);r10=remap(r5,0.14,0.78,0.48,1.0);"
+  + "r11=remap(r5,0.10,0.90,0.94,0.82);r11=mix(r11,0.96,r9);h=r5;ao=r10;rough=r11;rgb=c2"
+)
+
+_stone_recipe_cool = (
+  "r0=fbm(7,3,3);r1=fbm(6,4,3);warp(r0,r1,0.012);r2=grad(3,9,0.42);r3=ridged(20,12,4);warp();"
+  + "r4=fbm(60,42,4);r12=fbm(132,102,3);r13=remap(r3,0.74,0.98,0.90,0.12);"
+  + "r5=mix(r13,r2,0.14);r5=mix(r5,r4,0.32);r5=mix(r5,r12,0.26);"
+  + "r6=remap(r5,0.20,0.88,0.0,1.0);r7=grad(1,1,0);r8=fbm(16,16,4);"
+  + "r14=remap(r7,0.78,0.99,0.0,1.0);r15=remap(r8,0.48,0.76,0.0,1.0);r9=mul(r14,r15);r14=mul(r9,0.52);"
+  + "c0=ramp(r6,#48453e,#706c62,#969185);c1=ramp(r12,#1a2a11,#30451d,#495f2d);"
+  + "c2=mix(c0,c1,r14);r10=remap(r5,0.14,0.78,0.46,1.0);"
+  + "r11=remap(r5,0.10,0.90,0.95,0.83);r11=mix(r11,0.96,r9);h=r5;ao=r10;rough=r11;rgb=c2"
+)
+
+_stone_recipe_dark = (
+  "r0=fbm(6,4,3);r1=fbm(9,3,3);warp(r0,r1,0.014);r2=grad(3,11,0.70);r3=ridged(19,12,4);warp();"
+  + "r4=fbm(58,44,4);r12=fbm(126,98,3);r13=remap(r3,0.74,0.98,0.90,0.10);"
+  + "r5=mix(r13,r2,0.16);r5=mix(r5,r4,0.32);r5=mix(r5,r12,0.25);"
+  + "r6=remap(r5,0.20,0.88,0.0,1.0);r7=grad(1,1,0);r8=fbm(13,13,4);"
+  + "r14=remap(r7,0.78,0.99,0.0,1.0);r15=remap(r8,0.46,0.74,0.0,1.0);r9=mul(r14,r15);r14=mul(r9,0.54);"
+  + "c0=ramp(r6,#40362b,#655746,#887863);c1=ramp(r12,#192810,#2e431c,#475d2b);"
+  + "c2=mix(c0,c1,r14);r10=remap(r5,0.14,0.78,0.44,1.0);"
+  + "r11=remap(r5,0.10,0.90,0.95,0.82);r11=mix(r11,0.96,r9);h=r5;ao=r10;rough=r11;rgb=c2"
+)
+
+# Running-bond course layouts spanning [-0.79, +0.79] with realistic 1.1cm recessed mortar joints
+_row_even = [(-0.62, 0.33), (-0.26, 0.36), (0.12, 0.37), (0.48, 0.32), (0.715, 0.14)]
+_row_odd  = [(-0.71, 0.15), (-0.455, 0.33), (-0.09, 0.37), (0.285, 0.35), (0.63, 0.31)]
+_row_alt  = [(-0.57, 0.43), (-0.155, 0.37), (0.24, 0.39), (0.615, 0.34)]
+
+def _course_pts(r) = _row_even if r % 3 == 0 else (_row_odd if r % 3 == 1 else _row_alt)
+
+def _stone(row, col, xc, w) = (
+  box(
+    w - 0.011,
+    0.364 + 0.058 * rand(row * 17 + col, seed=31),
+    0.131 + 0.006 * (rand(row * 19 + col, seed=37) - 0.5),
+    z0=0
+  )
+  | bevel(all, 0.009 + 0.004 * rand(row * 23 + col, seed=41), segs=1)
+  | flat()
+  | unwrap(20)
+  | rot(
+      (rand(row * 13 + col, seed=43) - 0.5) * 1.8,
+      (rand(row * 29 + col, seed=47) - 0.5) * 1.5,
+      (rand(row * 31 + col, seed=53) - 0.5) * 2.0
+    )
+  | move(
+      xc,
+      (rand(row * 37 + col, seed=59) - 0.5) * 0.024,
+      0.146 + row * 0.141 + (rand(row * 41 + col, seed=61) - 0.5) * 0.003
+    )
+)
+
+_all_specs = [
+  (r, i, _course_pts(r)[i][0], _course_pts(r)[i][1], (r * 7 + i * 3 + int(rand(r * 11 + i, seed=71) * 3)) % 3)
+  for r in range(6)
+  for i in range(len(_course_pts(r)))
+]
+
+stones_warm = join([_stone(s[0], s[1], s[2], s[3]) for s in _all_specs if s[4] == 0])
+  | pbr_graph(_stone_recipe_warm, res=512, seed=201, rough=0.88, bump=0.60, pom=0.016)
+
+stones_cool = join([_stone(s[0], s[1], s[2], s[3]) for s in _all_specs if s[4] == 1])
+  | pbr_graph(_stone_recipe_cool, res=512, seed=202, rough=0.89, bump=0.60, pom=0.016)
+
+stones_dark = join([_stone(s[0], s[1], s[2], s[3]) for s in _all_specs if s[4] == 2])
+  | pbr_graph(_stone_recipe_dark, res=512, seed=203, rough=0.88, bump=0.60, pom=0.016)
+
+# 4. Three individual beveled overhanging coping cap slabs (varied orientation) + weathered matte moss
+coping_cap = join([
+  box(0.556, 0.470, 0.096, z0=0.996)
+    | bevel(all, 0.013, segs=1)
+    | flat()
+    | unwrap(20)
+    | rot((rand(k, seed=83) - 0.5) * 0.8, (rand(k, seed=89) - 0.5) * 0.6, (180 if k == 1 else 0) + (rand(k, seed=97) - 0.5) * 0.7)
+    | move(-0.564 + k * 0.564, 0.0, 0.0)
+  for k in range(3)
+]) | pbr_graph(
+    "r0=fbm(12,8,4);r1=ridged(20,14,4);r2=fbm(64,48,4);r12=fbm(128,96,3);"
+    + "r13=remap(r1,0.74,0.98,0.90,0.14);r3=mix(r13,r2,0.30);r3=mix(r3,r12,0.24);r3=mix(r3,r0,0.16);"
+    + "r4=fbm(9,7,4);r5=remap(r4,0.50,0.74,0.0,1.0);r6=remap(r3,0.20,0.88,0.0,1.0);r9=mul(r5,0.65);"
+    + "c0=ramp(r6,#4f4a40,#787163,#9b9283);c1=ramp(r12,#1a2a10,#30461d,#4b622e);"
+    + "c2=mix(c0,c1,r9);r7=remap(r3,0.14,0.78,0.52,1.0);"
+    + "r10=remap(r3,0.10,0.90,0.94,0.82);r8=mix(r10,0.96,r5);h=r3;ao=r7;rough=r8;rgb=c2",
+    res=512, seed=204, rough=0.88, bump=0.56, pom=0.014
+  )
+
+# 5. Real 3D V-folded meadow grass tufts rooted along the plinth base (0KB textures, root-to-tip COLOR_0 green, z0=0)
+grass_front = grass_patch(w=2.4, d=0.72, blades=560, h=0.16, width=0.013, bend=0.42, clump=0.62,
+                          c_root=(0.05, 0.12, 0.03), c_tip=(0.24, 0.42, 0.10), seed=41) | move(0.0, -0.60, 0.0)
+grass_back = grass_patch(w=2.4, d=0.72, blades=420, h=0.15, width=0.013, bend=0.42, clump=0.62,
+                         c_root=(0.05, 0.12, 0.03), c_tip=(0.23, 0.40, 0.09), seed=42) | move(0.0, 0.60, 0.0)
+grass_left = grass_patch(w=0.72, d=1.2, blades=220, h=0.15, width=0.012, bend=0.44, clump=0.65,
+                         c_root=(0.05, 0.12, 0.03), c_tip=(0.24, 0.42, 0.10), seed=43) | move(-1.22, 0.0, 0.0)
+grass_right = grass_patch(w=0.72, d=1.2, blades=220, h=0.15, width=0.012, bend=0.44, clump=0.65,
+                          c_root=(0.05, 0.12, 0.03), c_tip=(0.24, 0.42, 0.10), seed=44) | move(1.22, 0.0, 0.0)
+
+# Natural outdoor daylight + bold low raking side-key sun so proud stones cast crisp shadows across mortar & neighbors
+ground(color=(0.25, 0.22, 0.18), color2=(0.14, 0.12, 0.09), roughness=0.96, shader="noise", scale=14, bump=0.7)
+world(physical=2.2, sun=(-0.88, -0.34, 0.30), strength=0.65, fog=0.012, fog_color=(0.74, 0.77, 0.80), fog_height=18)
+light("area", at=(-2.8, -1.0, 1.35), look=(0.0, 0.0, 0.56), size=(0.65, 0.65), power=260, color="#ffeed4")
+light("area", at=(2.6, -1.6, 2.2), look=(0.0, 0.0, 0.56), size=(2.2, 1.8), power=65, color="#c8dcff")
+light("area", at=(0.4, 2.6, 1.9), look=(0.0, 0.0, 0.56), size=(1.6, 1.4), power=135, color="#ffebd2")
+camera((-1.15, -2.55, 0.96), (0.0, 0.0, 0.56), fov=34)
+render(size=(768, 768), spp=32, denoise=true, round=0)

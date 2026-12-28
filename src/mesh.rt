@@ -178,6 +178,8 @@ pub struct Material {
     pub sss_color: V3,
     /// Alpha cutout threshold in (0, 1]; 0 disables cutout (standard alpha blend).
     pub alpha_cutoff: Real,
+    /// Parallax occlusion mapping depth in [0, 0.25]; 0 disables POM.
+    pub pom: Real,
     /// Render and export both sides of thin cards / foliage.
     pub double_sided: bool,
     /// What few parts have. Kept here, a mesh is no larger for it.
@@ -279,6 +281,7 @@ impl Clone for Material {
             sss_radius: self.sss_radius,
             sss_color: self.sss_color,
             alpha_cutoff: self.alpha_cutoff,
+            pom: self.pom,
             double_sided: self.double_sided,
             more: self.more.clone(),
         }
@@ -540,6 +543,7 @@ impl Material {
             sss_radius: vf(0.003, 0.0015, 0.001),
             sss_color: V3::zero(),
             alpha_cutoff: rl(0.0),
+            pom: rl(0.0),
             double_sided: false,
             more: None,
         }

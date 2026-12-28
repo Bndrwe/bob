@@ -84,7 +84,7 @@ g = grass_patch(w=2.0, d=2.0, blades=120, h=0.25, width=0.02, bend=0.35, clump=0
             self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
             rep = json.loads(r.stdout)
             self.assertTrue(rep["ok"])
-            self.assertEqual(rep["parts"]["g"]["faces"], 120 * 10)
+            self.assertEqual(rep["parts"]["g"]["faces"], 120 * 18)
             errs, _ = check_glb(str(glb))
             self.assertEqual(errs, [], f"grass GLB errors: {errs}")
             doc, bin_ = parse_glb(glb.read_bytes())
