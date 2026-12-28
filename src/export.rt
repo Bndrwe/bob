@@ -27,6 +27,8 @@ pub struct Shaded {
     pub fan: Vec<u32>,
     /// Per-corner (from `mikktspace`) or per-vertex (from `weld`) MikkTSpace tangent `(tx, ty, tz, w)`.
     pub tan: Vec<[Real; 4]>,
+    /// Per-corner (from `shade`) or per-vertex (from `weld`) RGBA8 vertex color; empty when none.
+    pub col: Vec<[u8; 4]>,
 }
 
 impl Shaded {
@@ -71,12 +73,14 @@ fn bends(root: &mut Vec<u32>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<bool> {
 }
 
 pub fn shade(m: &Mesh) -> Box<Shaded> {
-    // UVs and weights are for the triangles as they are.
-    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() { m.even_mesh() } else { m.tri_mesh() };
+    let has_col = m.mat.vcol().len() == m.verts.len() && !m.verts.is_empty();
+    let has_nrm = m.mat.nrm().len() == m.verts.len() && !m.verts.is_empty();
+    // UVs, weights, vertex colors and custom normals are for the triangles as they are.
+    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() && !has_col && !has_nrm { m.even_mesh() } else { m.tri_mesh() };
     let nt = ts.len();
     let mut fnorm: Vec<V3> = room(nt);
     let mut farea: Vec<Real> = room(nt);
-    let mut out = Box::new(Shaded { pos: vs, nrm: room(nt.times(3)), idx: room(nt.times(3)), uv: m.uvs(), fan: Vec::new(), tan: Vec::new() });
+    let mut out = Box::new(Shaded { pos: vs, nrm: room(nt.times(3)), idx: room(nt.times(3)), uv: m.uvs(), fan: Vec::new(), tan: Vec::new(), col: if has_col { room(nt.times(3)) } else { Vec::new() } });
     for t in &ts {
         let at = |c: usize| *out.pos.at(t[c % 3] as usize);
         let a = at(0);
@@ -86,9 +90,21 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
         fnorm.put(n);
         for i in t {
             calm();
-            out.nrm.put(n);
+            let vi = *i as usize;
+            let cn = if has_nrm {
+                m.mat.nrm().get(vi).copied().filter(|v| v.len2() > rl(1e-24)).map_or(n, |v| v.norm())
+            } else {
+                n
+            };
+            out.nrm.put(cn);
             out.idx.put(*i);
+            if has_col {
+                out.col.put(m.mat.vcol().get(vi).copied().unwrap_or([255, 255, 255, 255]));
+            }
         }
+    }
+    if has_nrm {
+        return out;
     }
     let crease = m.crease();
     if crease <= rl(0.0) {
@@ -492,11 +508,11 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
     // The last of the new vertices in each bucket, and for each of them the one before it there.
     let mut last = filled32(cap, u32::MAX);
     let mut before: Vec<u32> = Vec::new();
-    let mut out = Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: room(n), uv: Vec::new(), fan: Vec::new(), tan: Vec::new() });
+    let mut out = Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: room(n), uv: Vec::new(), fan: Vec::new(), tan: Vec::new(), col: Vec::new() });
     let mut i = 0;
     while i < n {
-        // The same as an earlier corner in all but its UVs and tangents.
-        if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty() && sh.tan.is_empty()) {
+        // The same as an earlier corner in all but its UVs, tangents and colors.
+        if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty() && sh.tan.is_empty() && sh.col.is_empty()) {
             if (r as usize) < i {
                 let c = *out.idx.at(r as usize);
                 out.idx.put(c);
@@ -504,7 +520,7 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
                 continue;
             }
         }
-        let (p, q, t, tn) = (canon(sh.at(i)), snap_nrm((*sh.nrm.at(i))), sh.uv.get(i), sh.tan.get(i).copied().map(canon_tan));
+        let (p, q, t, tn, cl) = (canon(sh.at(i)), snap_nrm((*sh.nrm.at(i))), sh.uv.get(i), sh.tan.get(i).copied().map(canon_tan), sh.col.get(i).copied());
         let mut k = mix(mix(0, p), q);
         if let Some(t) = t {
             k = mix(k, *t);
@@ -513,12 +529,16 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
             k = mix(k, v3(tn[0], tn[1], tn[2]));
             k = (k ^ tn[3].to_f32().to_bits() as u64).wrapping_mul(0x100_0000_01b3);
         }
+        if let Some(cl) = cl {
+            let packed = (cl[0] as u64) | ((cl[1] as u64) << 8) | ((cl[2] as u64) << 16) | ((cl[3] as u64) << 24);
+            k = (k ^ packed).wrapping_mul(0x100_0000_01b3);
+        }
         // Each product carries what differs up, not down.
         let k = (k >> 40) as usize & cap.minus(1);
         let mut c = (*last.at(k));
         while c != u32::MAX {
             let d = c as usize;
-            if same((*out.pos.at(d)), p) && same((*out.nrm.at(d)), q) && src.get(d) == src.get(i) && t.map_or(true, |t| same(*out.uv.at(d), *t)) && tn.map_or(true, |tn| same_tan(*out.tan.at(d), tn)) {
+            if same((*out.pos.at(d)), p) && same((*out.nrm.at(d)), q) && src.get(d) == src.get(i) && t.map_or(true, |t| same(*out.uv.at(d), *t)) && tn.map_or(true, |tn| same_tan(*out.tan.at(d), tn)) && cl.map_or(true, |cl| *out.col.at(d) == cl) {
                 break;
             }
             c = (*before.at(d));
@@ -535,6 +555,9 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
             }
             if let Some(tn) = tn {
                 out.tan.put(tn);
+            }
+            if let Some(cl) = cl {
+                out.col.put(cl);
             }
             // At most i of them so far: the corners to come still have theirs.
             if let Some(v) = src.get(i).copied() {
@@ -1182,9 +1205,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             put!(nodes, '}');
             continue;
         }
-        let still = take.is_none() && m.mat.uv().is_empty() && (flags & 3) == 0;
+        let still = take.is_none() && m.mat.uv().is_empty() && m.mat.vcol().is_empty() && m.mat.nrm().is_empty() && (flags & 3) == 0;
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
-        let mut sh = if as_one.is_none() { shade(m) } else { Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new() }) };
+        let mut sh = if as_one.is_none() { shade(m) } else { Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new(), col: Vec::new() }) };
         if as_one.is_none() && sh.idx.is_empty() {
             // glTF forbids empty accessors: an empty part is a bare named node.
             put_phys(&mut nodes, part.mat.phys());
@@ -1298,6 +1321,16 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             table(&mut views, &mut accessors, tan_acc, at, sh.tan.len().times(16), sh.tan.len(), "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
             extra_n = extra_n.up();
         }
+        let mut col_acc = 0usize;
+        if !sh.col.is_empty() {
+            let at = bin.len();
+            for c in &sh.col {
+                add(&mut bin, c);
+            }
+            col_acc = n_view.plus(more).plus(extra_n);
+            table(&mut views, &mut accessors, col_acc, at, sh.col.len().times(4), sh.col.len(), "5121,\"normalized\":true,\"type\":\"VEC4\"", ",\"target\":34962", "");
+            extra_n = extra_n.up();
+        }
         let mat = material(&m.mat, scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
         let mat_i = mat_keys.iter().position(|k| is(k, &mat)).unwrap_or(mat_keys.len());
@@ -1314,6 +1347,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         }
         if !sh.tan.is_empty() {
             put!(meshes, ",\"TANGENT\":", tan_acc);
+        }
+        if !sh.col.is_empty() {
+            put!(meshes, ",\"COLOR_0\":", col_acc);
         }
         put!(meshes, "},\"indices\":", n_nrm.plus(1), ",\"material\":", mat_i, '}');
         n_acc = n_acc.plus(more).plus(extra_n);
