@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo unwrap smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -138,7 +138,7 @@ pivot("origin"|"center"|"base"|(x,y,z)): the part's node origin in a GLB; pivot(
 inset(top|bottom|sides|left|right|front|back|all,amt,depth=0) borders each selected face (depth above 0 raises it)
 bisect(normal=(0,0,1),offset=0,clear_inner=false) keeps the side opposite the normal; offset is signed distance
 remesh(voxel_size=0) rebuilds a quad surface (0: bbox diagonal / 28; voxel_size at least 1/512 of the longest side)
-smooth_add(b,r,voxel_size=0,at=) smooth_cut smooth_intersect (sadd scut sintersect): a round of about r where they meet, as one fine mesh; what is thinner than a voxel is lost; voxel_size here is at least 1/128 of the longest side
+smooth_add(b,r,voxel_size=0,at=) smooth_cut smooth_intersect (sadd scut sintersect): a round of about r where they meet, as one fine mesh; what is thinner than a voxel is lost; voxel_size here is at least 1/512 of the longest side
 unwrap(angle=45,margin=0.01): UVs for texture=: cut where it turns more than angle, laid flat and packed into the unit square, margin apart; in the GLB. Last, after cuts and bevels. vcolor, tangents and decal_anchor are left out with a warning
 decimate(ratio|faces=N): fewer triangles (without either up to half, as far as the shape stays), bind() weights stay
 join(part,[parts],...): one part of meshes as they are, no boolean: fast for many overlapping pieces (branches)
@@ -150,12 +150,14 @@ morph(target,weight=1.0,clamp=false): blendshape to a same-vertex-count mesh or 
 attach(host,at=,anchor="bottom"|"center"|"top"|"origin",align_normal=true,offset=0,rot=(0,0,0),socket=""): snap onto host's closest surface point (default top-center) or onto a rig/pose bone socket
 drape(collider,weights="",steps=8,gravity=9.8,stiffness=0.8,margin=0.004,layers=1) soft_body(collider,weights="",steps=8,gravity=9.8,stiffness=0.85,margin=0.004): NeDO neural/XPBD cloth and soft-body over collider with anti-clipping; collider stays visible without --scene
 scatter(part,count,seed=0,faces=all|top|...): places on its surface, for at=; repair(weld_tol=0,fill_holes=true,fix_winding=true) closes and tidies a loaded mesh
-solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0|deg|true (20)); bevel(vertical) rounds a prism's inner corners too
+solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0|deg|true (20)) subdivide(levels=1,smooth=true,crease=0): Catmull-Clark or linear midpoint split (cap 200000 tris); bevel(vertical) rounds a prism's inner corners too
+smooth_mesh(iters=5,lambda=0.5,mu=-0.53): Taubin 1-ring surface smoothing (locks boundary/non-manifold vertices, preserves UVs and volume; unlike smooth(angle=) shading)
+retopo(target_tris=0,ratio=0.5,voxel=0,smooth_iters=4): optional voxel remesh, Taubin smooth, QEM decimate (+ rebind) and watertight repair
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...
 @cli
 bob eval [--json|--full] [--lint] [--domain arch|prop|furniture] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
 bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant "a=1;b=2"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg
- --lint [--domain prop|arch|furniture]: Anti-AI-Slop 3D linter (ground_contact, sharp_edge_slop, human_scale_check, silhouette_depth, game_budget); top-level include("path.pipe") expands reusable macro libraries (depth<=4)
+ --lint [--domain prop|arch|furniture]: Anti-AI-Slop 3D linter (ground_contact, sharp_edge_slop, human_scale_check, silhouette_depth, game_budget, topology_qa); top-level include("path.pipe") expands reusable macro libraries (depth<=4)
  --json: {"ok","elapsed_ms","parts":{name:{faces,watertight,volume,bbox_min,bbox_max}}} to 4 digits; a part adds components if not 1, genus if not 0,
   material if set, boundary_edges, non_manifold_edges, open_at if leaky; then lights, warnings, log, written, render if any. Error: {"ok":false,"error":"line L col C: ..."}
  inspect reads what load() does; --json returns exact diagnostics of each part; on error it returns {"ok":false,"error":...} and exits 1.

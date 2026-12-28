@@ -2923,9 +2923,9 @@ pub fn voxel(size: Real, long: Real, warn: &mut Vec<String>) -> Real {
     size
 }
 
-/// The voxel size asked for by remesh(), or 1/512 of the `long` side and a warning if it is finer.
+/// The voxel size asked for by remesh() and smooth_*(), or 1/512 of the `long` side and a warning if it is finer.
 #[inline(never)]
-fn remesh_voxel(size: Real, long: Real, warn: &mut Vec<String>) -> Real {
+pub(crate) fn voxel_hi(size: Real, long: Real, warn: &mut Vec<String>) -> Real {
     let least = long / 512.0;
     if size < least {
         warn.put(cat!(m!("voxel_size is too fine, 1/512 of the part is used")));
@@ -2934,31 +2934,31 @@ fn remesh_voxel(size: Real, long: Real, warn: &mut Vec<String>) -> Real {
     size
 }
 
-const SPARSE_EMPTY: u32 = u32::MAX;
-const SPARSE_DIST_MAX: u16 = 65535;
-const MAX_SPARSE_BLOCKS: usize = 98_304;
+pub(crate) const SPARSE_EMPTY: u32 = u32::MAX;
+pub(crate) const SPARSE_DIST_MAX: u16 = 65535;
+pub(crate) const MAX_SPARSE_BLOCKS: usize = 98_304;
 
-/// Narrow-band sparse 8x8x8 tiled voxel grid for fine remesh() resolutions (> 1/128 up to 1/512).
+/// Narrow-band sparse 8x8x8 tiled voxel grid for fine resolutions (> 1/128 up to 1/512).
 #[derive(Drop)]
-struct SparseGrid {
-    dims: [usize; 3],
-    bdims: [usize; 3],
-    bstep: [usize; 3],
-    dir: Vec<u32>,
-    bulk_votes: Vec<u8>,
-    votes: Vec<[u8; 512]>,
-    dist: Vec<[u16; 512]>,
+pub(crate) struct SparseGrid {
+    pub(crate) dims: [usize; 3],
+    pub(crate) bdims: [usize; 3],
+    pub(crate) bstep: [usize; 3],
+    pub(crate) dir: Vec<u32>,
+    pub(crate) bulk_votes: Vec<u8>,
+    pub(crate) votes: Vec<[u8; 512]>,
+    pub(crate) dist: Vec<[u16; 512]>,
 }
 
 #[inline]
-fn pack_dist_u16(d: Real) -> u16 {
+pub(crate) fn pack_dist_u16(d: Real) -> u16 {
     let v = (clamp(d, rl(0.0), rl(1.0)) * 65535.0 + 0.5).floor().to_usize();
     (v.min(65535) & 65535) as u16
 }
 
 impl SparseGrid {
     #[inline(never)]
-    fn new(dims: [usize; 3]) -> SparseGrid {
+    pub(crate) fn new(dims: [usize; 3]) -> SparseGrid {
         let bdims = [
             dims[0].plus(7) >> 3,
             dims[1].plus(7) >> 3,
@@ -2978,7 +2978,7 @@ impl SparseGrid {
     }
 
     #[inline(never)]
-    fn ensure_block(&mut self, bi: usize) -> Result<usize, Fail> {
+    pub(crate) fn ensure_block(&mut self, bi: usize) -> Result<usize, Fail> {
         let cur = *self.dir.at(bi);
         if cur != SPARSE_EMPTY {
             return Ok(cur as usize);
@@ -3000,7 +3000,7 @@ impl SparseGrid {
     }
 
     #[inline(never)]
-    fn ensure_halo(&mut self, x: usize, y: usize, z: usize) -> Result<(), Fail> {
+    pub(crate) fn ensure_halo(&mut self, x: usize, y: usize, z: usize) -> Result<(), Fail> {
         let (bx, by, bz) = (x >> 3, y >> 3, z >> 3);
         let (lx, ly, lz) = (x & 7, y & 7, z & 7);
         let bx0 = if lx == 0 && bx > 0 { bx.minus(1) } else { bx };
@@ -3028,7 +3028,7 @@ impl SparseGrid {
     }
 
     #[inline(always)]
-    fn vote_at(&self, x: usize, y: usize, z: usize) -> u8 {
+    pub(crate) fn vote_at(&self, x: usize, y: usize, z: usize) -> u8 {
         let bi = (x >> 3).plus((y >> 3).times(self.bstep[1])).plus((z >> 3).times(self.bstep[2]));
         let blk = *self.dir.at(bi);
         if blk == SPARSE_EMPTY {
@@ -3039,7 +3039,7 @@ impl SparseGrid {
     }
 
     #[inline(always)]
-    fn dist_at(&self, x: usize, y: usize, z: usize) -> u16 {
+    pub(crate) fn dist_at(&self, x: usize, y: usize, z: usize) -> u16 {
         let bi = (x >> 3).plus((y >> 3).times(self.bstep[1])).plus((z >> 3).times(self.bstep[2]));
         let blk = *self.dir.at(bi);
         if blk == SPARSE_EMPTY {
@@ -3050,7 +3050,7 @@ impl SparseGrid {
     }
 
     #[inline(never)]
-    fn set_inside_3(&mut self, x: usize, y: usize, z: usize) -> Result<(), Fail> {
+    pub(crate) fn set_inside_3(&mut self, x: usize, y: usize, z: usize) -> Result<(), Fail> {
         let bi = (x >> 3).plus((y >> 3).times(self.bstep[1])).plus((z >> 3).times(self.bstep[2]));
         let blk = self.ensure_block(bi)?;
         self.votes.at_mut(blk)[(x & 7) | ((y & 7) << 3) | ((z & 7) << 6)] = 3;
@@ -3058,7 +3058,7 @@ impl SparseGrid {
     }
 
     #[inline(never)]
-    fn cell_uniform(&self, blk: usize, x: usize, y: usize, z: usize) -> bool {
+    pub(crate) fn cell_uniform(&self, blk: usize, x: usize, y: usize, z: usize) -> bool {
         let (lx, ly, lz) = (x & 7, y & 7, z & 7);
         if lx < 7 && ly < 7 && lz < 7 {
             let v = self.votes.at(blk);
@@ -3089,7 +3089,7 @@ impl SparseGrid {
 /// Sparse 3-axis sweep: collects crossings, counting-sorts by 2D ray, sorts per ray by k,
 /// allocates surface + 1-voxel halo blocks, and accumulates bulk_votes per 8x8 column.
 #[inline(never)]
-fn sparse_voxel_sweep(tris: &Vec<(V3, V3, V3)>, axis: usize, grid: &mut SparseGrid) -> Result<bool, Fail> {
+pub(crate) fn sparse_voxel_sweep(tris: &Vec<(V3, V3, V3)>, axis: usize, grid: &mut SparseGrid) -> Result<bool, Fail> {
     let mut simple = true;
     let u = axis.plus(1) % 3;
     let v = axis.plus(2) % 3;
@@ -3397,7 +3397,7 @@ fn sparse_voxel_sweep(tris: &Vec<(V3, V3, V3)>, axis: usize, grid: &mut SparseGr
 
 /// Ensures no mixed cell can live in an unallocated block (e.g. open-mesh ray boundary on a tile seam).
 #[inline(never)]
-fn sparse_reconcile(grid: &mut SparseGrid) -> Result<(), Fail> {
+pub(crate) fn sparse_reconcile(grid: &mut SparseGrid) -> Result<(), Fail> {
     let mut bz = 0usize;
     while bz < grid.bdims[2] {
         let mut by = 0usize;
@@ -3459,7 +3459,7 @@ fn sparse_reconcile(grid: &mut SparseGrid) -> Result<(), Fail> {
 
 /// Sparse counterpart of `separate_cells`, visiting only allocated blocks in lexical (z, y, x) order.
 #[inline(never)]
-fn sparse_separate_cells(grid: &mut SparseGrid) -> Result<bool, Fail> {
+pub(crate) fn sparse_separate_cells(grid: &mut SparseGrid) -> Result<bool, Fail> {
     let offs: [(usize, usize, usize); 3] = [(1, 0, 0), (0, 1, 0), (0, 0, 1)];
     let diag: [(usize, usize, usize); 4] = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)];
     for _pass in 0..8 {
@@ -3623,7 +3623,7 @@ fn sparse_count_net(grid: &SparseGrid) -> (usize, usize) {
 /// Sparse counterpart of `surface_net`: visits only active blocks in (z, by, bx, ly, lx) order,
 /// reusing the 2-slice `ids` ring buffer.
 #[inline(never)]
-fn sparse_surface_net(grid: &SparseGrid, rim: Real) -> BoxMesh {
+pub(crate) fn sparse_surface_net(grid: &SparseGrid, rim: Real) -> BoxMesh {
     let (nv, nf) = sparse_count_net(grid);
     let mut out = Mesh::new();
     out.verts = room(nv);
@@ -3733,7 +3733,7 @@ fn sparse_surface_net(grid: &SparseGrid, rim: Real) -> BoxMesh {
 
 /// Direct watertightness check on a pure quad mesh without triangulating (avoids `tri_mesh()` memory).
 #[inline(never)]
-fn quad_watertight(m: &Mesh) -> bool {
+pub(crate) fn quad_watertight(m: &Mesh) -> bool {
     let nv = m.verts.len();
     let nf = m.faces.len();
     if nv == 0 || nf == 0 || nv > 0x3fff_ffff { return false; }
@@ -3910,7 +3910,7 @@ pub fn remesh(m: &Mesh, size: Real, warn: &mut Vec<String>) -> Result<BoxMesh, F
     let diag = span.len();
     if !size.is_finite() || size < rl(0.0) { return Err(m!("remesh: voxel_size must be finite and nonnegative").fail()); }
     if !diag.is_finite() || diag <= rl(0.0) || m.faces.is_empty() { return Err(m!("remesh: needs a nonempty part").fail()); }
-    let h = if size == rl(0.0) { diag / 28.0 } else { remesh_voxel(size, span.max_comp(), warn) };
+    let h = if size == rl(0.0) { diag / 28.0 } else { voxel_hi(size, span.max_comp(), warn) };
     if !(rl(1.0) / h).is_finite() || h > diag { return Err(m!("remesh: voxel size out of range").fail()); }
     // Centre the lattice, rounding half-cell ties down. Two empty samples
     // on either side keep the net away from row and slice boundaries.

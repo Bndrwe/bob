@@ -1,0 +1,6 @@
+# High-resolution sparse 8x8x8 organic SDF sculpture using smooth_add + smooth_cut (1/256-1/384).
+# check: all *
+sculpture = sphere(0.62, segs=48, rings=24, at=(0, 0, 0.62))
+  | smooth_add(sphere(0.46, segs=48, rings=24, at=(0.18, 0, 1.38)), 0.24, voxel_size=0.014)
+  | smooth_cut((cyl(0.22, 2.0, segs=48) | rot(90, 0, 0) | move(0.05, 0, 0.72)), 0.12, voxel_size=0.008)
+  | mat("ceramic", color=(0.82, 0.76, 0.68))

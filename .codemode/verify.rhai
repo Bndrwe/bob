@@ -95,6 +95,7 @@ if bob_bin != "" {
         ["remesh", "bench/test_remesh.py"],
         ["remesh_hi", "bench/test_remesh_hi.py"],
         ["blend", "bench/test_blend.py"],
+        ["blend_hi", "bench/test_blend_hi.py"],
         ["branch", "bench/test_branch.py"],
         ["lint", "bench/test_lint.py"],
         ["formats", "bench/test_formats.py"],
@@ -104,8 +105,9 @@ if bob_bin != "" {
         ["glb_inst", "bench/test_glb_instances.py"],
         ["obj_uv", "bench/test_obj_uv.py"],
         ["nedo", "bench/test_nedo.py"],
+        ["retopo", "bench/test_retopo.py"],
         ["hardening", "bench/test_hardening.py"],
-        ["fuzz_cases", "bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe"],
+        ["fuzz_cases", "bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe bench/cases/189_nedo_organic.pipe bench/cases/190_sdf_organic_hi.pipe bench/cases/191_organic_retopo.pipe"],
     ];
     for item in bench_suite {
         let name = item[0];
