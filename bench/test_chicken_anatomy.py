@@ -30,6 +30,13 @@ PART_NAMES = (
     "leg_creases",
     "leg_claws",
 )
+HEAD_PART_NAMES = (
+    "head_eyes",
+    "head_eyelids",
+    "head_beak",
+    "head_comb_wattles",
+)
+ALL_PART_NAMES = PART_NAMES + HEAD_PART_NAMES
 
 
 def parse_glb_json(raw: bytes):
@@ -53,19 +60,21 @@ class ChickenAnatomyTests(unittest.TestCase):
         )
 
     def test_stdlib_zero_parts(self):
-        r = self.run_bob("eval", "--json", "-", script='include("stdlib/fauna_aaa.pipe")\n')
-        self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
-        rep = json.loads(r.stdout)
-        self.assertTrue(rep["ok"])
-        self.assertEqual(rep["parts"], {}, "stdlib/fauna_aaa.pipe must emit 0 top-level parts")
+        for lib in ("stdlib/fauna_aaa.pipe", "stdlib/fauna_head_aaa.pipe"):
+            r = self.run_bob("eval", "--json", "-", script=f'include("{lib}")\n')
+            self.assertEqual(r.returncode, 0, f"{lib}: {r.stderr or r.stdout}")
+            rep = json.loads(r.stdout)
+            self.assertTrue(rep["ok"], f"{lib}: eval not ok")
+            self.assertEqual(rep["parts"], {}, f"{lib} must emit 0 top-level parts")
 
     def test_age_progression_watertight_grounded_and_phys_bind(self):
         heights = {}
+        comb_vols = {}
         for age in (0.0, 0.5, 1.0):
             script = (
                 'include("stdlib/fauna_aaa.pipe")\n'
                 f"_b = avian_base(age={age}, seed=11)\n"
-                + "\n".join(f"{name} = _b[{idx}]" for idx, name in enumerate(PART_NAMES))
+                + "\n".join(f"{name} = _b[{idx}]" for idx, name in enumerate(ALL_PART_NAMES))
                 + "\n"
             )
             with tempfile.TemporaryDirectory() as td:
@@ -74,11 +83,12 @@ class ChickenAnatomyTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, f"age={age}: {r.stderr or r.stdout}")
                 rep = json.loads(r.stdout)
                 self.assertTrue(rep["ok"], f"age={age}: eval not ok")
-                for name in PART_NAMES:
+                for name in ALL_PART_NAMES:
                     self.assertIn(name, rep["parts"], f"age={age}: missing {name}")
                     p = rep["parts"][name]
                     self.assertTrue(p["watertight"], f"age={age}: {name} not watertight: {p}")
                     self.assertGreater(p["volume"], 0.0, f"age={age}: {name} non-positive volume")
+                    self.assertGreater(p["faces"], 0, f"age={age}: {name} empty mesh")
 
                 # Feet must be grounded cleanly at z_min == 0 (0 floating, 0 sunk).
                 self.assertAlmostEqual(rep["parts"]["leg_core"]["bbox_min"][2], 0.0, places=4,
@@ -86,6 +96,7 @@ class ChickenAnatomyTests(unittest.TestCase):
                 self.assertAlmostEqual(rep["parts"]["leg_claws"]["bbox_min"][2], 0.0, places=4,
                                        msg=f"age={age}: leg_claws not grounded at z=0")
                 heights[age] = rep["parts"]["body"]["bbox_max"][2]
+                comb_vols[age] = rep["parts"]["head_comb_wattles"]["volume"]
 
                 # Verify GLB validity & native phys_bind export in extras.bob_physics.
                 errs, _ = check_glb(str(glb))
@@ -101,6 +112,10 @@ class ChickenAnatomyTests(unittest.TestCase):
                     "leg_lips": "rigid",
                     "leg_creases": "rigid",
                     "leg_claws": "rigid",
+                    "head_eyes": "rigid",
+                    "head_eyelids": "soft",
+                    "head_beak": "rigid",
+                    "head_comb_wattles": "soft",
                 }
                 for name, kind in expected_kinds.items():
                     self.assertIn(name, nodes, f"age={age}: node {name} missing in GLB")
@@ -110,6 +125,8 @@ class ChickenAnatomyTests(unittest.TestCase):
 
         self.assertLess(heights[0.0], heights[0.5], f"chick must be shorter than pullet: {heights}")
         self.assertLess(heights[0.5], heights[1.0], f"pullet must be shorter than adult: {heights}")
+        self.assertLess(comb_vols[0.0], comb_vols[0.5], f"comb/wattles must grow from chick to pullet: {comb_vols}")
+        self.assertLess(comb_vols[0.5], comb_vols[1.0], f"comb/wattles must grow from pullet to adult: {comb_vols}")
 
     def test_case_206_compact_glb_and_grounded_pair(self):
         self.assertTrue(CASE_206.exists(), "missing bench/cases/206_chicken_anatomy_base.pipe")

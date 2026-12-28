@@ -1,9 +1,11 @@
 # Bob AAA Fauna Stdlib (MIT, 0B in src/) — pure `def` macros, zero top-level emitted parts.
 # Usage: include("stdlib/fauna_aaa.pipe")
 # Agnostic avian anatomy parameterized by `age` in [0.0, 1.0] (0.0 = downy chick, 1.0 = adult).
-# `avian_base(age, seed)` returns 8 watertight parts with native `phys_bind`:
-#   [body, wings, tail, leg_core, leg_scutes, leg_lips, leg_creases, leg_claws]
+# `avian_base(age, seed)` returns 12 watertight parts with native `phys_bind`:
+#   [body, wings, tail, leg_core, leg_scutes, leg_lips, leg_creases, leg_claws,
+#    head_eyes, head_eyelids, head_beak, head_comb_wattles]
 include("stdlib/materials/organic_pbr.pipe")
+include("stdlib/fauna_head_aaa.pipe")
 
 # ---- Shared Parametric Proportions (age=0.0 chick -> age=1.0 adult, grounded z=0, facing -Y) ----
 def _av_a(age) = clamp(age, 0.0, 1.0)
@@ -431,7 +433,7 @@ def _mat_avian_plumage(m, a, seed=1, dark=false, wing=false) = m | pbr_graph(
 )
 
 # ---- 6. Complete Agnostic Avian Base Anatomy Composition ----
-def avian_base(age=1.0, seed=1, a=_av_a(age), _ll=avian_leg(age=age, side=-1, seed=seed), _lr=avian_leg(age=age, side=1, seed=seed + 37)) = [
+def avian_base(age=1.0, seed=1, a=_av_a(age), _ll=avian_leg(age=age, side=-1, seed=seed), _lr=avian_leg(age=age, side=1, seed=seed + 37), _hd=avian_head_features(age=age, seed=seed)) = [
   avian_torso_neck(age=a) | _mat_avian_plumage(a, seed=seed + 101, dark=false, wing=false),
   avian_folded_wings(age=a) | _mat_avian_plumage(a, seed=seed + 102, dark=false, wing=true),
   avian_tail_fan(age=a) | _mat_avian_plumage(a, seed=seed + 103, dark=(a >= 0.70), wing=false),
@@ -440,4 +442,8 @@ def avian_base(age=1.0, seed=1, a=_av_a(age), _ll=avian_leg(age=age, side=-1, se
   join([_ll[2], _lr[2]]) | mat_avian_scute_lip(res=128, seed=seed + 313, pom=0.007, bump=0.50) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
   join([_ll[3], _lr[3]]) | mat_avian_crease(res=128, seed=seed + 314, pom=0.005, bump=0.54) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
   join([_ll[4], _lr[4]]) | mat_avian_claw(res=128, seed=seed + 303, pom=0.009, bump=0.60) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
+  _hd[0],
+  _hd[1],
+  _hd[2],
+  _hd[3],
 ]

@@ -162,3 +162,33 @@ def mat_avian_hock_feather(m, res=256, seed=23, c_base="#3d200e", c_mid="#854f27
   + "r13=remap(r3,0.20,0.92,0.95,0.85);h=r3;ao=r9;rough=r13;rgb=c2;alpha=r10",
   res=res, seed=seed, rough=0.90, bump=0.64, alpha_cutoff=0.38, double_sided=true
 )
+
+# Avian keratin beak: weathered pale-horn/ivory-taupe with darker dorsal culmen ridge (adult) or delicate pale-pink/ivory (chick).
+def mat_avian_beak(m, a=1.0, res=256, seed=41, pom=0.005, bump=0.46) = m | pbr_graph(
+  "r0=fbm(10,42,4);r1=ridged(16,64,3);r2=fbm(48,96,3);r3=grad(1,1,0);r4=mix(r0,r1,0.38);r4=mix(r4,r2,0.24);"
+  + "r5=mix(r4,r3,0.36);r5=remap(r5,0.12,0.88,0.0,1.0);"
+  + ("c0=ramp(r5,#b8766a,#daa08e,#ecc3b4);r6=remap(r4,0.14,0.86,0.50,0.34);" if a < 0.30 else
+     ("c0=ramp(r5,#6c5038,#a88a68,#cbb590);r6=remap(r4,0.14,0.86,0.58,0.40);" if a < 0.70 else
+      "c0=ramp(r5,#4b3622,#967956,#cbb692);r6=remap(r4,0.14,0.86,0.56,0.40);"))
+  + "r7=remap(r4,0.12,0.88,0.72,1.0);h=r4;ao=r7;rough=r6;rgb=c0",
+  res=res, seed=seed, rough=0.48, bump=bump, pom=pom
+)
+
+# Sculpted avian comb & wattle skin: micro-papillae POM (0.008, rough=0.36) + warm translucent crimson SSS.
+def mat_avian_comb_sss(m, a=1.0, res=256, seed=43, pom=0.008, bump=0.72) = m | pbr_graph(
+  "r0=fbm(22,22,4);r1=voronoi(96,96,0,0);r2=voronoi(160,160,0,0);r3=voronoi(96,96,1,0);"
+  + "r4=mix(r1,r2,0.46);r4=mix(r4,r0,0.28);r5=remap(r3,0.0,0.24,0.54,1.0);"
+  + "r6=remap(r4,0.12,0.88,0.0,1.0);r7=remap(r4,0.10,0.86,0.52,1.0);r7=mul(r7,r5);"
+  + ("c0=ramp(r6,#b87064,#d49284,#e4b0a2);" if a < 0.30 else "c0=ramp(r6,#5a080b,#9a1216,#c22222);")
+  + "r8=remap(r4,0.12,0.88,0.58,0.38);h=r6;ao=r7;rough=r8;rgb=c0",
+  res=res, seed=seed, rough=0.36, bump=bump, pom=pom
+) | mat(subsurface=0.38, sss_color=(0.95, 0.22, 0.14))
+
+# Avian eyelid & orbital rim skin: soft fleshy crimson-pink (adult) or delicate pale-cream-taupe (chick).
+def mat_avian_eyelid(m, a=1.0, res=128, seed=45) = m | pbr_graph(
+  "r0=fbm(24,24,3);r1=voronoi(110,110,0,0);r2=mix(r0,r1,0.42);r3=remap(r2,0.15,0.85,0.0,1.0);"
+  + ("c0=ramp(r3,#8f745c,#bca286,#d6be9e);r4=remap(r2,0.15,0.85,0.72,0.56);" if a < 0.30 else
+     "c0=ramp(r3,#6a1212,#a2221e,#c23630);r4=remap(r2,0.15,0.85,0.58,0.42);")
+  + "r5=remap(r2,0.15,0.85,0.66,1.0);h=r3;ao=r5;rough=r4;rgb=c0",
+  res=res, seed=seed, rough=0.48, bump=0.52, pom=0.0
+) | mat(subsurface=0.26, sss_color=(0.92, 0.24, 0.16))
