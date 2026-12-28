@@ -1,0 +1,55 @@
+# harness-kit v4.1.1 configuration for SouzaRodrigo61/bob
+# Platform: macOS arm64 + Windows x64
+# Engine layout: Rattle (src/*.rt, kernel/, stdlib/, tools/nedo/, tools/craft/, bench/)
+# License boundary: 100% MIT / Apache-2.0 / CC0-1.0 (0 SMPL/SMPL-X, 0 non-commercial, 0 copyleft)
+# Git hygiene: 0 new .github/workflows/** (upstream release.yml frozen), 0 .nedo weights, 0 binaries >5MB
+
+[invariants]
+max_file_loc = 500
+agents_md_max_loc = 100
+allow_existing_workflows = ["release.yml"]
+
+[cache]
+cbm_cache_dir = "~/.cache/bob-cbm"
+graphify_cache_dir = "~/.cache/bob-graphify"
+project_slug = "bob"
+
+[hooks]
+loop_guard_max_repeats = 2
+
+[hooks.guard_scope]
+deny = [
+  ".github/workflows/**",
+  "**/*.nedo",
+  "**/*.glb",
+  "**/*.gltf",
+  "**/*.fbx",
+  "**/*.blend",
+  "**/*.psd",
+  "graphify-out/**",
+  "target/**",
+  "**/*.cbm.db",
+]
+
+[hooks.guard_direct_execute]
+block_force_push = true
+block_hard_reset = true
+protected_branches = ["main", "master"]
+deny_commands = [
+  "git push upstream",
+  "git push origin main",
+]
+
+[module_deps]
+forbid_cycles = true
+"kernel" = []
+"src" = ["kernel"]
+"stdlib" = ["src"]
+"tools/nedo" = ["kernel", "src", "stdlib"]
+"tools/craft" = ["kernel", "src", "stdlib"]
+"tools" = ["kernel", "src", "stdlib"]
+"bench" = ["kernel", "src", "stdlib", "tools", "tools/nedo", "tools/craft"]
+"scripts" = ["tools"]
+
+[check_skills]
+index_files = ["AGENTS.md"]
