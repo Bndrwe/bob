@@ -22,8 +22,8 @@ def _hd_eye_yaw(side) = side * 72.0
 def _hd_eyeball(a, side, seed=1, r=_hd_eye_r(a),
   c1=("#1d1008" if a < 0.30 else ("#c86d16" if a < 0.70 else "#e88814")),
   c2=("#070301" if a < 0.30 else ("#4a1a04" if a < 0.70 else "#5a1e04"))) = (
-  sphere(r, segs=22, rings=12)
-  | pbr_tex("iris", res=256, scale=8, seed=seed, c1=c1, c2=c2, roughness=0.02, bump=0.08)
+  sphere(r, segs=16, rings=10)
+  | pbr_tex("iris", res=64, scale=8, seed=seed, c1=c1, c2=c2, roughness=0.02, bump=0.08)
   | rot(rx=86, rz=-98)
   | rot(rx=4, ry=0, rz=_hd_eye_yaw(side))
   | move(_hd_eye_x(a, side), _hd_eye_y(a), _hd_eye_z(a))
@@ -36,29 +36,35 @@ def _hd_lid_ring(a, side, r=_hd_eye_r(a),
   loft(
     [[
       (
-        (rm + rt * (1.28 if cos(radians(360.0 * j / 12)) > 0.0 else 0.78) * cos(radians(360.0 * j / 12)))
-          * cos(radians(360.0 * k / 24)) * (1.06 + 0.08 * a),
-        -r * (0.34 - 0.02 * a) + rt * (1.05 if sin(radians(360.0 * j / 12)) > 0.0 else 1.80) * sin(radians(360.0 * j / 12)),
-        (rm + rt * (1.24 if cos(radians(360.0 * j / 12)) > 0.0 else 0.78) * cos(radians(360.0 * j / 12)))
-          * sin(radians(360.0 * k / 24)) * (0.98 + 0.02 * a)
-      ) for j in range(12)
-    ] for k in range(24)],
+        (rm + rt * (1.28 if cos(radians(360.0 * j / 8)) > 0.0 else 0.78) * cos(radians(360.0 * j / 8)))
+          * cos(radians(360.0 * k / 16)) * (1.06 + 0.08 * a),
+        -r * (0.34 - 0.02 * a) + rt * (1.05 if sin(radians(360.0 * j / 8)) > 0.0 else 1.80) * sin(radians(360.0 * j / 8)),
+        (rm + rt * (1.24 if cos(radians(360.0 * j / 8)) > 0.0 else 0.78) * cos(radians(360.0 * j / 8)))
+          * sin(radians(360.0 * k / 16)) * (0.98 + 0.02 * a)
+      ) for j in range(8)
+    ] for k in range(16)],
     closed=true
   )
   | rot(rx=4, ry=0, rz=_hd_eye_yaw(side))
   | move(_hd_eye_x(a, side), _hd_eye_y(a), _hd_eye_z(a))
 )
 
+# Shared fleshy crimson SSS material (adult) vs soft flat chick lid/nub material (0 extra PNGs on chick).
+def _hd_flesh_mat(m, a, seed) = (
+  (m | mat_avian_comb_sss(a, res=64, seed=seed + 43, pom=0.008, bump=0.62)) if a > 0.12
+  else (m | mat("chick_lid", color=(0.74, 0.63, 0.52), roughness=0.64))
+)
+
 # Public macro: avian_eyes(age=1.0, seed=1) -> [eyes_iris, eyes_lids] (both WT=ok).
 def avian_eyes(age=1.0, seed=1, a=_hd_a(age)) = [
   join([
     _hd_eyeball(a, 1, seed=seed + 11),
-    _hd_eyeball(a, -1, seed=seed + 13),
+    _hd_eyeball(a, -1, seed=seed + 11),
   ]) | smooth(68) | phys_bind("rigid", 1.0, 0.05, 0.02, "head"),
   join([
     _hd_lid_ring(a, 1),
     _hd_lid_ring(a, -1),
-  ]) | smooth(64) | unwrap(55) | mat_avian_eyelid(a, res=128, seed=seed + 17) | phys_bind("soft", 0.65, 0.20, 0.03, "head"),
+  ]) | smooth(64) | unwrap(55) | _hd_flesh_mat(a, seed) | phys_bind("soft", 0.65, 0.20, 0.03, "head"),
 ]
 
 # ---- 2. Sculpted Keratin Beak (Curved Upper Culmen + Lower Mandible + Tomia Seam + Basal Cere) ----
@@ -70,16 +76,16 @@ def _bk_len(a) = 0.0124 + 0.0132 * a
 def _bk_upper(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = loft(
   [[
     (
-      ((0.0046 + 0.0036 * a) * ((1.0 - k / 16.0) ** 0.72) + 0.00048)
-        * cos(radians(360.0 * j / 20))
-        * (0.84 if sin(radians(360.0 * j / 20)) > 0.35 else 1.0),
-      y0 - L * (k / 16.0),
-      z0 + (0.0012 + 0.0015 * a) * (1.0 - k / 16.0)
-        - (0.0024 + 0.0080 * a) * ((k / 16.0) ** 1.85)
-        + ((0.0038 + 0.0046 * a) * ((1.0 - k / 16.0) ** 0.70) + 0.00038)
-          * (sin(radians(360.0 * j / 20)) if sin(radians(360.0 * j / 20)) >= 0.0 else 0.18 * sin(radians(360.0 * j / 20)))
-    ) for j in range(20)
-  ] for k in range(17)],
+      ((0.0046 + 0.0036 * a) * ((1.0 - k / 10.0) ** 0.72) + 0.00048)
+        * cos(radians(360.0 * j / 14))
+        * (0.84 if sin(radians(360.0 * j / 14)) > 0.35 else 1.0),
+      y0 - L * (k / 10.0),
+      z0 + (0.0012 + 0.0015 * a) * (1.0 - k / 10.0)
+        - (0.0024 + 0.0080 * a) * ((k / 10.0) ** 1.85)
+        + ((0.0038 + 0.0046 * a) * ((1.0 - k / 10.0) ** 0.70) + 0.00038)
+          * (sin(radians(360.0 * j / 14)) if sin(radians(360.0 * j / 14)) >= 0.0 else 0.18 * sin(radians(360.0 * j / 14)))
+    ) for j in range(14)
+  ] for k in range(11)],
   closed=false
 )
 
@@ -87,26 +93,26 @@ def _bk_upper(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = loft(
 def _bk_lower(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a) * 0.80) = loft(
   [[
     (
-      ((0.0039 + 0.0030 * a) * ((1.0 - k / 14.0) ** 0.74) + 0.00038) * cos(radians(360.0 * j / 18)),
-      y0 + 0.0010 - L * (k / 14.0),
-      z0 - (0.0002 + 0.0005 * a) - (0.0016 + 0.0048 * a) * ((k / 14.0) ** 1.75)
-        + ((0.0024 + 0.0029 * a) * ((1.0 - k / 14.0) ** 0.72) + 0.00030)
-          * (0.16 * sin(radians(360.0 * j / 18)) if sin(radians(360.0 * j / 18)) >= 0.0 else sin(radians(360.0 * j / 18)))
-    ) for j in range(18)
-  ] for k in range(15)],
+      ((0.0039 + 0.0030 * a) * ((1.0 - k / 9.0) ** 0.74) + 0.00038) * cos(radians(360.0 * j / 12)),
+      y0 + 0.0010 - L * (k / 9.0),
+      z0 - (0.0002 + 0.0005 * a) - (0.0016 + 0.0048 * a) * ((k / 9.0) ** 1.75)
+        + ((0.0024 + 0.0029 * a) * ((1.0 - k / 9.0) ** 0.72) + 0.00030)
+          * (0.16 * sin(radians(360.0 * j / 12)) if sin(radians(360.0 * j / 12)) >= 0.0 else sin(radians(360.0 * j / 12)))
+    ) for j in range(12)
+  ] for k in range(10)],
   closed=false
 )
 
 # Streamlined basal cere / nostril ridge hugging upper culmen slope (subtle, seamless).
 def _bk_cere(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = join([
-  sphere(1.0, segs=14, rings=8)
+  sphere(1.0, segs=10, rings=6)
     | scale(0.0022 + 0.0014 * a, 0.0030 + 0.0032 * a, 0.0009 + 0.0007 * a)
     | rot(rx=-26, ry=0, rz=0)
     | move(0.0, y0 - L * 0.14, z0 + 0.0017 + 0.0015 * a),
-  sphere(1.0, segs=10, rings=6)
+  sphere(1.0, segs=8, rings=5)
     | scale(0.0009 + 0.0006 * a, 0.0019 + 0.0017 * a, 0.0008 + 0.0006 * a)
     | move(0.0020 + 0.0015 * a, y0 - L * 0.24, z0 + 0.0015 + 0.0016 * a),
-  sphere(1.0, segs=10, rings=6)
+  sphere(1.0, segs=8, rings=5)
     | scale(0.0009 + 0.0006 * a, 0.0019 + 0.0017 * a, 0.0008 + 0.0006 * a)
     | move(-(0.0020 + 0.0015 * a), y0 - L * 0.24, z0 + 0.0015 + 0.0016 * a),
 ])
@@ -120,7 +126,7 @@ def avian_beak(age=1.0, seed=1, a=_hd_a(age)) = (
   ])
   | smooth(52)
   | unwrap(55)
-  | mat_avian_beak(a, res=256, seed=seed + 41, pom=0.005, bump=0.44)
+  | mat_avian_beak(a, res=64, seed=seed + 41, pom=0.005, bump=0.44)
   | phys_bind("rigid", 1.0, 0.05, 0.04, "head")
 )
 
@@ -144,12 +150,12 @@ def _cb_tx(a, u, ang, s=_cw_s(a)) = (
 def _cb_blade(a, s=_cw_s(a)) = loft(
   [[
     (
-      0.0010 * s * sin(pi * 1.6 * (k / 54.0)) * (0.35 + 0.65 * max(0.0, sin(radians(360.0 * j / 16))))
-        + _cb_tx(a, k / 54.0, radians(360.0 * j / 16), s) * cos(radians(360.0 * j / 16)),
-      _cb_y(a, k / 54.0) + 0.0020 * s * max(0.0, sin(radians(360.0 * j / 16))) * _cb_serr(k / 54.0),
-      _cb_zbot(a, k / 54.0) + _cb_h(a, k / 54.0, s) * (0.5 + 0.5 * sin(radians(360.0 * j / 16)))
-    ) for j in range(16)
-  ] for k in range(55)],
+      0.0010 * s * sin(pi * 1.6 * (k / 30.0)) * (0.35 + 0.65 * max(0.0, sin(radians(360.0 * j / 10))))
+        + _cb_tx(a, k / 30.0, radians(360.0 * j / 10), s) * cos(radians(360.0 * j / 10)),
+      _cb_y(a, k / 30.0) + 0.0020 * s * max(0.0, sin(radians(360.0 * j / 10))) * _cb_serr(k / 30.0),
+      _cb_zbot(a, k / 30.0) + _cb_h(a, k / 30.0, s) * (0.5 + 0.5 * sin(radians(360.0 * j / 10)))
+    ) for j in range(10)
+  ] for k in range(31)],
   closed=false
 )
 
@@ -157,13 +163,13 @@ def _cb_blade(a, s=_cw_s(a)) = loft(
 def _cb_wattle(a, side, s=_cw_s(a), hy=_hd_hy(a), hz=_hd_hz(a), hr=_hd_hr(a)) = loft(
   [[
     (
-      side * (0.0048 + 0.0052 * (k / 14.0) * (1.0 - 0.18 * (k / 14.0)))
-        + (0.0024 * s * (sin(pi * clamp(k / 14.0, 0.02, 0.98)) ** 0.55) + 0.0004 * s) * cos(radians(360.0 * j / 16)),
-      hy - hr * 0.78 + 0.0050 * s * (k / 14.0)
-        + (0.0084 * s * (sin(pi * clamp(k / 14.0, 0.02, 0.98)) ** 0.58) * (0.72 + 0.45 * (k / 14.0)) + 0.0005 * s) * sin(radians(360.0 * j / 16)),
-      hz - hr * 0.50 - (0.021 * s) * (k / 14.0)
-    ) for j in range(16)
-  ] for k in range(15)],
+      side * (0.0048 + 0.0052 * (k / 10.0) * (1.0 - 0.18 * (k / 10.0)))
+        + (0.0024 * s * (sin(pi * clamp(k / 10.0, 0.02, 0.98)) ** 0.55) + 0.0004 * s) * cos(radians(360.0 * j / 12)),
+      hy - hr * 0.78 + 0.0050 * s * (k / 10.0)
+        + (0.0084 * s * (sin(pi * clamp(k / 10.0, 0.02, 0.98)) ** 0.58) * (0.72 + 0.45 * (k / 10.0)) + 0.0005 * s) * sin(radians(360.0 * j / 12)),
+      hz - hr * 0.50 - (0.021 * s) * (k / 10.0)
+    ) for j in range(12)
+  ] for k in range(11)],
   closed=false
 )
 
@@ -193,7 +199,7 @@ def avian_comb_wattles(age=1.0, seed=1, a=_hd_a(age)) = (
   ]) if a > 0.12 else _cb_chick_nub(a))
   | smooth(64)
   | unwrap(55)
-  | mat_avian_comb_sss(a, res=256, seed=seed + 43, pom=0.008, bump=0.62)
+  | _hd_flesh_mat(a, seed)
   | phys_bind("soft", 0.42, 0.24, 0.02 + 0.10 * a, "head")
 )
 

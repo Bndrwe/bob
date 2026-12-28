@@ -983,11 +983,14 @@ fn push_tangents(bin: &mut Vec<u8>, tan: &Vec<[Real; 4]>) {
     }
 }
 
-/// Adds the pictures `pics` (see `sheets`) as buffer views from `n` on, and gives the JSON for them.
+/// Adds the pictures `pics` (see `sheets`) as buffer views from `n` on, with FNV-1a + exact-byte
+/// PNG content-hash deduplication, and gives the JSON for them.
 fn pictures(scene: Option<&Scene>, pics: &Vec<u32>, n: usize, max_res: usize, bin: &mut Vec<u8>, views: &mut String) -> String {
     let (mut a, mut b) = (String::new(), String::new());
-    for (i, id) in pics.iter().enumerate() {
+    let mut seen: Vec<(u64, usize, usize)> = Vec::new();
+    for id in pics {
         calm();
+        let save = bin.len();
         while bin.len() % 4 != 0 {
             bin.put(0);
         }
@@ -995,10 +998,28 @@ fn pictures(scene: Option<&Scene>, pics: &Vec<u32>, n: usize, max_res: usize, bi
         if let Some(im) = scene.and_then(|s| s.images.get((*id as usize / 8).minus(1))) {
             crate::export_opt::picture_opt(im, *id & 7, max_res, bin);
         }
-        put!(*views, Sep, t!("{\"buffer\":0,\"byteOffset\":"), at, ",\"byteLength\":", bin.len().minus(at), '}');
-        put!(a, Sep, t!("{\"mimeType\":\"image/png\",\"bufferView\":"), n.plus(i), '}');
-        put!(b, Sep, w!("{\"source\":"), i, '}');
+        let len = bin.len().minus(at);
+        let h = crate::export_opt::fnv1a64(&bin[at..at.plus(len)]);
+        let mut found = usize::MAX;
+        for (u, &(sh, soff, slen)) in seen.iter().enumerate() {
+            if sh == h && slen == len && bin[soff..soff.plus(slen)] == bin[at..at.plus(len)] {
+                found = u;
+                break;
+            }
+        }
+        let img_i = if found != usize::MAX {
+            bin.truncate(save);
+            found
+        } else {
+            let u = seen.len();
+            seen.put((h, at, len));
+            put!(*views, Sep, t!("{\"buffer\":0,\"byteOffset\":"), at, ",\"byteLength\":", len, '}');
+            put!(a, Sep, t!("{\"mimeType\":\"image/png\",\"bufferView\":"), n.plus(u), '}');
+            u
+        };
+        put!(b, Sep, w!("{\"source\":"), img_i, '}');
     }
+    free!(seen);
     if a.is_empty() { a } else { cat!(w!(",\"images\":["), a, "],\"textures\":[", b, ']') }
 }
 
@@ -1113,6 +1134,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
     let mut n_acc = 0;
     let mut n_view = 0;
     let mut pi = 0;
+    let mut part_i = 0;
     let groups = if (flags & 4) != 0 {
         None
     } else {
@@ -1158,7 +1180,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         if !coat {
             let g = if take.is_some() { "" } else { group_of(tags, name) };
             let base_p = origin(tags, g);
-            let copy = if take.is_some() || path.is_some() || furry(i.up()) { None } else { groups.and_then(|gs| gs.placements.at(pi).as_ref()) };
+            let copy = if take.is_some() || path.is_some() || furry(i.up()) { None } else { groups.and_then(|gs| gs.placements.at(part_i).as_ref()) };
+            part_i = part_i.up();
             let default_mode = scene.map_or(0, |s| s.pivot_default);
             let mut pivot = base_p;
             if copy.is_none() && take.is_none() {
@@ -1174,7 +1197,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             pv = pivot;
             put!(nodes, Sep, "{\"name\":", Quoted(name, false));
             let shift = pivot.sub(base_p);
-            qpos = compact && take.is_none() && path.is_none() && copy.is_none() && !furry(i.up());
+            let is_inst = take.is_none() && path.is_none() && copy.is_none() && !furry(i.up())
+                && part.mat.inst().iter().map(|cg| cg.insts.len()).sum::<usize>() >= 2;
+            qpos = compact && !is_inst && take.is_none() && path.is_none() && copy.is_none() && !furry(i.up());
             if qpos {
                 node_shift = shift;
             } else if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
@@ -1200,6 +1225,119 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
                 grp = Some(copy.group);
             }
             pi = pi.plus(1);
+            if is_inst {
+                let cgs = part.mat.inst();
+                let mat = material(&part.mat, scene, &mut pics, &mut ext_used);
+                let mat_i = mat_keys.iter().position(|k| is(k, &mat)).unwrap_or(mat_keys.len());
+                if mat_i == mat_keys.len() {
+                    put!(materials, Sep, mat);
+                    mat_keys.put(mat);
+                }
+                uses(&mut ext_used, "EXT_mesh_gpu_instancing");
+                let non_empty: usize = cgs.iter().filter(|cg| !cg.insts.is_empty()).count();
+                if non_empty > 1 {
+                    put!(nodes, ",\"children\":[");
+                    let mut c = 0usize;
+                    while c < non_empty {
+                        put!(nodes, if c > 0 { "," } else { "" }, pi.plus(c));
+                        c = c.up();
+                    }
+                    put!(nodes, ']');
+                    put_phys(&mut nodes, part.mat.phys());
+                    put!(nodes, '}');
+                }
+                let mut gi_idx = 0usize;
+                for cg in cgs {
+                    if cg.insts.is_empty() { continue; }
+                    let mut sh = shade(cg.proto.as_ref());
+                    if (flags & 3) != 0 && sh.uv.is_empty() { box_uvs(&mut sh); }
+                    if (flags & 4) != 0 && !sh.uv.is_empty() { sanitize_uvs(&mut sh.uv); }
+                    if (flags & 2) != 0 { mikktspace(&mut sh, true); }
+                    let mut src: Vec<u32> = Vec::new();
+                    let sh = weld(&sh, &mut src);
+                    free!(src);
+                    let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
+                    let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
+                    for p in &sh.pos { let p = yup(*p); lo = lo.min(p); hi = hi.max(p); }
+                    let (lo, hi) = (v3(f(lo.x), f(lo.y), f(lo.z)), v3(f(hi.x), f(hi.y), f(hi.z)));
+                    let off_p = bin.len();
+                    push_points(&mut bin, &sh.pos, V3::zero());
+                    let len_p = bin.len().minus(off_p);
+                    let off_n = bin.len();
+                    if compact { crate::export_opt::quant_nrm(&mut bin, &sh.nrm); quant_used = true; }
+                    else { push_points(&mut bin, &sh.nrm, V3::zero()); }
+                    let len_n = bin.len().minus(off_n);
+                    let off_i = bin.len();
+                    let short = sh.pos.len() <= 65535;
+                    for idx in &sh.idx {
+                        if short { push_u16(&mut bin, (*idx).min(65535) as u16); } else { push_u32(&mut bin, *idx); }
+                    }
+                    let len_i = bin.len().minus(off_i);
+                    while bin.len() % 4 != 0 { bin.put(0); }
+                    let mut range = cat!(",\"type\":\"VEC3\",\"min\":", &lo, ",\"max\":", &hi);
+                    table(&mut views, &mut accessors, n_acc, off_p, len_p, sh.pos.len(), "5126", ",\"target\":34962", &range);
+                    free!(range);
+                    if compact {
+                        table(&mut views, &mut accessors, n_acc.plus(1), off_n, len_n, sh.nrm.len(), "5120,\"normalized\":true", ",\"byteStride\":4,\"target\":34962", ",\"type\":\"VEC3\"");
+                    } else {
+                        table(&mut views, &mut accessors, n_acc.plus(1), off_n, len_n, sh.nrm.len(), "5126", ",\"target\":34962", ",\"type\":\"VEC3\"");
+                    }
+                    table(&mut views, &mut accessors, n_acc.plus(2), off_i, len_i, sh.idx.len(), if short { "5123" } else { "5125" }, ",\"target\":34963", ",\"type\":\"SCALAR\"");
+                    let mut cur = n_acc.plus(3);
+                    let mut uv_acc = 0usize;
+                    if !sh.uv.is_empty() {
+                        let at = bin.len();
+                        uv_acc = cur;
+                        if compact && crate::export_opt::uvs_in_unit(&sh.uv) {
+                            crate::export_opt::quant_uv(&mut bin, &sh.uv); quant_used = true;
+                            table(&mut views, &mut accessors, cur, at, sh.uv.len().times(4), sh.uv.len(), "5123,\"normalized\":true,\"type\":\"VEC2\"", ",\"target\":34962", "");
+                        } else {
+                            push_uvs(&mut bin, &sh.uv);
+                            table(&mut views, &mut accessors, cur, at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
+                        }
+                        cur = cur.up();
+                    }
+                    let mut tan_acc = 0usize;
+                    if !sh.tan.is_empty() {
+                        let at = bin.len();
+                        tan_acc = cur;
+                        if compact {
+                            crate::export_opt::quant_tan(&mut bin, &sh.tan); quant_used = true;
+                            table(&mut views, &mut accessors, cur, at, sh.tan.len().times(4), sh.tan.len(), "5120,\"normalized\":true,\"type\":\"VEC4\"", ",\"target\":34962", "");
+                        } else {
+                            push_tangents(&mut bin, &sh.tan);
+                            table(&mut views, &mut accessors, cur, at, sh.tan.len().times(16), sh.tan.len(), "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
+                        }
+                        cur = cur.up();
+                    }
+                    let ni = cg.insts.len();
+                    let (off_t, off_r, off_s) = crate::export_opt::push_inst_trs(&mut bin, &cg.insts, pv);
+                    let (acc_t, acc_r, acc_s) = (cur, cur.plus(1), cur.plus(2));
+                    table(&mut views, &mut accessors, acc_t, off_t, ni.times(12), ni, "5126,\"type\":\"VEC3\"", "", "");
+                    table(&mut views, &mut accessors, acc_r, off_r, ni.times(16), ni, "5126,\"type\":\"VEC4\"", "", "");
+                    table(&mut views, &mut accessors, acc_s, off_s, ni.times(12), ni, "5126,\"type\":\"VEC3\"", "", "");
+                    let mut cname = if non_empty > 1 { cat!(name, '_', gi_idx) } else { st(name) };
+                    put!(meshes, if mi > 0 { "]}," } else { "" }, "{\"name\":", Quoted(&cname, false), w!(",\"primitives\":["));
+                    put!(meshes, t!("{\"attributes\":{\"POSITION\":"), n_acc, ",\"NORMAL\":", n_acc.plus(1));
+                    if !sh.uv.is_empty() { put!(meshes, ",\"TEXCOORD_0\":", uv_acc); }
+                    if !sh.tan.is_empty() { put!(meshes, ",\"TANGENT\":", tan_acc); }
+                    put!(meshes, "},\"indices\":", n_acc.plus(2), ",\"material\":", mat_i, '}');
+                    if non_empty > 1 {
+                        put!(nodes, Sep, "{\"name\":", Quoted(&cname, false), ",\"mesh\":", mi, t!(",\"extensions\":{\"EXT_mesh_gpu_instancing\":{\"attributes\":{\"TRANSLATION\":"), acc_t, ",\"ROTATION\":", acc_r, ",\"SCALE\":", acc_s, w!("}}}}"));
+                        pi = pi.plus(1);
+                    } else {
+                        put!(nodes, ",\"mesh\":", mi, t!(",\"extensions\":{\"EXT_mesh_gpu_instancing\":{\"attributes\":{\"TRANSLATION\":"), acc_t, ",\"ROTATION\":", acc_r, ",\"SCALE\":", acc_s, w!("}}}"));
+                        put_phys(&mut nodes, part.mat.phys());
+                        put!(nodes, '}');
+                    }
+                    free!(cname);
+                    mi = mi.plus(1);
+                    n_acc = cur.plus(3);
+                    n_view = n_acc;
+                    gi_idx = gi_idx.up();
+                }
+                continue;
+            }
         }
         if let Some(index) = grp.map(|gi| *emitted.at(gi)).filter(|i| *i < usize::MAX) {
             put!(nodes, w!(",\"mesh\":"), index);

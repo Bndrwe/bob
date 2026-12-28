@@ -15,7 +15,7 @@ INDEX_COMP = {5121, 5123, 5125}
 NCOMP = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4, 'MAT4': 16}
 KNOWN_EXT = {'KHR_lights_punctual', 'KHR_materials_emissive_strength', 'KHR_materials_transmission',
              'KHR_materials_ior', 'KHR_materials_clearcoat', 'KHR_materials_sheen',
-             'KHR_mesh_quantization'}
+             'KHR_mesh_quantization', 'EXT_mesh_gpu_instancing'}
 
 
 def _is_int(v):
@@ -322,6 +322,33 @@ def check(path):
         li = lnode.get('light')
         if li is not None and (not _is_int(li) or not 0 <= li < len(lights)):
             errs.append('node %d light out of range' % i)
+        gi = nde.get('EXT_mesh_gpu_instancing')
+        if gi is not None:
+            if 'EXT_mesh_gpu_instancing' not in used:
+                errs.append('node %d uses EXT_mesh_gpu_instancing not in extensionsUsed' % i)
+            if not isinstance(gi, dict) or not isinstance(gi.get('attributes'), dict) or not gi['attributes']:
+                errs.append('node %d EXT_mesh_gpu_instancing missing attributes' % i)
+            else:
+                gattrs = gi['attributes']
+                counts = set()
+                for k, expected in (('TRANSLATION', 'VEC3'), ('ROTATION', 'VEC4'), ('SCALE', 'VEC3')):
+                    if k in gattrs:
+                        ai = gattrs[k]
+                        if not _is_int(ai) or not 0 <= ai < len(acc) or not isinstance(acc[ai], dict):
+                            errs.append('node %d EXT_mesh_gpu_instancing %s accessor out of range' % (i, k))
+                        else:
+                            if acc[ai].get('type') != expected:
+                                errs.append('node %d EXT_mesh_gpu_instancing %s must be %s' % (i, k, expected))
+                            counts.add(acc[ai].get('count'))
+                            if k == 'ROTATION' and values[ai]:
+                                qr = values[ai]
+                                bad_q = sum(1 for j in range(0, len(qr[1]), 4)
+                                            if abs(math.sqrt(qr[1][j] ** 2 + qr[1][j + 1] ** 2
+                                                             + qr[1][j + 2] ** 2 + qr[1][j + 3] ** 2) - 1) > 1e-3)
+                                if bad_q:
+                                    errs.append('node %d EXT_mesh_gpu_instancing has %d non-unit rotations' % (i, bad_q))
+                if len(counts) > 1:
+                    errs.append('node %d EXT_mesh_gpu_instancing attribute counts mismatch: %s' % (i, sorted(counts)))
         if 'camera' in nd:
             ci = nd['camera']
             if not _is_int(ci) or not 0 <= ci < len(cams):

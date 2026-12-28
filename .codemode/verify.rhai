@@ -104,6 +104,7 @@ if bob_bin != "" {
         ["import_morph", "bench/test_import_morph.py"],
         ["game_export", "bench/test_game_export.py"],
         ["glb_inst", "bench/test_glb_instances.py"],
+        ["glb_gpu_instancing", "bench/test_glb_gpu_instancing.py"],
         ["obj_uv", "bench/test_obj_uv.py"],
         ["nedo", "bench/test_nedo.py"],
         ["retopo", "bench/test_retopo.py"],

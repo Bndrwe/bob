@@ -73,15 +73,15 @@ def _lg_scute(side, ub, du, am, ah, amp=0.0026) = (
   sheet(
     [[
       (
-        _lg_tx(clamp(ub + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0), side)
-          + (_lg_trx(clamp(ub + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
-             + _lg_sdr(vj, max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), amp)) * sin(radians(am + ah * (2.0 * ui / 6.0 - 1.0))),
-        _lg_ty(clamp(ub + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
-          - (_lg_try(clamp(ub + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
-             + _lg_sdr(vj, max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), amp)) * cos(radians(am + ah * (2.0 * ui / 6.0 - 1.0))),
-        _lg_tz(clamp(ub + du * (1.0 - vj / 4.0) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 1.0))
-      ) for ui in range(7)
-    ] for vj in range(5)],
+        _lg_tx(clamp(ub + du * (1.0 - vj) - du * 0.30 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 1.0), side)
+          + (_lg_trx(clamp(ub + du * (1.0 - vj) - du * 0.30 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 1.0))
+             + _lg_sdr(3 if vj == 1 else 0, max(0.0, 1.0 - (2.0 * ui / 2.0 - 1.0) ** 2), amp)) * sin(radians(am + ah * (2.0 * ui / 2.0 - 1.0))),
+        _lg_ty(clamp(ub + du * (1.0 - vj) - du * 0.30 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 1.0))
+          - (_lg_try(clamp(ub + du * (1.0 - vj) - du * 0.30 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 1.0))
+             + _lg_sdr(3 if vj == 1 else 0, max(0.0, 1.0 - (2.0 * ui / 2.0 - 1.0) ** 2), amp)) * cos(radians(am + ah * (2.0 * ui / 2.0 - 1.0))),
+        _lg_tz(clamp(ub + du * (1.0 - vj) - du * 0.30 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 1.0))
+      ) for ui in range(3)
+    ] for vj in range(2)],
     t=0.0012
   ) | smooth(68) | unwrap(55)
 )
@@ -90,51 +90,51 @@ def _lg_lip(side, ub, du, am, ah, amp=0.0026) = (
   sheet(
     [[
       (
-        _lg_tx(clamp(ub + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0), side)
-          + (_lg_trx(clamp(ub + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
-             + 0.0004 + amp * (0.86 - 0.24 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2)) * sin(radians(am + ah * 0.94 * (2.0 * ui / 6.0 - 1.0))),
-        _lg_ty(clamp(ub + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
-          - (_lg_try(clamp(ub + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
-             + 0.0004 + amp * (0.86 - 0.24 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2)) * cos(radians(am + ah * 0.94 * (2.0 * ui / 6.0 - 1.0))),
-        _lg_tz(clamp(ub + du * (0.11 - 0.12 * (vj / 2.0)) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.89 + 0.12 * (vj / 2.0)), 0.0, 1.0))
-      ) for ui in range(7)
-    ] for vj in range(3)],
+        _lg_tx(clamp(ub + du * (0.11 - 0.12 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.89 + 0.12 * vj), 0.0, 1.0), side)
+          + (_lg_trx(clamp(ub + du * (0.11 - 0.12 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.89 + 0.12 * vj), 0.0, 1.0))
+             + 0.0004 + amp * (0.86 - 0.24 * vj) * max(0.0, 1.0 - (2.0 * ui - 1.0) ** 2)) * sin(radians(am + ah * 0.94 * (2.0 * ui - 1.0))),
+        _lg_ty(clamp(ub + du * (0.11 - 0.12 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.89 + 0.12 * vj), 0.0, 1.0))
+          - (_lg_try(clamp(ub + du * (0.11 - 0.12 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.89 + 0.12 * vj), 0.0, 1.0))
+             + 0.0004 + amp * (0.86 - 0.24 * vj) * max(0.0, 1.0 - (2.0 * ui - 1.0) ** 2)) * cos(radians(am + ah * 0.94 * (2.0 * ui - 1.0))),
+        _lg_tz(clamp(ub + du * (0.11 - 0.12 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.89 + 0.12 * vj), 0.0, 1.0))
+      ) for ui in range(2)
+    ] for vj in range(2)],
     t=0.0008
-  ) | smooth(68) | unwrap(55)
+  ) | smooth(68)
 )
 
 def _lg_crease(side, ub, du, am, ah, amp=0.0026) = (
   sheet(
     [[
       (
-        _lg_tx(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), 0.0, 1.0), side)
-          + (_lg_trx(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), 0.0, 1.0))
-             + 0.0007 + amp * 0.32 * max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2)) * sin(radians(am + ah * 0.96 * (2.0 * ui / 6.0 - 1.0))),
-        _lg_ty(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), 0.0, 1.0))
-          - (_lg_try(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), 0.0, 1.0))
-             + 0.0007 + amp * 0.32 * max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2)) * cos(radians(am + ah * 0.96 * (2.0 * ui / 6.0 - 1.0))),
-        _lg_tz(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), 0.0, 1.0))
-      ) for ui in range(7)
+        _lg_tx(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2), 0.0, 1.0), side)
+          + (_lg_trx(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2), 0.0, 1.0))
+             + 0.0007 + amp * 0.32 * max(0.0, 1.0 - (2.0 * ui - 1.0) ** 2)) * sin(radians(am + ah * 0.96 * (2.0 * ui - 1.0))),
+        _lg_ty(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2), 0.0, 1.0))
+          - (_lg_try(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2), 0.0, 1.0))
+             + 0.0007 + amp * 0.32 * max(0.0, 1.0 - (2.0 * ui - 1.0) ** 2)) * cos(radians(am + ah * 0.96 * (2.0 * ui - 1.0))),
+        _lg_tz(clamp(ub - du * (0.01 + 0.06 * vj) - du * 0.30 * (1.0 - (2.0 * ui - 1.0) ** 2), 0.0, 1.0))
+      ) for ui in range(2)
     ] for vj in range(2)],
     t=0.0006
-  ) | smooth(60) | unwrap(55)
+  ) | smooth(60)
 )
 
 def _lg_tscute(x0, y0, x1, y1, bow, z0, z1, arch, r0, r1, kn, ts, dt, amp=0.0022, L=sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2)) = (
   sheet(
     [[
       (
-        _lg_tpx(x0, y0, x1, y1, bow, clamp(ts + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
-          + ((y0 - y1) / L) * (_lg_tpr(r0, r1, kn, clamp(ts + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
-             + 0.0016 + _lg_sdr(vj, max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), amp)) * sin(radians(76.0 * (2.0 * ui / 6.0 - 1.0))),
-        _lg_tpy(x0, y0, x1, y1, bow, clamp(ts + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
-          + ((x1 - x0) / L) * (_lg_tpr(r0, r1, kn, clamp(ts + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
-             + 0.0016 + _lg_sdr(vj, max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), amp)) * sin(radians(76.0 * (2.0 * ui / 6.0 - 1.0))),
-        _lg_tpz(z0, z1, arch, clamp(ts + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
-          + (_lg_tpr(r0, r1, kn, clamp(ts + dt * (vj / 4.0) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (vj / 4.0), 0.0, 0.99))
-             + 0.0016 + _lg_sdr(vj, max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2), amp)) * cos(radians(76.0 * (2.0 * ui / 6.0 - 1.0)))
-      ) for ui in range(7)
-    ] for vj in range(5)],
+        _lg_tpx(x0, y0, x1, y1, bow, clamp(ts + dt * vj + dt * 0.24 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 0.99))
+          + ((y0 - y1) / L) * (_lg_tpr(r0, r1, kn, clamp(ts + dt * vj + dt * 0.24 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 0.99))
+             + 0.0016 + _lg_sdr(3 if vj == 1 else 0, max(0.0, 1.0 - (2.0 * ui / 2.0 - 1.0) ** 2), amp)) * sin(radians(76.0 * (2.0 * ui / 2.0 - 1.0))),
+        _lg_tpy(x0, y0, x1, y1, bow, clamp(ts + dt * vj + dt * 0.24 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 0.99))
+          + ((x1 - x0) / L) * (_lg_tpr(r0, r1, kn, clamp(ts + dt * vj + dt * 0.24 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 0.99))
+             + 0.0016 + _lg_sdr(3 if vj == 1 else 0, max(0.0, 1.0 - (2.0 * ui / 2.0 - 1.0) ** 2), amp)) * sin(radians(76.0 * (2.0 * ui / 2.0 - 1.0))),
+        _lg_tpz(z0, z1, arch, clamp(ts + dt * vj + dt * 0.24 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 0.99))
+          + (_lg_tpr(r0, r1, kn, clamp(ts + dt * vj + dt * 0.24 * (1.0 - (2.0 * ui / 2.0 - 1.0) ** 2) * vj, 0.0, 0.99))
+             + 0.0016 + _lg_sdr(3 if vj == 1 else 0, max(0.0, 1.0 - (2.0 * ui / 2.0 - 1.0) ** 2), amp)) * cos(radians(76.0 * (2.0 * ui / 2.0 - 1.0)))
+      ) for ui in range(3)
+    ] for vj in range(2)],
     t=0.0014
   ) | smooth(68) | unwrap(55)
 )
@@ -143,19 +143,19 @@ def _lg_tlip(x0, y0, x1, y1, bow, z0, z1, arch, r0, r1, kn, ts, dt, amp=0.0022, 
   sheet(
     [[
       (
-        _lg_tpx(x0, y0, x1, y1, bow, clamp(ts + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
-          + ((y0 - y1) / L) * (_lg_tpr(r0, r1, kn, clamp(ts + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
-             + 0.0017 + amp * (0.84 - 0.22 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2)) * sin(radians(72.0 * (2.0 * ui / 6.0 - 1.0))),
-        _lg_tpy(x0, y0, x1, y1, bow, clamp(ts + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
-          + ((x1 - x0) / L) * (_lg_tpr(r0, r1, kn, clamp(ts + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
-             + 0.0017 + amp * (0.84 - 0.22 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2)) * sin(radians(72.0 * (2.0 * ui / 6.0 - 1.0))),
-        _lg_tpz(z0, z1, arch, clamp(ts + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
-          + (_lg_tpr(r0, r1, kn, clamp(ts + dt * (0.88 + 0.13 * (vj / 2.0)) + dt * 0.24 * (1.0 - (2.0 * ui / 6.0 - 1.0) ** 2) * (0.88 + 0.13 * (vj / 2.0)), 0.0, 0.99))
-             + 0.0017 + amp * (0.84 - 0.22 * (vj / 2.0)) * max(0.0, 1.0 - (2.0 * ui / 6.0 - 1.0) ** 2)) * cos(radians(72.0 * (2.0 * ui / 6.0 - 1.0)))
-      ) for ui in range(7)
-    ] for vj in range(3)],
+        _lg_tpx(x0, y0, x1, y1, bow, clamp(ts + dt * (0.88 + 0.13 * vj) + dt * 0.24 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.88 + 0.13 * vj), 0.0, 0.99))
+          + ((y0 - y1) / L) * (_lg_tpr(r0, r1, kn, clamp(ts + dt * (0.88 + 0.13 * vj) + dt * 0.24 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.88 + 0.13 * vj), 0.0, 0.99))
+             + 0.0017 + amp * (0.84 - 0.22 * vj) * max(0.0, 1.0 - (2.0 * ui - 1.0) ** 2)) * sin(radians(72.0 * (2.0 * ui - 1.0))),
+        _lg_tpy(x0, y0, x1, y1, bow, clamp(ts + dt * (0.88 + 0.13 * vj) + dt * 0.24 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.88 + 0.13 * vj), 0.0, 0.99))
+          + ((x1 - x0) / L) * (_lg_tpr(r0, r1, kn, clamp(ts + dt * (0.88 + 0.13 * vj) + dt * 0.24 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.88 + 0.13 * vj), 0.0, 0.99))
+             + 0.0017 + amp * (0.84 - 0.22 * vj) * max(0.0, 1.0 - (2.0 * ui - 1.0) ** 2)) * sin(radians(72.0 * (2.0 * ui - 1.0))),
+        _lg_tpz(z0, z1, arch, clamp(ts + dt * (0.88 + 0.13 * vj) + dt * 0.24 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.88 + 0.13 * vj), 0.0, 0.99))
+          + (_lg_tpr(r0, r1, kn, clamp(ts + dt * (0.88 + 0.13 * vj) + dt * 0.24 * (1.0 - (2.0 * ui - 1.0) ** 2) * (0.88 + 0.13 * vj), 0.0, 0.99))
+             + 0.0017 + amp * (0.84 - 0.22 * vj) * max(0.0, 1.0 - (2.0 * ui - 1.0) ** 2)) * cos(radians(72.0 * (2.0 * ui - 1.0)))
+      ) for ui in range(2)
+    ] for vj in range(2)],
     t=0.0008
-  ) | smooth(68) | unwrap(55)
+  ) | smooth(68)
 )
 
 def _lg_claw(x0, y0, x1, y1, zt, rb, lc, L=sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2)) = (
@@ -167,8 +167,8 @@ def _lg_claw(x0, y0, x1, y1, zt, rb, lc, L=sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2)
       (x1 + (x1 - x0) / L * lc, y1 + (y1 - y0) / L * lc, 0.0022),
     ],
     [rb * 0.96, rb * 0.78, rb * 0.48, 0.0018],
-    segs=14
-  ) | unwrap(55)
+    segs=8
+  )
 )
 
 def _lg_place(m, a, side, s=_av_leg_s(a)) = (
@@ -213,7 +213,7 @@ def avian_leg(age=1.0, side=1, seed=1, styled=true,
         sphere(1.0, segs=12, rings=8) | scale(0.007 * (0.35 + 0.65 * a), 0.009 * (0.35 + 0.65 * a), 0.008 * (0.35 + 0.65 * a))
           | move(_lg_tx(0.42, sg) - sg * 0.017, _lg_ty(0.42) + 0.022, _lg_tz(0.42)),
       ]), 0.007, voxel_size=0.0032)
-    | smooth(65) | unwrap(55) | align_z0(0) | _lg_place(a, sg, s) | phys_bind("rigid", 1.0, 0.05, 0.25, bn)
+    | decimate(faces=1150) | smooth(65) | unwrap(55) | align_z0(0) | _lg_place(a, sg, s) | phys_bind("rigid", 1.0, 0.05, 0.25, bn)
   ),
   _sc=join(
     [_lg_scute(sg, 0.03 + k * 0.068, 0.075 * (0.88 + 0.14 * sin((k / 13.0) * pi)), -23.0 + (rand(k, seed=seed + 11) - 0.5) * 3.0, 30.0) for k in range(14)]
@@ -340,6 +340,7 @@ def avian_torso_neck(age=1.0, a=_av_a(age), vx=0.0022 + 0.0018 * _av_a(age)) = (
   | smooth_add(_bd_head_loft(a), 0.007 + 0.010 * a, voxel_size=vx)
   | smooth_add(join([_th_loft(a, 1), _th_loft(a, -1)]), 0.006 + 0.013 * a, voxel_size=vx)
   | smooth_mesh(iters=8, lambda=0.5, mu=-0.53)
+  | decimate(faces=3000)
   | smooth(68)
   | unwrap(55)
   | phys_bind("soft", 0.72, 0.22, 0.35 + 1.45 * a, "spine")
@@ -354,13 +355,13 @@ def _wg_zc(a, u, t) = _bd_z(a, u) + (0.002 + 0.010 * a) - (0.006 + 0.036 * a) * 
 def _wg_core(a, side) = loft(
   [[
     (
-      side * (_bd_rx(a, _wg_u(a, k)) * (0.74 + 0.28 * max(0.0, cos(radians(360.0 * j / 20))))
-              + _wg_thick(a, k / 16.0) * (0.5 + 0.5 * cos(radians(360.0 * j / 20)))
-              * (1.0 - 0.30 * max(0.0, sin(radians(360.0 * j / 20))))),
-      _bd_y(a, _wg_u(a, k)),
-      _wg_zc(a, _wg_u(a, k), k / 16.0) + _wg_h(a, k / 16.0) * sin(radians(360.0 * j / 20))
-    ) for j in range(20)
-  ] for k in range(17)],
+      side * (_bd_rx(a, _wg_u(a, 16.0 * k / 10.0)) * (0.74 + 0.28 * max(0.0, cos(radians(360.0 * j / 12))))
+              + _wg_thick(a, k / 10.0) * (0.5 + 0.5 * cos(radians(360.0 * j / 12)))
+              * (1.0 - 0.30 * max(0.0, sin(radians(360.0 * j / 12))))),
+      _bd_y(a, _wg_u(a, 16.0 * k / 10.0)),
+      _wg_zc(a, _wg_u(a, 16.0 * k / 10.0), k / 10.0) + _wg_h(a, k / 10.0) * sin(radians(360.0 * j / 12))
+    ) for j in range(12)
+  ] for k in range(11)],
   closed=false
 )
 
@@ -429,7 +430,7 @@ def avian_tail_fan(age=1.0, a=_av_a(age)) = (
 ) | smooth(54) | unwrap(55) | phys_bind("feather", 0.52, 0.22, 0.02 + 0.10 * a, "tail")
 
 # ---- 5. Clean Warm-Russet / Golden-Down Anatomical Plumage Materials ----
-def _mat_avian_plumage(m, a, seed=1, dark=false, wing=false) = m | pbr_graph(
+def _mat_avian_plumage(m, a, seed=1, dark=false, wing=false, res=64) = m | pbr_graph(
   "r0=fbm(32,120,4);r1=ridged(44,160,3);r2=fbm(96,192,3);r3=mix(r0,r1,0.38);r3=mix(r3,r2,0.34);"
   + "r4=remap(r3,0.14,0.86,0.0,1.0);r5=remap(r3,0.12,0.88,0.95,0.74);r6=remap(r3,0.12,0.86,0.58,1.0);"
   + ("c0=ramp(r4,#cfa144,#f0cf78,#fce8ad);" if a < 0.30 else
@@ -437,19 +438,19 @@ def _mat_avian_plumage(m, a, seed=1, dark=false, wing=false) = m | pbr_graph(
       ("c0=ramp(r4,#18100c,#3a1d10,#6e3418);" if dark else
        ("c0=ramp(r4,#321306,#6e2d10,#a45020);" if wing else "c0=ramp(r4,#3f1909,#803914,#b6602a);"))))
   + "h=r4;ao=r6;rough=r5;rgb=c0",
-  res=256, seed=seed, rough=0.88, bump=0.52, pom=0.0
+  res=res, seed=seed, rough=0.88, bump=0.52, pom=0.0
 )
 
 # ---- 6. Complete Agnostic Avian Base Anatomy + Layered Alpha-Cutout Plumage Composition ----
 def avian_base(age=1.0, seed=1, a=_av_a(age), _ll=avian_leg(age=age, side=-1, seed=seed, styled=false), _lr=avian_leg(age=age, side=1, seed=seed + 37, styled=false), _hd=avian_head_features(age=age, seed=seed), _pl=avian_plumage(age=age, seed=seed)) = [
   avian_torso_neck(age=a) | _mat_avian_plumage(a, seed=seed + 101, dark=false, wing=false),
-  avian_folded_wings(age=a) | _mat_avian_plumage(a, seed=seed + 102, dark=false, wing=true),
-  avian_tail_fan(age=a) | _mat_avian_plumage(a, seed=seed + 103, dark=(a >= 0.70), wing=false),
-  join([_ll[0], _lr[0]]) | mat_avian_reticulate(res=256, seed=seed + 301, pom=0.008, bump=0.60) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
-  join([_ll[1], _lr[1]]) | mat_avian_scute(res=256, seed=seed + 302, pom=0.014, bump=0.68) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
-  join([_ll[2], _lr[2]]) | mat_avian_scute_lip(res=128, seed=seed + 313, pom=0.007, bump=0.50) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
-  join([_ll[3], _lr[3]]) | mat_avian_crease(res=128, seed=seed + 314, pom=0.005, bump=0.54) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
-  join([_ll[4], _lr[4]]) | mat_avian_claw(res=128, seed=seed + 303, pom=0.009, bump=0.60) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
+  avian_folded_wings(age=a) | _mat_avian_plumage(a, seed=seed + 101, dark=false, wing=false),
+  avian_tail_fan(age=a) | _mat_avian_plumage(a, seed=seed + 101, dark=false, wing=false),
+  join([_ll[0], _lr[0]]) | mat_avian_reticulate(res=128, seed=seed + 301, pom=0.008, bump=0.60) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
+  join([_ll[1], _lr[1]]) | mat_avian_scute(res=64, seed=seed + 302, pom=0.014, bump=0.68) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
+  join([_ll[2], _lr[2]]) | mat("leg_lip", color=(0.76, 0.67, 0.50), roughness=0.56) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
+  join([_ll[3], _lr[3]]) | mat("leg_crease", color=(0.18, 0.12, 0.07), roughness=0.92) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
+  join([_ll[4], _lr[4]]) | mat("leg_claw", color=(0.45, 0.38, 0.31), roughness=0.69) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
   _hd[0],
   _hd[1],
   _hd[2],

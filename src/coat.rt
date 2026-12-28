@@ -293,6 +293,7 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
     let mut out = Mesh::new();
     out.look_of(proto);
     let mut out_uv = if has_uv { room(total_inst.times(proto_tris).times(6)) } else { Vec::new() };
+    let mut insts: Vec<CoatInst> = room(total_inst);
     let span = d_max - d_min;
 
     let mut layer = 0;
@@ -360,6 +361,7 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
                     cfg.tilt
                 };
                 let (bx, by, bz) = build_frame(best_n, cfg.flow, l_tilt, jy * cfg.jitter * 0.35, jp * cfg.jitter * 0.35, sc);
+                insts.put(CoatInst { pos: dest, bx, by, bz });
 
                 let vstart = out.verts.len();
                 let vbase = vstart.u32();
@@ -394,6 +396,29 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
         out.mat.set(None, out_uv);
     } else {
         free!(out_uv);
+    }
+    if insts.len() >= 2 {
+        let mut pm = Mesh::new();
+        pm.look_of(proto);
+        pm.verts = pvs.clone();
+        let mut puv = if has_uv { room(pts.len().times(6)) } else { Vec::new() };
+        for (ti, t) in pts.iter().enumerate() {
+            pm.tri(t[0], t[1], t[2]);
+            if has_uv {
+                puv.put(*pvs.at(t[0] as usize));
+                puv.put(*pvs.at(t[1] as usize));
+                puv.put(*pvs.at(t[2] as usize));
+                let ub = ti.times(6).plus(3);
+                puv.put(*psoup.at(ub));
+                puv.put(*psoup.at(ub.plus(1)));
+                puv.put(*psoup.at(ub.plus(2)));
+            }
+        }
+        if has_uv { pm.mat.set(None, puv); } else { free!(puv); }
+        pm.mat.set_inst(None);
+        out.mat.set_inst(Some(Arc::new(vec![CoatGroup { proto: Arc::new(*pm), insts }])));
+    } else {
+        free!(insts);
     }
     free!(pvs, pts, psoup, tris, cdf);
     Ok((out, capped))

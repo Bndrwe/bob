@@ -201,6 +201,24 @@ pub struct More {
     pub nrm: Vec<V3>,
     /// Branch tip metadata from `branch()` for downstream foliage placement.
     pub tips: Vec<BranchTip>,
+    /// Optional `coat()` prototype + instance transforms for GLB `EXT_mesh_gpu_instancing`.
+    pub inst: Option<Arc<Vec<CoatGroup>>>,
+}
+
+/// One `coat()` instance (origin + right-handed scaled basis in Bob Z-up space).
+#[derive(Clone, Copy, Debug)]
+pub struct CoatInst {
+    pub pos: V3,
+    pub bx: V3,
+    pub by: V3,
+    pub bz: V3,
+}
+
+/// Prototype mesh + instances preserved by `coat()` for GLB `EXT_mesh_gpu_instancing`.
+#[derive(Drop, Debug)]
+pub struct CoatGroup {
+    pub proto: Arc<Mesh>,
+    pub insts: Vec<CoatInst>,
 }
 
 /// Physics binding metadata exported as glTF node `extras.bob_physics` (`0=soft, 1=cloth, 2=rigid, 3=feather`).
@@ -364,7 +382,29 @@ impl Material {
         let vcol = self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone());
         let nrm = self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone());
         let tips = self.more.as_ref().map_or(Vec::new(), |m| m.tips.clone());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips })));
+        let inst = self.more.as_ref().and_then(|m| m.inst.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips, inst })));
+    }
+
+    #[inline(never)]
+    pub fn inst(&self) -> &[CoatGroup] {
+        self.more.as_ref().and_then(|m| m.inst.as_ref()).map_or(&[], |v| v.as_slice())
+    }
+
+    #[inline(never)]
+    pub fn set_inst(&mut self, inst: Option<Arc<Vec<CoatGroup>>>) {
+        if inst.is_none() && self.more.is_none() {
+            return;
+        }
+        let bind = self.bind().cloned();
+        let uv = self.more.as_ref().map_or(Vec::new(), |m| m.uv.clone());
+        let axes = self.axes();
+        let fur = self.fur().cloned();
+        let phys = self.phys().cloned();
+        let vcol = self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone());
+        let nrm = self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone());
+        let tips = self.more.as_ref().map_or(Vec::new(), |m| m.tips.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips, inst })));
     }
 
     #[inline(never)]
@@ -381,7 +421,8 @@ impl Material {
         let phys = self.phys().cloned();
         let vcol = self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone());
         let nrm = self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips })));
+        let inst = self.more.as_ref().and_then(|m| m.inst.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips, inst })));
     }
 
     #[inline(never)]
@@ -414,7 +455,8 @@ impl Material {
         let vcol = vcol.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone()));
         let nrm = nrm.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone()));
         let tips = self.more.as_ref().map_or(Vec::new(), |m| m.tips.clone());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips })));
+        let inst = self.more.as_ref().and_then(|m| m.inst.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips, inst })));
     }
 
     #[inline(never)]
@@ -661,6 +703,25 @@ impl Mesh {
     }
 
     #[inline(never)]
+    fn merge_inst(&mut self, o: &Mesh) {
+        if self.mat.inst().is_empty() {
+            return;
+        }
+        if o.mat.inst().is_empty() {
+            self.mat.set_inst(None);
+            return;
+        }
+        let mut gs: Vec<CoatGroup> = room(self.mat.inst().len().plus(o.mat.inst().len()));
+        for g in self.mat.inst() {
+            gs.put(CoatGroup { proto: g.proto.clone(), insts: g.insts.clone() });
+        }
+        for g in o.mat.inst() {
+            gs.put(CoatGroup { proto: g.proto.clone(), insts: g.insts.clone() });
+        }
+        self.mat.set_inst(Some(Arc::new(gs)));
+    }
+
+    #[inline(never)]
     pub fn append(&mut self, o: &Mesh) {
         let base = self.verts.len().u32();
         for p in &o.verts {
@@ -673,6 +734,7 @@ impl Mesh {
             }
             self.faces.put(nf);
         }
+        self.merge_inst(o);
     }
 
     /// `append` that takes the faces away from `o`.
@@ -688,6 +750,7 @@ impl Mesh {
             }
             self.faces.put(std::mem::take(f));
         }
+        self.merge_inst(o);
     }
 
     #[inline(never)]
@@ -728,6 +791,22 @@ impl Mesh {
                 ts.put(BranchTip { pos, dir, radius: tp.radius * sc, level: tp.level, id: tp.id });
             }
             self.mat.set_tips(ts);
+        }
+        if !self.mat.inst().is_empty() {
+            if det < rl(0.0) {
+                self.mat.set_inst(None);
+            } else {
+                let mut gs: Vec<CoatGroup> = room(self.mat.inst().len());
+                for g in self.mat.inst() {
+                    let mut ins: Vec<CoatInst> = room(g.insts.len());
+                    for ci in &g.insts {
+                        calm();
+                        ins.put(CoatInst { pos: m.point(ci.pos), bx: m.vector(ci.bx), by: m.vector(ci.by), bz: m.vector(ci.bz) });
+                    }
+                    gs.put(CoatGroup { proto: g.proto.clone(), insts: ins });
+                }
+                self.mat.set_inst(Some(Arc::new(gs)));
+            }
         }
         if let Some(p) = &mut self.pivot {
             p.at = m.point(p.at);

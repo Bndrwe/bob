@@ -63,11 +63,9 @@ def _pl_coat_card(w, h, bend_x=-18, bend_y=12) = (
   | rot(90, 0, 0)
 )
 
-# Direct-placed curved feather card (quill at y=0, tip at y=+len, width along X, cupped along Z) for wing rows & tail rectrices.
+# Direct-placed lean feather card (quill at y=0, tip at y=+len, width along X) for wing rows & tail rectrices.
 def _pl_placed_card(w, len, arch_x=14, arch_y=-14) = (
   plane(w, len)
-  | deform("bend", axis=x, angle=arch_y, subdivs=4)
-  | deform("bend", axis=y, angle=arch_x, subdivs=3)
   | move(0, len * 0.5, 0)
 )
 
@@ -172,9 +170,9 @@ def _pl_adult_body(a, seed, sc=0.52 + 0.48 * a, z0=_pl_hz0(a),
   c_cnt=_pl_coat_card(0.021 * (0.52 + 0.48 * a), 0.038 * (0.52 + 0.48 * a), bend_x=-16, bend_y=5)
     | mat_avian_plumage_card(a, res=256, seed=seed + 51, tone="contour"),
   c_crop=_pl_coat_card(0.017 * (0.52 + 0.48 * a), 0.028 * (0.52 + 0.48 * a), bend_x=-22, bend_y=5)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 53, tone="contour"),
+    | mat_avian_plumage_card(a, res=256, seed=seed + 51, tone="contour"),
   c_flf=_pl_coat_card(0.022 * (0.52 + 0.48 * a), 0.032 * (0.52 + 0.48 * a), bend_x=-16, bend_y=6)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 52, tone="fluff")) = join([
+    | mat_avian_plumage_card(a, res=256, seed=seed + 51, tone="contour")) = join([
   _pl_torso_emit(a)
     | coat(c_cnt, count=420, flow=(0, 0.92, -0.38), tilt=0.988, taper=0.10, jitter=0.05, layers=2,
            seed=seed + 101, zmin=z0 + 0.012 + 0.042 * a, zmax=z0 + 0.095 + 0.165 * a),
@@ -192,9 +190,9 @@ def _pl_adult_body(a, seed, sc=0.52 + 0.48 * a, z0=_pl_hz0(a),
 # 4b. Sleek Lanceolate Neck Hackles (clamped below occiput!) + Tiny Tight Rounded Crown/Cheek Feathers (0 stray head spikes!)
 def _pl_adult_neck_head(a, seed, sc=0.52 + 0.48 * a, z0=_pl_hz0(a),
   c_hkl=_pl_coat_card(0.011 * (0.52 + 0.48 * a), 0.031 * (0.52 + 0.48 * a), bend_x=-20, bend_y=7)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 54, tone="hackle"),
+    | mat_avian_plumage_card(a, res=128, seed=seed + 54, tone="hackle"),
   c_crn=_pl_coat_card(0.008 * (0.52 + 0.48 * a), 0.010 * (0.52 + 0.48 * a), bend_x=-28, bend_y=5)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 55, tone="contour")) = join([
+    | mat_avian_plumage_card(a, res=256, seed=seed + 51, tone="contour")) = join([
   _pl_neck_emit(a)
     | coat(c_hkl, count=240, flow=(0, 0.22, -0.975), tilt=0.986, taper=0.22, jitter=0.05, layers=2,
            seed=seed + 104, zmin=z0 + 0.024 + 0.072 * a, zmax=_pl_hz(a) - 0.016 * a),
@@ -232,9 +230,9 @@ def _pl_wing_side(a, side, sc, c_cov, c_med, c_pri) = join(
 
 def _pl_adult_wings(a, seed, sc=0.52 + 0.48 * a,
   c_cov=_pl_placed_card(0.019 * (0.52 + 0.48 * a), 0.038 * (0.52 + 0.48 * a), arch_x=6, arch_y=-9)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 56, tone="wing_covert"),
+    | mat_avian_plumage_card(a, res=256, seed=seed + 51, tone="contour"),
   c_pri=_pl_placed_card(0.021 * (0.52 + 0.48 * a), 0.066 * (0.52 + 0.48 * a), arch_x=5, arch_y=-9)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 58, tone="wing_primary")) = (
+    | mat_avian_plumage_card(a, res=128, seed=seed + 59, tone="tail")) = (
   join([
     _pl_wing_side(a, 1, sc, c_cov, c_cov | scale(1.12, 1.32, 1.0), c_pri),
     _pl_wing_side(a, -1, sc, c_cov, c_cov | scale(1.12, 1.32, 1.0), c_pri),
@@ -256,9 +254,9 @@ def _pl_tail_rectrix(a, side, idx, n_tot, len, card, z0=_pl_hz0(a), f=idx / max(
 
 def _pl_adult_tail(a, seed, sc=0.52 + 0.48 * a,
   c_rect=_pl_placed_card(0.044 * (0.52 + 0.48 * a), 1.0, arch_x=8, arch_y=-10)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 59, tone="tail"),
+    | mat_avian_plumage_card(a, res=128, seed=seed + 59, tone="tail"),
   c_tcov=_pl_placed_card(0.038 * (0.52 + 0.48 * a), 1.0, arch_x=12, arch_y=-12)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 60, tone="contour")) = (
+    | mat_avian_plumage_card(a, res=256, seed=seed + 51, tone="contour")) = (
   join(
     [_pl_tail_rectrix(a, 1, k, 7, (0.048 + 0.108 * a) * (0.82 + 0.22 * (k / 6.0)), c_rect) for k in range(7)]
     + [_pl_tail_rectrix(a, -1, k, 7, (0.048 + 0.108 * a) * (0.82 + 0.22 * (k / 6.0)), c_rect) for k in range(7)]
