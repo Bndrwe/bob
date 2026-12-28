@@ -6321,8 +6321,8 @@ fn loaded<'a>(a: &Args, assets: &'a Vec<Loaded>, missing: &mut Vec<(String, usiz
     Ok(f)
 }
 
-/// branch(seed=0, depth=4, h=2, r=0.12, spread=0.55, taper=0.68, twist=0.25, forks=2, segs=6, roots=0):
-/// procedural branching tree/root mesh along +z with safety caps.
+/// branch(seed=0, depth=4, h=2, r=0.12, spread=0.55, taper=0.68, twist=0.25, forks=2, segs=6, roots=0, flare=0.45, gnarliness=0.35, force=(0,0,0.15)):
+/// procedural branching tree/root mesh along +z with safety caps, root flare, continuous bark UVs.
 #[inline(never)]
 fn branch_prim(a: &Args) -> Result<BoxMesh, Fail> {
     let seed = a.num(0, w!("seed"), rl(0.0));
@@ -6335,6 +6335,9 @@ fn branch_prim(a: &Args) -> Result<BoxMesh, Fail> {
     let forks = a.num(7, w!("forks"), rl(2.0));
     let segs = a.num(8, w!("segs"), rl(6.0));
     let roots = a.num(9, w!("roots"), rl(0.0));
+    let flare = a.num(10, w!("flare"), rl(0.45));
+    let gnarliness = a.num(11, w!("gnarliness"), rl(0.35));
+    let force = a.vec3(12, w!("force"), vf(0.0, 0.0, 0.15));
     if !seed.is_finite() || !twist.is_finite() {
         return Err(m!("branch: seed and twist must be finite").fail());
     }
@@ -6351,7 +6354,13 @@ fn branch_prim(a: &Args) -> Result<BoxMesh, Fail> {
     {
         return Err(m!("branch: depth 0..7, forks 1..4, segs 4..24, roots 0..8 must be whole numbers").fail());
     }
-    Ok(make_branch(seed, depth.to_usize(), h, r, spread, taper, twist, forks.to_usize(), segs.to_usize(), roots.to_usize()))
+    if !(flare.is_finite() && flare >= rl(0.0) && flare <= rl(2.0))
+        || !(gnarliness.is_finite() && gnarliness >= rl(0.0) && gnarliness <= rl(2.0))
+        || !(force.x.is_finite() && force.y.is_finite() && force.z.is_finite() && force.len() <= rl(5.0))
+    {
+        return Err(m!("branch: flare/gnarliness must be 0..2 and force finite with length <= 5").fail());
+    }
+    Ok(make_branch(seed, depth.to_usize(), h, r, spread, taper, twist, forks.to_usize(), segs.to_usize(), roots.to_usize(), flare, gnarliness, force))
 }
 
 /// thread(r_minor, r_major=1.15 r_minor, pitch=0.3 r_minor, turns=4, segs=28): Sculta's screw
