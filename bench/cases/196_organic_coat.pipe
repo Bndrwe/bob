@@ -1,0 +1,24 @@
+# Agnostic flow-oriented surface coat() showcase: layered sculpted scales over an organic vessel.
+# check: all *
+
+pedestal = cyl(0.28, 0.08, segs=24, z0=0)
+  | bevel(all, 0.012, segs=2)
+  | mat("marble", color="#d9d4cb", roughness=0.45)
+
+host = revolve([(0.0, 0.075), (0.14, 0.075), (0.19, 0.22), (0.24, 0.42), (0.21, 0.62), (0.13, 0.76), (0.0, 0.82)], segs=28)
+  | smooth(55)
+  | mat("ceramic", color="#2f3b44", roughness=0.42)
+
+_proto = revolve([(0.0, 0.0), (0.014, 0.012), (0.018, 0.036), (0.011, 0.062), (0.0, 0.082)], segs=6)
+  | scale(1.0, 0.35, 1.0)
+  | smooth(45)
+  | mat("bronze", color="#c88a4b", metallic=0.55, roughness=0.32)
+  | unwrap()
+
+cloak = host
+  | coat(_proto, count=180, flow=(0, -0.3, -1), tilt=0.48, scale=1.0, taper=0.3, jitter=0.18, layers=2, seed=7, zmin=0.16, zmax=0.76)
+
+light("area", at=(-1.4, -1.8, 2.2), look=(0, 0, 0.42), power=260, size=1.2)
+light("area", at=(1.5, -1.1, 1.5), look=(0, 0, 0.42), power=120, size=0.9)
+camera((0.85, -1.45, 0.68), (0, 0, 0.42), fov=34)
+render(size=(800, 600), spp=32)
