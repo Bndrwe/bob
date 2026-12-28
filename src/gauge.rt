@@ -1,7 +1,7 @@
 // How far two parts are from each other, as they are and while one of them moves.
 
-use crate::at::At;
-use crate::conv::{Strict, ToF64};
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64, ToU32};
 use crate::csg::*;
 use crate::lang::clearance;
 use crate::math::*;
@@ -146,4 +146,125 @@ fn triangle_hit(a: [V3; 3], b: [V3; 3], travel: V3) -> Option<Real> {
         }
     }
     Some(span.0)
+}
+
+type Surface = (Vec<V3>, Vec<[u32; 3]>);
+
+/// Validate the same triangles that will be swept, including the open and
+/// empty cases where an inside/outside test would not describe a solid.
+fn solid((vs, ts): &Surface) -> bool {
+    if ts.is_empty() || !paired(ts, vs.len()) {
+        return false;
+    }
+    let volume = tri_volume(vs, ts);
+    volume.is_finite() && volume != rl(0.0) && ts.iter().all(|t| {
+        let [a, b, c] = tri_points(vs, t);
+        let area = tri_normal(a, b, c).len2();
+        area > rl(0.0) && area.is_finite()
+    })
+}
+
+#[inline(never)]
+fn triangle_grid((vs, ts): &Surface) -> Box<Grid> {
+    let mut boxes = room(ts.len());
+    for t in ts {
+        let [x, y, z] = tri_points(vs, t);
+        boxes.put(tri_box(x, y, z));
+    }
+    Grid::new(boxes)
+}
+
+/// Count crossings along +x. Use a half-open edge rule in the yz plane:
+/// opposite sides of a shared edge break ties in opposite directions.
+/// Offsetting the ray can move the test point through a narrow gap.
+#[inline(never)]
+fn inside(p: V3, (vs, ts): &Surface, grid: &mut Grid, x: Real, near: &mut Vec<u32>) -> bool {
+    let side = |a: V3, b: V3| {
+        let d = a.y * b.z - a.z * b.y;
+        if d != rl(0.0) { d > rl(0.0) } else if a.z != b.z { a.z < b.z } else { a.y < b.y }
+    };
+    grid.candidates(p, v3(x, p.y, p.z), rl(0.0), near);
+    // Inner walls of a cavity cancel, overlapping shells from join() add.
+    let mut winding = 0i64;
+    for i in &*near {
+        let [a, b, c] = tri_points(vs, ts.at(*i as usize)).map(|v| v.sub(p));
+        let s = side(a, b);
+        if s == side(b, c) && s == side(c, a) {
+            let n = tri_normal(a, b, c);
+            if n.x != rl(0.0) && n.dot(a) / n.x > rl(0.0) {
+                winding = winding.wrapping_add(if n.x > rl(0.0) { 1 } else { -1 });
+            }
+        }
+    }
+    winding != 0
+}
+
+/// With disjoint surfaces, a single vertex per connected component suffices.
+#[inline(never)]
+fn enclosed((vs, ts): &Surface, other: &Surface, grid: &mut Grid) -> bool {
+    let (lo, hi) = extent(&other.0);
+    let mut parent = iota32(vs.len().u32());
+    for t in ts {
+        unite(&mut parent, t[0] as usize, t[1] as usize);
+        unite(&mut parent, t[1] as usize, t[2] as usize);
+    }
+    let mut seen = filled(vs.len(), false);
+    let mut near = Vec::new();
+    for t in ts {
+        calm();
+        let k = find(&mut parent, t[0] as usize);
+        if !*seen.at(k) {
+            *seen.at_mut(k) = true;
+            let p = *vs.at(k);
+            if boxes_overlap(p, p, lo, hi, rl(0.0)) && inside(p, other, grid, hi.x, &mut near) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[inline(never)]
+fn first_surface_hit(a: &Surface, b: &Surface, grid: &mut Grid, travel: V3, pad: Real) -> Real {
+    let mut near = Vec::new();
+    let mut best = rl(2.0);
+    for t in &a.1 {
+        calm();
+        let p = tri_points(&a.0, t);
+        let (lo, hi) = tri_box(p[0], p[1], p[2]);
+        // A closer contact shortens the remaining swept boxes.
+        let d = travel.mul(fmin(best, rl(1.0)));
+        grid.candidates(lo.min(lo.add(d)), hi.max(hi.add(d)), pad, &mut near);
+        for i in &near {
+            let q = tri_points(&b.0, b.1.at(*i as usize));
+            if let Some(f) = triangle_hit(p, q, travel) {
+                best = fmin(best, f);
+                if best == rl(0.0) { return best; }
+            }
+        }
+    }
+    if best > rl(1.0) { rl(-1.0) } else { best }
+}
+
+/// None for an invalid solid, -1 for a miss, 0..1 for first contact.
+#[inline(never)]
+pub fn slide_hit(a: &Mesh, b: &Mesh, travel: V3) -> Option<Real> {
+    let (p, q) = (a.tri_mesh(), b.tri_mesh());
+    if !solid(&p) || !solid(&q) {
+        return None;
+    }
+    let ((al, ah), (bl, bh)) = (a.bbox(), b.bbox());
+    let world = ah.max(al.neg()).max(bh).max(bl.neg());
+    let pad = (al.to(ah) + bl.to(bh)) * 1e-13 + world.max_comp() * 4e-16;
+    if !boxes_overlap(al.min(al.add(travel)), ah.max(ah.add(travel)), bl, bh, pad) {
+        return Some(rl(-1.0));
+    }
+    let mut grid = triangle_grid(&q);
+    let first = first_surface_hit(&p, &q, &mut grid, travel, pad);
+    if first != rl(0.0) && boxes_overlap(al, ah, bl, bh, rl(0.0)) {
+        if enclosed(&p, &q, &mut grid) || enclosed(&q, &p, &mut triangle_grid(&p)) {
+            return Some(rl(0.0));
+        }
+    }
+    Some(first)
 }
