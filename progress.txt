@@ -1,0 +1,20 @@
+# Bob Fresh-Context Handoff Log (harness-kit v4.0.0)
+UPDATED: 2026-12-28T03:55:00Z
+ITERATION: 1
+STATUS: READY
+
+## Completed
+- Fase 0: Swarm v3 harness, Layer 0 caches (CBM + Graphify), and Apple M4 Pro Metal baseline (`docs/BASELINE.md`).
+- Onda 1 (merged in `main`, PR #6 `37dfa58`): `displace()`, `remesh()` hi-res, `branch()`, Anti-AI-Slop 3D `--lint`, and `stdlib/arch_aaa.pipe`.
+- Onda 2 (merged in `main`, PR #6 `37dfa58`): CC0 `import_mesh()` / `morph()` / `attach()` and game export (MikkTSpace tangents, auto box UVs, LOD0/1/2 for GLB/USDZ).
+- Onda 3 (merged in `main`, PR #6 `37dfa58`): Apache-2.0 NeDO neural cloth/soft-body solver (`src/nedo.rt`) + CC0 synthetic trainer (`tools/nedo/train_cc0.py`).
+- Harness v4.0.0 rollout: `AGENTS.md` (<=100 LOC), `CLAUDE.md -> AGENTS.md`, `ARCHITECTURE.md`, `.agent/STEERING.md`, `feature_list.json` (Default-FAIL), Mac+Win `.codemode/verify.rhai` and `.githooks/pre-push`.
+
+## Active Features
+- FEAT-TEMPLATE-001 (passes=false; template placeholder for next scoped feature)
+
+## Blockers
+- None (pre-existing upstream `.github/workflows/release.yml` is frozen and untouched per policy).
+
+## Next Step
+- Read `.agent/STEERING.md`, compile a Spec XML via `prompt-compiler`, register the next feature in `feature_list.json` (Default-FAIL), and execute within its Green Zone.
