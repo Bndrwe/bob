@@ -268,3 +268,24 @@ pub fn slide_hit(a: &Mesh, b: &Mesh, travel: V3) -> Option<Real> {
     }
     Some(first)
 }
+
+/// A narrow obstacle can fall between samples. Test the whole extended
+/// slide first. Keep the sampled gap for misses and for open surfaces.
+#[inline(never)]
+pub fn slide_gap(a: &Mesh, b: &Mesh, dir: V3, end: Real, steps: usize, tol: Real) -> (Real, Real) {
+    let more = if end < rl(0.0) { -tol } else { tol };
+    let length = end + 2.0 * more;
+    let travel = dir.mul(length);
+    let hit = if tol == rl(0.0) {
+        slide_hit(a, b, travel)
+    } else {
+        let start = a.transformed(&Mat::translate(dir.mul(-more)));
+        slide_hit(&start, b, travel)
+    };
+    if let Some(t) = hit {
+        if t >= rl(0.0) {
+            return (rl(0.0), length * t - more);
+        }
+    }
+    gap_on_way(a, b, end, steps, tol, &|p: V3, t: Real| p.add(dir.mul(t)))
+}
