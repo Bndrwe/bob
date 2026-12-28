@@ -433,7 +433,7 @@ fn rgb(x: &[u8], at: usize, k: usize) -> u32 {
 }
 
 /// Undoes the filters of rows of `row` bytes, the first of which says which.
-fn unfilter(d: &mut Vec<u8>, row: usize, bpp: usize) {
+pub fn unfilter(d: &mut Vec<u8>, row: usize, bpp: usize) {
     for i in 0..d.len() {
         let x = i.modulo(row);
         if x == 0 {

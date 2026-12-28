@@ -9,6 +9,7 @@ use crate::csg::*;
 use crate::math::*;
 use crate::mesh::*;
 use crate::anim::{self, Path, Spring, Swing, Tip};
+use crate::art2d;
 use crate::blend::blend;
 use crate::flat;
 use crate::gauge::*;
@@ -1243,6 +1244,10 @@ pub struct Interp {
     pub weights: Vec<nedo::Model>,
     /// NeDO weight paths requested by the script that are not loaded yet, with their line.
     pub missing_weights: Vec<(String, usize)>,
+    /// 2D PNG images read by the CLI for heightfield()/from_silhouette(), keyed by path.
+    pub art2d: Vec<art2d::ArtImg>,
+    /// 2D PNG paths requested by the script that are not loaded yet, with their line.
+    pub missing_art2d: Vec<(String, usize)>,
     /// Whether a self-crossing outline is an error (`--strict`, the default) or a warning.
     pub strict: bool,
     /// The frame being evaluated, the number of frames and frames a second.
@@ -2200,7 +2205,7 @@ pub fn once(warn: &mut Vec<String>, w: String) {
 impl Interp {
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), weights: Vec::new(), missing_weights: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), weights: Vec::new(), missing_weights: Vec::new(), art2d: Vec::new(), missing_art2d: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2209,6 +2214,7 @@ impl Interp {
         std::mem::swap(self, &mut old);
         std::mem::swap(&mut self.assets, &mut old.assets);
         std::mem::swap(&mut self.weights, &mut old.weights);
+        std::mem::swap(&mut self.art2d, &mut old.art2d);
         std::mem::swap(&mut self.binds, &mut old.binds);
         std::mem::swap(&mut self.swings, &mut old.swings);
         std::mem::swap(&mut self.moves, &mut old.moves);
@@ -2383,7 +2389,7 @@ impl Interp {
         let mut warn = std::mem::take(&mut self.scene.warn);
         let r = self.eval_inner(e);
         if let Ok(Value::Mesh(m)) = &r {
-            if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && self.missing_weights.is_empty() && size.plus(m.verts.len()) < 1 << 19 {
+            if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && self.missing_weights.is_empty() && self.missing_art2d.is_empty() && size.plus(m.verts.len()) < 1 << 19 {
                 // It takes the place of those it is made of.
                 while self.kept.len() > n {
                     discard(self.kept.pop());
@@ -2943,7 +2949,7 @@ impl Interp {
         // Primitives.
         a.diameters();
         let line = self.line;
-        if let Some(m) = primitive(name, &a, &mut self.assets, &mut self.missing_assets, line, self.strict, &mut self.scene.warn)? {
+        if let Some(m) = primitive(name, &a, &mut self.assets, &mut self.missing_assets, &self.art2d, &mut self.missing_art2d, line, self.strict, &mut self.scene.warn)? {
             return Ok(mesh_val(place(m, &a)?));
         }
         if let Some(v) = self.rig_op(name, a)? {
@@ -5751,8 +5757,8 @@ fn extruded(a: &Args, z0: Real, z1: Real, strict: bool, warn: &mut Vec<String>, 
     ok.map(|_| m)
 }
 
-fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(String, usize, bool)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
-    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import branch import_mesh");
+fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(String, usize, bool)>, art2d: &Vec<art2d::ArtImg>, missing_art2d: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
+    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import branch import_mesh heightfield from_silhouette");
     let mut m = match k {
         /* box cube */ 0 | 1 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
@@ -5973,6 +5979,74 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(
                     m
                 }
                 None => Mesh::new(),
+            }
+        }
+        /* heightfield */ 33 => {
+            let mut path = a.word(0, w!("path"), "");
+            if path.is_empty() {
+                path = a.word(99, w!("file"), "");
+            }
+            if !art2d::safe_png_path(&path) {
+                return Err(words!(m!("heightfield: unsafe PNG path '"), path, '\''));
+            }
+            let w_v = a.num(1, w!("w"), rl(2.0));
+            let d_v = a.num(2, w!("d"), rl(2.0));
+            let h_v = a.num(3, w!("h"), rl(0.5));
+            let base_v = a.num(4, w!("base"), rl(0.1));
+            let res_r = a.num(5, w!("res"), rl(64.0));
+            if !(w_v.is_finite() && d_v.is_finite() && h_v.is_finite() && base_v.is_finite() && res_r.is_finite()) || w_v <= rl(0.0) || d_v <= rl(0.0) || base_v <= rl(0.0) || h_v < rl(0.0) || res_r < rl(2.0) || res_r > rl(256.0) {
+                free!(path);
+                return Err(m!("heightfield: need w, d, base > 0, h >= 0, res in 2..=256").fail());
+            }
+            match art2d.iter().find(|im| is(&im.path, &path)) {
+                Some(im) => {
+                    free!(path);
+                    art2d::heightfield(im, w_v, d_v, h_v, base_v, res_r.round().to_usize())?
+                }
+                None => {
+                    missing_art2d.put((path, line));
+                    Mesh::new()
+                }
+            }
+        }
+        /* from_silhouette */ 34 => {
+            let mut front = a.word(0, w!("front"), "");
+            let mut side = a.word(1, w!("side"), "");
+            if !art2d::safe_png_path(&front) {
+                free!(side);
+                return Err(words!(m!("from_silhouette: unsafe front PNG path '"), front, '\''));
+            }
+            if !side.is_empty() && !art2d::safe_png_path(&side) {
+                free!(front);
+                return Err(words!(m!("from_silhouette: unsafe side PNG path '"), side, '\''));
+            }
+            let h_v = a.num(2, w!("h"), rl(2.0));
+            let depth_v = a.num(3, w!("depth"), rl(0.6));
+            let res_r = a.num(4, w!("res"), rl(64.0));
+            let sm_r = a.num(5, w!("smooth_iters"), rl(3.0));
+            if !(h_v.is_finite() && depth_v.is_finite() && res_r.is_finite() && sm_r.is_finite()) || h_v <= rl(0.0) || depth_v <= rl(0.0) || res_r < rl(8.0) || res_r > rl(128.0) || sm_r < rl(0.0) || sm_r > rl(20.0) {
+                free!(front, side);
+                return Err(m!("from_silhouette: need h, depth > 0, res in 8..=128, smooth_iters in 0..=20").fail());
+            }
+            let f_im = art2d.iter().find(|im| is(&im.path, &front));
+            let s_im = if side.is_empty() { None } else { art2d.iter().find(|im| is(&im.path, &side)) };
+            let mut wait = false;
+            if f_im.is_none() {
+                missing_art2d.put((front, line));
+                wait = true;
+            } else {
+                free!(front);
+            }
+            if !side.is_empty() && s_im.is_none() {
+                missing_art2d.put((side, line));
+                wait = true;
+            } else {
+                free!(side);
+            }
+            if wait {
+                Mesh::new()
+            } else {
+                art2d::from_silhouette(f_im.unwrap(), s_im, h_v, depth_v, res_r.round().to_usize(), sm_r.round().to_usize())?
             }
         }
         _ => return Ok(None),

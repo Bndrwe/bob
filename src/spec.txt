@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo unwrap smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo unwrap smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -129,6 +129,8 @@ thread(r_minor,r_major=1.15*r_minor,pitch=0.3*r_minor,turns=4,segs=28): screw th
 text3d("TEXT",size=0.5,depth=0.1,lang=en): block letters A-Z 0-9 -._:&!?',/+() and Turkish ones, centred in x and y, on z=0; lang=tr draws i with its dot
 load("file.stl|.obj|.glb|.gltf|.3mf|.ply|.off",yup=,part="name"): import a mesh (alias import; yup turns Y-up into Z-up, which GLB does itself), all of the file or one part of it; as a statement, load(f,parts=true) adds every part under its name
 import_mesh("rel.stl|.obj|.glb",part="",yup=false,repair=false): safe relative mesh import beside the script (fallback CWD; blocks /, .., \, :, NUL); repair=true runs repair()
+heightfield("rel.png",w=2,d=2,h=0.5,base=0.1,res=64): watertight solid heightfield from a safe relative PNG (<=1024px, <=4MB), flat base at z=0 and UVs [0,1]
+from_silhouette("front.png",side="",h=2,depth=0.6,res=64,smooth_iters=3): watertight 3D solid from 1-view elliptical or 2-view visual-hull PNG silhouettes, grounded at z0=0
 resample(pts,segs=24,cubic=true,smooth=0): an open path as segs+1 points, evenly spaced by point index; smooth (0 to 1) relaxes corners first
 bezier(pts,segs=24) spline(pts,n=8,closed=false): smooth 2D/3D curves for paths and profiles
 nurbs(pts,degree=3,segs=32,weights=[...]) (alias bspline; degree 1 to 5): a curve from the first point to the last, pulled toward the others, harder by a larger weight
