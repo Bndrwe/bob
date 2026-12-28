@@ -5576,7 +5576,7 @@ fn extruded(a: &Args, z0: Real, z1: Real, strict: bool, warn: &mut Vec<String>, 
 }
 
 fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
-    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import");
+    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import branch");
     let mut m = match k {
         /* box cube */ 0 | 1 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
@@ -5767,6 +5767,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(
                 None => Mesh::new(),
             }
         }
+        /* branch */ 31 => branch_prim(a)?,
         _ => return Ok(None),
     };
     // Those that stand along an axis.
@@ -5796,6 +5797,39 @@ fn loaded<'a>(a: &Args, assets: &'a Vec<Loaded>, missing: &mut Vec<(String, usiz
         missing.push((path, line));
     }
     Ok(f)
+}
+
+/// branch(seed=0, depth=4, h=2, r=0.12, spread=0.55, taper=0.68, twist=0.25, forks=2, segs=6, roots=0):
+/// procedural branching tree/root mesh along +z with safety caps.
+#[inline(never)]
+fn branch_prim(a: &Args) -> Result<BoxMesh, Fail> {
+    let seed = a.num(0, w!("seed"), rl(0.0));
+    let depth = a.num(1, w!("depth"), rl(4.0));
+    let h = a.num(2, w!("h"), rl(2.0));
+    let r = a.num(3, w!("r"), rl(0.12));
+    let spread = a.num(4, w!("spread"), rl(0.55));
+    let taper = a.num(5, w!("taper"), rl(0.68));
+    let twist = a.num(6, w!("twist"), rl(0.25));
+    let forks = a.num(7, w!("forks"), rl(2.0));
+    let segs = a.num(8, w!("segs"), rl(6.0));
+    let roots = a.num(9, w!("roots"), rl(0.0));
+    if !seed.is_finite() || !twist.is_finite() {
+        return Err(m!("branch: seed and twist must be finite").fail());
+    }
+    if !(h > rl(0.0) && h.is_finite() && r > rl(0.0) && r.is_finite()) {
+        return Err(m!("branch: h and r must be positive finite numbers").fail());
+    }
+    if !(taper >= rl(0.15) && taper <= rl(0.95)) || !(spread >= rl(0.0) && spread <= rl(1.5)) {
+        return Err(m!("branch: taper must be 0.15..0.95 and spread 0..1.5").fail());
+    }
+    if !(depth >= rl(0.0) && depth <= rl(7.0)) || depth != depth.floor()
+        || !(forks >= rl(1.0) && forks <= rl(4.0)) || forks != forks.floor()
+        || !(segs >= rl(4.0) && segs <= rl(24.0)) || segs != segs.floor()
+        || !(roots >= rl(0.0) && roots <= rl(8.0)) || roots != roots.floor()
+    {
+        return Err(m!("branch: depth 0..7, forks 1..4, segs 4..24, roots 0..8 must be whole numbers").fail());
+    }
+    Ok(make_branch(seed, depth.to_usize(), h, r, spread, taper, twist, forks.to_usize(), segs.to_usize(), roots.to_usize()))
 }
 
 /// thread(r_minor, r_major=1.15 r_minor, pitch=0.3 r_minor, turns=4, segs=28): Sculta's screw
