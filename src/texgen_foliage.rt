@@ -1,5 +1,5 @@
-// Foliage procedural PBR textures (`sprig` RGBA cutout & seamless `bark`) plus
-// alpha-coverage-preserving mipmaps (Castaño 2010 / ProcThreeTree foliage-mips style).
+// Foliage procedural PBR textures (`sprig` RGBA cutout & seamless fibrous oak `bark`)
+// plus alpha-coverage-preserving mipmaps (Castaño 2010 / ProcThreeTree foliage-mips style).
 
 use crate::at::At;
 use crate::conv::{Strict, ToF64};
@@ -39,34 +39,6 @@ fn fbm_xy(x: Real, y: Real, px: usize, py: usize, oct: usize, seed: u32) -> Real
     sum / fmax(norm, rl(1e-9))
 }
 
-#[inline(never)]
-fn voronoi_xy(x: Real, y: Real, px: usize, py: usize, seed: u32) -> (Real, Real, Real) {
-    let (ix, iy) = (x.floor().to_i64_in(), y.floor().to_i64_in());
-    let (mut f1, mut f2, mut cid) = (rl(1e9), rl(1e9), rl(0.0));
-    let mut dy: i64 = -1;
-    while dy <= 1 {
-        let cy = iy.wrapping_add(dy);
-        let shift = if (cy & 1) != 0 { rl(0.5) } else { rl(0.0) };
-        let mut dx: i64 = -1;
-        while dx <= 1 {
-            let cx = ix.wrapping_add(dx);
-            let h1 = hash2u(wrap_i(cx, px), wrap_i(cy, py), seed);
-            let h2 = hash32(h1 ^ 0x517C_C1B7);
-            let rx = rl(cx as f64) + rl(0.16) + rl((h1 >> 8).f64() * (0.68 / 16777216.0)) + shift - x;
-            let ry = rl(cy as f64) + rl(0.16) + rl((h2 >> 8).f64() * (0.68 / 16777216.0)) - y;
-            let d = (rx * rx + ry * ry).sqrt();
-            if d < f1 {
-                (f2, f1, cid) = (f1, d, rl(((h1 ^ h2) >> 8).f64() * (1.0 / 16777216.0)));
-            } else if d < f2 {
-                f2 = d;
-            }
-            dx += 1;
-        }
-        dy += 1;
-    }
-    (f1, f2, cid)
-}
-
 /// Planar [0,1]^2 card UV projection along the mesh's two largest bbox axes (ideal for sprig cards).
 #[inline(never)]
 pub fn card_uv_more(m: &Mesh) -> Vec<V3> {
@@ -74,8 +46,7 @@ pub fn card_uv_more(m: &Mesh) -> Vec<V3> {
     let (lo, hi) = extent(&vs);
     let e = hi.sub(lo);
     let (ax_u, ax_v) = if e.z <= e.x && e.z <= e.y { (0, 1) } else if e.y <= e.x { (0, 2) } else { (1, 2) };
-    let inv_u = rl(1.0) / fmax(e.axis(ax_u), rl(1e-9));
-    let inv_v = rl(1.0) / fmax(e.axis(ax_v), rl(1e-9));
+    let (inv_u, inv_v) = (rl(1.0) / fmax(e.axis(ax_u), rl(1e-9)), rl(1.0) / fmax(e.axis(ax_v), rl(1e-9)));
     let mut out = room(ts.len().times(6));
     for t in &ts {
         calm();
@@ -97,9 +68,7 @@ pub fn shrink_alpha_coverage(im: &mut Img, cutoff: Real) {
     let n0 = im.w.times(im.h);
     if n0 == 0 { return; }
     let mut pass0 = 0usize;
-    for i in 0..n0 {
-        if im.alpha_at(i) >= cutoff { pass0 = pass0.up(); }
-    }
+    for i in 0..n0 { if im.alpha_at(i) >= cutoff { pass0 = pass0.up(); } }
     let (ref_cov, uniform) = (rl(pass0.f64()) / rl(n0.f64()), pass0 == 0 || pass0 == n0);
     let mut from = (0usize, im.w, im.h);
     while from.1.max(from.2) > 1 {
@@ -191,93 +160,121 @@ fn bake_normals(heights: &Vec<f32>, res: usize, bump: Real, wrap: bool) -> Img {
     nrm
 }
 
-/// Evaluates one serrated, veined organic leaf blade -> `(alpha, height, midrib, lateral_vein, edge_t)`.
+/// Evaluates one botanical leaf + visible petiole stalk -> `(alpha, height, vein, petiole_w, bt, xr)`.
 #[inline(never)]
-fn eval_leaf(u: Real, v: Real, ox: Real, oy: Real, ang: Real, len: Real, wid: Real, aa: Real, id: usize) -> (Real, Real, Real, Real, Real) {
+fn eval_leaf(u: Real, v: Real, ox: Real, oy: Real, ang: Real, len: Real, wid: Real, asym: Real, bend: Real, aa: Real, id: usize, seed: u32) -> (Real, Real, Real, Real, Real, Real) {
     let (dx, dy) = (u - ox, v - oy);
     let (sa, ca) = (ang.sin(), ang.cos());
     let along = (dx * sa + dy * ca) / len;
     let side = (dx * ca - dy * sa) / wid;
-    if along < rl(-0.14) || along > rl(1.06) || side.abs() > rl(1.30) {
-        return (rl(0.0), rl(0.5), rl(0.0), rl(0.0), rl(0.0));
+    if along < rl(-0.04) || along > rl(1.04) || side.abs() > rl(1.45) {
+        return (rl(0.0), rl(0.5), rl(0.0), rl(0.0), rl(0.0), rl(0.0));
     }
-    let pet_a = if along >= rl(-0.10) && along <= rl(0.08) {
-        rl(1.0) - smoothstep(rl(0.042) - aa / wid, rl(0.042) + aa / wid, side.abs())
-    } else { rl(0.0) };
-    let (mut a, mut h, mut midrib, mut lat, mut edge_t) = (pet_a, rl(0.5) + pet_a * 0.16, pet_a * 0.8, rl(0.0), rl(0.0));
-    if along > rl(0.0) && along < rl(1.0) {
-        let lx = side - rl(if id % 2 == 0 { 0.06 } else { -0.06 }) * (along * PI).sin();
-        let s = along.sqrt();
-        // Ovate-acuminate leaf silhouette: full lower belly tapering to a crisp pointed tip.
-        let tip = rl(1.0) - rl(0.32) * along * along;
-        let prof = ((s * (rl(0.62) + rl(0.38) * s)) * PI).sin() * tip;
-        let teeth = rl(0.058) * (rl(0.5) + rl(0.5) * (along * 34.0 + rl(id.f64()) * 1.7).sin())
-            * smoothstep(rl(0.14), rl(0.26), along) * (rl(1.0) - smoothstep(rl(0.80), rl(0.95), along));
-        let hw = fmax(prof + teeth, rl(0.001));
+    // Visible slender curved petiole separating blade from twig.
+    let pet_end = rl(0.16);
+    let mut pet_a = rl(0.0);
+    if along >= rl(-0.02) && along <= pet_end + rl(0.05) {
+        let pc = bend * 0.18 * (along / pet_end);
+        let pr = rl(0.034) * (rl(1.0) - rl(0.28) * clamp(along / pet_end, rl(0.0), rl(1.0)));
+        pet_a = rl(1.0) - smoothstep(pr - aa / wid, pr + aa / wid, (side - pc).abs());
+    }
+    let (mut a, mut h, mut vein, mut pet_w, mut bt_out, mut xr_out) = (pet_a, rl(0.50) + pet_a * 0.16, rl(0.0), pet_a, rl(0.0), rl(0.0));
+    if along > rl(0.13) && along < rl(1.0) {
+        let bt = clamp((along - 0.14) / 0.86, rl(0.0), rl(1.0));
+        let mid_bend = bend * ((bt * PI).sin() * 0.72 + bt * bt * 0.42 + rl(0.18) * (rl(1.0) - bt));
+        let lx = side - mid_bend;
+        let aw = if lx >= rl(0.0) { rl(1.0) + asym } else { rl(1.0) - asym };
+        let s = bt.sqrt();
+        // Smooth organic elliptic-acuminate silhouette with subtle irregular margin undulation.
+        let prof = ((s * (rl(0.65) + rl(0.35) * s)) * PI).sin() * (rl(1.0) - rl(0.24) * bt * bt) * aw;
+        let edge_n = fbm_xy(bt * 8.5 + rl(id.f64()) * 3.7, rl(id.f64()) * 2.3 + (if lx >= rl(0.0) { rl(0.0) } else { rl(4.1) }), 0, 0, 2, seed ^ 0x3311) - 0.5;
+        let cren = rl(0.015) * (bt * 26.0 + rl(id.f64()) * 2.3).sin() + rl(0.055) * edge_n;
+        let hw = fmax(prof + cren * smoothstep(rl(0.08), rl(0.22), bt) * (rl(1.0) - smoothstep(rl(0.80), rl(0.96), bt)), rl(0.001));
         let blade = rl(1.0) - smoothstep(-aa, aa, (lx.abs() - hw) * wid);
         if blade > a {
             a = blade;
+            pet_w = rl(0.0);
             let xr = clamp(lx.abs() / hw, rl(0.0), rl(1.0));
-            let mr_d = lx / fmax(rl(0.045) * (rl(1.0) - rl(0.70) * along), rl(0.008));
-            midrib = (rl(1.0) / (rl(1.0) + mr_d * mr_d)) * (rl(1.0) - smoothstep(rl(0.80), rl(0.97), along));
-            let vc = along * 7.5 - xr * 1.25;
+            let mr_d = lx / fmax(rl(0.032) * (rl(1.0) - rl(0.72) * bt), rl(0.007));
+            let midrib = (rl(1.0) / (rl(1.0) + mr_d * mr_d)) * (rl(1.0) - smoothstep(rl(0.80), rl(0.97), bt));
+            let vc = bt * 6.5 - xr * xr * 0.50 - xr * 0.92;
             let vf_ = (vc - vc.floor() - 0.5).abs();
-            lat = (rl(1.0) - smoothstep(rl(0.015), rl(0.11), vf_))
-                * smoothstep(rl(0.08), rl(0.20), along) * (rl(1.0) - smoothstep(rl(0.80), rl(0.95), along))
-                * (rl(1.0) - smoothstep(rl(0.62), rl(0.96), xr));
-            let pillow = (rl(1.0) - xr * xr) * (rl(0.5) + rl(0.5) * (along * PI).sin());
-            h = rl(0.50) + pillow * 0.22 + midrib * 0.16 + lat * 0.08;
-            edge_t = xr;
+            let lat = (rl(1.0) - smoothstep(rl(0.015), rl(0.095), vf_))
+                * smoothstep(rl(0.06), rl(0.18), bt) * (rl(1.0) - smoothstep(rl(0.78), rl(0.94), bt))
+                * (rl(1.0) - smoothstep(rl(0.66), rl(0.97), xr));
+            let bullate = (rl(0.5) - (vc * 6.28318).cos() * 0.5) * (rl(1.0) - xr * xr);
+            let cup = (rl(1.0) - xr * xr) * (rl(0.45) + rl(0.55) * (bt * PI).sin());
+            h = rl(0.50) + cup * 0.24 + bullate * 0.12 + midrib * 0.18 - lat * 0.07;
+            vein = clamp(midrib * 0.95 + lat * 0.65, rl(0.0), rl(1.0));
+            (bt_out, xr_out) = (bt, xr);
         }
     }
-    (a, h, midrib, lat, edge_t)
+    (a, h, vein, pet_w, bt_out, xr_out)
 }
 
-/// Bakes RGBA `sprig` (central woody twig + 9 serrated veined leaves + coverage-preserving mips).
+#[inline(always)]
+fn twig_x(v: Real, ph: Real) -> Real {
+    rl(0.50) + rl(0.048) * (v * PI * 1.55 + ph).sin() + rl(0.018) * (v * PI * 3.1 - ph * 0.6).sin() - rl(0.016) * (v - 0.45)
+}
+
+/// Bakes RGBA `sprig`: sinuous woody twig + 8 alternate petioled organic leaves + coverage mips.
 #[inline(never)]
 pub fn bake_sprig(res: usize, _scale: Real, seed: u32, c1: V3, c2: V3, rough: Real, bump: Real) -> [Img; 3] {
     let mut alb = init_img(res, true, String::new());
     alb.has_alpha = true;
     let mut rgh = init_img(res, false, String::new());
     let mut heights: Vec<f32> = room(res.times(res));
-    let (inv, twig_col, vein_col, edge_fill) = (rl(1.0) / rl(res.f64()), lin(vf(0.26, 0.17, 0.10)), c1.lerp(lin(vf(0.42, 0.56, 0.18)), rl(0.45)), c1.lerp(c2, rl(0.45)));
-    let (aa, ph) = (inv * 1.4, rl((hash32(seed ^ 0x41A3) >> 8).f64() * (1.0 / 16777216.0)) * 6.28318);
-    let leaves: [(f64, f64, f64, f64, f64); 9] = [
-        (0.17, -0.96, 0.23, 0.095, -0.008), (0.20,  0.94, 0.23, 0.095,  0.008),
-        (0.34, -0.84, 0.28, 0.112, -0.008), (0.37,  0.82, 0.28, 0.112,  0.008),
-        (0.52, -0.68, 0.26, 0.105, -0.007), (0.55,  0.66, 0.26, 0.105,  0.007),
-        (0.69, -0.50, 0.21, 0.086, -0.006), (0.72,  0.48, 0.21, 0.086,  0.006),
-        (0.77,  0.03, 0.20, 0.084,  0.000),
+    let inv = rl(1.0) / rl(res.f64());
+    let (aa, ph) = (inv * 1.35, rl((hash32(seed ^ 0x41A3) >> 8).f64() * (1.0 / 16777216.0)) * 6.28318);
+    let (twig_c1, twig_c2) = (lin(vf(0.28, 0.21, 0.14)), lin(vf(0.18, 0.14, 0.09)));
+    let (tip_c, vein_c, edge_fill) = (lin(vf(0.36, 0.46, 0.15)), c1.lerp(lin(vf(0.44, 0.54, 0.20)), rl(0.50)), c1.lerp(c2, rl(0.5)));
+    // 8 alternate leaves: (stem_v, angle_rad, length, half_width, asymmetry, bend, maturity_shade).
+    let leaves: [(f64, f64, f64, f64, f64, f64, f64); 8] = [
+        (0.14, -1.06, 0.28, 0.086, -0.08,  0.14, 0.74),
+        (0.23,  0.94, 0.33, 0.102,  0.07, -0.11, 0.58),
+        (0.35, -0.86, 0.35, 0.108, -0.06,  0.13, 0.46),
+        (0.45,  0.78, 0.34, 0.096,  0.09, -0.14, 0.38),
+        (0.56, -0.68, 0.30, 0.090, -0.07,  0.11, 0.30),
+        (0.64,  0.60, 0.26, 0.080,  0.06, -0.10, 0.22),
+        (0.71, -0.54, 0.22, 0.068, -0.05,  0.09, 0.15),
+        (0.76,  0.14, 0.20, 0.066,  0.05, -0.08, 0.08),
     ];
     for y in 0..res {
         calm();
         let v = rl(1.0) - (rl(y.f64()) + 0.5) * inv;
-        let sx = rl(0.5) + rl(0.022) * (v * PI * 1.4 + ph).sin();
-        let stem_r = rl(0.014) * (rl(1.0) - clamp((v - 0.04) / 0.80, rl(0.0), rl(1.0)) * 0.68);
+        let sx = twig_x(v, ph);
+        let stem_r = rl(0.0125) * (rl(1.0) - clamp((v - 0.04) / 0.76, rl(0.0), rl(1.0)) * 0.66);
         for x in 0..res {
             let u = (rl(x.f64()) + 0.5) * inv;
             let (mut best_a, mut col, mut r_val, mut h_val) = (rl(0.0), edge_fill, rough, rl(0.5));
-            if v >= rl(0.04) && v <= rl(0.82) {
+            let mottle = fbm_xy(u * 14.0, v * 14.0, 0, 0, 3, seed ^ 0x62C5);
+            let micro = fbm_xy(u * 38.0, v * 38.0, 0, 0, 2, seed ^ 0x9F17);
+            if v >= rl(0.04) && v <= rl(0.79) {
                 let d_stem = (u - sx).abs();
-                let fade = smoothstep(rl(0.04), rl(0.06), v) * (rl(1.0) - smoothstep(rl(0.78), rl(0.82), v));
+                let fade = smoothstep(rl(0.04), rl(0.06), v) * (rl(1.0) - smoothstep(rl(0.75), rl(0.79), v));
                 let sa = (rl(1.0) - smoothstep(stem_r - aa, stem_r + aa, d_stem)) * fade;
                 if sa > rl(0.01) {
-                    let cyl = clamp(rl(1.0) - (d_stem / fmax(stem_r, rl(1e-4))) * 0.78, rl(0.22), rl(1.0));
-                    (best_a, col, r_val, h_val) = (sa, twig_col.mul(rl(0.60) + rl(0.48) * cyl), clamp(rough + rl(0.14), rl(0.02), rl(1.0)), rl(0.52) + cyl * 0.28);
+                    let cyl = clamp(rl(1.0) - (d_stem / fmax(stem_r, rl(1e-4))) * 0.78, rl(0.24), rl(1.0));
+                    let tc = twig_c1.lerp(twig_c2, mottle).mul(rl(0.62) + rl(0.46) * cyl);
+                    (best_a, col, r_val, h_val) = (sa, tc, clamp(rough + rl(0.14), rl(0.05), rl(1.0)), rl(0.52) + cyl * 0.28);
                 }
             }
-            let mottle = fbm_xy(u * 12.0, v * 12.0, 0, 0, 3, seed ^ 0x62C5);
-            for (li, &(lv, la, llen, lwid, loff)) in leaves.iter().enumerate() {
+            for (li, &(lv, la, llen, lwid, lasym, lbend, lshade)) in leaves.iter().enumerate() {
                 let jh = rl((hash32(seed ^ (li as u32).wrapping_mul(0x9E37_79B1)) >> 8).f64() * (1.0 / 16777216.0));
-                let ox = rl(0.5) + rl(0.022) * (rl(lv) * PI * 1.4 + ph).sin() + rl(loff);
-                let (la_, lh, mr, lat, xr) = eval_leaf(u, v, ox, rl(lv), rl(la) + (jh - 0.5) * 0.12, rl(llen), rl(lwid), aa, li);
-                if la_ > best_a || (la_ > rl(0.4) && lh > h_val) {
-                    let base = c1.lerp(c2, clamp(jh * 0.65 + mottle * 0.35, rl(0.0), rl(1.0)));
-                    let vn = clamp(mr * 0.85 + lat * 0.45, rl(0.0), rl(1.0));
+                let ox = twig_x(rl(lv), ph);
+                let (la_, lh, vn, pet_w, bt, xr) = eval_leaf(u, v, ox, rl(lv), rl(la) + (jh - 0.5) * 0.14, rl(llen), rl(lwid), rl(lasym), rl(lbend), aa, li, seed);
+                if la_ > best_a || (la_ > rl(0.45) && lh > h_val) {
+                    let lc = if pet_w > rl(0.5) {
+                        twig_c1.lerp(c2, rl(0.35)).mul(rl(0.82) + rl(0.24) * mottle)
+                    } else {
+                        let base = c1.lerp(c2, clamp(rl(lshade) * 0.65 + jh * 0.25 + mottle * 0.28 - 0.10, rl(0.0), rl(1.0)));
+                        let sun_tip = base.lerp(tip_c, smoothstep(rl(0.42), rl(1.0), bt) * (rl(0.28) + rl(0.22) * (rl(1.0) - rl(lshade))));
+                        let dapple = sun_tip.lerp(vein_c, vn * 0.42).mul(rl(0.84) + rl(0.16) * mottle + rl(0.08) * micro - rl(0.10) * (rl(1.0) - bt) * (rl(1.0) - xr));
+                        dapple
+                    };
                     if la_ >= best_a { best_a = la_; }
-                    col = base.lerp(vein_col, vn * 0.48).mul(rl(0.84) + rl(0.18) * (rl(1.0) - xr * 0.45) + rl(0.10) * mottle);
-                    h_val = lh;
-                    r_val = clamp(rough * (rl(0.92) + rl(0.16) * (rl(1.0) - mottle) + rl(0.08) * vn), rl(0.05), rl(1.0));
+                    (col, h_val) = (lc, lh);
+                    r_val = clamp(rough * (rl(0.90) + rl(0.18) * (rl(1.0) - micro) + rl(0.10) * vn + rl(0.08) * xr), rl(0.10), rl(1.0));
                 }
             }
             heights.put(h_val.to_f32());
@@ -286,59 +283,60 @@ pub fn bake_sprig(res: usize, _scale: Real, seed: u32, c1: V3, c2: V3, rough: Re
             rgh.raw.push(rv | (rv << 8) | (rv << 16));
         }
     }
-    let nrm = bake_normals(&heights, res, bump, false);
+    let nrm = bake_normals(&heights, res, bump * 1.8, false);
     free!(heights);
     shrink_alpha_coverage(&mut alb, rl(0.5));
     shrink(&mut rgh);
     [alb, rgh, nrm]
 }
 
-/// Bakes seamless tileable `bark`: deep domain-warped vertical fissures, fibrous cellular ridges,
-/// weathered brown/grey/subtle moss variation + cavity AO + Sobel normal map.
+/// Bakes seamless fibrous oak `bark`: bifurcating warped longitudinal ridges (7-8x vertical stretch),
+/// fine vertical fibers, desaturated warm brown/ash-grey/subtle lichen + crisp Sobel normal relief.
 #[inline(never)]
 pub fn bake_bark(res: usize, scale: Real, seed: u32, c1: V3, c2: V3, rough: Real, bump: Real) -> [Img; 3] {
     let mut alb = init_img(res, true, String::new());
     let mut rgh = init_img(res, false, String::new());
     let mut heights: Vec<f32> = room(res.times(res));
     let per = if scale >= rl(1.0) && (scale - scale.round()).abs() < rl(1e-5) { scale.round().to_usize().max(1) } else { 0 };
-    let (px, py) = (per.times(6), per.times(2));
-    let (fx_s, fy_s) = (scale * 6.0, scale * 2.0);
-    let moss_col = lin(vf(0.15, 0.25, 0.09));
-    let grey_col = lin(vf(0.32, 0.30, 0.27));
+    let (deep_c, crest_c, lichen_c) = (lin(vf(0.20, 0.15, 0.11)), lin(vf(0.53, 0.50, 0.46)), lin(vf(0.30, 0.34, 0.22)));
     let inv = rl(1.0) / rl(res.f64());
     for y in 0..res {
         calm();
         let v = rl(1.0) - (rl(y.f64()) + 0.5) * inv;
         for x in 0..res {
             let u = (rl(x.f64()) + 0.5) * inv;
-            let wx = (fbm_xy(u * scale * 2.0, v * scale, per.times(2), per, 4, seed ^ 0x1357) - 0.5) * 2.2;
-            let wy = (fbm_xy(u * scale * 2.0 + 3.1, v * scale + 7.3, per.times(2), per, 3, seed ^ 0x2468) - 0.5) * 0.6;
-            // Primary deep vertical fissures + secondary fibrous furrows.
-            let (f1, f2, cid) = voronoi_xy(u * fx_s + wx, v * fy_s + wy, px, py, seed);
-            let crack1 = smoothstep(rl(0.015), rl(0.20), clamp((f2 - f1) * 1.9, rl(0.0), rl(1.0)));
-            let (sf1, sf2, _) = voronoi_xy(u * fx_s * 2.0 + wx * 1.5, v * fy_s * 2.0 + wy * 1.3, px.times(2), py.times(2), seed ^ 0x9ABC);
-            let crack2 = smoothstep(rl(0.02), rl(0.24), clamp((sf2 - sf1) * 2.1, rl(0.0), rl(1.0)));
-            // Fine vertical wood-fiber striations + horizontal bark flake breaks.
-            let fiber = fbm_xy(u * scale * 16.0 + wx * 0.9, v * scale * 3.0, per.times(16), per.times(3), 4, seed ^ 0x55EF);
-            let flake = fbm_xy(u * scale * 4.0, v * scale * 10.0, per.times(4), per.times(10), 3, seed ^ 0xA319);
-            let ridge = crack1 * (rl(0.50) + rl(0.24) * crack2 + rl(0.18) * fiber + rl(0.08) * flake);
-            let h = clamp(ridge * (rl(1.0) - f1 * 0.14), rl(0.0), rl(1.0));
-            let ao = clamp(rl(0.14) + rl(0.86) * smoothstep(rl(0.0), rl(0.40), crack1) * (rl(0.62) + rl(0.38) * crack2 * (rl(0.75) + rl(0.25) * fiber)), rl(0.0), rl(1.0));
+            let w1 = (fbm_xy(u * scale * 2.0, v * scale, per.times(2), per, 3, seed ^ 0x1357) - 0.5) * 1.25;
+            let w2 = (fbm_xy(u * scale * 5.0 + 3.1, v * scale * 2.0 + 7.7, per.times(5), per.times(2), 3, seed ^ 0x2468) - 0.5) * 0.48;
+            // Bifurcating longitudinal oak ridges: two phase-offset warped ridge fields blended vertically.
+            let split = fbm_xy(u * scale * 4.0 + w1, v * scale * 2.0, per.times(4), per.times(2), 3, seed ^ 0x3141);
+            let p1a = u * scale * 12.0 + w1 * 2.6 + w2 * 0.9;
+            let p1b = u * scale * 12.0 + 0.5 + w1 * 2.6 - w2 * 1.1;
+            let t1a = (p1a - p1a.floor() - 0.5).abs() * 2.0;
+            let t1b = (p1b - p1b.floor() - 0.5).abs() * 2.0;
+            let furrow1 = smoothstep(rl(0.12), rl(0.58), t1a + (t1b - t1a) * split);
+            let p2 = u * scale * 28.0 + w1 * 3.8 + w2 * 1.8;
+            let furrow2 = smoothstep(rl(0.08), rl(0.64), (p2 - p2.floor() - 0.5).abs() * 2.0);
+            // Fine vertical wood fibers + horizontal flaky bark breaks + micro-grain.
+            let fiber = fbm_xy(u * scale * 36.0 + w1 * 2.0, v * scale * 5.0, per.times(36), per.times(5), 3, seed ^ 0x55EF);
+            let flake = fbm_xy(u * scale * 12.0, v * scale * 18.0, per.times(12), per.times(18), 3, seed ^ 0xA319);
+            let micro = vnoise_xy(u * scale * 64.0, v * scale * 32.0, per.times(64), per.times(32), seed ^ 0x7E3D);
+            let h = clamp(furrow1 * (rl(0.56) + rl(0.22) * furrow2 + rl(0.14) * fiber + rl(0.08) * flake) + (micro - 0.5) * 0.10, rl(0.0), rl(1.0));
+            let ao = clamp(rl(0.42) + rl(0.58) * smoothstep(rl(0.06), rl(0.58), h), rl(0.0), rl(1.0));
             let patch = fbm_xy(u * scale * 2.0, v * scale * 2.0, per.times(2), per.times(2), 3, seed ^ 0x7711);
-            let mut base = c1.lerp(c2, clamp(cid * 0.42 + patch * 0.42 + (rl(1.0) - fiber) * 0.16, rl(0.0), rl(1.0)));
-            // Weathered pale ash-grey highlight on raised ridge crests + subtle moss in sheltered crevices.
-            base = base.lerp(grey_col, smoothstep(rl(0.58), rl(0.92), h) * smoothstep(rl(0.45), rl(0.85), flake) * 0.35);
-            let moss_n = fbm_xy(u * scale * 2.0, v * scale * 2.0, per.times(2), per.times(2), 3, seed ^ 0xBEEF);
-            let moss = smoothstep(rl(0.60), rl(0.82), moss_n) * (rl(1.0) - smoothstep(rl(0.10), rl(0.48), crack1)) * 0.55;
-            let col = base.lerp(moss_col, moss).mul(ao);
-            let r_val = clamp(rough * (rl(1.12) - rl(0.22) * h), rl(0.08), rl(1.0));
+            let ridge_c = c1.lerp(c2, clamp(patch * 0.55 + (rl(1.0) - fiber) * 0.35 + (rl(1.0) - flake) * 0.10, rl(0.0), rl(1.0)));
+            let mut base = deep_c.lerp(ridge_c, smoothstep(rl(0.08), rl(0.48), furrow1));
+            base = base.lerp(crest_c, smoothstep(rl(0.58), rl(0.90), h) * smoothstep(rl(0.32), rl(0.78), flake) * 0.44);
+            let lic_n = fbm_xy(u * scale * 3.0, v * scale * 3.0, per.times(3), per.times(3), 4, seed ^ 0xBEEF);
+            let lic = smoothstep(rl(0.62), rl(0.82), lic_n) * smoothstep(rl(0.35), rl(0.75), micro) * 0.42;
+            let col = base.lerp(lichen_c, lic).mul(ao);
+            let r_val = clamp(rough * (rl(1.06) - rl(0.14) * h + rl(0.08) * (rl(1.0) - micro)), rl(0.20), rl(1.0));
             heights.put(h.to_f32());
             alb.raw.push(pack_srgb(col));
             let rv = to_u8(r_val);
             rgh.raw.push(rv | (rv << 8) | (rv << 16));
         }
     }
-    let nrm = bake_normals(&heights, res, bump * 1.4, true);
+    let nrm = bake_normals(&heights, res, bump * 2.3, true);
     free!(heights);
     shrink(&mut alb);
     shrink(&mut rgh);
