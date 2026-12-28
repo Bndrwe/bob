@@ -35,10 +35,12 @@ enum { Trace, Prepare, Paint, Filter, Resolve, BloomStart, BloomPass, Finish, Pi
 
 @interface BobPipelines : NSObject {
 @public
-    NSString *source;
+    NSData *sourceData;
+    BOOL useTlas;
     id<MTLCommandQueue> queue;
     id<MTLComputePipelineState> kernels[PipelineCount];
     id<MTLBuffer> vertices;
+    id<MTLAccelerationStructure> blas;
     id<MTLAccelerationStructure> geometry;
 }
 @end
@@ -46,39 +48,63 @@ enum { Trace, Prepare, Paint, Filter, Resolve, BloomStart, BloomPass, Finish, Pi
 @end
 
 // Keep the device, command queue and pipeline states alive across frames.
-static BobPipelines *pipelines(const char *shader, Error err) {
+static BobPipelines *pipelines(const void *shader, size_t shaderLen, Error err) {
     static BobPipelines *cached;
-    NSString *text = [NSString stringWithUTF8String:shader];
-    if (!text) {
-        fail(err, @"Invalid UTF-8 in Metal source");
+    if (!shader || !shaderLen) {
+        fail(err, @"Empty Metal shader payload");
         return nil;
     }
     @synchronized (BobPipelines.class) {
-        if (cached && [cached->source isEqualToString:text]) return cached;
+        if (cached && cached->sourceData.length == shaderLen &&
+            memcmp(cached->sourceData.bytes, shader, shaderLen) == 0) return cached;
         id<MTLDevice> device = selectDevice(err);
         if (!device) return nil;
         BobPipelines *p = [BobPipelines new];
-        p->source = text;
+        p->sourceData = [NSData dataWithBytes:shader length:shaderLen];
         p->queue = [device newCommandQueue];
         if (!p->queue) {
             fail(err, @"Cannot create the Metal command queue");
             return nil;
         }
-        MTLCompileOptions *options = [MTLCompileOptions new];
-        options.languageVersion = MTLLanguageVersion3_0;
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-        if (@available(macOS 15, *)) {
-            options.mathMode = MTLMathModeSafe;
-            options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-        } else
-#endif
-        {
-            options.fastMathEnabled = NO;
-        }
         NSError *e = nil;
-        id<MTLLibrary> lib = [device newLibraryWithSource:text options:options error:&e];
+        id<MTLLibrary> lib = nil;
+        if (shaderLen >= 4 && (memcmp(shader, "BMZL", 4) == 0 || memcmp(shader, "MTLB", 4) == 0)) {
+            p->useTlas = YES;
+            NSData *metalData = p->sourceData;
+            if (memcmp(shader, "BMZL", 4) == 0) {
+                NSData *payload = [NSData dataWithBytesNoCopy:(void *)((const uint8_t *)p->sourceData.bytes + 4)
+                                                       length:shaderLen - 4
+                                                 freeWhenDone:NO];
+                metalData = [payload decompressedDataUsingAlgorithm:NSDataCompressionAlgorithmZlib error:&e];
+                if (!metalData) {
+                    fail(err, [NSString stringWithFormat:@"Metal library decompress error: %@", e.localizedDescription]);
+                    return nil;
+                }
+            }
+            dispatch_data_t data = dispatch_data_create(metalData.bytes, metalData.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+            lib = [device newLibraryWithData:data error:&e];
+        } else {
+            p->useTlas = NO;
+            NSString *text = [[NSString alloc] initWithBytes:shader length:shaderLen encoding:NSUTF8StringEncoding];
+            if (!text) {
+                fail(err, @"Invalid UTF-8 in Metal source");
+                return nil;
+            }
+            MTLCompileOptions *options = [MTLCompileOptions new];
+            options.languageVersion = MTLLanguageVersion3_0;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+            if (@available(macOS 15, *)) {
+                options.mathMode = MTLMathModeSafe;
+                options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+            } else
+#endif
+            {
+                options.fastMathEnabled = NO;
+            }
+            lib = [device newLibraryWithSource:text options:options error:&e];
+        }
         if (!lib) {
-            fail(err, [NSString stringWithFormat:@"Metal compile error: %@", e.localizedDescription]);
+            fail(err, [NSString stringWithFormat:@"Metal library error: %@", e.localizedDescription]);
             return nil;
         }
         NSString *names[] = { @"trace_pixels", @"denoise_prepare", @"denoise_paint", @"denoise_atrous",
@@ -105,7 +131,8 @@ static int complete(id<MTLCommandBuffer> cmd, Error err) {
 }
 
 static id<MTLAccelerationStructure> buildScene(id<MTLCommandBuffer> cmd, id<MTLBuffer> vertices,
-                                                NSUInteger triangles, Error err) {
+                                                NSUInteger triangles, BOOL useTlas,
+                                                id<MTLAccelerationStructure> __strong *outBlas, Error err) {
     @autoreleasepool {
         MTLAccelerationStructureTriangleGeometryDescriptor *geometry =
             [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
@@ -118,10 +145,10 @@ static id<MTLAccelerationStructure> buildScene(id<MTLCommandBuffer> cmd, id<MTLB
         desc.geometryDescriptors = @[geometry];
         id<MTLDevice> device = cmd.device;
         MTLAccelerationStructureSizes sizes = [device accelerationStructureSizesWithDescriptor:desc];
-        id<MTLAccelerationStructure> scene = [device newAccelerationStructureWithSize:sizes.accelerationStructureSize];
+        id<MTLAccelerationStructure> blas = [device newAccelerationStructureWithSize:sizes.accelerationStructureSize];
         id<MTLBuffer> scratch = [device newBufferWithLength:MAX(sizes.buildScratchBufferSize, 16u)
                                                     options:MTLResourceStorageModePrivate];
-        if (!scene || !scratch) {
+        if (!blas || !scratch) {
             fail(err, @"Cannot allocate the Metal ray tracing acceleration structure");
             return nil;
         }
@@ -131,10 +158,42 @@ static id<MTLAccelerationStructure> buildScene(id<MTLCommandBuffer> cmd, id<MTLB
             fail(err, @"Cannot create the Metal acceleration structure encoder");
             return nil;
         }
-        [enc buildAccelerationStructure:scene descriptor:desc scratchBuffer:scratch scratchBufferOffset:0];
+        [enc buildAccelerationStructure:blas descriptor:desc scratchBuffer:scratch scratchBufferOffset:0];
         [enc endEncoding];
+        if (!useTlas) {
+            if (outBlas) *outBlas = nil;
+            [cmd commit];
+            return blas;
+        }
+        MTLAccelerationStructureInstanceDescriptor inst = {0};
+        inst.transformationMatrix = (MTLPackedFloat4x3){{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}}};
+        inst.options = MTLAccelerationStructureInstanceOptionOpaque;
+        inst.mask = 0xFF;
+        inst.intersectionFunctionTableOffset = 0;
+        inst.accelerationStructureIndex = 0;
+        id<MTLBuffer> instBuf = [device newBufferWithBytes:&inst length:sizeof(inst) options:MTLResourceStorageModeShared];
+        MTLInstanceAccelerationStructureDescriptor *tlasDesc = [MTLInstanceAccelerationStructureDescriptor descriptor];
+        tlasDesc.instancedAccelerationStructures = @[blas];
+        tlasDesc.instanceCount = 1;
+        tlasDesc.instanceDescriptorBuffer = instBuf;
+        MTLAccelerationStructureSizes tlasSizes = [device accelerationStructureSizesWithDescriptor:tlasDesc];
+        id<MTLAccelerationStructure> tlas = [device newAccelerationStructureWithSize:tlasSizes.accelerationStructureSize];
+        id<MTLBuffer> tlasScratch = [device newBufferWithLength:MAX(tlasSizes.buildScratchBufferSize, 16u)
+                                                        options:MTLResourceStorageModePrivate];
+        if (!instBuf || !tlas || !tlasScratch) {
+            fail(err, @"Cannot allocate the Metal TLAS acceleration structure");
+            return nil;
+        }
+        id<MTLAccelerationStructureCommandEncoder> tenc = [cmd accelerationStructureCommandEncoder];
+        if (!tenc) {
+            fail(err, @"Cannot create the Metal TLAS encoder");
+            return nil;
+        }
+        [tenc buildAccelerationStructure:tlas descriptor:tlasDesc scratchBuffer:tlasScratch scratchBufferOffset:0];
+        [tenc endEncoding];
         [cmd commit];
-        return scene;
+        if (outBlas) *outBlas = blas;
+        return tlas;
     }
 }
 
@@ -142,6 +201,7 @@ enum { Window = 3 };
 
 typedef struct {
     id<MTLBuffer> input[9];
+    id<MTLAccelerationStructure> blas;
     id<MTLAccelerationStructure> scene;
     id<MTLBuffer> pixels;
     id<MTLBuffer> out; // Between trace batches the RGBA buffer holds one hit count per pixel.
@@ -175,6 +235,7 @@ static int trace(BobPipelines *p, Frame *f, Error err) {
                     [enc setComputePipelineState:p->kernels[Trace]];
                     for (int i = 0; i < 9; ++i) [enc setBuffer:f->input[i] offset:0 atIndex:i];
                     [enc setAccelerationStructure:f->scene atBufferIndex:9];
+                    if (f->blas) [enc useResource:f->blas usage:MTLResourceUsageRead];
                     [enc setBuffer:f->pixels offset:0 atIndex:10];
                     uint32_t job[] = { s, MIN(batch, f->samples - s), x, y };
                     [enc setBytes:job length:sizeof(job) atIndex:11];
@@ -293,12 +354,12 @@ static int finish(BobPipelines *p, const Frame *f, const float *settings, BOOL d
     return 0;
 }
 
-int bob_render(const char *shader_source, const Blob *buffers, const float *settings,
+int bob_render(const void *shader_source, size_t shader_len, const Blob *buffers, const float *settings,
                uint32_t denoise, uint8_t *rgba, Timings *timings, char *error, size_t error_cap) {
     @autoreleasepool {
         Error err = {error, error_cap};
         if (error && error_cap) error[0] = 0;
-        if (!shader_source || !buffers || !settings || !rgba || !timings)
+        if (!shader_source || !shader_len || !buffers || !settings || !rgba || !timings)
             return fail(err, @"Invalid Metal bridge arguments");
         memset(timings, 0, sizeof(*timings));
         if (!buffers[0].bytes || buffers[0].length < 17 * 16)
@@ -316,7 +377,7 @@ int bob_render(const char *shader_source, const Blob *buffers, const float *sett
         if (buffers[3].length % 16 || buffers[4].length % 224 || buffers[7].length % 16 || buffers[8].length % 16)
             return fail(err, @"Unaligned Metal edge, material or texture buffer length");
 
-        BobPipelines *p = pipelines(shader_source, err);
+        BobPipelines *p = pipelines(shader_source, shader_len, err);
         if (!p) return 1;
         id<MTLDevice> device = p->queue.device;
         snprintf(timings->name, sizeof(timings->name), "%s", device.name.UTF8String);
@@ -332,9 +393,11 @@ int bob_render(const char *shader_source, const Blob *buffers, const float *sett
                     if (p->geometry && p->vertices.length == blob.length && blob.length > 0 && blob.length == triangles * 48 &&
                         memcmp(p->vertices.contents, blob.bytes, blob.length) == 0) {
                         f.input[i] = p->vertices;
+                        f.blas = p->blas;
                         f.scene = p->geometry;
                     } else {
                         p->vertices = nil;
+                        p->blas = nil;
                         p->geometry = nil;
                     }
                 }
@@ -352,7 +415,9 @@ int bob_render(const char *shader_source, const Blob *buffers, const float *sett
                 // The GPU builds the acceleration structure while the CPU uploads normals,
                 // materials and textures.
                 build = [p->queue commandBuffer];
-                f.scene = buildScene(build, f.input[i], triangles, err);
+                id<MTLAccelerationStructure> blas = nil;
+                f.scene = buildScene(build, f.input[i], triangles, p->useTlas, &blas, err);
+                f.blas = blas;
                 if (!f.scene) return 1;
             }
         }
@@ -367,6 +432,7 @@ int bob_render(const char *shader_source, const Blob *buffers, const float *sett
             if (triangles && buffers[1].length == triangles * 48) {
                 @synchronized (p) {
                     p->vertices = f.input[1];
+                    p->blas = f.blas;
                     p->geometry = f.scene;
                 }
             }

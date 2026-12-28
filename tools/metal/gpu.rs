@@ -1,12 +1,15 @@
 //! Translate the evaluated Bob scene to the packed buffers in shaders/Shared.metal.
 //! No intermediate files or second interpretation of the .pipe language.
 use super::{Cam, Ctx, Image, Material, Place, RLight, Real, RenderSettings, V3};
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::mem::size_of_val;
 use std::slice;
 
-// Compile once per process via Metal. A built binary is independent of the source tree.
-const SOURCE: &str = concat!(
+// Build-time Slang -> Metal .metallib (0 runtime libslang), with graceful fallback to MSL source.
+#[cfg(bob_slang_metallib)]
+const SHADER: &[u8] = include_bytes!(env!("BOB_METALLIB"));
+#[cfg(not(bob_slang_metallib))]
+const SHADER: &[u8] = concat!(
     include_str!("shaders/Shared.metal"),
     "\n",
     include_str!("shaders/Random.metal"),
@@ -24,8 +27,9 @@ const SOURCE: &str = concat!(
     include_str!("shaders/Denoise.metal"),
     "\n",
     include_str!("shaders/Finish.metal"),
-    "\n\0"
-);
+    "\n"
+)
+.as_bytes();
 
 type F4 = [f32; 4];
 type U4 = [u32; 4];
@@ -86,7 +90,8 @@ const _: () = {
 extern "C" {
     fn bob_device(name: *mut u8, capacity: usize) -> i32;
     fn bob_render(
-        source: *const c_char,
+        source: *const c_void,
+        source_len: usize,
         buffers: *const Blob,
         settings: *const f32,
         denoise: u32,
@@ -339,7 +344,8 @@ pub(super) fn render(
     // exactly width * height RGBA pixels before any of these values can be dropped.
     let status = unsafe {
         bob_render(
-            SOURCE.as_ptr().cast(),
+            SHADER.as_ptr().cast(),
+            SHADER.len(),
             buffers.as_ptr(),
             settings.as_ptr(),
             (rs.denoise && spp < 4096) as u32,
