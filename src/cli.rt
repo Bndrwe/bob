@@ -308,10 +308,15 @@ fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, file: bool) -> (Strin
     if full || r.shells != 1 {
         put!(json, ",\"components\":", r.shells);
     }
-    if full || r.genus != 0 {
-        put!(json, w!(",\"genus\":"), r.genus);
+    if r.boundary_edges > 0 {
+        put!(json, ",\"genus\":null,\"volume\":null");
+    } else {
+        if full || r.genus != 0 {
+            put!(json, w!(",\"genus\":"), r.genus);
+        }
+        put!(json, w!(",\"volume\":"), G(r.volume, full));
     }
-    put!(json, w!(",\"volume\":"), G(r.volume, full), w!(",\"bbox_min\":"), jv(lo, full), w!(",\"bbox_max\":"), jv(hi, full));
+    put!(json, w!(",\"bbox_min\":"), jv(lo, full), w!(",\"bbox_max\":"), jv(hi, full));
     if full {
         put!(json, w!(",\"verts\":"), r.verts, w!(",\"tris\":"), r.tris, ",\"surface_area\":", G(r.area, true));
     }
@@ -325,7 +330,11 @@ fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, file: bool) -> (Strin
         put!(json, w!(",\"open_at\":"), jv(r.open_at, full));
     }
     put!(json, '}');
-    let text = cat!(w!("- "), name, w!(": V="), r.verts, w!(" F="), r.faces, w!(" WT="), if tight { "ok" } else { "NO" }, w!(" NM="), r.nonmanifold_edges, w!(" B="), r.boundary_edges, w!(" g="), r.genus, w!(" vol="), G(r.volume, false), w!(" bbox=["), Fixed(lo.x, 2), ',', Fixed(lo.y, 2), ',', Fixed(lo.z, 2), w!("]..["), Fixed(hi.x, 2), ',', Fixed(hi.y, 2), ',', Fixed(hi.z, 2), ']');
+    let mut text = cat!(w!("- "), name, w!(": V="), r.verts, w!(" F="), r.faces, w!(" WT="), if tight { "ok" } else { "NO" }, w!(" NM="), r.nonmanifold_edges, w!(" B="), r.boundary_edges);
+    if r.boundary_edges == 0 {
+        put!(text, w!(" g="), r.genus, w!(" vol="), G(r.volume, false));
+    }
+    put!(text, w!(" bbox=["), Fixed(lo.x, 2), ',', Fixed(lo.y, 2), ',', Fixed(lo.z, 2), w!("]..["), Fixed(hi.x, 2), ',', Fixed(hi.y, 2), ',', Fixed(hi.z, 2), ']');
     (json, text)
 }
 
@@ -347,13 +356,16 @@ fn line_of(name: &str, m: &Mesh, r: &Report) -> Line {
     if r.shells != 1 {
         put!(checks, w!(" pieces="), r.shells);
     }
-    if r.genus != 0 {
+    if r.boundary_edges == 0 && r.genus != 0 {
         put!(checks, w!(" g="), r.genus);
     }
     if !r.watertight {
         put!(checks, w!(" NM="), r.nonmanifold_edges, w!(" B="), r.boundary_edges, w!(" open_at="), jv(r.open_at, false));
     }
-    put!(checks, w!(" vol="), G(r.volume, false), w!(" bbox="));
+    if r.boundary_edges == 0 {
+        put!(checks, w!(" vol="), G(r.volume, false));
+    }
+    put!(checks, w!(" bbox="));
     let mut k = name.len();
     while k > 0 && (*name.as_bytes().at(k - 1)).is_ascii_digit() {
         k -= 1;

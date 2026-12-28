@@ -2552,12 +2552,38 @@ pub fn deform_curve(m: &Mesh, path: &Vec<V3>, ax: usize, steps: usize) -> Result
     Ok(o)
 }
 
+/// A pattern of open parts is a join, even where copies overlap. Keep the
+/// UVs of every copy in triangle order, without repeatedly copying the prefix.
+#[inline(never)]
+pub fn pattern(parts: Vec<BoxMesh>) -> BoxMesh {
+    if parts.len() < 2 || is_watertight(parts.at(0)) {
+        return union_all(parts);
+    }
+    join_parts(parts)
+}
+
+#[inline(never)]
+pub fn join_parts(mut parts: Vec<BoxMesh>) -> BoxMesh {
+    let mut out = Mesh::new();
+    out.look_of(parts.at(0));
+    let textured = parts.iter().any(|p| !p.mat.uv().is_empty());
+    let mut uv = Vec::new();
+    for p in parts.iter_mut() {
+        if textured {
+            p.soup(&mut uv);
+        }
+        out.take(p);
+    }
+    out.mat.set(None, uv);
+    out
+}
+
 pub fn array(m: &Mesh, n: usize, step: V3) -> BoxMesh {
     let mut parts = Vec::new();
     for i in 0..n {
         parts.put(m.transformed(&Mat::translate(step.mul_far(rl(i.f64())))));
     }
-    union_all(parts)
+    pattern(parts)
 }
 
 pub fn radial(m: &Mesh, n: usize, r: Real, axis: usize) -> BoxMesh {
@@ -2576,7 +2602,7 @@ pub fn radial(m: &Mesh, n: usize, r: Real, axis: usize) -> BoxMesh {
         };
         parts.put(m.transformed(&rot.mul(&off)));
     }
-    union_all(parts)
+    pattern(parts)
 }
 
 /// Moves the part so that its low side (mode 0), middle or high side (2) along `axis` is at `val`.

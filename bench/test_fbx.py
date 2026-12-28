@@ -233,6 +233,34 @@ render(frames=4, fps=4, size=(480,480))'''
             values = curve.value("KeyValueFloat")
             self.assertEqual((values[0], values[-1]), (first, last))
 
+    def test_open_plane_and_flip(self):
+        for op, sign in [("", 1), (" | flip()", -1)]:
+            mesh, = self.export("plane(2,4,t=0)" + op).get("Geometry", "Mesh")
+            vertices = mesh.value("Vertices")
+            self.assertEqual(len(vertices), 12)
+            ids = mesh.value("PolygonVertexIndex")
+            self.assertEqual(len(ids), 6)
+            uv = mesh["LayerElementUV"].value("UV")
+            normals = mesh["LayerElementNormal"].value("Normals")
+            for i, index in enumerate(ids):
+                j = 3 * (index if index >= 0 else ~index)
+                x, y, z = vertices[j:j+3]
+                self.assertEqual(z, 0)
+                self.assertEqual(uv[2*i:2*i+2], (0.5+x/200, 0.5+y/400))
+                self.assertEqual(normals[3*i:3*i+3], (0, 0, sign))
+
+    def test_open_cylinder_uv_seam(self):
+        mesh, = self.export("cyl(2,4,segs=8,cap=none)").get("Geometry", "Mesh")
+        self.assertEqual(len(mesh.value("Vertices")), 16 * 3)
+        ids = mesh.value("PolygonVertexIndex")
+        self.assertEqual(len(ids), 16 * 3)
+        uv = mesh["LayerElementUV"].value("UV")
+        for i in range(0, len(uv), 6):
+            u = uv[i:i+6:2]
+            self.assertAlmostEqual(max(u) - min(u), 1 / 8)
+        for vertex in (0, 8):
+            self.assertEqual({uv[2*i] for i, j in enumerate(ids) if j in (vertex, ~vertex)}, {0, 1})
+
     def test_obj_uv_and_material(self):
         (self.folder / "uv.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt .1 .2\nvt .3 .4\nvt .5 .6\nf 1/1 2/2 3/3\n")
         doc = self.export('tri=load("uv.obj") | mat("gold",roughness=0.25,metallic=0.7,alpha=0.4)')
