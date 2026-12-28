@@ -348,11 +348,18 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
                 let jr = rand(rl(i.times(20).plus(15).f64()), lseed) * 2.0 - 1.0;
                 let jy = rand(rl(i.times(20).plus(16).f64()), lseed) * 2.0 - 1.0;
                 let jp = rand(rl(i.times(20).plus(17).f64()), lseed) * 2.0 - 1.0;
+                let l_scale = fmax(rl(1.0) - rl(layer.f64()) * 0.07, rl(0.5));
                 let taper_f = fmax(rl(1.0) - cfg.taper * u, rl(0.1));
-                let sc = fmax(cfg.scale * taper_f * (rl(1.0) + cfg.jitter * 0.3 * jr), rl(1e-6));
-                let lift = if layer > 0 { rl(layer.f64()) * proto_h * sc * 0.4 } else { rl(0.0) };
-                let dest = best_p.add(best_n.mul(lift));
-                let (bx, by, bz) = build_frame(best_n, cfg.flow, cfg.tilt, jy * cfg.jitter * 0.35, jp * cfg.jitter * 0.35, sc);
+                let sc = fmax(cfg.scale * l_scale * taper_f * (rl(1.0) + cfg.jitter * 0.3 * jr), rl(1e-6));
+                let root_off = proto_h * sc * fmin(rl(-0.015) + rl(layer.f64()) * 0.002, rl(0.0));
+                let dest = best_p.add(best_n.mul(root_off));
+                let l_tilt = if layer > 0 && cfg.tilt.abs() > rl(1e-6) {
+                    let sign = if cfg.tilt < rl(0.0) { rl(-1.0) } else { rl(1.0) };
+                    clamp(cfg.tilt - sign * rl(layer.f64()) * 0.07, rl(-1.0), rl(1.0))
+                } else {
+                    cfg.tilt
+                };
+                let (bx, by, bz) = build_frame(best_n, cfg.flow, l_tilt, jy * cfg.jitter * 0.35, jp * cfg.jitter * 0.35, sc);
 
                 let vstart = out.verts.len();
                 let vbase = vstart.u32();

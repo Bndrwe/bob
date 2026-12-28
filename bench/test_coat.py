@@ -139,15 +139,18 @@ class CoatTests(unittest.TestCase):
         script = (
             '_h = sphere(0.4, segs=20, rings=10)\n'
             '_p = cone(0.02, 0.0, 0.08, segs=6)\n'
-            'c = _h | coat(_p, count=60, tilt=0, jitter=0, layers={layers}, seed=11)\n'
+            'c = _h | coat(_p, count=60, tilt=0.65, taper=0, jitter=0, layers={layers}, seed=11)\n'
         )
         d1 = eval_json(script.format(layers=1))["parts"]["c"]
         d2 = eval_json(script.format(layers=2))["parts"]["c"]
         self.assertTrue(d1["watertight"] and d2["watertight"])
         self.assertEqual(d2["tris"], d1["tris"] * 2)
-        span1 = d1["bbox_max"][2] - d1["bbox_min"][2]
-        span2 = d2["bbox_max"][2] - d2["bbox_min"][2]
-        self.assertGreater(span2, span1 + 0.02, "layers > 1 must add outward normal lift")
+        self.assertGreater(d2["surface_area"], d1["surface_area"] * 1.6)
+        # All layers remain rooted on host surface (no floating offset beyond host radius + proto height).
+        max_abs = max(max(abs(v) for v in d2["bbox_min"]), max(abs(v) for v in d2["bbox_max"]))
+        self.assertLessEqual(max_abs, 0.4 + 0.08 + 1e-3, f"floating elements detected: max_abs={max_abs}")
+        # Layer 2 adds distinct overlapping coverage/tilt variation without duplicating layer 1.
+        self.assertNotEqual(d1["bbox_max"], d2["bbox_max"])
 
         # Strict <= 120,000 tri cap + warning.
         cap_script = (
