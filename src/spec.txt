@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease coat unwrap pbr_tex smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease coat unwrap pbr_tex smooth_add smooth_cut drape soft_body phys_bind terrain volume bbox section clearance print assert
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -152,6 +152,7 @@ displace(mode=noise|voronoi|ridged,amp=0.1,scale=1,seed=0,octaves=4,subdivs=0): 
 morph(target,weight=1.0,clamp=false): blendshape to a same-vertex-count mesh or list of (dx,dy,dz) deltas, preserving faces and UVs
 attach(host,at=,anchor="bottom"|"center"|"top"|"origin",align_normal=true,offset=0,rot=(0,0,0),socket=""): snap onto host's closest surface point (default top-center) or onto a rig/pose bone socket
 drape(collider,weights="",steps=8,gravity=9.8,stiffness=0.8,margin=0.004,layers=1) soft_body(collider,weights="",steps=8,gravity=9.8,stiffness=0.85,margin=0.004): NeDO neural/XPBD cloth and soft-body over collider with anti-clipping; collider stays visible without --scene
+phys_bind(kind="soft"|"cloth"|"rigid"|"feather",stiffness=0.8,damping=0.15,mass=1.0,bone=""): tags a part with physics metadata exported as glTF node extras.bob_physics; inherited through mat(), smooth(), decimate(), bind(), inst() and --lods
 scatter(part,count,seed=0,faces=all|top|...): places on its surface, for at=; repair(weld_tol=0,fill_holes=true,fix_winding=true) closes and tidies a loaded mesh
 solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0|deg|true (20)) subdivide(levels=1,smooth=true,crease=0): Catmull-Clark or linear midpoint split (cap 200000 tris); bevel(vertical) rounds a prism's inner corners too
 smooth_mesh(iters=5,lambda=0.5,mu=-0.53): Taubin 1-ring surface smoothing (locks boundary/non-manifold vertices, preserves UVs and volume; unlike smooth(angle=) shading)

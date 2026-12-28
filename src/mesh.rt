@@ -151,6 +151,28 @@ pub struct More {
     /// Where rot() took the axes since the part was made, so that patterns turn with it.
     pub axes: [V3; 3],
     pub fur: Option<Arc<Fur>>,
+    pub phys: Option<Arc<PhysBind>>,
+}
+
+/// Physics binding metadata exported as glTF node `extras.bob_physics` (`0=soft, 1=cloth, 2=rigid, 3=feather`).
+#[derive(Drop, Clone, Debug)]
+pub struct PhysBind {
+    pub kind: u8,
+    pub stiffness: Real,
+    pub damping: Real,
+    pub mass: Real,
+    pub bone: String,
+}
+
+#[inline(never)]
+pub fn phys_kind_name(k: u8) -> &'static str {
+    match k {
+        0 => "soft",
+        1 => "cloth",
+        2 => "rigid",
+        3 => "feather",
+        _ => "soft",
+    }
 }
 
 /// A coat of hair, grass or pile, as fur() was told of it. `render` makes the strands.
@@ -278,15 +300,16 @@ impl Material {
     /// Sets the UVs, and with some `bind` how bind() bent the part.
     #[inline(never)]
     pub fn set(&mut self, bind: Option<Arc<Bind>>, uv: Vec<V3>) {
-        self.keep(bind, Some(uv), self.axes(), None);
+        self.keep(bind, Some(uv), self.axes(), None, None);
     }
 
     #[inline(never)]
-    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>) {
+    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>, phys: Option<Arc<PhysBind>>) {
         let bind = bind.or(self.bind().cloned());
         let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.uv.clone()));
         let fur = fur.or(self.fur().cloned());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur })));
+        let phys = phys.or(self.phys().cloned());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys })));
     }
 
     #[inline(never)]
@@ -296,7 +319,17 @@ impl Material {
 
     #[inline(never)]
     pub fn set_fur(&mut self, f: Fur) {
-        self.keep(None, None, self.axes(), Some(Arc::new(f)));
+        self.keep(None, None, self.axes(), Some(Arc::new(f)), None);
+    }
+
+    #[inline(never)]
+    pub fn phys(&self) -> Option<&Arc<PhysBind>> {
+        self.more.as_ref().and_then(|m| m.phys.as_ref())
+    }
+
+    #[inline(never)]
+    pub fn set_phys(&mut self, p: PhysBind) {
+        self.keep(None, None, self.axes(), None, Some(Arc::new(p)));
     }
 
     /// Notes the turn `m`, for the patterns.
@@ -305,7 +338,7 @@ impl Material {
         let [x, y, z] = self.axes();
         let axes = [m.vector(x), m.vector(y), m.vector(z)];
         if axes != AXES {
-            self.keep(None, None, axes, None);
+            self.keep(None, None, axes, None, None);
         }
     }
 

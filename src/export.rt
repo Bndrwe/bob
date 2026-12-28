@@ -10,6 +10,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::rig::{self, Rig};
 use crate::text::{fail, Fail, is, same as same_text, lower, st, trim, Piece, Quoted, Sep};
+use std::sync::Arc;
 
 /// Render-ready triangle soup with crease-aware vertex normals.
 #[derive(Drop)]
@@ -1056,6 +1057,26 @@ fn material(mt: &Material, scene: Option<&Scene>, pics: &mut Vec<u32>, ext_used:
     mat
 }
 
+/// Writes glTF node `extras.bob_physics` when the part has a `phys_bind()`.
+#[inline(never)]
+fn put_phys(nodes: &mut String, p: Option<&Arc<PhysBind>>) {
+    let Some(pb) = p else { return };
+    put!(
+        *nodes,
+        t!(",\"extras\":{\"bob_physics\":{\"kind\":"),
+        Quoted(phys_kind_name(pb.kind), true),
+        w!(",\"stiffness\":"),
+        Jf(pb.stiffness),
+        w!(",\"damping\":"),
+        Jf(pb.damping),
+        w!(",\"mass\":"),
+        Jf(pb.mass),
+        w!(",\"bone\":"),
+        Quoted(&pb.bone, true),
+        w!("}}")
+    );
+}
+
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
 /// `takes` holds the skeleton of every part that moves with one, pose by pose, at `fps` a second.
 /// `flags`: bit 0 = auto box UVs, bit 1 = MikkTSpace tangents, bit 2 = skip `glb_instances` (LODs).
@@ -1156,7 +1177,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             pi = pi.plus(1);
         }
         if let Some(index) = grp.map(|gi| *emitted.at(gi)).filter(|i| *i < usize::MAX) {
-            put!(nodes, w!(",\"mesh\":"), index, '}');
+            put!(nodes, w!(",\"mesh\":"), index);
+            put_phys(&mut nodes, part.mat.phys());
+            put!(nodes, '}');
             continue;
         }
         let still = take.is_none() && m.mat.uv().is_empty() && (flags & 3) == 0;
@@ -1164,6 +1187,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         let mut sh = if as_one.is_none() { shade(m) } else { Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new() }) };
         if as_one.is_none() && sh.idx.is_empty() {
             // glTF forbids empty accessors: an empty part is a bare named node.
+            put_phys(&mut nodes, part.mat.phys());
             put!(nodes, '}');
             continue;
         }
@@ -1186,6 +1210,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             if let Some(t) = take {
                 put!(nodes, w!(",\"skin\":"), number(&mut skins, t));
             }
+            put_phys(&mut nodes, part.mat.phys());
             put!(nodes, '}');
             put!(meshes, if mi > 0 { "]}," } else { "" }, "{\"name\":", Quoted(name, false), w!(",\"primitives\":["));
             mi = mi.plus(1);

@@ -3861,7 +3861,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex coat");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex coat phys_bind");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4461,6 +4461,32 @@ impl Interp {
                     self.note(words!(m!("coat clamped instances to stay within 120000 tris")));
                 }
                 out
+            }
+            /* phys_bind */ 55 => {
+                let kind = match a.get(1, w!("kind")) {
+                    None => 0usize,
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => which(s, "soft cloth rigid feather"),
+                    Some(_) => usize::MAX,
+                };
+                if kind == usize::MAX {
+                    return Err(m!("phys_bind: kind must be soft, cloth, rigid or feather").fail());
+                }
+                let stiffness = a.num(2, w!("stiffness"), rl(0.8));
+                let damping = a.num(3, w!("damping"), rl(0.15));
+                let mass = a.num(4, w!("mass"), rl(1.0));
+                if !(stiffness.is_finite() && stiffness >= rl(0.0) && stiffness <= rl(1.0)
+                    && damping.is_finite() && damping >= rl(0.0) && damping <= rl(1.0)
+                    && mass.is_finite() && mass > rl(0.0))
+                {
+                    return Err(m!("phys_bind: stiffness and damping must be 0..1, mass > 0").fail());
+                }
+                let bone = match a.get(5, w!("bone")) {
+                    None => String::new(),
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => st(s),
+                    Some(_) => return Err(m!("phys_bind: bone must be a string").fail()),
+                };
+                m.mat.set_phys(PhysBind { kind: kind as u8, stiffness, damping, mass, bone });
+                m
             }
             _ => m,
         }))
