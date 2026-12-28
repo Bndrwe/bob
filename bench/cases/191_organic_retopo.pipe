@@ -1,0 +1,32 @@
+# Organic sculpture passing through subdivide (smooth + linear), smooth_mesh (Taubin) and retopo pipeline.
+# check: all *
+
+# Grounded beveled stone pedestal (z0=0), refined with linear midpoint subdivision.
+pedestal = cyl(0.28, 0.14, segs=24, z0=0)
+  | bevel(all, 0.018, segs=2)
+  | subdivide(levels=1, smooth=false)
+  | mat("marble", color="#d9d4cb", roughness=0.45)
+  | unwrap()
+
+# Organic sculpted form: base union -> remesh -> Catmull-Clark subdivide -> displace -> Taubin smooth_mesh -> retopo.
+_core = join([
+  sphere(0.22, segs=20, rings=12, at=(0, 0, 0.34)),
+  sphere(0.17, segs=18, rings=12, at=(0.06, -0.02, 0.56)),
+  sphere(0.14, segs=18, rings=12, at=(-0.05, 0.03, 0.72)),
+  cyl(0.14, 0.24, segs=18, z0=0.12)
+])
+sculpture = _core
+  | remesh(0.028)
+  | subdivide(levels=1, smooth=true)
+  | displace("noise", amp=0.018, scale=4.5, seed=7, octaves=3)
+  | smooth_mesh(iters=6, lambda=0.5, mu=-0.53)
+  | retopo(target_tris=2400, smooth_iters=4)
+  | align_z0(0.138)
+  | smooth(55)
+  | mat("ceramic", color="#c97a54", roughness=0.38, subsurface=0.25)
+  | unwrap()
+
+light("area", at=(-1.4, -1.8, 2.2), look=(0, 0, 0.45), power=260, size=1.2)
+light("area", at=(1.5, -1.1, 1.5), look=(0, 0, 0.45), power=120, size=0.9)
+camera((0.85, -1.55, 0.72), (0, 0, 0.42), fov=34)
+render(size=(800, 600), spp=32)
