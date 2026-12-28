@@ -44,7 +44,7 @@ const VERSION: &str = "1.3.2";
 const PROJECT_URL: &str = "https://github.com/Bndrwe/bob";
 
 /// Export options outside `Opts` so platform patches keep exact struct context:
-/// bit 0 = `--auto-uv`, bit 1 = `--tangents` (bits 0|1), bit 2 = LOD export.
+/// bit 0 = `--auto-uv`, bit 1 = `--tangents` (bits 0|1), bit 2 = `lod_ef = ef | 4` (LOD export, skip `glb_instances`).
 static EXPORT_FLAGS: AtomicUsize = AtomicUsize::new(0);
 static LOD_RATIOS: Mutex<Vec<Real>> = Mutex::new(Vec::new());
 
@@ -447,8 +447,33 @@ fn parse_include(line: &str) -> Option<&str> {
     rest.get(1..i)
 }
 
+/// Verifies `cand` (if present, including symlinks) canonicalizes inside `root`.
+/// Returns `Ok(true)` if present and confined, `Ok(false)` if absent, `Err(())` on escape.
+#[unconfined]
+#[inline(never)]
+fn confined_in(cand: &str, root: &str) -> Result<bool, ()> {
+    if std::fs::symlink_metadata(cand).is_err() {
+        return Ok(false);
+    }
+    let root_path = if root.is_empty() {
+        std::env::current_dir().map_err(|_| ())?
+    } else {
+        std::path::PathBuf::from(root)
+    };
+    let canon_root = std::fs::canonicalize(&root_path).map_err(|_| ())?;
+    if canon_root.parent().is_none() {
+        return Err(());
+    }
+    let canon_cand = std::fs::canonicalize(cand).map_err(|_| ())?;
+    if canon_cand.starts_with(&canon_root) {
+        Ok(true)
+    } else {
+        Err(())
+    }
+}
+
 /// Resolves `inc` searching `base_dir`, `cwd`, and ancestors up to 6 levels.
-/// Rejects absolute paths, drive letters, backslashes, `..` traversal, and non-`.pipe` files.
+/// Rejects absolute paths, drive letters, backslashes, `..` traversal, symlink escapes, and non-`.pipe` files.
 #[unconfined]
 #[inline(never)]
 fn resolve_include(inc: &str, base_dir: &str) -> Result<(String, Vec<u8>), Fail> {
@@ -466,10 +491,22 @@ fn resolve_include(inc: &str, base_dir: &str) -> Result<(String, Vec<u8>), Fail>
     let mut step = 0usize;
     while !dir.is_empty() && step < 8 {
         calm();
+        if std::fs::canonicalize(&dir).map_or(true, |p| p.parent().is_none()) {
+            break;
+        }
         let mut cand = join_dir(&dir, inc);
-        if let Ok(data) = read_bytes("reading include ", &cand) {
-            free!(dir);
-            return Ok((cand, data));
+        match confined_in(&cand, &dir) {
+            Ok(true) => {
+                if let Ok(data) = read_bytes("reading include ", &cand) {
+                    free!(dir);
+                    return Ok((cand, data));
+                }
+            }
+            Err(()) => {
+                free!(cand, dir);
+                return Err(words!(m!("unsafe include path (must be relative .pipe without ..): "), inc));
+            }
+            Ok(false) => {}
         }
         free!(cand);
         let mut parent = st(dir_of(&dir));
@@ -486,10 +523,23 @@ fn resolve_include(inc: &str, base_dir: &str) -> Result<(String, Vec<u8>), Fail>
     let mut k = 0usize;
     while k < 6 {
         calm();
+        let root = if up.is_empty() { "." } else { up.as_str() };
+        if std::fs::canonicalize(root).map_or(true, |p| p.parent().is_none()) {
+            break;
+        }
         let mut cand = cat!(&up, inc);
-        if let Ok(data) = read_bytes("reading include ", &cand) {
-            free!(up);
-            return Ok((cand, data));
+        match confined_in(&cand, root) {
+            Ok(true) => {
+                if let Ok(data) = read_bytes("reading include ", &cand) {
+                    free!(up);
+                    return Ok((cand, data));
+                }
+            }
+            Err(()) => {
+                free!(cand, up);
+                return Err(words!(m!("unsafe include path (must be relative .pipe without ..): "), inc));
+            }
+            Ok(false) => {}
         }
         free!(cand);
         put!(up, w!("../"));
@@ -1847,7 +1897,7 @@ fn read_bytes(what: &str, path: &str) -> Result<Vec<u8>, Fail> {
 
 /// Reads the files that a glTF names, which are to be beside it, and its parts.
 #[unconfined]
-fn load_gltf(data: &Vec<u8>, f: &mut read::Loaded) {
+fn load_gltf(data: &Vec<u8>, f: &mut read::Loaded, confine: Option<&str>) {
     let (text, bin) = read::gltf_text(data);
     let j = read::Json::new(text);
     let mut files = read::buffers(&j, &mut f.why);
@@ -1861,6 +1911,13 @@ fn load_gltf(data: &Vec<u8>, f: &mut read::Loaded) {
             break;
         }
         let mut p = cat!(f.path.as_str().span(0, f.path.len().minus(base(&f.path).len())), name);
+        if let Some(root) = confine {
+            if confined_in(&p, root).is_err() {
+                put!(f.why, m!(": its data is not beside it: "), name);
+                free!(p);
+                break;
+            }
+        }
         match read_bytes("reading ", &p) {
             Ok(b) => *d = b,
             Err(e) => put!(f.why, w!(": "), *e),
@@ -1874,13 +1931,18 @@ fn load_gltf(data: &Vec<u8>, f: &mut read::Loaded) {
     free!(files);
 }
 
-/// Reads the mesh file at `path`.
+/// Reads the mesh file at `path`. When `confine` is `Some(root)`, blocks symlink escape outside `root`.
 #[unconfined]
 #[inline(never)]
-fn load_file(path: String) -> Result<read::Loaded, Fail> {
+fn load_file(path: String, confine: Option<&str>) -> Result<read::Loaded, Fail> {
     let k = kind(&path, READS);
     if k > 99 {
         return Err(words!(m!("unsupported mesh format: "), path));
+    }
+    if let Some(root) = confine {
+        if confined_in(&path, root).is_err() {
+            return Err(words!("import_mesh: unsafe path '", path, '\''));
+        }
     }
     let mut data = read_bytes("reading ", &path)?;
     let mut all = read::Loaded { path, parts: Vec::new(), unit: String::new(), bad: false, why: String::new(), left: data.len().times(32).plus(1 << 27) };
@@ -1890,7 +1952,7 @@ fn load_file(path: String) -> Result<read::Loaded, Fail> {
         0 | 1 => load_mesh(&data, k == 0, f, &mut m),
         2 | 3 => read::ply(&data, f, &mut m),
         4 => read::mf3(&data, f),
-        _ => load_gltf(&data, f),
+        _ => load_gltf(&data, f, confine),
     }
     // A file of one mesh has it by the name of the file.
     if k < 4 {
@@ -2005,35 +2067,43 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     finish(m, rl(1.0), why);
 }
 
-/// Resolves a validated relative mesh path against the script's folder, falling back to CWD.
+/// Resolves a validated relative path against the script's folder (if present there), falling back to CWD.
+/// Returns `(resolved_path, allowed_root)` where empty `allowed_root` means CWD.
 #[unconfined]
 #[inline(never)]
-fn resolve_mesh_path(script: &str, path: &str) -> String {
+fn resolve_mesh_path(script: &str, path: &str) -> (String, String) {
     if !script.is_empty() && !is(script, "-") {
-        let dir_len = script.len().minus(base(script).len());
-        if dir_len > 0 {
-            let mut cand = cat!(script.span(0, dir_len), path);
-            if std::path::Path::new(&cand).is_file() {
-                return cand;
+        let dir = dir_of(script);
+        if !dir.is_empty() {
+            let mut cand = join_dir(dir, path);
+            if std::fs::symlink_metadata(&cand).is_ok() {
+                return (cand, st(dir));
             }
             free!(cand);
         }
     }
-    st(path)
+    (st(path), String::new())
 }
 
-/// Reads and validates a `.nedo` v1 neural weights file (capped at 2 MB).
+/// Reads and validates a `.nedo` v1 neural weights file (capped at 2 MB), blocking symlink escapes.
 #[unconfined]
 #[inline(never)]
-fn load_nedo(path: String) -> Result<crate::nedo::Model, Fail> {
+fn load_nedo(path: String, script: &str) -> Result<crate::nedo::Model, Fail> {
     if !crate::nedo::safe_nedo_path(&path) {
+        return Err(words!(path, m!(": unsafe weights path")));
+    }
+    let (mut disk, mut root) = resolve_mesh_path(script, &path);
+    if confined_in(&disk, &root).is_err() {
+        free!(disk, root);
         return Err(words!(path, m!(": unsafe weights path")));
     }
     let mut data = Vec::new();
     let cap = (crate::nedo::MAX_NEDO_BYTES.plus(1)) as u64;
-    opened(std::fs::OpenOptions::new().read(true), &path)
+    let res = opened(std::fs::OpenOptions::new().read(true), &disk)
         .and_then(|f| f.take(cap).read_to_end(&mut data))
-        .map_err(|e| io_failed("reading ", &path, &e))?;
+        .map_err(|e| io_failed("reading ", &path, &e));
+    free!(disk, root);
+    res?;
     let r = crate::nedo::parse(path, &data);
     free!(data);
     r
@@ -2052,13 +2122,17 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
         let mut added = false;
         for (path, line, safe) in &wanted {
             if !it.assets.iter().any(|f| is(&f.path, path)) {
-                let disk = if *safe {
+                let mut disk = st(path);
+                let mut root = String::new();
+                if *safe {
                     safe_mesh_path(path).map_err(|e| words!(w!("line "), line, w!(": "), e))?;
-                    resolve_mesh_path(&o.script, path)
-                } else {
-                    st(path)
-                };
-                let mut loaded = load_file(disk).map_err(|e| words!(w!("line "), line, w!(": "), e))?;
+                    let (d, r) = resolve_mesh_path(&o.script, path);
+                    renew(&mut disk, d);
+                    renew(&mut root, r);
+                }
+                let mut loaded = load_file(disk, if *safe { Some(root.as_str()) } else { None })
+                    .map_err(|e| words!(w!("line "), line, w!(": "), e))?;
+                free!(root);
                 if *safe {
                     loaded.path = st(path);
                 }
@@ -2068,7 +2142,7 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
         }
         for (path, line) in &wanted_w {
             if !it.weights.iter().any(|w| is(&w.path, path)) {
-                it.weights.put(load_nedo(st(path)).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
+                it.weights.put(load_nedo(st(path), &o.script).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
                 added = true;
             }
         }
@@ -2170,7 +2244,7 @@ fn run_all(o: &mut Opts) -> Result<(), Fail> {
 /// `bob inspect`: checks of each part of a mesh file, exact ones with `json`.
 #[unconfined]
 fn inspect(path: &str, json: bool) -> Result<(), Fail> {
-    let f = load_file(st(path))?;
+    let f = load_file(st(path), None)?;
     let one = f.parts.len() == 1 && kind(path, READS) < 4;
     let (mut out, mut sep) = (String::new(), if json { t!("{\"ok\":true,\"parts\":{").text() } else { String::new() });
     for (name, m) in &f.parts {

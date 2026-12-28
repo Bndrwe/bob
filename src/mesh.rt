@@ -1743,10 +1743,10 @@ pub fn make_branch(seed: Real, depth: usize, h: Real, r: Real, spread: Real, tap
     let mut out = Mesh::new();
     let max_limbs = 512usize.min(120000usize.over(segs.times(20)));
     let mut unit_ring = circle(rl(1.0), segs);
-    // Queue items: (p0, dir, len, r0, lvl, id)
-    let mut q: Vec<(V3, V3, Real, Real, usize, u64)> = room(max_limbs.min(64));
+    // Queue items: (p0, dir, len, r0, lvl, id, is_root)
+    let mut q: Vec<(V3, V3, Real, Real, usize, u64, bool)> = room(max_limbs.min(64));
     let mut next_id: u64 = 1;
-    q.put((V3::zero(), vf(0.0, 0.0, 1.0), h, r, 0, 0));
+    q.put((V3::zero(), vf(0.0, 0.0, 1.0), h, r, 0, 0, false));
     if roots > 0 {
         let rlvl = if depth > 1 { depth.minus(1) } else { depth };
         let mut i = 0;
@@ -1760,7 +1760,7 @@ pub fn make_branch(seed: Real, depth: usize, h: Real, r: Real, spread: Real, tap
             let rp0 = v3(az.cos() * r * 0.3, az.sin() * r * 0.3, r * 0.15);
             let rlen = h * (0.28 + 0.14 * branch_rand(rb.wrapping_add(3), seed));
             let rr0 = r * (0.48 + 0.16 * branch_rand(rb.wrapping_add(4), seed));
-            q.put((rp0, rdir, rlen, rr0, rlvl, rid));
+            q.put((rp0, rdir, rlen, rr0, rlvl, rid, true));
             i = i.up();
         }
     }
@@ -1770,7 +1770,7 @@ pub fn make_branch(seed: Real, depth: usize, h: Real, r: Real, spread: Real, tap
     let mut head = 0;
     while head < q.len() {
         calm();
-        let (p0, dir, len, r0, lvl, id) = *q.at(head);
+        let (p0, dir, len, r0, lvl, id, is_root) = *q.at(head);
         head = head.up();
         let dir = dir.norm();
         let r1 = fmax(r0 * taper, r_min);
@@ -1815,13 +1815,24 @@ pub fn make_branch(seed: Real, depth: usize, h: Real, r: Real, spread: Real, tap
                 let az = az0 + rl(i.f64()) * 2.39996 + (branch_rand(cb.wrapping_add(1), seed) - 0.5) * 0.45;
                 let tilt = clamp(spread + (branch_rand(cb.wrapping_add(2), seed) - 0.5) * 0.25, rl(0.0), rl(1.5));
                 let local = v3(tilt.sin() * az.cos(), tilt.sin() * az.sin(), tilt.cos());
-                let cdir = if tip_dir.z <= rl(-0.9999) {
+                let mut cdir = if tip_dir.z <= rl(-0.9999) {
                     v3(local.x, -local.y, -local.z)
                 } else {
                     turn(local, vf(0.0, 0.0, 1.0), tip_dir)
-                };
+                }.norm();
+                if is_root && cdir.z > rl(-0.15) {
+                    let z = rl(-0.15);
+                    let xy = (rl(1.0) - z * z).sqrt();
+                    let h2 = cdir.x * cdir.x + cdir.y * cdir.y;
+                    if h2 > rl(1e-12) {
+                        let s = xy / h2.sqrt();
+                        cdir = v3(cdir.x * s, cdir.y * s, z);
+                    } else {
+                        cdir = v3(xy * az.cos(), xy * az.sin(), z);
+                    }
+                }
                 let clen = len * clamp(taper + (branch_rand(cb.wrapping_add(3), seed) - 0.5) * 0.16, rl(0.45), rl(0.92));
-                q.put((q3, cdir, clen, r1, lvl.up(), cid));
+                q.put((q3, cdir, clen, r1, lvl.up(), cid, is_root));
                 i = i.up();
             }
         }

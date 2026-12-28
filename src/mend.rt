@@ -160,6 +160,32 @@ fn ridged(p: V3, oct: usize) -> Real {
     s / (1.0 - 2.0 * a)
 }
 
+#[inline(never)]
+fn fold_coord(x: Real) -> Real {
+    if !x.is_finite() {
+        rl(0.0)
+    } else if x.abs() > rl(1e6) {
+        let r = x - (x / 1e6).floor() * 1e6;
+        if r.is_finite() { r } else { rl(0.0) }
+    } else {
+        x
+    }
+}
+
+/// Safely maps `c * scale + off` into the finite precision domain of 3D noise without overflowing.
+#[inline(never)]
+fn noise_axis(c: Real, scale: Real, off: Real) -> Real {
+    let mut x = c * scale + off;
+    if !x.is_finite() || x.abs() > rl(1e7) {
+        let sc = if scale.is_finite() { clamp(scale, rl(-1e6), rl(1e6)) } else { rl(0.0) };
+        x = fold_coord(c) * sc + fold_coord(off);
+        if !x.is_finite() || x.abs() > rl(1e7) {
+            x = fold_coord(x);
+        }
+    }
+    if x.is_finite() { x } else { rl(0.0) }
+}
+
 /// Moves each point of m along its normal by up to `amp`, using 3D noise (0), voronoi (1) or
 /// ridged multifractal (2) with features of about 1 / `scale`. With `n`, edges are first cut to no
 /// more than an n-th of the size.
@@ -183,16 +209,24 @@ pub fn displace(m: BoxMesh, mode: usize, amp: Real, scale: Real, seed: Real, oct
             *c = c.add_far(&d);
         }
     }
-    let off = vf(17.17, 31.31, 7.77).mul(seed);
+    let safe_seed = if seed.is_finite() { seed } else { rl(0.0) };
+    let off = vf(17.17, 31.31, 7.77).mul(safe_seed);
     o.hold();
     for (p, d) in o.verts.iter_mut().zip(&normals) {
-        let q = p.mul_far(scale).add(off);
-        let val = match mode {
+        let q = v3(noise_axis(p.x, scale, off.x), noise_axis(p.y, scale, off.y), noise_axis(p.z, scale, off.z));
+        let raw = match mode {
             1 => voronoi(q),
             2 => ridged(q, octaves),
             _ => fbm(q, octaves),
         };
-        *p = p.add_far(&d.norm().mul_far(amp * (val * 2.0 - 1.0)));
+        let val = if raw.is_finite() { clamp(raw, rl(0.0), rl(1.0)) } else { rl(0.5) };
+        let step = amp * (val * 2.0 - 1.0);
+        if step.is_finite() {
+            let np = p.add_far(&d.norm().mul_far(step));
+            if np.x.is_finite() && np.y.is_finite() && np.z.is_finite() {
+                *p = np;
+            }
+        }
     }
     free!(normals);
     o.drape(None);
