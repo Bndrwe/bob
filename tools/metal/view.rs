@@ -465,34 +465,53 @@ fn stamps(paths: &[PathBuf]) -> Vec<(Option<SystemTime>, u64)> {
 
 const WATCHED_EXTS: &[&str] = &[".stl", ".obj", ".ply", ".off", ".3mf", ".glb", ".gltf", ".hdr", ".png", ".pipe"];
 
+fn scan_strings(src: &str, mut visit: impl FnMut(&str)) -> bool {
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            q @ (b'"' | b'\'') => {
+                let start = i + 1;
+                i = start;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    return false;
+                }
+                visit(&src[start..i]);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
+fn add_input(v: &mut Vec<PathBuf>, s: &str) {
+    if !s.contains(['\n', '\r'])
+        && WATCHED_EXTS.iter().any(|x| s.len() > x.len() && s.as_bytes()[s.len() - x.len()..].eq_ignore_ascii_case(x.as_bytes()))
+    {
+        let p = PathBuf::from(s);
+        if !v.contains(&p) {
+            v.push(p);
+        }
+    }
+}
+
 /// Image and mesh files the script names in quotes: editing one reloads the scene too.
 fn inputs(src: &str) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    for line in src.lines() {
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'#' => break,
-                q @ (b'"' | b'\'') => {
-                    let start = i + 1;
-                    i = start;
-                    while i < bytes.len() && bytes[i] != q {
-                        i += 1;
-                    }
-                    if i < bytes.len() {
-                        let s = &line[start..i];
-                        if WATCHED_EXTS.iter().any(|x| s.len() > x.len() && s.as_bytes()[s.len() - x.len()..].eq_ignore_ascii_case(x.as_bytes())) {
-                            let p = PathBuf::from(s);
-                            if !v.contains(&p) {
-                                v.push(p);
-                            }
-                        }
-                        i += 1;
-                    }
-                }
-                _ => i += 1,
-            }
+    if !scan_strings(src, |s| add_input(&mut v, s)) {
+        // Malformed source with an unterminated quote: recover line-by-line.
+        v.clear();
+        for line in src.lines() {
+            let _ = scan_strings(line, |s| add_input(&mut v, s));
         }
     }
     v
@@ -812,8 +831,11 @@ j = "shared.pipe"
 # don't watch "commented.glb" or 'commented.png'
 k = ".glb"
 note = "readme.md"
-broken = "unclosed.glb
-l = load("after_unclosed.png")
+multi = "line 1
+# not a comment, don't reset
+line 2"; l = load("after_multiline.glb")
+multi2 = 'single
+line'; m = load('after_single_multiline.obj')
 "#;
         let got: Vec<String> = inputs(src).into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
         assert_eq!(
@@ -829,9 +851,16 @@ l = load("after_unclosed.png")
                 "albedo.png",
                 "bump.HDR",
                 "shared.pipe",
-                "after_unclosed.png",
+                "after_multiline.glb",
+                "after_single_multiline.obj",
             ]
         );
+    }
+
+    #[test]
+    fn inputs_recovers_line_by_line_on_unterminated_quote() {
+        let src = "broken = \"unclosed.glb\nl = load(\"after_unclosed.png\")\n";
+        assert_eq!(inputs(src), vec![PathBuf::from("after_unclosed.png")]);
     }
 
     #[test]
