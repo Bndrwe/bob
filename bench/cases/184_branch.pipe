@@ -1,0 +1,5 @@
+# procedural branch() trees with multiple seeds, roots and placement
+# check: all *
+oak = branch(seed=1, depth=4, h=2.2, r=0.14, spread=0.58, taper=0.68, twist=0.25, forks=2, segs=6, roots=5, z0=0) | mat("walnut")
+sapling = branch(seed=7, depth=3, h=1.4, r=0.08, spread=0.45, taper=0.7, twist=0.35, forks=3, segs=6, roots=3, z0=0, at=(2.6, -0.6, 0)) | mat("wood")
+gnarled = branch(seed=42, depth=4, h=1.8, r=0.11, spread=0.72, taper=0.65, twist=0.5, forks=2, segs=8, roots=4, z0=0, at=(-2.5, 0.5, 0)) | mat("walnut", color="#5a3d28")
