@@ -2109,16 +2109,41 @@ fn load_nedo(path: String, script: &str) -> Result<crate::nedo::Model, Fail> {
     r
 }
 
-/// Evaluates the script, reading mesh files it asks for into `it.assets` and `.nedo` weights
-/// into `it.weights`, rerunning until every requested file is loaded.
+/// Reads and validates a 2D PNG image (capped at 4 MB), blocking symlink escapes.
+#[unconfined]
+#[inline(never)]
+fn load_png2d(path: String, script: &str) -> Result<crate::art2d::ArtImg, Fail> {
+    if !crate::art2d::safe_png_path(&path) {
+        return Err(words!(path, m!(": unsafe PNG path")));
+    }
+    let (mut disk, mut root) = resolve_mesh_path(script, &path);
+    if confined_in(&disk, &root).is_err() {
+        free!(disk, root);
+        return Err(words!(path, m!(": unsafe PNG path")));
+    }
+    let mut data = Vec::new();
+    let cap = (crate::art2d::MAX_PNG_BYTES.plus(1)) as u64;
+    let res = opened(std::fs::OpenOptions::new().read(true), &disk)
+        .and_then(|f| f.take(cap).read_to_end(&mut data))
+        .map_err(|e| io_failed("reading ", &path, &e));
+    free!(disk, root);
+    res?;
+    let r = crate::art2d::decode_png_rgba(path, &data);
+    free!(data);
+    r
+}
+
+/// Evaluates the script, reading mesh files it asks for into `it.assets`, `.nedo` weights
+/// into `it.weights` and 2D PNGs into `it.art2d`, rerunning until every requested file is loaded.
 #[unconfined]
 #[inline(never)]
 fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) -> Result<(), Fail> {
     let mut rounds = 0;
     let mut res = eval_at(it, src, o, f, n, fps);
-    while (!it.missing_assets.is_empty() || !it.missing_weights.is_empty()) && rounds < 1000 {
+    while (!it.missing_assets.is_empty() || !it.missing_weights.is_empty() || !it.missing_art2d.is_empty()) && rounds < 1000 {
         let wanted = std::mem::take(&mut it.missing_assets);
         let wanted_w = std::mem::take(&mut it.missing_weights);
+        let wanted_a = std::mem::take(&mut it.missing_art2d);
         let mut added = false;
         for (path, line, safe) in &wanted {
             if !it.assets.iter().any(|f| is(&f.path, path)) {
@@ -2143,6 +2168,12 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
         for (path, line) in &wanted_w {
             if !it.weights.iter().any(|w| is(&w.path, path)) {
                 it.weights.put(load_nedo(st(path), &o.script).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
+                added = true;
+            }
+        }
+        for (path, line) in &wanted_a {
+            if !it.art2d.iter().any(|im| is(&im.path, path)) {
+                it.art2d.put(load_png2d(st(path), &o.script).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
                 added = true;
             }
         }
