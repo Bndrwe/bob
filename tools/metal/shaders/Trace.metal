@@ -81,6 +81,7 @@ inline LightSample emissive_sample(const thread Scene &sc, float3 p, thread Rng 
 // The light of one source on the surface, if nothing is in the way along wi up to dist.
 inline float3 direct_sample(const thread Scene &sc, const thread Mat &m, float3 p,
                             float3 n, float3 ng, float3 wo, float3 probs,
+                            float trans_w, float3 trans_tint,
                             thread Rng &rng, uint index, thread float3 &wi, thread float &dist) {
     LightSample ls;
     if (index < sc.cfg->counts.y) {
@@ -99,7 +100,13 @@ inline float3 direct_sample(const thread Scene &sc, const thread Mat &m, float3 
     // Light reaches a strand from all round, and no way that it scatters has a density.
     if (m.strand) return ls.dist > 0.0f ? strand_light(m, wo, ls.wi) * ls.radiance : float3(0.0f);
 #endif
-    if (ls.dist <= 0.0f || dot(ls.wi,ng) <= 0.0f) return 0.0f;
+    if (ls.dist <= 0.0f) return 0.0f;
+    float side = dot(ls.wi, ng);
+    if (side <= 0.0f) {
+        if (trans_w <= 0.0f || side >= 0.0f) return 0.0f;
+        float nl = -side;
+        return trans_tint * (trans_w * nl / PI) * ls.radiance;
+    }
     float3 f = eval_opaque(m, n, wo, ls.wi);
     if (max3(f) <= 0.0f) return 0.0f;
     float weight = ls.pdf > 0.0f ? power_heuristic(ls.pdf, pdf_opaque(m,n,wo,ls.wi,probs)) : 1.0f;
@@ -316,6 +323,7 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
         m = strand_material(sc, s);
     } else {
         m = material_at(sc, raw, s.p, n, s.tri, d, fp, travel * cfg.params.z);
+        m.base *= s.ao;
         m.strand = false;
 #ifdef BOB_AIR
         m.flake = false;
@@ -324,6 +332,7 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
     }
 #else
     Mat m = material_at(sc, raw, s.p, n, s.tri, d, fp, travel * cfg.params.z);
+    m.base *= s.ao;
 #endif
     if (blur > 0.0f && m.transmission <= 0.0f) {
         m.rough = max(m.rough,blur);
@@ -443,9 +452,25 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
     }
 
     if (guide) tint *= mix(float3(m.f0), m.base, m.metallic);
-    if (raw.fx.w > 0.0f && s.front && max3(raw.sssRadius.xyz) > travel * cfg.params.z * 4.0f && !scatter(sc,raw,m,s,n,wo,beta,rng)) return false;
+#ifdef BOB_FUR
+    bool thin_sss = ds && raw.fx.w > 0.0f && !m.strand;
+#else
+    bool thin_sss = ds && raw.fx.w > 0.0f;
+#endif
+    float trans_w = 0.0f;
+    float3 trans_tint = float3(0.0f);
+    if (thin_sss) {
+        trans_w = clamp(raw.fx.w, 0.0f, 0.5f) * (1.0f - m.metallic);
+        trans_tint = max3(raw.sssColor.xyz) > 0.0f
+            ? raw.sssColor.xyz * s.ao
+            : float3(min(m.base.x * 1.15f, 1.0f), min(m.base.y * 1.10f, 1.0f), m.base.z * 0.70f);
+        m.base *= 1.0f - trans_w;
+    } else if (raw.fx.w > 0.0f && s.front && max3(raw.sssRadius.xyz) > travel * cfg.params.z * 4.0f && !scatter(sc,raw,m,s,n,wo,beta,rng)) {
+        return false;
+    }
     float3 probs = lobe_probs(m,dot(n,wo));
     float3 po = s.p + s.ng * epsilon_at(s.p);
+    float3 po_back = s.p - s.ng * epsilon_at(s.p);
 #ifdef BOB_FUR
     // Deep in fur one light, picked at random, stands for all.
     uint lights = cfg.counts.y, pick = 0u;
@@ -490,16 +515,35 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
 #ifdef BOB_FUR
         if (few && j < lights && j != pick) continue;
 #endif
-        float3 light = beta * direct_sample(sc,m,s.p,n,s.ng,wo,probs,rng,j,way,dist);
+        float3 light = beta * direct_sample(sc,m,s.p,n,s.ng,wo,probs,trans_w,trans_tint,rng,j,way,dist);
 #ifdef BOB_FUR
         if (few && j < lights) light *= float(lights);
 #endif
         if (max3(light) <= 0.0f) continue;
-        light *= visibility(sc, po, way, dist);
+        light *= visibility(sc, dot(way, s.ng) < 0.0f ? po_back : po, way, dist);
         // One light in place of many counts for them only after the limit.
         if (max3(light) > 0.0f) L += limit_energy(light, bounce >= 1 ? cfg.params.y : 0.0f) * many;
     }
 
+    if (trans_w > 0.0f) {
+        if (rng.f() < trans_w) {
+            float2 u = rng.pair();
+            blur = 0.6f;
+            beta *= trans_tint;
+            pdf = 0.0f;
+            opaque = true;
+            o = po_back;
+            d = cosine_sample(-s.ng, u.x, u.y);
+            if (++bounce > 3) {
+                float q = clamp(max3(beta), 0.05f, 0.95f);
+                if (rng.f() > q) return false;
+                beta /= q;
+            }
+            beta = limit_energy(beta, 20.0f);
+            return true;
+        }
+        beta /= 1.0f - trans_w;
+    }
     float r = rng.f();
     float3 wi;
 #ifdef BOB_FUR

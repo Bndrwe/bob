@@ -1,9 +1,11 @@
-// Foliage AAA utilities: spherical canopy normal transfer, inner ambient occlusion, and wind weights.
+// Foliage AAA utilities: spherical canopy normal transfer, inner ambient occlusion, wind weights,
+// and rooted 3D leaf cluster cards (`canopy_cards`) at branch tips.
 
 use crate::at::{At, AtMut};
-use crate::conv::{Strict, ToF64, ToI64, ToUsize};
+use crate::conv::{Strict, ToF64, ToI64, ToU32, ToUsize};
 use crate::math::*;
-use crate::mesh::Mesh;
+use crate::mesh::{BoxMesh, Mesh};
+use crate::text::Fail;
 
 /// Clamps `x` to `[0, 1]` and quantizes to `0..=255`.
 #[inline(never)]
@@ -159,4 +161,173 @@ pub fn wind_weights(m: &mut Mesh, trunk_h: Real, sway: Real, flutter: Real, seed
         i = i.up();
     }
     m.mat.set_vcol(out_vcol);
+}
+
+const MAX_CANOPY_TRIS: usize = 120_000;
+
+/// Deterministic `[0, 1]` hash for leaf cluster card jitter.
+#[inline(always)]
+fn card_rand(seed: u32, tip_id: u32, card_i: u32, salt: u32) -> Real {
+    let h = hash32(
+        seed.wrapping_mul(0x9e37_79b9)
+            ^ tip_id.wrapping_mul(0x85eb_ca6b)
+            ^ card_i.wrapping_mul(0xc2b2_ae35)
+            ^ salt.wrapping_mul(0x27d4_eb2d),
+    );
+    rl((h >> 8).f64() * (1.0 / 16_777_216.0))
+}
+
+/// Generates 3D rooted curved/V-folded 2x2-quad leaf cluster cards at host `More::tips`
+/// (`lvl >= min_level`, default `max_lvl - 1..=max_lvl`), with lockstep per-card `[0,1]^2` UVs.
+/// Stem base `(u=0.5, v=0)` is rooted at `tip.pos - tip.dir * (0.08 * size)` (0 floating cards).
+#[inline(never)]
+pub fn make_canopy_cards(
+    host: &Mesh,
+    cards: usize,
+    size: Real,
+    spread: Real,
+    curve: Real,
+    droop: Real,
+    min_level: Option<u32>,
+    seed: Real,
+) -> Result<(BoxMesh, bool), Fail> {
+    let tips = host.mat.tips();
+    if tips.is_empty() {
+        return Err(m!("canopy_cards: host mesh has no branch tips (use branch())").fail());
+    }
+    let mut max_lvl = 0u32;
+    for t in tips {
+        if t.level > max_lvl {
+            max_lvl = t.level;
+        }
+    }
+    let lvl_cut = min_level.unwrap_or_else(|| max_lvl.saturating_sub(1));
+    let mut match_cnt = 0usize;
+    for t in tips {
+        if t.level >= lvl_cut {
+            match_cnt = match_cnt.up();
+        }
+    }
+    if match_cnt == 0 {
+        return Err(m!("canopy_cards: no branch tips at or above min_level").fail());
+    }
+    let sbits = (seed + 0.0).get().to_bits();
+    let seed_u32 = hash32((sbits as u32) ^ ((sbits >> 32) as u32));
+    let cards = cards.clamp(1, 6);
+    let est_cards = match_cnt.times(cards).min(MAX_CANOPY_TRIS / 8);
+    let mut out = Mesh::new();
+    let mut uv_soup: Vec<V3> = room(est_cards.times(48));
+    let mut tri_count = 0usize;
+    let mut capped = false;
+    let golden = rl(2.399_963_229_728_653);
+
+    for tip in tips {
+        calm();
+        if tip.level < lvl_cut {
+            continue;
+        }
+        let f_l2 = tip.dir.len2();
+        let fwd = if f_l2 > rl(1e-24) && f_l2.is_finite() {
+            tip.dir.mul(rl(1.0) / f_l2.sqrt())
+        } else {
+            vf(0.0, 0.0, 1.0)
+        };
+        let ref_up = if fwd.z.abs() < rl(0.95) { vf(0.0, 0.0, 1.0) } else { vf(1.0, 0.0, 0.0) };
+        let t0 = ref_up.cross(fwd).norm_in();
+        let b0 = fwd.cross(t0).norm_in();
+        let tip_phase = card_rand(seed_u32, tip.id, 99, 1) * rl(6.283_185_307_179_586);
+        let root = tip.pos.sub(fwd.mul(rl(0.08) * size));
+
+        let mut ci = 0usize;
+        while ci < cards {
+            if tri_count.plus(8) > MAX_CANOPY_TRIS {
+                capped = true;
+                break;
+            }
+            let r_az = card_rand(seed_u32, tip.id, ci as u32, 2);
+            let r_tilt = card_rand(seed_u32, tip.id, ci as u32, 3);
+            let r_roll = card_rand(seed_u32, tip.id, ci as u32, 4);
+            let r_sz = card_rand(seed_u32, tip.id, ci as u32, 5);
+            let az = tip_phase + rl(ci.f64()) * golden + (r_az - 0.5) * 0.45;
+            let tilt = if cards == 1 {
+                clamp(spread * (rl(0.30) + rl(0.35) * r_tilt), rl(0.0), rl(1.42))
+            } else if ci == 0 && cards >= 3 {
+                clamp(spread * (rl(0.28) + rl(0.30) * r_tilt), rl(0.0), rl(1.20))
+            } else {
+                let frac = rl(ci.f64()) / rl(cards.minus(1).f64());
+                clamp(spread * (rl(0.68) + rl(0.52) * frac) + (r_tilt - 0.5) * 0.28, rl(0.0), rl(1.48))
+            };
+            let (ca, sa) = (az.cos(), az.sin());
+            let radial = t0.mul(ca).add(b0.mul(sa));
+            let tan_az = b0.mul(ca).sub(t0.mul(sa));
+            let axis_v = fwd.mul(tilt.cos()).add(radial.mul(tilt.sin())).norm_in();
+            let out_n = tan_az.cross(axis_v).norm_in();
+            let roll = (r_roll - 0.5) * 1.10 + (if ci % 2 == 0 { rl(0.32) } else { rl(-0.32) });
+            let axis_u = tan_az.mul(roll.cos()).add(out_n.mul(roll.sin())).norm_in();
+            let axis_n = axis_u.cross(axis_v).norm_in();
+            let card_l = size * (rl(0.84) + rl(0.32) * r_sz);
+            let card_w = card_l * rl(0.92);
+
+            let base = out.verts.len();
+            let mut pts = [V3::zero(); 9];
+            let mut uvs = [V3::zero(); 9];
+            let mut iv = 0usize;
+            while iv < 3 {
+                let v = rl(iv.f64()) * 0.5;
+                let arch = curve * card_l * (v * (rl(1.0) - v) * 2.2 - rl(0.35) * v * v);
+                let drop = droop * card_l * v * v;
+                let mut iu = 0usize;
+                while iu < 3 {
+                    let u = rl(iu.f64()) * 0.5;
+                    let su = u - 0.5;
+                    let vfold = curve * card_w * (su.abs() * 2.0) * (rl(0.25) + rl(0.75) * v) * 0.45;
+                    let p = root
+                        .add(axis_v.mul(v * card_l))
+                        .add(axis_u.mul(su * card_w))
+                        .add(axis_n.mul(arch + vfold))
+                        .add(v3(rl(0.0), rl(0.0), -drop));
+                    let k = iv.times(3).plus(iu);
+                    pts[k] = p;
+                    uvs[k] = v3(u, v, rl(1.0));
+                    out.add_vert(p);
+                    iu = iu.up();
+                }
+                iv = iv.up();
+            }
+            let mut qv = 0usize;
+            while qv < 2 {
+                let mut qu = 0usize;
+                while qu < 2 {
+                    let i00 = qv.times(3).plus(qu);
+                    let i10 = i00.plus(1);
+                    let i01 = i00.plus(3);
+                    let i11 = i01.plus(1);
+                    let tris_q = if qu == 0 {
+                        [[i00, i10, i11], [i00, i11, i01]]
+                    } else {
+                        [[i00, i10, i01], [i10, i11, i01]]
+                    };
+                    for [a, b, c] in tris_q {
+                        out.tri(base.plus(a).u32(), base.plus(b).u32(), base.plus(c).u32());
+                        uv_soup.put(pts[a]);
+                        uv_soup.put(pts[b]);
+                        uv_soup.put(pts[c]);
+                        uv_soup.put(uvs[a]);
+                        uv_soup.put(uvs[b]);
+                        uv_soup.put(uvs[c]);
+                    }
+                    qu = qu.up();
+                }
+                qv = qv.up();
+            }
+            tri_count = tri_count.plus(8);
+            ci = ci.up();
+        }
+        if capped {
+            break;
+        }
+    }
+    out.mat.set(None, uv_soup);
+    out.smooth = rl(50.0);
+    Ok((out, capped))
 }

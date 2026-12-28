@@ -53,6 +53,7 @@ struct TriAttr {
     n2: V3,
     mat: u32,
     edge: u32, // rounded-edge record (Ctx::edges), u32::MAX = none
+    ao: u32,   // packed per-vertex Inner AO: a0 | (a1 << 8) | (a2 << 16) (0x00ff_ffff = 1.0)
 }
 
 #[derive(Clone, Copy)]
@@ -2443,7 +2444,7 @@ impl<'a> Ctx<'a> {
     #[inline(never)]
     fn hair(&self, s: &Surf) -> Mat {
         let flying = s.on.0 == AIR;
-        let at = if flying { &TriAttr { n0: V3::zero(), n1: V3::zero(), n2: V3::zero(), mat: 0, edge: 0 } } else { self.hair.attrs.at(s.on.0.minus(STRAND)) };
+        let at = if flying { &TriAttr { n0: V3::zero(), n1: V3::zero(), n2: V3::zero(), mat: 0, edge: 0, ao: 0x00ff_ffff } } else { self.hair.attrs.at(s.on.0.minus(STRAND)) };
         Mat {
             // Lamps and the sun glint on a flake's many faces.
             base: if flying { V3::splat(rl(if self.env.img.is_none() { 2.5 } else { 1.0 })) } else { bright(at.n2.lerp(unpack(at.edge), s.on.1)) },
@@ -2659,6 +2660,9 @@ struct Here<'a> {
     ng: V3,
     wo: V3,
     p: V3,
+    pb: V3,
+    trans_w: Real,
+    trans_tint: V3,
     lp: (Real, Real, Real),
     beta: V3,
     bounce: usize,
@@ -2669,9 +2673,20 @@ struct Here<'a> {
 #[inline(never)]
 fn send(c: &Ctx, s: &Here, ls: &LightSample, many: Real, rng: &mut Rng, st: &mut Stack) -> V3 {
     let zero = V3::zero();
-    // Light reaches a strand from all round.
-    if ls.wi.dot(s.ng) <= rl(if s.m.lam > 1 { -2.0 } else { 0.0 }) {
-        return zero;
+    // Light reaches a strand from all round; thin-sheet translucency transmits back-side direct lights.
+    let side = ls.wi.dot(s.ng);
+    if side <= rl(if s.m.lam > 1 { -2.0 } else { 0.0 }) {
+        if s.trans_w <= rl(0.0) || side >= rl(0.0) {
+            return zero;
+        }
+        let nl = -side;
+        let f = s.trans_tint.mul(s.trans_w * nl * (1.0 / PI));
+        let v = s.beta.hadamard(f).hadamard(ls.radiance);
+        let more = worth(c, v.mul(many), s.bounce, s.fur, rng);
+        if more <= rl(0.0) {
+            return zero;
+        }
+        return acc(zero, v.hadamard(shadow(c, s.pb, ls.wi, ls.dist, st).mul(more)), s.bounce >= 1, c.clamp);
     }
     let (f, of) = eval_opaque(s.m, s.n, s.wo, ls.wi);
     if f.max_comp() <= rl(0.0) {
@@ -2827,6 +2842,15 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             far = travel;
         }
         let (mut m, n) = if s.on.0 < STRAND { c.material(s.mat, s.p, s.n, s.on, d, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix) } else { (c.hair(&s), s.n) };
+        let mut hit_ao = rl(1.0);
+        if s.on.0 < STRAND && c.ground.map_or(true, |(_, gm)| s.mat != gm) {
+            let aop = (*c.bvh.attrs.at(s.on.0)).ao;
+            if aop != 0x00ff_ffff {
+                let bw = 1.0 - s.on.1 - s.on.2;
+                hit_ao = (rl((aop & 255).f64()) * bw + rl(((aop >> 8) & 255).f64()) * s.on.1 + rl(((aop >> 16) & 255).f64()) * s.on.2) * (1.0 / 255.0);
+                m.base = m.base.mul(hit_ao);
+            }
+        }
         let n = if c.air.wet > rl(0.0) && m.lam == 0 { wet(&c.air, &mut m, s.p, n) } else { n };
         // Light reaches a strand from all round.
         let back = if m.lam > 1 { rl(-2.0) } else { rl(0.0) };
@@ -2958,7 +2982,18 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             tint = tint.hadamard(V3::splat(m.f0).lerp(m.base, m.metallic));
         }
         let (mut m, mut n, mut wo, mut sp, mut sng) = (m, n, wo, s.p, s.ng);
-        if raw.sss > rl(0.0) && s.front && raw.sss_radius.max_comp() > travel * c.pix * 4.0 {
+        let thin_sss = raw.double_sided && raw.sss > rl(0.0) && m.lam < 2;
+        let mut trans_w = rl(0.0);
+        let mut trans_tint = V3::zero();
+        if thin_sss {
+            trans_w = clamp(raw.sss, rl(0.0), rl(0.5)) * (1.0 - m.metallic);
+            trans_tint = if raw.sss_color.max_comp() > rl(0.0) {
+                raw.sss_color.mul(hit_ao)
+            } else {
+                v3(fmin(m.base.x * 1.15, rl(1.0)), fmin(m.base.y * 1.10, rl(1.0)), m.base.z * 0.70)
+            };
+            m.base = m.base.mul(1.0 - trans_w);
+        } else if raw.sss > rl(0.0) && s.front && raw.sss_radius.max_comp() > travel * c.pix * 4.0 {
             // Subsurface, where a pixel is fine enough to show it: half the time the light goes in and walks (weight 2 x the diffuse
             // share), else the surface keeps only its gloss and the non-subsurface diffuse.
             let sw = clamp(raw.sss, rl(0.0), rl(1.0)) * (1.0 - m.metallic);
@@ -2995,6 +3030,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         let lp = lobe_probs(&m, n.dot(wo));
         let eps = 1e-5 * (1.0 + sp.len());
         let po = sp.add(sng.mul(eps));
+        let pb = sp.sub(sng.mul(eps));
         // Deep in fur one light, picked at random, stands for all. Of more than four, one or, straight from
         // the camera, six do, picked by what they may give.
         let all = c.lights.len();
@@ -3007,7 +3043,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             }
         }
         let mark = if few || picks < all { rng.f() } else { rl(0.0) };
-        let here = Here { m: &m, n, ng: sng, wo, p: po, lp, beta, bounce, fur };
+        let here = Here { m: &m, n, ng: sng, wo, p: po, pb, trans_w, trans_tint, lp, beta, bounce, fur };
         let mut i = 0;
         while i < picks {
             let (mut k, mut many) = (i, rl(1.0));
@@ -3060,7 +3096,31 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
                 l = l.add(send(c, &here, &ls, rl(1.0), rng, st));
             }
         }
-        // Sample the BSDF for the next direction.
+        // Sample the BSDF for the next direction (or back-hemisphere thin-sheet transmission).
+        if trans_w > rl(0.0) {
+            if rng.f() < trans_w {
+                blur = rl(0.6);
+                beta = beta.hadamard(trans_tint);
+                prev_pdf = rl(0.0);
+                after_opaque = true;
+                o = pb;
+                d = cosine_sample(sng.neg(), rng.f(), rng.f());
+                bounce += 1;
+                if bounce > 3 {
+                    let q = clamp(beta.max_comp(), rl(0.05), rl(0.95));
+                    if rng.f() > q {
+                        break;
+                    }
+                    beta = beta.mul(1.0 / q);
+                }
+                let bm = beta.max_comp();
+                if bm > rl(20.0) {
+                    beta = beta.mul(20.0 / bm);
+                }
+                continue;
+            }
+            beta = beta.mul(1.0 / (1.0 - trans_w));
+        }
         let (pd, ps, _) = lp;
         let r = rng.f();
         let mut on = V3::zero();
@@ -3858,6 +3918,7 @@ fn studio_rig(lo: V3, hi: V3, view: Option<V3>) -> Vec<Light> {
 /// rounded-edge record of the first, u32::MAX for none.
 #[inline(never)]
 fn add_tris(sh: &Shaded, mi: u32, eb: u32, tris: &mut Vec<Tri>, attrs: &mut Vec<TriAttr>, lo: &mut V3, hi: &mut V3) {
+    let has_col = sh.col.len() == sh.idx.len();
     let mut k = 0;
     while k.plus(2) < sh.idx.len() {
         let (a, b, cc) = (k, k.plus(1), k.plus(2));
@@ -3865,7 +3926,12 @@ fn add_tris(sh: &Shaded, mi: u32, eb: u32, tris: &mut Vec<Tri>, attrs: &mut Vec<
         *lo = lo.min(p0).min(p1).min(p2);
         *hi = hi.max(p0).max(p1).max(p2);
         tris.put(Tri { p0, e1: p1.sub(p0), e2: p2.sub(p0) });
-        attrs.put(TriAttr { n0: (*sh.nrm.at(a)), n1: (*sh.nrm.at(b)), n2: (*sh.nrm.at(cc)), mat: mi, edge: if eb == u32::MAX { eb } else { eb.plus((k / 3).u32_in()) } });
+        let ao = if has_col {
+            ((*sh.col.at(a))[3] as u32) | (((*sh.col.at(b))[3] as u32) << 8) | (((*sh.col.at(cc))[3] as u32) << 16)
+        } else {
+            0x00ff_ffff
+        };
+        attrs.put(TriAttr { n0: (*sh.nrm.at(a)), n1: (*sh.nrm.at(b)), n2: (*sh.nrm.at(cc)), mat: mi, edge: if eb == u32::MAX { eb } else { eb.plus((k / 3).u32_in()) }, ao });
         k = k.plus(3);
     }
 }
@@ -4381,7 +4447,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair) {
                         out.put(Section { p: p0.add(e), low: up.mul_far(r * -0.5), side: thin(end).cross_far(&up).mul_far(r), dark: thin(mad(base, tip, (x + y) * 0.5)), near, strand: count, root: j == 0 });
                     } else {
                         tris.put(Tri { p0, e1: e, e2: v3(at_x(x), at_x(y) - at_x(x), rl(0.0)) });
-                        attrs.put(TriAttr { n0: thin(way), n1: thin(end), n2: thin(mad(base, tip, x)), mat: at.mat, edge: pack(mad(base, tip, y)) });
+                        attrs.put(TriAttr { n0: thin(way), n1: thin(end), n2: thin(mad(base, tip, x)), mat: at.mat, edge: pack(mad(base, tip, y)), ao: 0x00ff_ffff });
                     }
                     j = j.plus(1);
                     (p0, way, x) = (p0.add(e), end, y);

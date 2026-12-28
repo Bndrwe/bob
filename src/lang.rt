@@ -2787,7 +2787,7 @@ impl Interp {
                 }
                 // A part that is only measured is still shown and written;
                 // hosts/targets/colliders of attach/morph/drape/soft_body remain visible without --scene.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print coat") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print coat canopy_cards") || among(name, CHECKS)) {
                     self.unuse(mark);
                 } else if self.scene.used.len() > mark_ref && among(name, "attach morph drape soft_body") {
                     self.unuse(mark_ref);
@@ -3861,7 +3861,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex coat phys_bind canopy_normals wind_weights");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex coat phys_bind canopy_normals wind_weights canopy_cards");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4520,6 +4520,34 @@ impl Interp {
                 }
                 crate::foliage::wind_weights(&mut m, trunk_h, sway, flutter, seed);
                 m
+            }
+            /* canopy_cards */ 58 => {
+                let cards_f = a.num(1, w!("cards"), rl(3.0));
+                let size = a.num(2, w!("size"), rl(0.85));
+                let spread = a.num(3, w!("spread"), rl(0.55));
+                let curve = a.num(4, w!("curve"), rl(0.18));
+                let droop = a.num(5, w!("droop"), rl(0.15));
+                let min_level = match a.get(6, w!("min_level")) {
+                    None => None,
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) if is(s, "auto") => None,
+                    Some(Value::Num(x)) if x.is_finite() && *x >= rl(0.0) && *x == x.floor() && *x <= rl(32.0) => Some(x.to_usize() as u32),
+                    _ => return Err(bad_arg("canopy_cards", "min_level", m!("auto or non-negative integer"), "")),
+                };
+                let seed = a.num(7, w!("seed"), rl(0.0));
+                if !(cards_f.is_finite() && cards_f == cards_f.floor() && cards_f >= rl(1.0) && cards_f <= rl(6.0)
+                    && size.is_finite() && size > rl(0.0) && size <= rl(100.0)
+                    && spread.is_finite() && spread >= rl(0.0) && spread <= rl(2.0)
+                    && curve.is_finite() && curve >= rl(-1.0) && curve <= rl(1.0)
+                    && droop.is_finite() && droop >= rl(-1.0) && droop <= rl(1.0)
+                    && seed.is_finite())
+                {
+                    return Err(m!("canopy_cards: cards 1..=6, size > 0, spread 0..=2, curve/droop -1..=1 and finite seed").fail());
+                }
+                let (out, capped) = crate::foliage::make_canopy_cards(&m, cards_f.to_usize(), size, spread, curve, droop, min_level, seed)?;
+                if capped {
+                    self.note(words!(m!("canopy_cards clamped cards to stay within 120000 tris")));
+                }
+                out
             }
             _ => m,
         }))

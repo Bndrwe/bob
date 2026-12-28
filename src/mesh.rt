@@ -197,6 +197,8 @@ pub struct More {
     pub vcol: Vec<[u8; 4]>,
     /// Per-vertex custom unit normals (canopy normal transfer).
     pub nrm: Vec<V3>,
+    /// Branch tip metadata from `branch()` for downstream foliage placement.
+    pub tips: Vec<BranchTip>,
 }
 
 /// Physics binding metadata exported as glTF node `extras.bob_physics` (`0=soft, 1=cloth, 2=rigid, 3=feather`).
@@ -358,7 +360,25 @@ impl Material {
         let phys = phys.or(self.phys().cloned());
         let vcol = self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone());
         let nrm = self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm })));
+        let tips = self.more.as_ref().map_or(Vec::new(), |m| m.tips.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips })));
+    }
+
+    #[inline(never)]
+    pub fn tips(&self) -> &[BranchTip] {
+        self.more.as_ref().map_or(&[], |m| &m.tips)
+    }
+
+    #[inline(never)]
+    pub fn set_tips(&mut self, tips: Vec<BranchTip>) {
+        let bind = self.bind().cloned();
+        let uv = self.more.as_ref().map_or(Vec::new(), |m| m.uv.clone());
+        let axes = self.axes();
+        let fur = self.fur().cloned();
+        let phys = self.phys().cloned();
+        let vcol = self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone());
+        let nrm = self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips })));
     }
 
     #[inline(never)]
@@ -390,7 +410,8 @@ impl Material {
         let phys = self.phys().cloned();
         let vcol = vcol.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone()));
         let nrm = nrm.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone()));
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm })));
+        let tips = self.more.as_ref().map_or(Vec::new(), |m| m.tips.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm, tips })));
     }
 
     #[inline(never)]
@@ -689,6 +710,20 @@ impl Mesh {
                 ns.put(if l2 > rl(1e-24) && l2.is_finite() { t.mul(rl(1.0) / l2.sqrt()) } else { *n });
             }
             self.mat.set_nrm(ns);
+        }
+        if !self.mat.tips().is_empty() {
+            let o0 = m.point(V3::zero());
+            let sc = det.abs().powf(rl(1.0 / 3.0));
+            let mut ts: Vec<BranchTip> = room(self.mat.tips().len());
+            for tp in self.mat.tips() {
+                calm();
+                let pos = m.point(tp.pos);
+                let td = m.point(tp.dir).sub(o0);
+                let l2 = td.len2();
+                let dir = if l2 > rl(1e-24) && l2.is_finite() { td.mul(rl(1.0) / l2.sqrt()) } else { tp.dir };
+                ts.put(BranchTip { pos, dir, radius: tp.radius * sc, level: tp.level, id: tp.id });
+            }
+            self.mat.set_tips(ts);
         }
         if let Some(p) = &mut self.pivot {
             p.at = m.point(p.at);
@@ -1868,7 +1903,7 @@ fn branch_rand(k: u64, seed: Real) -> Real {
 }
 
 /// Tip metadata emitted by `make_branch_with_tips` for downstream foliage placement (Etapa 3).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct BranchTip {
     pub pos: V3,
     pub dir: V3,
@@ -2443,7 +2478,7 @@ pub fn make_branch_with_tips(
     (out, tips)
 }
 
-/// Procedural tree and root generator: delegates to `make_branch_with_tips` and discards tips.
+/// Procedural tree and root generator: delegates to `make_branch_with_tips` and retains tips in `More::tips`.
 #[inline(never)]
 pub fn make_branch(
     seed: Real,
@@ -2460,8 +2495,8 @@ pub fn make_branch(
     gnarliness: Real,
     force: V3,
 ) -> BoxMesh {
-    let (m, mut tips) = make_branch_with_tips(seed, depth, h, r, spread, taper, twist, forks, segs, roots, flare, gnarliness, force);
-    free!(tips);
+    let (mut m, tips) = make_branch_with_tips(seed, depth, h, r, spread, taper, twist, forks, segs, roots, flare, gnarliness, force);
+    m.mat.set_tips(tips);
     m
 }
 
