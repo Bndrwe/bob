@@ -80,3 +80,70 @@ pub fn gap_on_way(a: &Mesh, b: &Mesh, end: Real, steps: usize, more: Real, to: &
     }
     best
 }
+
+/// Intersect the time interval with the times when the two triangles overlap
+/// on this axis. Orient it so the moving interval always travels to the right.
+#[inline(never)]
+fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, span: &mut (Real, Real)) -> bool {
+    let speed = travel.dot(axis);
+    let axis = if speed < rl(0.0) { axis.neg() } else { axis };
+    let speed = speed.abs();
+    let range = |p: &[V3; 3]| {
+        let (x, y, z) = (p[0].dot(axis), p[1].dot(axis), p[2].dot(axis));
+        (fmin(x, fmin(y, z)), fmax(x, fmax(y, z)))
+    };
+    let ((l, r), (u, v)) = (range(a), range(b));
+    let (enter, leave) = (u - r, v - l);
+    let pad = eps.dot(axis.max(axis.neg()));
+    if enter > speed + pad || leave < -pad {
+        return false;
+    }
+    // A stationary projection (including a zero cross product) needs no division.
+    if enter > pad {
+        span.0 = fmax(span.0, fmin(enter / speed, rl(1.0)));
+    }
+    if leave < speed - pad {
+        span.1 = fmin(span.1, fmax(leave / speed, rl(0.0)));
+    }
+    // Relative slack: extending a slide must not turn an early near miss
+    // into a hit just because both fractions became small.
+    span.0 <= span.1 + span.0 * 1e-13
+}
+
+/// First contact as a fraction of a straight translation. With no rotation
+/// the separating axes stay fixed, so each one gives a single interval.
+#[inline(never)]
+fn triangle_hit(a: [V3; 3], b: [V3; 3], travel: V3) -> Option<Real> {
+    let edges = |p: &[V3; 3]| [p[1].sub(p[0]), p[2].sub(p[1]), p[0].sub(p[2])];
+    let (e, f) = (edges(&a), edges(&b));
+    let (n, m) = (e[0].cross(e[1]), f[0].cross(f[1]));
+    // Work in local coordinates, allowing a few ulps for positions that
+    // were already rounded in world space. Keep the axes independent.
+    let origin = a[0];
+    let world = origin.max(origin.neg()).max(b[0]).max(b[0].neg());
+    let (a, b) = (a.map(|p| p.sub(origin)), b.map(|p| p.sub(origin)));
+    let size = |p: &[V3; 3]| {
+        let (lo, hi) = tri_box(p[0], p[1], p[2]);
+        hi.sub(lo)
+    };
+    let eps = size(&a).add(size(&b)).mul(rl(1e-13)).add(world.mul(rl(4e-16)));
+    let mut span = (rl(0.0), rl(1.0));
+    let test = |axis: V3, span: &mut (Real, Real)| on_axis(&a, &b, travel, axis, eps, span);
+    if !test(n, &mut span) || !test(m, &mut span) {
+        return None;
+    }
+    for edge in &e {
+        for other in &f {
+            if !test(edge.cross(*other), &mut span) {
+                return None;
+            }
+        }
+    }
+    // Coplanar faces also need in-plane axes perpendicular to their edges.
+    for i in 0..3 {
+        if !test(n.cross(e[i]), &mut span) || !test(m.cross(f[i]), &mut span) {
+            return None;
+        }
+    }
+    Some(span.0)
+}
