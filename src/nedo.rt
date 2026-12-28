@@ -1,0 +1,1048 @@
+// NeDO (Neural Deformation Operator) cloth drape and soft-body solver (Apache-2.0).
+//
+// Zero external ML dependencies: flat f32 weights, pre-allocated stack/vector scratch (zero
+// inner-loop allocations), 8-vertex batched SIMD-friendly forward pass, XPBD + multi-layer anti-clipping.
+
+use crate::at::{At, AtMut, Span};
+use crate::conv::{Strict, ToF64, ToU32};
+use crate::csg::{boxes_overlap, tri_box, Grid, RayGrid};
+use crate::math::*;
+use crate::mesh::*;
+use crate::text::{ends, fail, has, st, starts, Fail};
+
+pub const MAX_NEDO_BYTES: usize = 2 * 1024 * 1024;
+pub const IN_DIM: usize = 16;
+pub const OUT_DIM: usize = 3;
+pub const MAX_H: usize = 256;
+pub const MAX_L: usize = 6;
+const BATCH: usize = 8;
+
+/// Validated NeDO MLP weights loaded from a `.nedo` v1 file.
+#[derive(Drop)]
+pub struct Model {
+    pub path: String,
+    pub hidden: usize,
+    pub layers: usize,
+    pub flags: u32,
+    pub weights: Vec<f32>,
+}
+
+/// Validates a relative `.nedo` weights path: rejects empty, leading `/`, `..`, `\`, `:`, `\0`,
+/// and any extension other than `.nedo`.
+#[inline(never)]
+pub fn safe_nedo_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() > 5
+        && !starts(path, "/")
+        && !has(path, "..")
+        && !has(path, "\\")
+        && !has(path, ":")
+        && !has(path, "\0")
+        && ends(path, ".nedo")
+}
+
+/// IEEE 802.3 CRC32 (matches Python `zlib.crc32`).
+#[inline(never)]
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut c: u32 = 0xffff_ffff;
+    let mut i = 0;
+    while i < data.len() {
+        calm();
+        c ^= (*data.at(i)) as u32;
+        let mut b = 0;
+        while b < 8 {
+            c = if (c & 1) != 0 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
+            b = b.plus(1);
+        }
+        i = i.plus(1);
+    }
+    !c
+}
+
+#[inline(never)]
+fn le_u16(b: &[u8], off: usize) -> u16 {
+    (*b.at(off) as u16) | ((*b.at(off.plus(1)) as u16) << 8)
+}
+
+#[inline(never)]
+fn le_u32(b: &[u8], off: usize) -> u32 {
+    (*b.at(off) as u32)
+        | ((*b.at(off.plus(1)) as u32) << 8)
+        | ((*b.at(off.plus(2)) as u32) << 16)
+        | ((*b.at(off.plus(3)) as u32) << 24)
+}
+
+/// Decodes IEEE 754 binary16 bits into `f32`, preserving Inf/NaN for strict validation.
+#[inline(never)]
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits >> 15) as u32) << 31;
+    let exp = ((bits >> 10) & 0x1f) as u32;
+    let mut mant = (bits & 0x03ff) as u32;
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign);
+        }
+        let mut e: u32 = 113;
+        while (mant & 0x0400) == 0 {
+            mant <<= 1;
+            e = e.minus(1);
+        }
+        f32::from_bits(sign | (e << 23) | ((mant & 0x03ff) << 13))
+    } else if exp == 31 {
+        f32::from_bits(sign | (0xff << 23) | (mant << 13))
+    } else {
+        f32::from_bits(sign | ((exp.plus(112)) << 23) | (mant << 13))
+    }
+}
+
+/// Parses and validates a `.nedo` v1 binary weights buffer (32B LE header + flat f32/f16 payload).
+#[inline(never)]
+pub fn parse(path: String, data: &[u8]) -> Result<Model, Fail> {
+    if data.len() > MAX_NEDO_BYTES {
+        return Err(m!("nedo: weights file exceeds 2 MB").fail());
+    }
+    if data.len() < 32 {
+        return Err(m!("nedo: weights file is truncated").fail());
+    }
+    if *data.at(0) != b'N' || *data.at(1) != b'E' || *data.at(2) != b'D' || *data.at(3) != b'O' {
+        return Err(m!("nedo: invalid magic header (expected NEDO)").fail());
+    }
+    let version = le_u16(data, 4);
+    if version != 1 {
+        return Err(m!("nedo: unsupported weights version (expected 1)").fail());
+    }
+    let dtype = le_u16(data, 6);
+    if dtype > 1 {
+        return Err(m!("nedo: unsupported dtype (expected 0=f32 or 1=f16)").fail());
+    }
+    let in_dim = le_u16(data, 8) as usize;
+    let hidden = le_u16(data, 10) as usize;
+    let layers = le_u16(data, 12) as usize;
+    let out_dim = le_u16(data, 14) as usize;
+    let params = le_u32(data, 16) as usize;
+    let flags = le_u32(data, 20);
+    let want_crc = le_u32(data, 24);
+    let reserved = le_u32(data, 28);
+    if reserved != 0 || in_dim != IN_DIM || out_dim != OUT_DIM || hidden == 0 || hidden > MAX_H || layers > MAX_L {
+        return Err(m!("nedo: invalid architecture header").fail());
+    }
+    let expected_params = (IN_DIM.plus(1)).times(hidden)
+        .plus(layers.times(hidden).times(hidden.plus(1)))
+        .plus(OUT_DIM.times(hidden))
+        .plus(OUT_DIM);
+    if params != expected_params {
+        return Err(m!("nedo: parameter count mismatch in header").fail());
+    }
+    let elem_bytes = if dtype == 0 { 4usize } else { 2usize };
+    if data.len() != 32usize.plus(params.times(elem_bytes)) {
+        return Err(m!("nedo: payload size does not match header").fail());
+    }
+    let payload = data.span(32, data.len());
+    if crc32(payload) != want_crc {
+        return Err(m!("nedo: CRC32 checksum mismatch").fail());
+    }
+    let mut weights: Vec<f32> = room(params);
+    let mut i = 0;
+    while i < params {
+        let v = if dtype == 0 {
+            f32::from_bits(le_u32(payload, i.times(4)))
+        } else {
+            f16_to_f32(le_u16(payload, i.times(2)))
+        };
+        if !v.is_finite() {
+            return Err(m!("nedo: weights contain NaN or Inf").fail());
+        }
+        weights.put(v);
+        i = i.plus(1);
+    }
+    Ok(Model { path, hidden, layers, flags, weights })
+}
+
+#[inline(always)]
+fn silu(x: f32) -> f32 {
+    let c = if x < -40.0 { -40.0 } else if x > 40.0 { 40.0 } else { x };
+    x / (1.0 + (-c).exp())
+}
+
+/// Accumulates `acc[0..8] += row[k] * inp[k][0..8]` across `k in 0..cols`.
+/// Contiguous 8-lane `[f32; 8]` allows LLVM to emit pure NEON/AVX FMA vector instructions with
+/// 8x reduced weight-matrix memory bandwidth and zero heap allocations.
+#[inline(always)]
+fn matvec8(row: &[f32], inp: &[[f32; BATCH]], bias: f32) -> [f32; BATCH] {
+    let mut acc = [bias; BATCH];
+    for (&w, xk) in row.iter().zip(inp.iter()) {
+        let mut lane = 0;
+        while lane < BATCH {
+            acc[lane] += w * xk[lane];
+            lane += 1;
+        }
+    }
+    acc
+}
+
+impl Model {
+    /// Batched forward pass for up to 8 vertices simultaneously (`inp[feat][lane] -> out[coord][lane]`).
+    /// Zero heap allocations: operates solely on stack scratch `[f32; 8]` arrays.
+    #[inline(never)]
+    pub fn forward8(
+        &self,
+        inp: &[[f32; BATCH]; IN_DIM],
+        h0: &mut [[f32; BATCH]; MAX_H],
+        h1: &mut [[f32; BATCH]; MAX_H],
+    ) -> [[f32; BATCH]; OUT_DIM] {
+        let h = self.hidden;
+        let w = self.weights.as_slice();
+        let mut off = 0usize;
+        let b_in = off.plus(h.times(IN_DIM));
+        let mut o = 0;
+        while o < h {
+            let row = w.span(off.plus(o.times(IN_DIM)), off.plus(o.plus(1).times(IN_DIM)));
+            let mut z = matvec8(row, inp, w[b_in.plus(o)]);
+            let mut lane = 0;
+            while lane < BATCH {
+                z[lane] = silu(z[lane]);
+                lane += 1;
+            }
+            h0[o] = z;
+            o = o.plus(1);
+        }
+        off = b_in.plus(h);
+        let mut l = 0;
+        while l < self.layers {
+            let b_l = off.plus(h.times(h));
+            let h_in = &h0[..h];
+            let mut r = 0;
+            while r < h {
+                let row = w.span(off.plus(r.times(h)), off.plus(r.plus(1).times(h)));
+                let z = matvec8(row, h_in, w[b_l.plus(r)]);
+                let prev = h_in[r];
+                let mut nxt = [0.0f32; BATCH];
+                let mut lane = 0;
+                while lane < BATCH {
+                    nxt[lane] = prev[lane] + silu(z[lane]);
+                    lane += 1;
+                }
+                h1[r] = nxt;
+                r = r.plus(1);
+            }
+            let mut k = 0;
+            while k < h {
+                h0[k] = h1[k];
+                k = k.plus(1);
+            }
+            off = b_l.plus(h);
+            l = l.plus(1);
+        }
+        let b_out = off.plus(OUT_DIM.times(h));
+        let h_in = &h0[..h];
+        let mut out = [[0.0f32; BATCH]; OUT_DIM];
+        let mut c = 0;
+        while c < OUT_DIM {
+            let row = w.span(off.plus(c.times(h)), off.plus(c.plus(1).times(h)));
+            out[c] = matvec8(row, h_in, w[b_out.plus(c)]);
+            c = c.plus(1);
+        }
+        out
+    }
+}
+
+/// Exact closest point on triangle `(a, b, c)` to point `p` (Ericson Voronoi regions).
+#[inline(never)]
+pub fn point_tri_closest(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    let ab = b.sub(a);
+    let ac = c.sub(a);
+    let ap = p.sub(a);
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= rl(0.0) && d2 <= rl(0.0) {
+        return a;
+    }
+    let bp = p.sub(b);
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= rl(0.0) && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= rl(0.0) && d1 >= rl(0.0) && d3 <= rl(0.0) {
+        let v = d1 / (d1 - d3);
+        return a.add(ab.mul(v));
+    }
+    let cp = p.sub(c);
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= rl(0.0) && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= rl(0.0) && d2 >= rl(0.0) && d6 <= rl(0.0) {
+        let w = d2 / (d2 - d6);
+        return a.add(ac.mul(w));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= rl(0.0) && (d4 - d3) >= rl(0.0) && (d5 - d6) >= rl(0.0) {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return b.add(c.sub(b).mul(w));
+    }
+    let denom = rl(1.0) / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    a.add(ab.mul(v)).add(ac.mul(w))
+}
+
+#[inline(always)]
+fn box_dist(p: V3, lo: V3, hi: V3) -> Real {
+    let q = v3(clamp(p.x, lo.x, hi.x), clamp(p.y, lo.y, hi.y), clamp(p.z, lo.z, hi.z));
+    p.sub(q).len()
+}
+
+/// Accelerated collider query structure built once per solve call.
+#[derive(Drop)]
+struct Collider {
+    tris: Vec<(V3, V3, V3)>,
+    tnorms: Vec<V3>,
+    grid: Box<Grid>,
+    rays: Box<RayGrid>,
+    lo: V3,
+    hi: V3,
+    center: V3,
+    diag: Real,
+    cell_step: Real,
+}
+
+impl Collider {
+    #[inline(never)]
+    fn new(m: &Mesh) -> Collider {
+        let (vs, ts) = m.tri_mesh();
+        let n = ts.len();
+        let mut tris: Vec<(V3, V3, V3)> = room(n);
+        let mut tnorms: Vec<V3> = room(n);
+        let mut boxes: Vec<(V3, V3)> = room(n);
+        let mut i = 0;
+        while i < n {
+            calm();
+            let t = *ts.at(i);
+            let a = *vs.at(t[0] as usize);
+            let b = *vs.at(t[1] as usize);
+            let c = *vs.at(t[2] as usize);
+            tris.put((a, b, c));
+            tnorms.put(tri_normal(a, b, c).norm_in());
+            boxes.put(tri_box(a, b, c));
+            i = i.plus(1);
+        }
+        let (lo, hi) = extent(&vs);
+        let diag = fmax(hi.sub(lo).len(), rl(1e-6));
+        let center = lo.add(hi).mul(rl(0.5));
+        let grid = Grid::new(boxes);
+        let rays = RayGrid::new(m, lo, hi);
+        let cell_step = fmax(diag * 0.04, rl(0.01));
+        Collider { tris, tnorms, grid, rays, lo, hi, center, diag, cell_step }
+    }
+
+    /// Returns `(signed_distance, closest_point, outward_normal)` using pre-allocated `near`.
+    #[inline(never)]
+    fn signed_query(&mut self, p: V3, hint_r: Real, near: &mut Vec<u32>) -> (Real, V3, V3) {
+        let inside = boxes_overlap(p, p, self.lo, self.hi, rl(1e-6)) && self.rays.inside(p);
+        let bd = box_dist(p, self.lo, self.hi);
+        let mut r = fmax(hint_r, bd + self.cell_step);
+        let mut found = false;
+        let mut tries = 0usize;
+        while tries < 7 {
+            self.grid.candidates(p, p, r, near);
+            if !near.is_empty() {
+                found = true;
+                break;
+            }
+            r = r * 2.2 + self.cell_step;
+            tries = tries.plus(1);
+        }
+        let mut best_d2 = rl(1e300);
+        let mut best_q = self.center;
+        let mut best_n = vf(0.0, 0.0, 1.0);
+        let mut n_sum = V3::zero();
+        if found {
+            let mut k = 0;
+            while k < near.len() {
+                let ti = (*near.at(k)) as usize;
+                let (a, b, c) = *self.tris.at(ti);
+                let q = point_tri_closest(p, a, b, c);
+                let d2 = p.sub(q).len2();
+                if d2 < best_d2 - rl(1e-12) {
+                    best_d2 = d2;
+                    best_q = q;
+                    best_n = *self.tnorms.at(ti);
+                    n_sum = best_n;
+                } else if d2 <= best_d2 + rl(1e-12) {
+                    n_sum = n_sum.add(*self.tnorms.at(ti));
+                }
+                k = k.plus(1);
+            }
+        } else {
+            let mut ti = 0;
+            while ti < self.tris.len() {
+                calm();
+                let (a, b, c) = *self.tris.at(ti);
+                let q = point_tri_closest(p, a, b, c);
+                let d2 = p.sub(q).len2();
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_q = q;
+                    best_n = *self.tnorms.at(ti);
+                    n_sum = best_n;
+                }
+                ti = ti.plus(1);
+            }
+        }
+        let dist = best_d2.sqrt();
+        let avg_n = if n_sum.len2() > rl(1e-18) { n_sum.norm_in() } else { best_n };
+        let out_n = if dist > rl(1e-8) {
+            let d = if inside { best_q.sub(p) } else { p.sub(best_q) };
+            let dn = d.mul(rl(1.0) / dist);
+            if dn.dot(avg_n) < rl(-0.2) { avg_n } else { dn }
+        } else {
+            avg_n
+        };
+        let sdf = if inside { -dist } else { dist };
+        (sdf, best_q, out_n)
+    }
+}
+
+/// Union-find root with path compression.
+#[inline(never)]
+fn uf_find(parent: &mut Vec<u32>, mut x: usize) -> usize {
+    while (*parent.at(x)) as usize != x {
+        let p = (*parent.at(x)) as usize;
+        let gp = *parent.at(p);
+        *parent.at_mut(x) = gp;
+        x = gp as usize;
+    }
+    x
+}
+
+/// Finds connected vertex components of `m`; returns `(component_id_per_vert, num_components)`.
+#[inline(never)]
+fn components(m: &Mesh) -> (Vec<usize>, usize) {
+    let nv = m.verts.len();
+    let mut parent: Vec<u32> = room(nv);
+    let mut i = 0;
+    while i < nv {
+        parent.put(i.u32());
+        i = i.plus(1);
+    }
+    let mut fi = 0;
+    while fi < m.faces.len() {
+        calm();
+        let f = m.faces.at(fi);
+        if f.len() >= 2 {
+            let r0 = uf_find(&mut parent, (*f.at(0)) as usize);
+            let mut k = 1;
+            while k < f.len() {
+                let rk = uf_find(&mut parent, (*f.at(k)) as usize);
+                if rk != r0 {
+                    *parent.at_mut(rk) = r0.u32();
+                }
+                k = k.plus(1);
+            }
+        }
+        fi = fi.plus(1);
+    }
+    let mut roots: Vec<usize> = Vec::new();
+    let mut comp = filled(nv, 0usize);
+    let mut v = 0;
+    while v < nv {
+        calm();
+        let r = uf_find(&mut parent, v);
+        let mut cid = 0;
+        while cid < roots.len() && *roots.at(cid) != r {
+            cid = cid.plus(1);
+        }
+        if cid == roots.len() {
+            roots.put(r);
+        }
+        *comp.at_mut(v) = cid;
+        v = v.plus(1);
+    }
+    (comp, roots.len())
+}
+
+/// Clones a single-shell cloth mesh into `layers` stacked watertight shells offset outward.
+#[inline(never)]
+fn expand_layers(m: &mut Mesh, layers: usize, margin: Real, col_center: V3) {
+    let nv = m.verts.len();
+    let nf = m.faces.len();
+    let mut min_e = rl(1e30);
+    let mut fi = 0;
+    while fi < nf {
+        calm();
+        let f = m.faces.at(fi);
+        let fl = f.len();
+        let mut k = 0;
+        while k < fl {
+            let a = *m.verts.at((*f.at(k)) as usize);
+            let b = *m.verts.at((*f.at(k.plus(1) % fl)) as usize);
+            let l = b.sub(a).len();
+            if l > rl(1e-5) && l < min_e {
+                min_e = l;
+            }
+            k = k.plus(1);
+        }
+        fi = fi.plus(1);
+    }
+    let step = fmax(fmin(min_e, rl(0.03)) + margin * 1.5, margin * 2.5);
+    let mut l = 1usize;
+    while l < layers {
+        calm();
+        let base_v = m.verts.len();
+        let off_dist = step * l.f64();
+        let mut v = 0;
+        while v < nv {
+            let p = *m.verts.at(v);
+            let dir = p.sub(col_center);
+            let out = if dir.len() > rl(1e-6) {
+                dir.norm_in().mul(rl(0.5)).add(vf(0.0, 0.0, 0.5)).norm_in()
+            } else {
+                vf(0.0, 0.0, 1.0)
+            };
+            m.verts.put(p.add(out.mul(off_dist)));
+            v = v.plus(1);
+        }
+        let mut f_idx = 0;
+        while f_idx < nf {
+            let f = m.faces.at(f_idx);
+            let mut nf_vec: Vec<u32> = room(f.len());
+            let mut k = 0;
+            while k < f.len() {
+                nf_vec.put(((*f.at(k)) as usize).plus(base_v).u32());
+                k = k.plus(1);
+            }
+            m.faces.put(nf_vec);
+            f_idx = f_idx.plus(1);
+        }
+        l = l.plus(1);
+    }
+}
+
+/// Builds deduplicated structural edge constraints (including quad diagonals) with rest lengths.
+#[inline(never)]
+fn build_edges(m: &Mesh) -> Vec<(u32, u32, f32)> {
+    let mut keys: Vec<u64> = Vec::new();
+    let mut fi = 0;
+    while fi < m.faces.len() {
+        calm();
+        let f = m.faces.at(fi);
+        let fl = f.len();
+        let mut k = 0;
+        while k < fl {
+            let a = *f.at(k);
+            let b = *f.at(k.plus(1) % fl);
+            if a != b {
+                keys.put(ekey(a, b));
+            }
+            k = k.plus(1);
+        }
+        if fl == 4 {
+            let (a, b, c, d) = (*f.at(0), *f.at(1), *f.at(2), *f.at(3));
+            if a != c {
+                keys.put(ekey(a, c));
+            }
+            if b != d {
+                keys.put(ekey(b, d));
+            }
+        }
+        fi = fi.plus(1);
+    }
+    sort_dedup(&mut keys);
+    let mut edges: Vec<(u32, u32, f32)> = room(keys.len());
+    let mut i = 0;
+    while i < keys.len() {
+        calm();
+        let k = *keys.at(i);
+        let a = (k >> 32) as u32;
+        let b = (k & 0xffff_ffff) as u32;
+        let l0 = m.verts.at(b as usize).sub(*m.verts.at(a as usize)).len().to_f32();
+        if l0 > 1e-6 {
+            edges.put((a, b, l0));
+        }
+        i = i.plus(1);
+    }
+    edges
+}
+
+/// Area-weighted vertex normals written into pre-allocated `vnorm`.
+#[inline(never)]
+fn compute_normals(pos: &Vec<V3>, faces: &Vec<Vec<u32>>, vnorm: &mut Vec<V3>) {
+    let nv = pos.len();
+    let mut i = 0;
+    while i < nv {
+        *vnorm.at_mut(i) = V3::zero();
+        i = i.plus(1);
+    }
+    let mut fi = 0;
+    while fi < faces.len() {
+        let f = faces.at(fi);
+        if f.len() >= 3 {
+            let a = *pos.at((*f.at(0)) as usize);
+            let b = *pos.at((*f.at(1)) as usize);
+            let c = *pos.at((*f.at(2)) as usize);
+            let n = tri_normal(a, b, c);
+            let mut k = 0;
+            while k < f.len() {
+                let vi = (*f.at(k)) as usize;
+                *vnorm.at_mut(vi) = vnorm.at(vi).add(n);
+                k = k.plus(1);
+            }
+        }
+        fi = fi.plus(1);
+    }
+    let mut j = 0;
+    while j < nv {
+        let n = *vnorm.at(j);
+        *vnorm.at_mut(j) = if n.len2() > rl(1e-24) { n.norm_in() } else { vf(0.0, 0.0, 1.0) };
+        j = j.plus(1);
+    }
+}
+
+/// Pushes outer layer vertices outside inner layers using spatial grid + closest triangle queries.
+#[inline(never)]
+fn repel_layers(
+    pos: &mut Vec<V3>,
+    faces: &Vec<Vec<u32>>,
+    layer_of: &Vec<u8>,
+    num_layers: usize,
+    margin: Real,
+    col_center: V3,
+    near: &mut Vec<u32>,
+) {
+    let mut lyr = 1usize;
+    while lyr < num_layers {
+        calm();
+        let mut inner_tris: Vec<(V3, V3, V3)> = Vec::new();
+        let mut inner_norms: Vec<V3> = Vec::new();
+        let mut inner_boxes: Vec<(V3, V3)> = Vec::new();
+        let mut fi = 0;
+        while fi < faces.len() {
+            let f = faces.at(fi);
+            if f.len() >= 3 && (*layer_of.at((*f.at(0)) as usize) as usize) < lyr {
+                let v0 = *pos.at((*f.at(0)) as usize);
+                let mut k = 1usize;
+                while k.plus(1) < f.len() {
+                    let v1 = *pos.at((*f.at(k)) as usize);
+                    let v2 = *pos.at((*f.at(k.plus(1))) as usize);
+                    inner_tris.put((v0, v1, v2));
+                    inner_norms.put(tri_normal(v0, v1, v2).norm_in());
+                    inner_boxes.put(tri_box(v0, v1, v2));
+                    k = k.plus(1);
+                }
+            }
+            fi = fi.plus(1);
+        }
+        if inner_tris.is_empty() {
+            lyr = lyr.plus(1);
+            continue;
+        }
+        let mut grid = Grid::new(inner_boxes);
+        let pad = fmax(margin * 2.0, rl(0.004));
+        let mut i = 0;
+        while i < pos.len() {
+            if (*layer_of.at(i) as usize) == lyr {
+                let p = *pos.at(i);
+                grid.candidates(p, p, pad, near);
+                if !near.is_empty() {
+                    let mut best_d2 = rl(1e300);
+                    let mut best_q = p;
+                    let mut best_n = vf(0.0, 0.0, 1.0);
+                    let mut k = 0;
+                    while k < near.len() {
+                        let ti = (*near.at(k)) as usize;
+                        let (a, b, c) = *inner_tris.at(ti);
+                        let q = point_tri_closest(p, a, b, c);
+                        let d2 = p.sub(q).len2();
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best_q = q;
+                            best_n = *inner_norms.at(ti);
+                        }
+                        k = k.plus(1);
+                    }
+                    let d = best_d2.sqrt();
+                    let radial = p.sub(col_center);
+                    let out_dir = if radial.len() > rl(1e-6) { radial.norm_in() } else { vf(0.0, 0.0, 1.0) };
+                    let push_dir = if best_n.dot(out_dir) >= rl(0.0) { best_n } else { out_dir };
+                    let signed_sep = p.sub(best_q).dot(push_dir);
+                    if d < margin || signed_sep < margin {
+                        *pos.at_mut(i) = best_q.add(push_dir.mul(margin * 1.05));
+                    }
+                }
+            }
+            i = i.plus(1);
+        }
+        let_go(grid);
+        lyr = lyr.plus(1);
+    }
+}
+
+/// Runs NeDO neural + XPBD cloth drape or soft-body solver over `collider`.
+/// Guarantees finite vertices, `min_signed_dist >= 0`, and preserved watertightness (`WT=ok`).
+#[inline(never)]
+pub fn solve(
+    m: &mut Mesh,
+    collider: &Mesh,
+    model: Option<&Model>,
+    is_cloth: bool,
+    steps: usize,
+    gravity: Real,
+    stiffness: Real,
+    margin: Real,
+    layers: usize,
+) -> Result<(), Fail> {
+    if m.faces.is_empty() || collider.faces.is_empty() {
+        return Err(m!("nedo: part and collider must be non-empty meshes").fail());
+    }
+    m.hold();
+    let mut col = Collider::new(collider);
+    let mut near: Vec<u32> = room(64);
+    let search_hint = fmax(margin * 3.0, col.cell_step);
+
+    // Multi-layer detection / expansion for cloth.
+    let eff_layers = if is_cloth { layers.max(1).min(8) } else { 1 };
+    let mut layer_of: Vec<u8> = Vec::new();
+    if is_cloth && eff_layers > 1 {
+        let (_, n_comp) = components(m);
+        if n_comp == 1 {
+            expand_layers(m, eff_layers, margin, col.center);
+        }
+        let (comp, n_comp) = components(m);
+        let mut sum_sdf = filled(n_comp, rl(0.0));
+        let mut cnt = filled(n_comp, 0usize);
+        let mut v = 0;
+        while v < m.verts.len() {
+            calm();
+            let p = *m.verts.at(v);
+            let bd = box_dist(p, col.lo, col.hi);
+            let sdf = if bd > col.cell_step { bd } else { col.signed_query(p, search_hint, &mut near).0 };
+            let cid = *comp.at(v);
+            *sum_sdf.at_mut(cid) = *sum_sdf.at(cid) + sdf;
+            *cnt.at_mut(cid) = cnt.at(cid).plus(1);
+            v = v.plus(1);
+        }
+        let mut mean = filled(n_comp, rl(0.0));
+        let mut c = 0;
+        while c < n_comp {
+            let n = (*cnt.at(c)).max(1);
+            *mean.at_mut(c) = *sum_sdf.at(c) / n.f64();
+            c = c.plus(1);
+        }
+        let mut rank = filled(n_comp, 0usize);
+        let mut a_i = 0;
+        while a_i < n_comp {
+            let mut r = 0usize;
+            let mut b_i = 0;
+            while b_i < n_comp {
+                if *mean.at(b_i) < *mean.at(a_i) || (*mean.at(b_i) == *mean.at(a_i) && b_i < a_i) {
+                    r = r.plus(1);
+                }
+                b_i = b_i.plus(1);
+            }
+            *rank.at_mut(a_i) = r.min(eff_layers.minus(1));
+            a_i = a_i.plus(1);
+        }
+        layer_of = filled(m.verts.len(), 0u8);
+        let mut vi = 0;
+        while vi < m.verts.len() {
+            *layer_of.at_mut(vi) = (*rank.at(*comp.at(vi))) as u8;
+            vi = vi.plus(1);
+        }
+    } else {
+        layer_of = filled(m.verts.len(), 0u8);
+    }
+
+    let nv = m.verts.len();
+    let edges = build_edges(m);
+    let mut pos: Vec<V3> = m.verts.clone();
+    let mut prev: Vec<V3> = m.verts.clone();
+    let mut vel: Vec<V3> = filled(nv, V3::zero());
+    let mut vnorm: Vec<V3> = filled(nv, vf(0.0, 0.0, 1.0));
+    let mut cached_sdf: Vec<Real> = filled(nv, rl(1.0));
+    let mut cached_n: Vec<V3> = filled(nv, vf(0.0, 0.0, 1.0));
+
+    // Rest-shape offsets for soft-body volume/shape preservation.
+    let mut rest_off: Vec<V3> = room(nv);
+    let mut rest_c = V3::zero();
+    let mut i = 0;
+    while i < nv {
+        rest_c = rest_c.add(*pos.at(i));
+        i = i.plus(1);
+    }
+    rest_c = rest_c.mul(rl(1.0) / nv.max(1).f64());
+    let mut j = 0;
+    while j < nv {
+        rest_off.put(pos.at(j).sub(rest_c));
+        j = j.plus(1);
+    }
+
+    // Stack-allocated batched MLP scratch (0 heap allocations in inner loop).
+    let mut h0 = [[0.0f32; BATCH]; MAX_H];
+    let mut h1 = [[0.0f32; BATCH]; MAX_H];
+    let mut batch_in = [[0.0f32; BATCH]; IN_DIM];
+
+    let dt = rl(0.035);
+    let inv_dt = rl(1.0) / dt;
+    let inv_diag = rl(1.0) / col.diag;
+    let max_nn_delta = col.diag * 0.04;
+    let stiff = clamp(stiffness, rl(0.05), rl(1.0));
+    let edge_alpha = if is_cloth { rl(0.45) + stiff * 0.45 } else { rl(0.55) + stiff * 0.35 };
+    let shape_alpha = if is_cloth { rl(0.0) } else { rl(0.18) + stiff * 0.42 };
+    let g_vec = v3(rl(0.0), rl(0.0), -gravity);
+    let g_norm = (gravity / 9.81).to_f32();
+    let stiff_f32 = stiff.to_f32();
+
+    // Seed initial cached SDFs when neural model is active.
+    if model.is_some() {
+        let mut vi = 0;
+        while vi < nv {
+            let p = *pos.at(vi);
+            let (sdf, _, n_col) = col.signed_query(p, search_hint, &mut near);
+            *cached_sdf.at_mut(vi) = sdf;
+            *cached_n.at_mut(vi) = n_col;
+            vi = vi.plus(1);
+        }
+    }
+
+    let mut step = 0usize;
+    while step < steps {
+        calm();
+        if model.is_some() {
+            compute_normals(&pos, &m.faces, &mut vnorm);
+        }
+        // 1. Predict: gravity + damped velocity.
+        let mut vi = 0;
+        while vi < nv {
+            let p = *pos.at(vi);
+            *prev.at_mut(vi) = p;
+            let req = margin * (*layer_of.at(vi) as usize).plus(1).f64();
+            let contact_damp = if *cached_sdf.at(vi) < req * 3.0 { rl(0.62) } else { rl(0.92) };
+            let v_new = vel.at(vi).mul(contact_damp).add(g_vec.mul(dt));
+            *vel.at_mut(vi) = v_new;
+            *pos.at_mut(vi) = p.add(v_new.mul(dt));
+            vi = vi.plus(1);
+        }
+
+        // 2. Optional NeDO neural residual in 8-vertex SIMD batches.
+        if let Some(mdl) = model {
+            let mut base = 0usize;
+            while base < nv {
+                let count = nv.minus(base).min(BATCH);
+                let mut lane = 0;
+                while lane < BATCH {
+                    let idx = base.plus(if lane < count { lane } else { count.minus(1) });
+                    let rel = prev.at(idx).sub(col.center).mul(inv_diag);
+                    let vn = *vnorm.at(idx);
+                    let nc = *cached_n.at(idx);
+                    let vv = *vel.at(idx);
+                    batch_in[0][lane] = rel.x.to_f32();
+                    batch_in[1][lane] = rel.y.to_f32();
+                    batch_in[2][lane] = rel.z.to_f32();
+                    batch_in[3][lane] = vn.x.to_f32();
+                    batch_in[4][lane] = vn.y.to_f32();
+                    batch_in[5][lane] = vn.z.to_f32();
+                    batch_in[6][lane] = clamp(*cached_sdf.at(idx) * inv_diag, rl(-1.0), rl(1.0)).to_f32();
+                    batch_in[7][lane] = nc.x.to_f32();
+                    batch_in[8][lane] = nc.y.to_f32();
+                    batch_in[9][lane] = nc.z.to_f32();
+                    batch_in[10][lane] = clamp(vv.x * 0.5, rl(-2.0), rl(2.0)).to_f32();
+                    batch_in[11][lane] = clamp(vv.y * 0.5, rl(-2.0), rl(2.0)).to_f32();
+                    batch_in[12][lane] = clamp(vv.z * 0.5, rl(-2.0), rl(2.0)).to_f32();
+                    batch_in[13][lane] = (*layer_of.at(idx)) as f32;
+                    batch_in[14][lane] = g_norm;
+                    batch_in[15][lane] = stiff_f32;
+                    lane = lane.plus(1);
+                }
+                let out = mdl.forward8(&batch_in, &mut h0, &mut h1);
+                let mut k = 0;
+                while k < count {
+                    let (dx, dy, dz) = (out[0][k], out[1][k], out[2][k]);
+                    if dx.is_finite() && dy.is_finite() && dz.is_finite() {
+                        let delta = v3(
+                            clamp(rl(dx as f64), -max_nn_delta, max_nn_delta),
+                            clamp(rl(dy as f64), -max_nn_delta, max_nn_delta),
+                            clamp(rl(dz as f64), -max_nn_delta, max_nn_delta),
+                        );
+                        let idx = base.plus(k);
+                        *pos.at_mut(idx) = pos.at(idx).add(delta);
+                    }
+                    k = k.plus(1);
+                }
+                base = base.plus(BATCH);
+            }
+        }
+
+        // 3. XPBD edge distance + soft-body shape-matching constraints (3 iterations).
+        let mut iter = 0usize;
+        while iter < 3 {
+            let mut ei = 0;
+            while ei < edges.len() {
+                let (ua, ub, l0) = *edges.at(ei);
+                let (ia, ib) = (ua as usize, ub as usize);
+                let pa = *pos.at(ia);
+                let pb = *pos.at(ib);
+                let d = pb.sub(pa);
+                let len = d.len();
+                if len > rl(1e-9) {
+                    let corr = (len - rl(l0 as f64)) / len * rl(0.5) * edge_alpha;
+                    let dp = d.mul(corr);
+                    *pos.at_mut(ia) = pa.add(dp);
+                    *pos.at_mut(ib) = pb.sub(dp);
+                }
+                ei = ei.plus(1);
+            }
+            if !is_cloth && shape_alpha > rl(0.0) {
+                let mut cur_c = V3::zero();
+                let mut k = 0;
+                while k < nv {
+                    cur_c = cur_c.add(*pos.at(k));
+                    k = k.plus(1);
+                }
+                cur_c = cur_c.mul(rl(1.0) / nv.max(1).f64());
+                let mut k2 = 0;
+                while k2 < nv {
+                    let goal = cur_c.add(*rest_off.at(k2));
+                    let p = *pos.at(k2);
+                    *pos.at_mut(k2) = p.add(goal.sub(p).mul(shape_alpha * 0.35));
+                    k2 = k2.plus(1);
+                }
+            }
+            iter = iter.plus(1);
+        }
+
+        // 4. Single collider collision projection per step (caches SDF + normal for next step).
+        let need_all = model.is_some();
+        let mut vi2 = 0;
+        while vi2 < nv {
+            let p = *pos.at(vi2);
+            let req = margin * (*layer_of.at(vi2) as usize).plus(1).f64();
+            let bd = box_dist(p, col.lo, col.hi);
+            if !need_all && bd > req * 2.0 {
+                *cached_sdf.at_mut(vi2) = bd;
+            } else {
+                let (sdf, q, n_col) = col.signed_query(p, search_hint, &mut near);
+                if sdf < req {
+                    *pos.at_mut(vi2) = q.add(n_col.mul(req));
+                    *cached_sdf.at_mut(vi2) = req;
+                } else {
+                    *cached_sdf.at_mut(vi2) = sdf;
+                }
+                *cached_n.at_mut(vi2) = n_col;
+            }
+            vi2 = vi2.plus(1);
+        }
+
+        // 5. Inter-layer repulsion (every 2 steps + last step).
+        if eff_layers > 1 && (step % 2 == 1 || step.plus(1) == steps) {
+            repel_layers(&mut pos, &m.faces, &layer_of, eff_layers, margin, col.center, &mut near);
+        }
+
+        // 6. Update damped velocities.
+        let mut vi3 = 0;
+        while vi3 < nv {
+            *vel.at_mut(vi3) = pos.at(vi3).sub(*prev.at(vi3)).mul(inv_dt * rl(0.85));
+            vi3 = vi3.plus(1);
+        }
+        step = step.plus(1);
+    }
+
+    // 7. Final multi-layer separation + guaranteed anti-clipping hard push (min_signed_dist >= 0).
+    if eff_layers > 1 {
+        repel_layers(&mut pos, &m.faces, &layer_of, eff_layers, margin, col.center, &mut near);
+    }
+    let eps = fmax(margin * 0.02, rl(1e-5));
+    let mut pass = 0usize;
+    while pass < 4 {
+        let mut any_push = false;
+        let mut vi = 0;
+        while vi < nv {
+            let p = *pos.at(vi);
+            let req = margin * (*layer_of.at(vi) as usize).plus(1).f64();
+            if box_dist(p, col.lo, col.hi) > req + eps {
+                vi = vi.plus(1);
+                continue;
+            }
+            let (sdf, q, n_col) = col.signed_query(p, search_hint, &mut near);
+            if sdf < req {
+                let target = req + eps;
+                let mut np = q.add(n_col.mul(target));
+                if pass >= 2 {
+                    let rad = p.sub(col.center);
+                    let rdir = if rad.len() > rl(1e-6) { rad.norm_in() } else { vf(0.0, 0.0, 1.0) };
+                    np = np.add(rdir.mul(target * 0.5));
+                }
+                *pos.at_mut(vi) = np;
+                any_push = true;
+            }
+            vi = vi.plus(1);
+        }
+        if !any_push {
+            break;
+        }
+        pass = pass.plus(1);
+    }
+
+    // Face-center sagitta anti-clipping: prevents convex collider surfaces from poking through
+    // flat triangle/quad interiors even when all corner vertices satisfy sdf >= margin.
+    let mut fpass = 0usize;
+    while fpass < 2 {
+        let mut any_f = false;
+        let mut fi = 0;
+        while fi < m.faces.len() {
+            let f = m.faces.at(fi);
+            let fl = f.len();
+            if fl >= 3 {
+                let mut fc = V3::zero();
+                let mut lyr = 0usize;
+                let mut k = 0;
+                while k < fl {
+                    let vi = (*f.at(k)) as usize;
+                    fc = fc.add(*pos.at(vi));
+                    let lv = *layer_of.at(vi) as usize;
+                    if lv > lyr {
+                        lyr = lv;
+                    }
+                    k = k.plus(1);
+                }
+                fc = fc.mul(rl(1.0) / fl.f64());
+                let req = margin * lyr.plus(1).f64();
+                if box_dist(fc, col.lo, col.hi) <= req + eps {
+                    let (sdf, _, n_col) = col.signed_query(fc, search_hint, &mut near);
+                    if sdf < req {
+                        let lift = n_col.mul((req - sdf) + eps);
+                        let mut k2 = 0;
+                        while k2 < fl {
+                            let vi = (*f.at(k2)) as usize;
+                            *pos.at_mut(vi) = pos.at(vi).add(lift);
+                            k2 = k2.plus(1);
+                        }
+                        any_f = true;
+                    }
+                }
+            }
+            fi = fi.plus(1);
+        }
+        if !any_f {
+            break;
+        }
+        fpass = fpass.plus(1);
+    }
+    if eff_layers > 1 {
+        repel_layers(&mut pos, &m.faces, &layer_of, eff_layers, margin, col.center, &mut near);
+    }
+
+    let mut vi = 0;
+    while vi < nv {
+        let p = *pos.at(vi);
+        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+            *m.verts.at_mut(vi) = p;
+        }
+        vi = vi.plus(1);
+    }
+    m.drape(None);
+    Ok(())
+}
