@@ -15,7 +15,7 @@
 line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
 
-- **Small:** one static binary of 1,265,689 bytes, no dependencies.
+- **Small:** one static binary of 1,249,792 bytes, no dependencies.
 - **Fast:** on Bob's 31-part benchmark set, up to 618x faster than Blender (253x on average) and
   up to 2.9x faster than Sculta 0.5.1 (1.9x on average) ([numbers and limits](#benchmarks)). Long scripts
   stay fast: a plate with 160 cuts, one after another, builds in about 0.05 s.
@@ -126,22 +126,21 @@ and needs only the card's driver, or on Linux with an AMD card ROCm's HIP librar
 ([Windows](tools/gpu/README.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.2/bob-gpu-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.3/bob-gpu-linux-x86_64
 chmod +x ~/.local/bin/bob-gpu
 bob-gpu devices                             # the cards that it can use
 bob-gpu render --out house.png house.pipe
 ```
 
-Its check has passed on NVIDIA RTX 2050, 4070 and 4090 laptop cards, on Windows 11 and in WSL. A user
-reported that it passed on one AMD card too, a Radeon 880M on Linux. AMD on Windows and all other kinds of AMD card
-have not run yet, so AMD stays experimental: `bob-gpu check` [tries yours](tools/gpu/README.md#try-your-card) and
-writes one file to send.
+Its check has passed on NVIDIA RTX 2050, 4070 and 4090 laptop cards, on Windows 11 and in WSL. Users also
+report that it passed on a Radeon 880M on Linux and a Radeon RX 6900 XT on Windows 11. AMD stays experimental
+until more cards have run. `bob-gpu check` [tries yours](tools/gpu/README.md#try-your-card) and writes one file to send.
 
 For FBX files with rigs, clips and blend shapes there is `bob-fbx`, a program of its own too. For Linux
 ([Windows and macOS](docs/FBX.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.2/bob-fbx-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.3/bob-fbx-linux-x86_64
 chmod +x ~/.local/bin/bob-fbx
 bob-fbx eval --scene --out scene.fbx scene.pipe
 ```
@@ -240,7 +239,7 @@ More scenes are in [examples/](examples).
   lamps, glass and fur, without motion blur, lens blur, snow and rain (a warning says when a scene has them).
   `render(transparent=true)` writes an RGBA PNG for compositing: no ground or sky
   backdrop, while the sky still lights the model. There are GPU builds: [bob-gpu](tools/gpu/README.md), a
-  separate download for NVIDIA cards on Linux and Windows, and for AMD cards (experimental, so far run on one, on Linux). Also experimental: [Metal](tools/metal/README.md) for Apple Silicon and
+  separate download for NVIDIA and AMD cards on Linux and Windows (AMD is experimental). Also experimental: [Metal](tools/metal/README.md) for Apple Silicon and
   [CUDA/OptiX](tools/optix/README.md) for NVIDIA cards on Windows.
 - **Animation:** anything can move, with keyframes, paths and motion blur; Bob writes PNG frames, a
   looping GIF, a Y4M video or an animated GLB
@@ -276,6 +275,8 @@ looping GIF, `clip.y4m` a video (`ffmpeg -i clip.y4m clip.mp4`) and `f.png` numb
   versions of one model ([how](docs/FAQ.md)).
   `python3 tools/glb_merge.py in.glb out.glb` joins the parts of one material into one mesh, for
   fewer draw calls in a game engine; the parts keep their named nodes.
+  `bob eval --merge --out f.glb f.pipe` joins parts of any colours into one mesh with one material, and
+  `python3 tools/glb_atlas.py in.glb out.glb` does so with textured parts too, in a texture atlas.
 - **3D printing and slicers:** use 3MF or STL. `bob eval --scene --out model.3mf part.pipe` keeps each
   part's name and colour and writes millimetres, so set `units("mm")` (the default is metres). Every
   part must be watertight. It holds no printer settings or bed layout. `bob inspect --json part.stl`
@@ -330,7 +331,7 @@ it is not the same job. Every engine starts, builds the part and saves a GLB.
 | Modeling step only | 0.92 ms | 1.80 ms (2.0x slower) | 28.3 ms (31x slower) |
 | Peak memory | 1.76 MB | 8.01 MB (4.5x more) | 223 MB (127x more) |
 | Cold start | 0.80 ms | 1.65 ms | 412 ms |
-| Program size | 1.27 MB | 7.28 MB | 149 MB, plus 466 MB of libraries |
+| Program size | 1.25 MB | 7.28 MB | 149 MB, plus 466 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 
