@@ -325,7 +325,7 @@ pub fn box_uvs(sh: &mut Shaded) {
 
 /// Clamps UVs to finite `[0, 1]` after QEM LOD decimation so extrapolated UVs stay in range.
 #[inline(never)]
-fn sanitize_uvs(uv: &mut Vec<V3>) {
+pub fn sanitize_uvs(uv: &mut Vec<V3>) {
     for t in uv.iter_mut() {
         let u = if t.x.is_finite() { clamp(t.x, rl(0.0), rl(1.0)) } else { rl(0.0) };
         let v = if t.y.is_finite() { clamp(t.y, rl(0.0), rl(1.0)) } else { rl(0.0) };

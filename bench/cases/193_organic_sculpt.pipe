@@ -1,0 +1,32 @@
+# Organic sculpture exercising inflate(), crease() and quad-dominant retopo(quads=true).
+# check: all *
+
+# Grounded beveled stone pedestal (z0=0) with linear midpoint subdivision.
+pedestal = cyl(0.28, 0.14, segs=24, z0=0)
+  | bevel(all, 0.018, segs=2)
+  | subdivide(levels=1, smooth=false)
+  | mat("marble", color="#d8d3ca", roughness=0.45)
+  | unwrap()
+
+# Sculpted organic totem: voxel remesh -> Catmull-Clark -> inflate -> crease -> quad-dominant retopo.
+_core = join([
+  sphere(0.22, segs=20, rings=12, at=(0, 0, 0.34)),
+  sphere(0.18, segs=18, rings=12, at=(0.05, -0.02, 0.55)),
+  sphere(0.14, segs=18, rings=12, at=(-0.04, 0.03, 0.72)),
+  cyl(0.14, 0.24, segs=18, z0=0.12)
+])
+sculpture = _core
+  | remesh(0.026)
+  | subdivide(levels=1, smooth=true)
+  | inflate(amount=0.022, iters=2)
+  | crease(amp=0.016, scale=4.2, sharpness=2.4, seed=11)
+  | retopo(target_tris=2200, smooth_iters=3, quads=true)
+  | align_z0(0.138)
+  | smooth(55)
+  | mat("clay", color="#c47b5a", roughness=0.42, subsurface=0.22)
+  | unwrap()
+
+light("area", at=(-1.4, -1.8, 2.2), look=(0, 0, 0.45), power=260, size=1.2)
+light("area", at=(1.5, -1.1, 1.5), look=(0, 0, 0.45), power=120, size=0.9)
+camera((0.85, -1.55, 0.72), (0, 0, 0.42), fov=34)
+render(size=(800, 600), spp=32)

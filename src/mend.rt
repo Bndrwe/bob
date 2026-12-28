@@ -240,6 +240,143 @@ pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n:
     displace(m, 0, by, scale, seed, octaves, n)
 }
 
+/// Pushes vertices along area-weighted normals in `iters` clamped steps, then runs 1 light Taubin
+/// pass (`0.33`/`-0.35`), preserving UVs via `hold()`/`drape(None)` and watertightness.
+#[inline(never)]
+pub fn inflate(m: &mut Mesh, amount: Real, iters: usize) {
+    let nv = m.verts.len();
+    if iters == 0 || nv == 0 || m.faces.is_empty() || !amount.is_finite() || amount == rl(0.0) {
+        return;
+    }
+    let (lo, hi) = m.bbox();
+    let diag = lo.to(hi);
+    if !(diag > rl(1e-12)) {
+        return;
+    }
+    let ext = hi.sub(lo);
+    let min_ext = fmin(ext.x, fmin(ext.y, ext.z));
+    let max_in = if min_ext > rl(1e-6) { rl(0.45) * min_ext } else { rl(0.25) * diag };
+    let step = clamp(amount, -max_in, rl(2.0) * diag) / iters.f64();
+    if !step.is_finite() || step == rl(0.0) {
+        return;
+    }
+    m.hold();
+    let mut normals = filled(nv, V3::zero());
+    let mut it = 0;
+    while it < iters {
+        for n in normals.iter_mut() {
+            *n = V3::zero();
+        }
+        for f in &m.faces {
+            calm();
+            let k = f.len();
+            if k >= 3 {
+                let d = ring_normal(k, |j| *m.verts.at(*f.at(j) as usize));
+                for v in f {
+                    let c = normals.far_mut(*v as usize);
+                    *c = c.add_far(&d);
+                }
+            }
+        }
+        for (p, d) in m.verts.iter_mut().zip(&normals) {
+            if d.len2() > rl(1e-30) {
+                let np = p.add_far(&d.norm().mul_far(step));
+                if np.x.is_finite() && np.y.is_finite() && np.z.is_finite() {
+                    *p = np;
+                }
+            }
+        }
+        it = it.up();
+    }
+    free!(normals);
+    m.drape(None);
+    crate::retopo::smooth_mesh(m, 1, rl(0.33), rl(-0.35));
+}
+
+/// Deterministic 3D ridge-and-pinch crease over `value_noise` (value + analytical gradient):
+/// optional `deform_grid` refinement (cap 200k tris), normal groove `-amp * r^sharpness`, and
+/// tangential pinch capped at `0.25 * min_edge`, preserving UVs and watertightness.
+#[inline(never)]
+pub fn crease(m: BoxMesh, amp: Real, scale: Real, sharpness: Real, seed: Real, subdivs: usize) -> BoxMesh {
+    let mut t = m.tri_mesh();
+    let (lo, hi) = m.bbox();
+    let mut o = m;
+    if subdivs > 0 && !t.1.is_empty() {
+        let long = longest_edge(&t.0, &t.1);
+        let k = (long * subdivs.f64() / fmax(lo.to(hi), rl(1e-300))).ceil();
+        let most = (rl(200000.0) / t.1.len().f64()).sqrt();
+        o = deform_grid(&o, &t.0, &t.1, clamp(k, rl(1.0), most.max(rl(1.0))).to_usize(), lo.to(hi) * 1e-9);
+    }
+    free!(t);
+    let nv = o.verts.len();
+    if nv == 0 || o.faces.is_empty() || !amp.is_finite() || amp == rl(0.0) {
+        return o;
+    }
+    let mut normals = filled(nv, V3::zero());
+    let mut min_e = filled(nv, rl(1e300));
+    for f in &o.faces {
+        calm();
+        let k = f.len();
+        if k < 3 {
+            continue;
+        }
+        let d = ring_normal(k, |j| *o.verts.at(*f.at(j) as usize));
+        let mut j = 0;
+        while j < k {
+            let a = *f.at(j) as usize;
+            let b = *f.at(if j.up() < k { j.up() } else { 0 }) as usize;
+            let c = normals.far_mut(a);
+            *c = c.add_far(&d);
+            let el = o.verts.at(a).to(*o.verts.at(b));
+            if el > rl(0.0) {
+                if el < *min_e.far(a) {
+                    *min_e.far_mut(a) = el;
+                }
+                if el < *min_e.far(b) {
+                    *min_e.far_mut(b) = el;
+                }
+            }
+            j = j.up();
+        }
+    }
+    let safe_seed = if seed.is_finite() { seed } else { rl(0.0) };
+    let off = vf(17.17, 31.31, 7.77).mul(safe_seed);
+    o.hold();
+    for i in 0..nv {
+        calm();
+        let d = *normals.far(i);
+        if d.len2() <= rl(1e-30) {
+            continue;
+        }
+        let p = *o.verts.far(i);
+        let n = d.norm();
+        let q = v3(noise_axis(p.x, scale, off.x), noise_axis(p.y, scale, off.y), noise_axis(p.z, scale, off.z));
+        let (val, grad) = value_noise(q);
+        if !val.is_finite() {
+            continue;
+        }
+        let s = rl(2.0) * clamp(val, rl(0.0), rl(1.0)) - rl(1.0);
+        let r = clamp(rl(1.0) - s.abs(), rl(0.0), rl(1.0));
+        let w = if r > rl(0.0) { r.powf(sharpness) } else { rl(0.0) };
+        let mut delta = n.mul(-amp * w);
+        let gdir = grad.mul(if s >= rl(0.0) { rl(-1.0) } else { rl(1.0) });
+        let tang = gdir.sub(n.mul(gdir.dot(n)));
+        let tl = tang.len();
+        let me = *min_e.far(i);
+        if tl > rl(1e-12) && me < rl(1e200) && w > rl(0.0) {
+            let plen = fmin(amp.abs() * w * (rl(1.0) - r) * rl(2.0), rl(0.25) * me);
+            delta = delta.add(tang.mul(plen / tl));
+        }
+        let np = p.add(delta);
+        if np.x.is_finite() && np.y.is_finite() && np.z.is_finite() {
+            *o.verts.far_mut(i) = np;
+        }
+    }
+    free!(normals, min_e);
+    o.drape(None);
+    o
+}
+
 /// Smooth noise from 0 to 1 at p.
 #[inline(never)]
 pub fn noise(p: V3, seed: Real, octaves: usize) -> Real {
