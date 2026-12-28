@@ -1,0 +1,28 @@
+# Foliage AAA showcase: procedural branch() tree + sculpted organic canopy with canopy_normals (Inner AO) + wind_weights (COLOR_0)
+# check: all *
+
+trunk = branch(seed=11, depth=3, h=1.15, r=0.14, spread=0.52, taper=0.68, twist=0.25, forks=2, segs=6, roots=5, z0=0)
+  | wind_weights(trunk_h=0.9, sway=0.35, flutter=0.0, seed=11)
+  | mat("walnut", color="#563b26", roughness=0.78)
+
+_crown_lobes = join([
+  sphere(1.05, segs=18, rings=12, at=(0.0, 0.0, 2.55)),
+  sphere(0.86, segs=16, rings=10, at=(0.82, 0.32, 2.25)),
+  sphere(0.84, segs=16, rings=10, at=(-0.78, 0.38, 2.32)),
+  sphere(0.82, segs=16, rings=10, at=(0.28, -0.72, 2.22)),
+  sphere(0.78, segs=16, rings=10, at=(-0.55, -0.58, 2.42)),
+  sphere(0.76, segs=16, rings=10, at=(0.15, 0.25, 3.22)),
+  sphere(0.70, segs=16, rings=10, at=(-0.52, 0.52, 3.05)),
+  sphere(0.68, segs=16, rings=10, at=(0.65, -0.25, 2.95))
+])
+
+canopy = _crown_lobes
+  | remesh(0.13)
+  | displace("noise", amp=0.16, scale=2.0, seed=42, octaves=3)
+  | canopy_normals(center=auto, blend=0.88)
+  | wind_weights(trunk_h=0.0, sway=0.95, flutter=0.85, seed=42)
+  | mat(color="#3d6b35", roughness=0.62, subsurface=0.22)
+
+world(physical=1, sun=(0.55, -0.35, 0.9))
+camera((0.0, -7.2, 2.5), (0.0, 0.0, 2.0), fov=36)
+render(size=(640, 480), spp=16)

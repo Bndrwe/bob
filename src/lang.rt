@@ -3854,7 +3854,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo canopy_normals wind_weights");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4317,6 +4317,33 @@ impl Interp {
                     self.note(words!(m!("decimate changed the shape: use more faces")));
                 }
                 out
+            }
+            /* canopy_normals */ 51 => {
+                let center = match a.get(1, w!("center")) {
+                    None => None,
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) if is(s, "auto") => None,
+                    Some(v) => match to_v3(v) {
+                        Some(p) if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() => Some(p),
+                        _ => return Err(bad_arg("canopy_normals", "center", m!("auto or (x, y, z)"), "")),
+                    },
+                };
+                let blend = a.num(2, w!("blend"), rl(0.85));
+                if !blend.is_finite() || blend < rl(0.0) || blend > rl(1.0) {
+                    return Err(m!("canopy_normals: blend must be 0..1").fail());
+                }
+                crate::foliage::canopy_normals(&mut m, center, blend);
+                m
+            }
+            /* wind_weights */ 52 => {
+                let trunk_h = a.num(1, w!("trunk_h"), rl(0.0));
+                let sway = a.num(2, w!("sway"), rl(1.0));
+                let flutter = a.num(3, w!("flutter"), rl(1.0));
+                let seed = a.num(4, w!("seed"), rl(0.0));
+                if !(trunk_h.is_finite() && trunk_h >= rl(0.0) && sway.is_finite() && sway >= rl(0.0) && flutter.is_finite() && flutter >= rl(0.0) && seed.is_finite()) {
+                    return Err(m!("wind_weights: trunk_h, sway, flutter >= 0 and finite seed").fail());
+                }
+                crate::foliage::wind_weights(&mut m, trunk_h, sway, flutter, seed);
+                m
             }
             _ => m,
         }))
