@@ -948,7 +948,8 @@ fn sheets(mt: &Material, on: bool, pics: &mut Vec<u32>, mat: &mut String) {
         if k == 0 && !shine {
             put!(*mat, t!("\"pbrMetallicRoughness\":{"));
         }
-        let id = (*mt.ti.at(k) as usize).times(8).plus(k).u32();
+        let kp = if k == 1 && mt.metallic <= rl(0.0) { 2usize } else { k };
+        let id = (*mt.ti.at(k) as usize).times(8).plus(kp).u32();
         if on && id > 7 && (!shine || mt.emissive.max_comp() > rl(0.0)) {
             let i = pics.iter().position(|p| *p == id).unwrap_or(pics.len());
             if i == pics.len() {
@@ -983,7 +984,7 @@ fn push_tangents(bin: &mut Vec<u8>, tan: &Vec<[Real; 4]>) {
 }
 
 /// Adds the pictures `pics` (see `sheets`) as buffer views from `n` on, and gives the JSON for them.
-fn pictures(scene: Option<&Scene>, pics: &Vec<u32>, n: usize, bin: &mut Vec<u8>, views: &mut String) -> String {
+fn pictures(scene: Option<&Scene>, pics: &Vec<u32>, n: usize, max_res: usize, bin: &mut Vec<u8>, views: &mut String) -> String {
     let (mut a, mut b) = (String::new(), String::new());
     for (i, id) in pics.iter().enumerate() {
         calm();
@@ -992,7 +993,7 @@ fn pictures(scene: Option<&Scene>, pics: &Vec<u32>, n: usize, bin: &mut Vec<u8>,
         }
         let at = bin.len();
         if let Some(im) = scene.and_then(|s| s.images.get((*id as usize / 8).minus(1))) {
-            picture(im, *id & 7, bin);
+            crate::export_opt::picture_opt(im, *id & 7, max_res, bin);
         }
         put!(*views, Sep, t!("{\"buffer\":0,\"byteOffset\":"), at, ",\"byteLength\":", bin.len().minus(at), '}');
         put!(a, Sep, t!("{\"mimeType\":\"image/png\",\"bufferView\":"), n.plus(i), '}');
@@ -1001,30 +1002,11 @@ fn pictures(scene: Option<&Scene>, pics: &Vec<u32>, n: usize, bin: &mut Vec<u8>,
     if a.is_empty() { a } else { cat!(w!(",\"images\":["), a, "],\"textures\":[", b, ']') }
 }
 
-/// `x` as a byte, as sRGB if it is linear light.
-#[inline(never)]
-fn level(x: Real, light: bool) -> u8 {
-    (if light { crate::render::srgb(x) } else { x } * 255.0 + 0.5).to_usize().min(255) as u8
-}
-
 /// Adds the PNG of a picture for a glTF/USDZ material, as map `k` of `Material::ti`: sRGB colour, or
 /// roughness in green (metallicFactor counts for blue at its full), or as it is.
 #[inline(never)]
 pub fn picture(im: &Img, k: u32, bin: &mut Vec<u8>) {
-    let ch = if k == 0 && im.has_alpha { 4 } else { 3 };
-    let mut px: Vec<u8> = Vec::new();
-    for i in 0..im.w.times(im.h) {
-        let c = im.at(i);
-        for j in 0..3 {
-            let x = if k != 1 { c.axis(j) } else if j == 1 { c.lum() } else { rl(1.0) };
-            px.put(level(x, k == 0));
-        }
-        if ch == 4 {
-            px.put(level(im.alpha_at(i), false));
-        }
-    }
-    add(bin, &png(im.w, im.h, ch, &px));
-    free!(px);
+    crate::export_opt::picture_opt(im, k, 0, bin);
 }
 
 /// The JSON of a material; `pics` and `ext_used` take the pictures and extensions it needs.
@@ -1115,8 +1097,10 @@ fn put_phys(nodes: &mut String, p: Option<&Arc<PhysBind>>) {
 
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
 /// `takes` holds the skeleton of every part that moves with one, pose by pose, at `fps` a second.
-/// `flags`: bit 0 = auto box UVs, bit 1 = MikkTSpace tangents, bit 2 = skip `glb_instances` (LODs).
+/// `flags`: bit 0 = auto box UVs, bit 1 = MikkTSpace tangents, bit 2 = skip `glb_instances` (LODs), bit 3 = `--compact`.
 pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>, spans: &mut Vec<Clip>, fps: usize, flags: u8) -> Vec<u8> {
+    let compact = (flags & 8) != 0;
+    let mut quant_used = false;
     let mut bin: Vec<u8> = Vec::new();
     let mut meshes = String::new();
     let mut accessors = String::new();
@@ -1169,6 +1153,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         let part = take.map_or(*part, |t| &t.rest);
         let mut m = part;
         let mut grp = None;
+        let mut node_shift = V3::zero();
+        let mut qpos = false;
         if !coat {
             let g = if take.is_some() { "" } else { group_of(tags, name) };
             let base_p = origin(tags, g);
@@ -1188,7 +1174,10 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             pv = pivot;
             put!(nodes, Sep, "{\"name\":", Quoted(name, false));
             let shift = pivot.sub(base_p);
-            if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
+            qpos = compact && take.is_none() && path.is_none() && copy.is_none() && !furry(i.up());
+            if qpos {
+                node_shift = shift;
+            } else if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
                 put!(nodes, ",\"translation\":", Yup(shift));
             }
             if g.is_empty() {
@@ -1218,11 +1207,14 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             put!(nodes, '}');
             continue;
         }
-        let still = take.is_none() && m.mat.uv().is_empty() && m.mat.vcol().is_empty() && m.mat.nrm().is_empty() && (flags & 3) == 0;
+        let still = take.is_none() && m.mat.uv().is_empty() && m.mat.vcol().is_empty() && m.mat.nrm().is_empty() && (flags & 11) == 0;
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
         let mut sh = if as_one.is_none() { shade(m) } else { Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new(), col: Vec::new() }) };
         if as_one.is_none() && sh.idx.is_empty() {
             // glTF forbids empty accessors: an empty part is a bare named node.
+            if qpos && (node_shift.x != rl(0.0) || node_shift.y != rl(0.0) || node_shift.z != rl(0.0)) {
+                put!(nodes, ",\"translation\":", Yup(node_shift));
+            }
             put_phys(&mut nodes, part.mat.phys());
             put!(nodes, '}');
             continue;
@@ -1240,16 +1232,6 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         }
         if let Some(gi) = grp {
             *emitted.at_mut(gi) = mi;
-        }
-        if !coat {
-            put!(nodes, ",\"mesh\":", mi);
-            if let Some(t) = take {
-                put!(nodes, w!(",\"skin\":"), number(&mut skins, t));
-            }
-            put_phys(&mut nodes, part.mat.phys());
-            put!(nodes, '}');
-            put!(meshes, if mi > 0 { "]}," } else { "" }, "{\"name\":", Quoted(name, false), w!(",\"primitives\":["));
-            mi = mi.plus(1);
         }
         let mut src = take.map_or(Vec::new(), |t| t.corners());
         let soup = sh;
@@ -1274,21 +1256,48 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
                 kept.push((from, n_nrm));
             }
         }
-        // min / max as stored: rounding to f32 keeps the order, so round the f64 extremes.
-        let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
-        let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
-        for p in &sh.pos {
-            let p = yup(p.sub(pv));
-            lo = lo.min(p);
-            hi = hi.max(p);
-        }
-        let (lo, hi) = (v3(f(lo.x), f(lo.y), f(lo.z)), v3(f(hi.x), f(hi.y), f(hi.z)));
-        // Positions.
+        // Positions (quantized SHORT VEC3 stride=8 under --compact, else f32 VEC3).
+        let (near, kind) = (",\"target\":34962", ",\"type\":\"VEC3\"");
         let off_p = bin.len();
-        push_points(&mut bin, &sh.pos, pv);
+        let (mut range, pos_ct, pos_bv) = if qpos {
+            let (center, qscale, qmin, qmax) = crate::export_opt::quant_pos(&mut bin, &sh.pos, pv);
+            quant_used = true;
+            let tr = yup(node_shift).add(center);
+            if tr.x != rl(0.0) || tr.y != rl(0.0) || tr.z != rl(0.0) {
+                put!(nodes, ",\"translation\":", &tr);
+            }
+            put!(nodes, ",\"scale\":", &qscale);
+            (cat!(kind, ",\"min\":[", qmin[0], ',', qmin[1], ',', qmin[2], "],\"max\":[", qmax[0], ',', qmax[1], ',', qmax[2], ']'), "5122", ",\"byteStride\":8,\"target\":34962")
+        } else {
+            let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
+            let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
+            for p in &sh.pos {
+                let p = yup(p.sub(pv));
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            let (lo, hi) = (v3(f(lo.x), f(lo.y), f(lo.z)), v3(f(hi.x), f(hi.y), f(hi.z)));
+            push_points(&mut bin, &sh.pos, pv);
+            (cat!(kind, ",\"min\":", &lo, ",\"max\":", &hi), "5126", near)
+        };
         let len_p = bin.len().minus(off_p);
+        if !coat {
+            put!(nodes, ",\"mesh\":", mi);
+            if let Some(t) = take {
+                put!(nodes, w!(",\"skin\":"), number(&mut skins, t));
+            }
+            put_phys(&mut nodes, part.mat.phys());
+            put!(nodes, '}');
+            put!(meshes, if mi > 0 { "]}," } else { "" }, "{\"name\":", Quoted(name, false), w!(",\"primitives\":["));
+            mi = mi.plus(1);
+        }
         let off_n = bin.len();
-        push_points(&mut bin, &sh.nrm, V3::zero());
+        if compact && own {
+            crate::export_opt::quant_nrm(&mut bin, &sh.nrm);
+            quant_used = true;
+        } else {
+            push_points(&mut bin, &sh.nrm, V3::zero());
+        }
         let len_n = bin.len().minus(off_n);
         let off_i = bin.len();
         // 16-bit indices when every vertex fits, as other exporters do.
@@ -1305,12 +1314,14 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         while bin.len() % 4 != 0 {
             bin.put(0);
         }
-        let (near, kind) = (",\"target\":34962", ",\"type\":\"VEC3\"");
-        let mut range = cat!(kind, ",\"min\":", &lo, ",\"max\":", &hi);
-        table(&mut views, &mut accessors, n_view, off_p, len_p, sh.pos.len(), "5126", near, &range);
+        table(&mut views, &mut accessors, n_view, off_p, len_p, sh.pos.len(), pos_ct, pos_bv, &range);
         free!(range);
         if own {
-            table(&mut views, &mut accessors, n_view.plus(1), off_n, len_n, sh.nrm.len(), "5126", near, kind);
+            if compact {
+                table(&mut views, &mut accessors, n_view.plus(1), off_n, len_n, sh.nrm.len(), "5120,\"normalized\":true", ",\"byteStride\":4,\"target\":34962", kind);
+            } else {
+                table(&mut views, &mut accessors, n_view.plus(1), off_n, len_n, sh.nrm.len(), "5126", near, kind);
+            }
             table(&mut views, &mut accessors, n_view.plus(2), off_i, len_i, sh.idx.len(), if short { "5123" } else { "5125" }, ",\"target\":34963", ",\"type\":\"SCALAR\"");
         }
         if let Some(t) = take {
@@ -1321,17 +1332,29 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         let mut uv_acc = 0usize;
         if !sh.uv.is_empty() {
             let at = bin.len();
-            push_uvs(&mut bin, &sh.uv);
             uv_acc = n_view.plus(more).plus(extra_n);
-            table(&mut views, &mut accessors, uv_acc, at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
+            if compact && crate::export_opt::uvs_in_unit(&sh.uv) {
+                crate::export_opt::quant_uv(&mut bin, &sh.uv);
+                quant_used = true;
+                table(&mut views, &mut accessors, uv_acc, at, sh.uv.len().times(4), sh.uv.len(), "5123,\"normalized\":true,\"type\":\"VEC2\"", ",\"target\":34962", "");
+            } else {
+                push_uvs(&mut bin, &sh.uv);
+                table(&mut views, &mut accessors, uv_acc, at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
+            }
             extra_n = extra_n.up();
         }
         let mut tan_acc = 0usize;
         if !sh.tan.is_empty() {
             let at = bin.len();
-            push_tangents(&mut bin, &sh.tan);
             tan_acc = n_view.plus(more).plus(extra_n);
-            table(&mut views, &mut accessors, tan_acc, at, sh.tan.len().times(16), sh.tan.len(), "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
+            if compact {
+                crate::export_opt::quant_tan(&mut bin, &sh.tan);
+                quant_used = true;
+                table(&mut views, &mut accessors, tan_acc, at, sh.tan.len().times(4), sh.tan.len(), "5120,\"normalized\":true,\"type\":\"VEC4\"", ",\"target\":34962", "");
+            } else {
+                push_tangents(&mut bin, &sh.tan);
+                table(&mut views, &mut accessors, tan_acc, at, sh.tan.len().times(16), sh.tan.len(), "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
+            }
             extra_n = extra_n.up();
         }
         let mut col_acc = 0usize;
@@ -1462,9 +1485,12 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         node_ids.clear();
         put!(node_ids, skins.iter().fold(node_count.plus(paths.len()), |n, t| n.up().plus(t.pose(0).bones.len().times(2))));
     }
-    let images = pictures(scene, &pics, n_acc, &mut bin, &mut views);
+    let images = pictures(scene, &pics, n_acc, if compact { 256 } else { 0 }, &mut bin, &mut views);
     while bin.len() % 4 != 0 {
         bin.put(0);
+    }
+    if quant_used {
+        uses(&mut ext_used, "KHR_mesh_quantization");
     }
     let mut ext_list = String::new();
     for e in &ext_used {
@@ -1473,6 +1499,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
     let mut json = t!("{\"asset\":{\"version\":\"2.0\",\"generator\":\"bob\"},").text();
     if !ext_list.is_empty() {
         put!(json, t!("\"extensionsUsed\":["), ext_list, w!("],"));
+    }
+    if quant_used {
+        put!(json, t!("\"extensionsRequired\":[\"KHR_mesh_quantization\"],"));
     }
     put!(json, cams, t!("\"scene\":0,\"scenes\":[{"));
     if !node_ids.is_empty() {
@@ -1910,49 +1939,6 @@ fn push_be(b: &mut Vec<u8>, v: u32) {
     add(b, &v.to_be_bytes());
 }
 
-/// Minimal DEFLATE: fixed Huffman codes with greedy LZ77 over a hash chain.
-#[derive(Drop)]
-struct BitWriter {
-    out: Vec<u8>,
-    acc: u64,
-    n: u32,
-}
-
-impl BitWriter {
-    #[inline(never)]
-    fn put(&mut self, bits: u32, count: u32) {
-        self.acc |= (bits as u64).lsh(self.n);
-        self.n = self.n.plus(count);
-        while self.n >= 8 {
-            self.out.put((self.acc & 255) as u8);
-            self.acc >>= 8;
-            self.n -= 8;
-        }
-    }
-    fn put_rev(&mut self, code: u32, len: u32) {
-        self.put(rev32(code).rsh(32u32.minus(len)), len);
-    }
-    fn flush(&mut self) {
-        if self.n > 0 {
-            self.out.put((self.acc & 255) as u8);
-        }
-        self.acc = 0;
-        self.n = 0;
-    }
-}
-
-fn lit(w: &mut BitWriter, v: u32) {
-    if v < 144 {
-        w.put_rev(0x30 + v, 8);
-    } else if v < 256 {
-        w.put_rev(0x190 + v - 144, 9);
-    } else if v < 280 {
-        w.put_rev(v - 256, 7);
-    } else {
-        w.put_rev(0xC0.plus(v).minus(280), 8);
-    }
-}
-
 pub const LBASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
 pub const DBASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
 
@@ -1963,79 +1949,7 @@ pub fn extra(i: usize, per: usize) -> usize {
 
 #[inline(never)]
 pub fn deflate(data: &[u8]) -> Vec<u8> {
-    let mut w = BitWriter { out: room(data.len() / 4 + 64), acc: 0, n: 0 };
-    w.put(1, 1); // final block
-    w.put(1, 2); // fixed Huffman
-    const HB: usize = 15;
-    let mut head = filled(1 << HB, usize::MAX);
-    let mut prev = filled(data.len(), usize::MAX);
-    let n = data.len();
-    let mut i = 0;
-    while i < n {
-        let mut best_len = 0usize;
-        let mut best_d = 0usize;
-        if i + 3 <= n {
-            let h = (((data[i] as usize) << 10) ^ ((data[i + 1] as usize) << 5) ^ (data[i + 2] as usize)) & ((1 << HB) - 1);
-            let mut cand = (*head.at(h));
-            let mut chain = 0;
-            while cand != usize::MAX && chain < 32 && i.minus(cand) <= 32768 {
-                let mut l = 0;
-                let maxl = if n - i < 258 { n - i } else { 258 };
-                while l < maxl && (*data.at(cand.plus(l))) == (*data.at(i.plus(l))) {
-                    l += 1;
-                }
-                if l > best_len {
-                    best_len = l;
-                    best_d = i.minus(cand);
-                    if l == maxl {
-                        break;
-                    }
-                }
-                cand = (*prev.at(cand));
-                chain += 1;
-            }
-            (*prev.at_mut(i)) = (*head.at(h));
-            (*head.at_mut(h)) = i;
-        }
-        if best_len >= 3 {
-            let mut li = 0;
-            while li < 28 && LBASE[li + 1] as u32 <= best_len.u32() {
-                li += 1;
-            }
-            lit(&mut w, 257.plus(li.u32()));
-            let bits = extra(li, 4).u32();
-            if bits > 0 {
-                w.put(best_len.u32().minus(*LBASE.at(li) as u32), bits);
-            }
-            let mut di = 0;
-            while di < 29 && DBASE[di + 1] as u32 <= best_d.u32() {
-                di += 1;
-            }
-            w.put_rev(di.u32(), 5);
-            let bits = extra(di, 2).u32();
-            if bits > 0 {
-                w.put(best_d.u32().minus(*DBASE.at(di) as u32), bits);
-            }
-            // Index the skipped positions.
-            let mut k = i + 1;
-            while k < i.plus(best_len) {
-                if k.plus(3) <= n {
-                    let h = ((((*data.at(k)) as usize) << 10) ^ (((*data.at(k.plus(1))) as usize) << 5) ^ ((*data.at(k.plus(2))) as usize)) & ((1 << HB) - 1);
-                    (*prev.at_mut(k)) = (*head.at(h));
-                    (*head.at_mut(h)) = k;
-                }
-                k = k.plus(1);
-            }
-            i = i.plus(best_len);
-        } else {
-            lit(&mut w, data[i] as u32);
-            i += 1;
-        }
-    }
-    free!(prev);
-    lit(&mut w, 256);
-    w.flush();
-    w.out
+    crate::export_opt::deflate_dyn(data)
 }
 
 #[inline(never)]
@@ -2050,20 +1964,9 @@ pub fn adler(data: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-/// RGB or RGBA 8-bit PNG.
+/// Grayscale (1ch), RGB (3ch), or RGBA (4ch) 8-bit lossless PNG with adaptive filtering + Dynamic Huffman.
 pub fn png(w: usize, h: usize, channels: usize, px: &Vec<u8>) -> Vec<u8> {
-    let mut raw: Vec<u8> = room((w.times(channels).plus(1)).times(h));
-    let stride = w.times(channels);
-    for y in 0..h {
-        // Paeth filter is usually best for renders; use Sub for speed and size.
-        raw.put(1);
-        let row = px.span(y.times(stride), (y.plus(1)).times(stride));
-        for x in 0..stride {
-            calm();
-            let left = if x >= channels { (*row.at(x - channels)) } else { 0 };
-            raw.put((*row.at(x)).wrapping_sub(left));
-        }
-    }
+    let mut raw = crate::export_opt::filter_rows(w, h, channels, px);
     let mut z = vec![0x78, 0x01];
     add(&mut z, &deflate(&raw));
     push_be(&mut z, adler(&raw));
@@ -2075,7 +1978,7 @@ pub fn png(w: usize, h: usize, channels: usize, px: &Vec<u8>) -> Vec<u8> {
     push_be(&mut ihdr, w.u32());
     push_be(&mut ihdr, h.u32());
     ihdr.put(8);
-    ihdr.put(if channels == 4 { 6 } else { 2 });
+    ihdr.put(if channels == 1 { 0 } else if channels == 4 { 6 } else { 2 });
     ihdr.put(0);
     ihdr.put(0);
     ihdr.put(0);
@@ -2169,7 +2072,7 @@ pub fn gif(w: usize, h: usize, fps: usize, px: &Vec<u8>, k: usize) -> Vec<u8> {
     let end = |k: usize| k.times(100).over(fps.max(1));
     let d = end(k.up()).minus(end(k)).max(2);
     add(&mut out, &[0x21, 0xf9, 4, 4, (d & 255) as u8, 0, 0, 0, 0x2c, 0, 0, 0, 0, w0, w1, h0, h1, 0, 8]);
-    let mut bw = BitWriter { out: Vec::new(), acc: 0, n: 0 };
+    let mut bw = crate::export_opt::BitOut { out: Vec::new(), acc: 0, n: 0 };
     // Codes by prefix code and next byte; an entry counts while it carries the current era.
     let mut dict = filled(1 << 20, 0usize);
     let mut era = 1usize;

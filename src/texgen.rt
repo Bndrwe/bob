@@ -118,6 +118,7 @@ pub fn default_colors(kind: usize) -> (V3, V3) {
         3 => (lin(vf(0.15, 0.44, 0.60)), lin(vf(0.74, 0.48, 0.18))), // iris
         5 => (lin(vf(0.24, 0.38, 0.13)), lin(vf(0.11, 0.21, 0.08))), // sprig
         6 => (lin(vf(0.42, 0.36, 0.30)), lin(vf(0.29, 0.24, 0.19))), // bark
+        7 => (lin(vf(0.17, 0.34, 0.13)), lin(vf(0.06, 0.16, 0.07))), // needles
         _ => (lin(vf(0.14, 0.30, 0.56)), lin(vf(0.86, 0.52, 0.30))), // gradient
     }
 }
@@ -275,6 +276,9 @@ pub fn bake(kind: usize, res: usize, scale: Real, seed: u32, c1: V3, c2: V3, rou
     }
     if kind == 6 {
         return crate::texgen_foliage::bake_bark(res, scale, seed, c1, c2, rough, bump);
+    }
+    if kind == 7 {
+        return crate::texgen_foliage::bake_needles(res, scale, seed, c1, c2, rough, bump);
     }
     let mut alb = init_img(res, true, String::new());
     let mut rgh = init_img(res, false, String::new());

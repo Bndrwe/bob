@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease coat canopy_cards canopy_normals wind_weights unwrap pbr_tex smooth_add smooth_cut drape soft_body phys_bind terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease coat canopy_cards canopy_normals wind_weights grass_patch unwrap pbr_tex smooth_add smooth_cut drape soft_body phys_bind terrain volume bbox section clearance print assert
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -142,7 +142,7 @@ bisect(normal=(0,0,1),offset=0,clear_inner=false) keeps the side opposite the no
 remesh(voxel_size=0) rebuilds a quad surface (0: bbox diagonal / 28; voxel_size at least 1/512 of the longest side)
 smooth_add(b,r,voxel_size=0,at=) smooth_cut smooth_intersect (sadd scut sintersect): a round of about r where they meet, as one fine mesh; what is thinner than a voxel is lost; voxel_size here is at least 1/512 of the longest side
 unwrap(angle=45,margin=0.01): UVs for texture=: cut where it turns more than angle, laid flat and packed into the unit square, margin apart; in the GLB. Last, after cuts and bevels. vcolor, tangents and decal_anchor are left out with a warning
-pbr_tex(kind="scales"|"fibers"|"pores"|"iris"|"gradient"|"sprig"|"bark",res=256,scale=8,seed=0,c1=,c2=,roughness=0.5,bump=0.4): bakes procedural PBR albedo, roughness and OpenGL normal maps (auto-UVs if missing; iris roughness=0.02; sprig RGBA cutout roughness=0.72 alpha_cutoff=0.5 double_sided=true; bark roughness=0.85 bump=0.6) for CPU/Metal RT, GLB and USDZ
+pbr_tex(kind="scales"|"fibers"|"pores"|"iris"|"gradient"|"sprig"|"bark"|"needles",res=256,scale=8,seed=0,c1=,c2=,roughness=0.5,bump=0.4): bakes procedural PBR albedo, roughness and OpenGL normal maps (auto-UVs if missing; iris roughness=0.02; sprig/needles RGBA cutout alpha_cutoff=0.5 double_sided=true; bark roughness=0.85 bump=0.6) for CPU/Metal RT, GLB and USDZ
 decimate(ratio|faces=N): fewer triangles (without either up to half, as far as the shape stays), bind() weights stay
 join(part,[parts],...): one part of meshes as they are, no boolean: fast for many overlapping pieces (branches)
 tube(...,segs=12,cap=,scales=) arc_tube(...,segs=24): ring segments; sphere and torus take rings=
@@ -163,6 +163,7 @@ coat(proto,count=120,flow=(0,-1,-0.3),tilt=0.35,scale=1,taper=0.25,jitter=0.15,l
 canopy_cards(cards=3,size=0.85,spread=0.55,curve=0.18,droop=0.15,min_level=auto,seed=0): rooted 3D curved/V-folded 2x2-quad leaf cluster cards at host branch() tips with per-card [0,1]^2 UVs (<=120000 tris; host stays visible without --scene)
 canopy_normals(center=auto|(x,y,z),blend=0.85): blends vertex normals toward (v-c).norm() and writes inner AO (0.2+0.8*d/r_max) into vertex color alpha
 wind_weights(trunk_h=0,sway=1,flutter=1,seed=0): writes RGBA8 vertex colors (R=trunk sway, G=radial sway, B=leaf phase, A=AO) exported as GLB COLOR_0
+grass_patch(w=2,d=2,blades=400,h=0.22,width=0.018,bend=0.35,clump=0.5,c_root=(0.08,0.16,0.04),c_tip=(0.30,0.48,0.11),seed=0): 0KB-texture 3D V-folded grass patch with root-to-tip COLOR_0 RGB + AO/wind alpha (<=120000 tris)
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...
 @cli
 bob eval [--json|--full] [--lint] [--domain arch|prop|furniture] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
@@ -175,7 +176,7 @@ bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant "a=1;b=2"]... 
  assert <expr>[, "message"] stops the script unless it holds: assert clearance(a,b) >= 0.2 (below 0: they share room), grounded(p,z=0) connected(p) size_x(p) size_y size_z volume(p) section_loops(p,z) section_area(p,z)
   swing_clear(a,b,origin=,axis=z,deg=90,steps=24) slide_clear(a,b,dir=x,dist=1): the least gap while a moves, 0 if it hits b
  Without --json: a line per part (WT=NO leaks: NM, B count bad edges, open_at is one); 3 or more numbered parts with the same checks are one line, leaf_0..93, with the box of all (sizes vary: not mere copies). -q: only errors and the warnings of the script
- --full: every field (verts tris surface_area eval_ms), exact. --out writes the last part or all bound to a skeleton, --scene all (GLB keeps lights, camera). --preview: 400 px, 8 spp
+ --full: every field (verts tris surface_area eval_ms), exact. --out writes the last part or all bound to a skeleton, --scene all (GLB keeps lights, camera). --compact: KHR_mesh_quantization + <=256px textures. --preview: 400 px, 8 spp
  convert reads what load() does and takes the other options too. --from: the unit of the numbers in IN (else what a 3MF says, m for GLB, mm); --to: scales them to this unit
  3MF, STEP, AMF: watertight parts only, in mm (from units()), each with its name and colour. STEP has plane faces, no cylinders
  SVG (--draw f.svg): a drawing, 120 mm for the longest side: front (from -y), right and top view with hidden lines and sizes

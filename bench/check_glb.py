@@ -14,7 +14,8 @@ COMP = {5120: (1, 'b'), 5121: (1, 'B'), 5122: (2, 'h'), 5123: (2, 'H'), 5125: (4
 INDEX_COMP = {5121, 5123, 5125}
 NCOMP = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4, 'MAT4': 16}
 KNOWN_EXT = {'KHR_lights_punctual', 'KHR_materials_emissive_strength', 'KHR_materials_transmission',
-             'KHR_materials_ior', 'KHR_materials_clearcoat', 'KHR_materials_sheen'}
+             'KHR_materials_ior', 'KHR_materials_clearcoat', 'KHR_materials_sheen',
+             'KHR_mesh_quantization'}
 
 
 def _is_int(v):
@@ -247,8 +248,18 @@ def check(path):
                     errs.append('mesh %d NORMAL count mismatch' % i)
                 elif values[ni]:
                     nr = values[ni]
-                    bad = sum(1 for k in range(0, len(nr[1]), 3)
-                              if abs(math.sqrt(nr[1][k] ** 2 + nr[1][k + 1] ** 2 + nr[1][k + 2] ** 2) - 1) > 1e-3)
+                    nct = acc[ni].get('componentType')
+                    norm_flag = bool(acc[ni].get('normalized'))
+                    if norm_flag and nct in (5120, 5122):
+                        denom = 127.0 if nct == 5120 else 32767.0
+                        tol = 0.02 if nct == 5120 else 1e-3
+                        bad = sum(1 for k in range(0, len(nr[1]), 3)
+                                  if abs(math.sqrt(max(nr[1][k] / denom, -1.0) ** 2
+                                                   + max(nr[1][k + 1] / denom, -1.0) ** 2
+                                                   + max(nr[1][k + 2] / denom, -1.0) ** 2) - 1) > tol)
+                    else:
+                        bad = sum(1 for k in range(0, len(nr[1]), 3)
+                                  if abs(math.sqrt(nr[1][k] ** 2 + nr[1][k + 1] ** 2 + nr[1][k + 2] ** 2) - 1) > 1e-3)
                     if bad:
                         errs.append('mesh %d has %d non-unit normals' % (i, bad))
             if 'indices' in pr:

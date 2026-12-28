@@ -20,7 +20,7 @@ struct Scene {
 };
 
 struct Hit {
-    float3 p, n, ng;
+    float3 p, n, ng, vcol;
     float t, ao;
     uint mat, tri;
     bool front;
@@ -55,6 +55,7 @@ inline float3 geometric_normal(const thread Scene &sc, uint tri) {
 inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thread Hit &s,
                     float minT = 1e-7f) {
     s.ao = 1.0f;
+    s.vcol = float3(1.0f);
 #ifdef BOB_FUR
     s.strand = false;
 #endif
@@ -91,7 +92,9 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
             uint aop = as_type<uint>(at.n2.w);
             s.ao = dot(float3(aop & 255u, (aop >> 8u) & 255u, (aop >> 16u) & 255u), bary) * (1.0f / 255.0f);
             uint edge = as_type<uint>(at.n1.w);
-            if (edge != 0xffffffffu) {
+            if ((aop & (1u << 24u)) != 0u && edge != 0xffffffffu) {
+                s.vcol = sc.edges[3u*edge].xyz*bary.x + sc.edges[3u*edge+1u].xyz*bary.y + sc.edges[3u*edge+2u].xyz*bary.z;
+            } else if (edge != 0xffffffffu) {
                 float radius = sc.materials[s.mat].fx.x;
                 const device float4 *v = sc.vertices + 3u * tri;
                 float3 e1 = v[1].xyz - v[0].xyz, e2 = v[2].xyz - v[0].xyz;

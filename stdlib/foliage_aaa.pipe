@@ -1,0 +1,76 @@
+# Bob AAA Foliage Stdlib (MIT) — pure `def` macros, zero top-level emitted parts.
+# Usage: include("stdlib/foliage_aaa.pipe")
+# Tree/shrub macros return [wood_mesh, canopy_mesh] so bark and alpha-cutout foliage keep
+# separate PBR materials; use `_t = oak_tree(...)`, `wood = _t[0]`, `canopy = _t[1]`.
+
+# Broad deciduous oak trunk & boughs (flared roots, gnarled bark UVs, WT=ok, grounded z=0).
+def oak_trunk(seed=41, h=1.80, r=0.20, res=128, forks=3) = branch(
+  seed=seed, depth=3, h=h, r=r, spread=0.78, taper=0.68, twist=0.28,
+  forks=forks, segs=5, roots=6, flare=0.74, gnarliness=0.44, force=(0.0, 0.0, 0.06), z0=0
+)
+  | smooth(55)
+  | pbr_tex("bark", res=res, scale=2.5, seed=seed + 11, c1=(0.30, 0.23, 0.16), c2=(0.14, 0.10, 0.07), roughness=0.88, bump=0.75)
+
+# Rooted broad-leaf oak crown (3D curved sprig cards, Inner AO, wind weights, backlit SSS).
+def oak_canopy(host, seed=29, cards=5, size=0.72, res=256) = host
+  | canopy_cards(cards=cards, size=size, spread=0.88, curve=0.16, droop=0.12, seed=seed)
+  | pbr_tex("sprig", res=res, seed=seed + 3, c1=(0.34, 0.52, 0.15), c2=(0.15, 0.29, 0.07), roughness=0.64, bump=0.60)
+  | canopy_normals(center=auto, blend=0.85)
+  | wind_weights(trunk_h=1.2, sway=0.85, flutter=0.90, seed=seed)
+  | mat(subsurface=0.38, sss_color=(0.56, 0.78, 0.15))
+
+# Complete oak tree pair `[oak_wood, oak_leaves]` (~5K tris, <450 KB --compact GLB).
+def oak_tree(seed=41, h=1.80, r=0.20, res=256, cards=5, forks=3, _t=oak_trunk(seed=seed, h=h, r=r, res=min(res, 128), forks=forks)) = [
+  _t,
+  oak_canopy(_t, seed=seed + 13, cards=cards, size=h * (0.37 if forks >= 4 else 0.42), res=res)
+]
+
+# Tall conifer pine trunk & upward-swept spire boughs (reddish pine bark, WT=ok, z=0).
+def pine_trunk(seed=17, h=2.05, r=0.14, res=128, forks=3) = branch(
+  seed=seed, depth=3, h=h, r=r, spread=0.62, taper=0.62, twist=0.38,
+  forks=forks, segs=5, roots=5, flare=0.52, gnarliness=0.16, force=(0.0, 0.0, 0.36), z0=0
+)
+  | smooth(50)
+  | pbr_tex("bark", res=res, scale=3.0, seed=seed + 7, c1=(0.35, 0.21, 0.13), c2=(0.16, 0.09, 0.06), roughness=0.86, bump=0.72)
+
+# Rooted conifer needle sprays along mid-to-upper whorls (waxy pine needles, Inner AO, wind).
+def pine_canopy(host, seed=19, cards=5, size=0.72, res=256) = host
+  | canopy_cards(cards=cards, size=size, spread=0.94, curve=0.12, droop=0.20, min_level=2, seed=seed)
+  | pbr_tex("needles", res=res, seed=seed + 5, c1=(0.19, 0.39, 0.15), c2=(0.07, 0.19, 0.08), roughness=0.54, bump=0.62)
+  | canopy_normals(center=auto, blend=0.82)
+  | wind_weights(trunk_h=1.0, sway=0.65, flutter=0.55, seed=seed)
+  | mat(subsurface=0.26, sss_color=(0.30, 0.54, 0.15))
+
+# Complete pine tree pair `[pine_wood, pine_needles]` (~5K tris, <450 KB --compact GLB).
+def pine_tree(seed=17, h=2.05, r=0.14, res=256, cards=5, forks=3, _t=pine_trunk(seed=seed, h=h, r=r, res=min(res, 128), forks=forks)) = [
+  _t,
+  pine_canopy(_t, seed=seed + 11, cards=cards, size=h * (0.32 if forks >= 4 else 0.37), res=res)
+]
+
+# Multi-stemmed splayed woodland shrub wood frame (WT=ok, z=0).
+def shrub_wood(seed=73, h=0.64, r=0.055, res=128) = branch(
+  seed=seed, depth=3, h=h, r=r, spread=0.92, taper=0.68, twist=0.35,
+  forks=3, segs=6, roots=4, flare=0.45, gnarliness=0.44, force=(0.0, 0.0, 0.04), z0=0
+)
+  | smooth(48)
+  | pbr_tex("bark", res=res, scale=3.5, seed=seed + 9, c1=(0.27, 0.22, 0.15), c2=(0.13, 0.10, 0.07), roughness=0.88, bump=0.65)
+
+# Dense low broad-leaf shrub foliage crown (Inner AO, wind weights, backlit translucency).
+def shrub_canopy(host, seed=79, cards=5, size=0.42, res=256) = host
+  | canopy_cards(cards=cards, size=size, spread=0.88, curve=0.18, droop=0.06, min_level=2, seed=seed)
+  | pbr_tex("sprig", res=res, seed=seed + 13, c1=(0.26, 0.48, 0.14), c2=(0.12, 0.25, 0.07), roughness=0.60, bump=0.55)
+  | canopy_normals(center=auto, blend=0.85)
+  | wind_weights(trunk_h=0.12, sway=0.55, flutter=0.85, seed=seed)
+  | mat(subsurface=0.36, sss_color=(0.48, 0.72, 0.16))
+
+# Complete woodland shrub pair `[shrub_wood, shrub_leaves]` (~5K tris, compact).
+def shrub_bush(seed=73, h=0.64, r=0.055, res=256, cards=5, _t=shrub_wood(seed=seed, h=h, r=r, res=min(res, 128))) = [
+  _t,
+  shrub_canopy(_t, seed=seed + 7, cards=cards, size=h * 0.65, res=res)
+]
+
+# 0KB-texture 3D V-folded grass meadow patch (~5.5K tris, <150 KB --compact GLB).
+def grass_bed(w=2.4, d=2.4, blades=550, h=0.25, width=0.021, bend=0.38, clump=0.62, seed=31) = grass_patch(
+  w=w, d=d, blades=blades, h=h, width=width, bend=bend, clump=clump,
+  c_root=(0.11, 0.22, 0.05), c_tip=(0.38, 0.58, 0.14), seed=seed
+)

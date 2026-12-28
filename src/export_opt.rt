@@ -1,0 +1,343 @@
+// Compact GLB & lossless PNG optimizer: adaptive per-row PNG filters, RFC 1951 Dynamic Huffman
+// DEFLATE (with stored-block fallback), grayscale ct=0 roughness / ORM packer, and opt-in
+// KHR_mesh_quantization attribute encoders (`--compact`, EXPORT_FLAGS bit 3).
+
+use crate::at::{At, AtMut, Span};
+use crate::conv::{Shift, Strict, ToF64, ToU32, ToUsize};
+use crate::export::{extra, png, yup, DBASE, LBASE};
+use crate::math::*;
+use crate::mesh::Img;
+use crate::uv::smaller;
+
+const CL_ORD: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+#[derive(Drop)]
+pub struct BitOut { pub out: Vec<u8>, pub acc: u64, pub n: u32 }
+
+impl BitOut {
+    #[inline(never)]
+    pub fn put(&mut self, bits: u32, count: u32) {
+        self.acc |= (bits as u64).lsh(self.n);
+        self.n = self.n.plus(count);
+        while self.n >= 8 { self.out.put((self.acc & 255) as u8); self.acc >>= 8; self.n -= 8; }
+    }
+    pub fn put_rev(&mut self, code: u32, len: u32) { self.put(rev32(code).rsh(32u32.minus(len)), len); }
+    pub fn flush(&mut self) { if self.n > 0 { self.out.put((self.acc & 255) as u8); } (self.acc, self.n) = (0, 0); }
+}
+
+/// Builds RFC 1951 length-limited canonical Huffman code lengths (`<= max_bits`, `max_bits <= 15`).
+#[inline(never)]
+fn build_lengths(freq: &[u32], max_bits: usize) -> Vec<u8> {
+    let mut lens: Vec<u8> = filled(freq.len(), 0);
+    let (mut syms, mut nodes): (Vec<usize>, Vec<(u64, usize, usize)>) = (Vec::new(), Vec::new());
+    for i in 0..freq.len() { let f = *freq.at(i); if f > 0 { syms.put(i); nodes.put((f as u64, i, usize::MAX)); } }
+    let k = syms.len();
+    if k <= 1 { if k == 1 { *lens.at_mut(*syms.at(0)) = 1; } free!(syms, nodes); return lens; }
+    let mut used: Vec<bool> = filled(k.times(2), false);
+    for _ in 0..k.minus(1) {
+        let (mut a, mut b, mut wa, mut wb) = (usize::MAX, usize::MAX, u64::MAX, u64::MAX);
+        for j in 0..nodes.len() {
+            if *used.at(j) { continue; }
+            let w = nodes.at(j).0;
+            if w < wa { (b, wb, a, wa) = (a, wa, j, w); } else if w < wb { (b, wb) = (j, w); }
+        }
+        (*used.at_mut(a), *used.at_mut(b)) = (true, true);
+        nodes.put((wa.saturating_add(wb), a, b));
+    }
+    let mut depth: Vec<u8> = filled(nodes.len(), 0);
+    let mut j = nodes.len();
+    while j > k {
+        j = j.minus(1);
+        let (d, (_, l, r)) = ((*depth.at(j)).saturating_add(1), *nodes.at(j));
+        (*depth.at_mut(l), *depth.at_mut(r)) = (d, d);
+    }
+    let mut over = false;
+    for i in 0..k {
+        let d = *depth.at(i);
+        if (d as usize) > max_bits { over = true; }
+        *lens.at_mut(*syms.at(i)) = if (d as usize) > max_bits { max_bits as u8 } else { d };
+    }
+    if over {
+        let (target, mut kraft) = (1u32 << max_bits, 0u32);
+        for &s in &syms { kraft = kraft.plus(1u32 << max_bits.minus(*lens.at(s) as usize)); }
+        while kraft > target {
+            let (mut best, mut bl, mut bf) = (usize::MAX, 0u8, u32::MAX);
+            for &s in &syms {
+                let (l, f) = (*lens.at(s), *freq.at(s));
+                if (l as usize) < max_bits && (l > bl || (l == bl && f < bf)) { (best, bl, bf) = (s, l, f); }
+            }
+            if best == usize::MAX { break; }
+            *lens.at_mut(best) = bl + 1;
+            kraft = kraft.minus(1u32 << max_bits.minus((bl + 1) as usize));
+        }
+        while kraft < target {
+            let (rem, mut best, mut bl, mut bf) = (target.minus(kraft), usize::MAX, 255u8, 0u32);
+            for &s in &syms {
+                let (l, f) = (*lens.at(s), *freq.at(s));
+                if l > 1 && (1u32 << max_bits.minus(l as usize)) <= rem && (l < bl || (l == bl && f > bf)) { (best, bl, bf) = (s, l, f); }
+            }
+            if best == usize::MAX { break; }
+            kraft = kraft.plus(1u32 << max_bits.minus(bl as usize));
+            *lens.at_mut(best) = bl - 1;
+        }
+    }
+    free!(syms, nodes, used, depth);
+    lens
+}
+
+#[inline(never)]
+fn canonical_codes(lens: &[u8], max_bits: usize) -> Vec<u16> {
+    let (mut bl, mut next, mut code) = ([0u16; 16], [0u16; 16], 0u16);
+    for &l in lens { if l > 0 { bl[l as usize] += 1; } }
+    for b in 1..max_bits.up() { code = (code + bl[b.minus(1)]) << 1; next[b] = code; }
+    let mut out: Vec<u16> = filled(lens.len(), 0);
+    for i in 0..lens.len() { let l = *lens.at(i) as usize; if l > 0 { *out.at_mut(i) = next[l]; next[l] += 1; } }
+    out
+}
+
+#[inline(never)]
+fn deflate_stored(data: &[u8]) -> Vec<u8> {
+    let n = data.len();
+    let mut out: Vec<u8> = room(n.plus(n / 65535 * 5).plus(8));
+    if n == 0 { out.extend_from_slice(&[1, 0, 0, 255, 255]); return out; }
+    let mut off = 0usize;
+    while off < n {
+        let chunk = n.minus(off).min(65535);
+        let len = chunk as u16;
+        out.put(if off.plus(chunk) >= n { 1 } else { 0 });
+        out.extend_from_slice(&len.to_le_bytes()); out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(&data[off..off.plus(chunk)]);
+        off = off.plus(chunk);
+    }
+    out
+}
+
+#[inline(always)]
+fn sym_code(table: &[u16], max_i: usize, val: usize) -> usize {
+    let mut i = 0usize; while i < max_i && (*table.at(i.up()) as usize) <= val { i = i.up(); } i
+}
+
+/// RFC 1951 Dynamic Huffman DEFLATE with LZ77 hash-chain + stored-block fallback.
+#[inline(never)]
+pub fn deflate_dyn(data: &[u8]) -> Vec<u8> {
+    let n = data.len();
+    if n < 16 { return deflate_stored(data); }
+    const HB: usize = 15;
+    let (mut head, mut prev) = (filled(1 << HB, usize::MAX), filled(n, usize::MAX));
+    let mut toks: Vec<u32> = room(n / 2 + 64);
+    let (mut lf, mut df) = ([0u32; 286], [0u32; 30]);
+    lf[256] = 1;
+    let mut i = 0usize;
+    while i < n {
+        calm();
+        let (mut blen, mut bd) = (0usize, 0usize);
+        if i.plus(3) <= n {
+            let h = (((*data.at(i) as usize) << 10) ^ ((*data.at(i.plus(1)) as usize) << 5) ^ (*data.at(i.plus(2)) as usize)) & ((1 << HB) - 1);
+            let (mut cand, mut chain) = (*head.at(h), 0usize);
+            while cand != usize::MAX && chain < 48 && i.minus(cand) <= 32768 {
+                let (mut l, maxl) = (0usize, n.minus(i).min(258));
+                while l < maxl && *data.at(cand.plus(l)) == *data.at(i.plus(l)) { l = l.up(); }
+                if l > blen { (blen, bd) = (l, i.minus(cand)); if l == maxl { break; } }
+                (cand, chain) = (*prev.at(cand), chain.up());
+            }
+            (*prev.at_mut(i), *head.at_mut(h)) = (*head.at(h), i);
+        }
+        if blen >= 3 {
+            lf[257usize.plus(sym_code(&LBASE, 28, blen))] += 1;
+            df[sym_code(&DBASE, 29, bd)] += 1;
+            toks.put((1u32 << 31) | ((blen as u32) << 16) | (bd as u32));
+            for k in i.up()..i.plus(blen) {
+                if k.plus(3) <= n {
+                    let h = (((*data.at(k) as usize) << 10) ^ ((*data.at(k.plus(1)) as usize) << 5) ^ (*data.at(k.plus(2)) as usize)) & ((1 << HB) - 1);
+                    (*prev.at_mut(k), *head.at_mut(h)) = (*head.at(h), k);
+                }
+            }
+            i = i.plus(blen);
+        } else {
+            let b = *data.at(i);
+            lf[b as usize] += 1; toks.put(b as u32); i = i.up();
+        }
+    }
+    free!(head, prev);
+    let (ll, mut dl) = (build_lengths(&lf, 15), build_lengths(&df, 15));
+    if !dl.iter().any(|&x| x > 0) { *dl.at_mut(0) = 1; }
+    let (mut hlit, mut hdist) = (286usize, 30usize);
+    while hlit > 257 && *ll.at(hlit.minus(1)) == 0 { hlit = hlit.minus(1); }
+    while hdist > 1 && *dl.at(hdist.minus(1)) == 0 { hdist = hdist.minus(1); }
+    let mut comb: Vec<u8> = room(hlit.plus(hdist));
+    for k in 0..hlit { comb.put(*ll.at(k)); }
+    for k in 0..hdist { comb.put(*dl.at(k)); }
+    let (mut rle, mut cf, mut p): (Vec<(u8, u8)>, [u32; 19], usize) = (Vec::new(), [0; 19], 0);
+    while p < comb.len() {
+        let (v, mut run) = (*comb.at(p), 1usize);
+        while p.plus(run) < comb.len() && *comb.at(p.plus(run)) == v { run = run.up(); }
+        let mut rem = if v == 0 { run } else { rle.put((v, 0)); cf[v as usize] += 1; run.minus(1) };
+        if v == 0 {
+            while rem >= 11 { let c = rem.min(138); rle.put((18, c.minus(11) as u8)); cf[18] += 1; rem = rem.minus(c); }
+            if rem >= 3 { rle.put((17, rem.minus(3) as u8)); cf[17] += 1; rem = 0; }
+        } else {
+            while rem >= 3 { let c = rem.min(6); rle.put((16, c.minus(3) as u8)); cf[16] += 1; rem = rem.minus(c); }
+        }
+        while rem > 0 { rle.put((v, 0)); cf[v as usize] += 1; rem = rem.minus(1); }
+        p = p.plus(run);
+    }
+    let (cl, lc, dc) = (build_lengths(&cf, 7), canonical_codes(&ll, 15), canonical_codes(&dl, 15));
+    let cc = canonical_codes(&cl, 7);
+    let mut hclen = 19usize;
+    while hclen > 4 && *cl.at(CL_ORD[hclen.minus(1)]) == 0 { hclen = hclen.minus(1); }
+    let mut w = BitOut { out: room(n / 3 + 64), acc: 0, n: 0 };
+    w.put(1, 1); w.put(2, 2);
+    w.put(hlit.minus(257).u32(), 5); w.put(hdist.minus(1).u32(), 5); w.put(hclen.minus(4).u32(), 4);
+    for k in 0..hclen { w.put(*cl.at(CL_ORD[k]) as u32, 3); }
+    for &(sym, ex) in &rle {
+        w.put_rev(*cc.at(sym as usize) as u32, *cl.at(sym as usize) as u32);
+        if sym == 16 { w.put(ex as u32, 2); } else if sym == 17 { w.put(ex as u32, 3); } else if sym == 18 { w.put(ex as u32, 7); }
+    }
+    for &tk in &toks {
+        if (tk & (1u32 << 31)) == 0 {
+            let s = tk as usize; w.put_rev(*lc.at(s) as u32, *ll.at(s) as u32);
+        } else {
+            let (blen, bd) = (((tk >> 16) & 0x7fff) as usize, (tk & 0xffff) as usize);
+            let (li, di) = (sym_code(&LBASE, 28, blen), sym_code(&DBASE, 29, bd));
+            w.put_rev(*lc.at(257usize.plus(li)) as u32, *ll.at(257usize.plus(li)) as u32);
+            let (lb, db) = (extra(li, 4).u32(), extra(di, 2).u32());
+            if lb > 0 { w.put(blen.u32().minus(*LBASE.at(li) as u32), lb); }
+            w.put_rev(*dc.at(di) as u32, *dl.at(di) as u32);
+            if db > 0 { w.put(bd.u32().minus(*DBASE.at(di) as u32), db); }
+        }
+    }
+    w.put_rev(*lc.at(256) as u32, *ll.at(256) as u32); w.flush();
+    let (mut ll_d, mut cl_d, mut cc_d, mut lc_d, mut dc_d) = (ll, cl, cc, lc, dc);
+    free!(toks, comb, rle, dl, ll_d, cl_d, cc_d, lc_d, dc_d);
+    if w.out.len() >= n.plus((n.plus(65534) / 65535).times(5)) { let mut d = w.out; free!(d); return deflate_stored(data); }
+    w.out
+}
+
+#[inline(always)]
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let (ia, ib, ic) = (a as i32, b as i32, c as i32);
+    let p = ia + ib - ic;
+    let (pa, pb, pc) = ((p - ia).abs(), (p - ib).abs(), (p - ic).abs());
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// Adaptive per-row PNG filter selection (None / Sub / Up / Avg / Paeth) for 1/3/4 channels.
+#[inline(never)]
+pub fn filter_rows(w: usize, h: usize, ch: usize, px: &Vec<u8>) -> Vec<u8> {
+    let stride = w.times(ch);
+    let (mut raw, mut cand, mut best) = (room(stride.up().times(h)), filled(stride, 0u8), filled(stride, 0u8));
+    for y in 0..h {
+        calm();
+        let row = px.span(y.times(stride), y.up().times(stride));
+        let prev = if y > 0 { px.span(y.minus(1).times(stride), y.times(stride)) } else { row };
+        let (mut best_f, mut best_score) = (0u8, u32::MAX);
+        for f in if ch == 3 && w.min(h) < 16 { 1u8..2u8 } else { 0u8..5u8 } {
+            let mut score = 0u32;
+            for x in 0..stride {
+                let (cur, a, b, c) = (*row.at(x), if x >= ch { *row.at(x.minus(ch)) } else { 0 }, if y > 0 { *prev.at(x) } else { 0 }, if y > 0 && x >= ch { *prev.at(x.minus(ch)) } else { 0 });
+                let pred = match f { 1 => a, 2 => b, 3 => (((a as u16) + (b as u16)) >> 1) as u8, 4 => paeth(a, b, c), _ => 0 };
+                let d = cur.wrapping_sub(pred);
+                *cand.at_mut(x) = d; score = score.saturating_add((d as i8).unsigned_abs() as u32);
+            }
+            if score < best_score { (best_f, best_score) = (f, score); for x in 0..stride { *best.at_mut(x) = *cand.at(x); } }
+        }
+        raw.put(best_f); raw.extend_from_slice(&best);
+    }
+    free!(cand, best);
+    raw
+}
+
+#[inline(always)]
+fn level_u8(x: Real, light: bool) -> u8 { (if light { crate::render::srgb(x) } else { x } * 255.0 + 0.5).to_usize().min(255) as u8 }
+
+#[inline(never)]
+fn pick_mip(im: &Img, max_res: usize) -> (usize, usize, usize) {
+    let mut lvl = (0usize, im.w, im.h);
+    while max_res > 0 && lvl.1.max(lvl.2) > max_res {
+        let next = smaller(lvl);
+        if next.0.plus(next.1.times(next.2)) > im.len() { break; }
+        lvl = next;
+    }
+    lvl
+}
+
+/// Encodes `Img` as lossless adaptive PNG (k=0 albedo, k=1 MR RGB, k=2 grayscale ct=0, k=4 normal).
+#[inline(never)]
+pub fn picture_opt(im: &Img, k: u32, max_res: usize, bin: &mut Vec<u8>) {
+    let ((off, w, h), ch) = (pick_mip(im, max_res), if k == 2 { 1 } else if k == 0 && im.has_alpha { 4 } else { 3 });
+    let mut px: Vec<u8> = room(w.times(h).times(ch));
+    for i in 0..w.times(h) {
+        let c = im.at(off.plus(i));
+        if k == 2 { px.put(level_u8(c.lum(), false)); } else {
+            for j in 0..3 { px.put(level_u8(if k != 1 { c.axis(j) } else if j == 1 { c.lum() } else { rl(1.0) }, k == 0)); }
+            if ch == 4 { px.put(level_u8(im.alpha_at(off.plus(i)), false)); }
+        }
+    }
+    bin.extend_from_slice(&png(w, h, ch, &px)); free!(px);
+}
+
+/// Packs ORM (R=AO, G=Roughness, B=Metallic) or grayscale ct=0 roughness PNG when `ao.is_none() && met == 0`.
+#[inline(never)]
+pub fn pack_orm(rgh: &Img, ao: Option<&Img>, met: Real, max_res: usize, bin: &mut Vec<u8>) {
+    if ao.is_none() && met <= rl(0.0) { picture_opt(rgh, 2, max_res, bin); return; }
+    let ((off, w, h), mb) = (pick_mip(rgh, max_res), level_u8(clamp(met, rl(0.0), rl(1.0)), false));
+    let (ao_off, ao_ok) = ao.map_or((0, false), |a| { let m = pick_mip(a, max_res); (m.0, m.1 == w && m.2 == h) });
+    let mut px: Vec<u8> = room(w.times(h).times(3));
+    for i in 0..w.times(h) {
+        px.put(if ao_ok { level_u8(ao.unwrap().at(ao_off.plus(i)).lum(), false) } else { 255 });
+        px.put(level_u8(rgh.at(off.plus(i)).lum(), false)); px.put(mb);
+    }
+    bin.extend_from_slice(&png(w, h, 3, &px)); free!(px);
+}
+
+/// KHR_mesh_quantization POSITION: SHORT VEC3 stride=8 (3x i16 + 2 pad), uniform scale preserves normals.
+#[inline(never)]
+pub fn quant_pos(bin: &mut Vec<u8>, ps: &Vec<V3>, from: V3) -> (V3, V3, [i32; 3], [i32; 3]) {
+    let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
+    for p in ps { let q = yup(p.sub(from)); (lo, hi) = (lo.min(q), hi.max(q)); }
+    let (center, half) = (lo.add(hi).mul(rl(0.5)), hi.sub(lo).mul(rl(0.5)));
+    let su = fmax(fmax(half.x, fmax(half.y, half.z)) / 32767.0, rl(1e-9));
+    let (mut qmin, mut qmax) = ([32767i32; 3], [-32767i32; 3]);
+    for p in ps {
+        let q = yup(p.sub(from));
+        for (c, val) in [q.x - center.x, q.y - center.y, q.z - center.z].iter().enumerate() {
+            let v = clamp((*val / su).round(), rl(-32767.0), rl(32767.0)).to_i64_in() as i16;
+            if (v as i32) < qmin[c] { qmin[c] = v as i32; }
+            if (v as i32) > qmax[c] { qmax[c] = v as i32; }
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        bin.extend_from_slice(&[0u8, 0u8]);
+    }
+    (center, V3::splat(su), qmin, qmax)
+}
+
+#[inline(always)]
+fn i8_norm(x: Real) -> u8 { clamp((x * 127.0).round(), rl(-127.0), rl(127.0)).to_i64_in() as i8 as u8 }
+#[inline(never)]
+pub fn quant_nrm(bin: &mut Vec<u8>, nrm: &Vec<V3>) {
+    for n in nrm { let q = yup(*n); bin.extend_from_slice(&[i8_norm(q.x), i8_norm(q.y), i8_norm(q.z), 0u8]); }
+}
+#[inline(never)]
+pub fn uvs_in_unit(uv: &Vec<V3>) -> bool {
+    for t in uv {
+        let (u, v) = (if t.x.is_finite() { t.x } else { rl(0.0) }, if t.y.is_finite() { rl(1.0) - t.y } else { rl(0.0) });
+        if u < rl(-1e-4) || u > rl(1.0001) || v < rl(-1e-4) || v > rl(1.0001) { return false; }
+    }
+    true
+}
+#[inline(never)]
+pub fn quant_uv(bin: &mut Vec<u8>, uv: &Vec<V3>) {
+    for t in uv {
+        let u = if t.x.is_finite() { clamp(t.x, rl(0.0), rl(1.0)) } else { rl(0.0) };
+        let v = if t.y.is_finite() { clamp(rl(1.0) - t.y, rl(0.0), rl(1.0)) } else { rl(0.0) };
+        bin.extend_from_slice(&((u * 65535.0 + 0.5).to_usize().min(65535) as u16).to_le_bytes());
+        bin.extend_from_slice(&((v * 65535.0 + 0.5).to_usize().min(65535) as u16).to_le_bytes());
+    }
+}
+#[inline(never)]
+pub fn quant_tan(bin: &mut Vec<u8>, tan: &Vec<[Real; 4]>) {
+    for t in tan {
+        let q = yup(v3(t[0], t[1], t[2]));
+        bin.extend_from_slice(&[i8_norm(q.x), i8_norm(q.y), i8_norm(q.z), if t[3] < rl(0.0) { (-127i8) as u8 } else { 127u8 }]);
+    }
+}

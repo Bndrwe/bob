@@ -342,3 +342,128 @@ pub fn bake_bark(res: usize, scale: Real, seed: u32, c1: V3, c2: V3, rough: Real
     shrink(&mut rgh);
     [alb, rgh, nrm]
 }
+
+/// Evaluates one woody conifer shoot + radiating pairs of waxy pine needles -> `(alpha, height, is_wood, needle_t, needle_id)`.
+#[inline(never)]
+fn eval_shoot(
+    u: Real, v: Real, x0: Real, y0: Real, x1: Real, y1: Real,
+    nlen: Real, nwid: Real, count: usize, aa: Real, sid: u32, seed: u32,
+) -> (Real, Real, Real, Real, Real) {
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let slen = (dx * dx + dy * dy).sqrt();
+    if slen < rl(1e-6) { return (rl(0.0), rl(0.5), rl(0.0), rl(0.0), rl(0.0)); }
+    let (tx, ty) = (dx / slen, dy / slen);
+    let (nx, ny) = (ty, -tx);
+    let (px, py) = (u - x0, v - y0);
+    let along = px * tx + py * ty;
+    let side = px * nx + py * ny;
+    if along < -nlen * 0.3 || along > slen + nlen * 1.15 || side.abs() > nlen * 1.15 {
+        return (rl(0.0), rl(0.5), rl(0.0), rl(0.0), rl(0.0));
+    }
+    let (mut ba, mut bh, mut bw, mut bt, mut bid) = (rl(0.0), rl(0.5), rl(0.0), rl(0.0), rl(0.0));
+    let frac = clamp(along / slen, rl(0.0), rl(1.0));
+    if along >= rl(-0.005) && along <= slen + rl(0.005) {
+        let sr = rl(0.0085) * (rl(1.0) - rl(0.55) * frac);
+        let sa = rl(1.0) - smoothstep(sr - aa, sr + aa, side.abs());
+        if sa > rl(0.01) {
+            let cyl = clamp(rl(1.0) - (side.abs() / fmax(sr, rl(1e-4))) * 0.72, rl(0.25), rl(1.0));
+            (ba, bh, bw) = (sa, rl(0.50) + cyl * 0.24, rl(1.0));
+        }
+    }
+    let cf = rl(count.f64());
+    let est = clamp((along / slen) * cf, rl(0.0), cf - rl(1.0)).floor().to_i64_in();
+    let mut k = est - 3;
+    while k <= est + 3 {
+        if k >= 0 && (k as usize) < count {
+            let kf = rl((k as usize).f64()) / fmax(cf - rl(1.0), rl(1.0));
+            let base_a = slen * (rl(0.06) + rl(0.92) * kf);
+            let tip_scale = rl(1.0) - rl(0.38) * kf * kf;
+            let mut sgn_i = 0usize;
+            while sgn_i < 2 {
+                let sgn = if sgn_i == 0 { rl(1.0) } else { rl(-1.0) };
+                let nid = sid.wrapping_mul(131) ^ (k as u32).wrapping_mul(17) ^ (sgn_i as u32).wrapping_mul(97);
+                let h1 = rl((hash32(seed ^ nid) >> 8).f64() * (1.0 / 16777216.0));
+                let h2 = rl((hash32(seed ^ nid ^ 0x517C_C1B7) >> 8).f64() * (1.0 / 16777216.0));
+                let ang = sgn * (rl(0.58) + rl(0.46) * (rl(1.0) - kf * 0.45) + (h1 - 0.5) * 0.26);
+                let (ca, sa_) = (ang.cos(), ang.sin());
+                let (rx, ry) = (along - base_a, side);
+                let nl = nlen * tip_scale * (rl(0.76) + rl(0.48) * h2);
+                let na = rx * ca + ry * sa_;
+                let ns = -rx * sa_ + ry * ca;
+                if na >= rl(-0.004) && na <= nl + aa {
+                    let nt = clamp(na / nl, rl(0.0), rl(1.0));
+                    let bow = sgn * nl * rl(0.06) * nt * nt;
+                    let hw = nwid * (rl(1.0) - rl(0.68) * nt * nt);
+                    let dist = (ns - bow).abs();
+                    let a_n = (rl(1.0) - smoothstep(hw - aa, hw + aa, dist))
+                        * smoothstep(rl(-0.004), rl(0.008), na)
+                        * (rl(1.0) - smoothstep(nl - aa * 2.0, nl + aa, na));
+                    let cyl = clamp(rl(1.0) - (dist / fmax(hw, rl(1e-4))).min(rl(1.0)) * 0.85, rl(0.15), rl(1.0));
+                    let nh = rl(0.52) + cyl * 0.28 + h1 * 0.08 + nt * 0.06;
+                    if a_n > ba || (a_n > rl(0.45) && nh > bh) {
+                        if a_n >= ba { ba = a_n; }
+                        (bh, bw, bt, bid) = (nh, rl(0.0), nt, h2);
+                    }
+                }
+                sgn_i = sgn_i.up();
+            }
+        }
+        k += 1;
+    }
+    (ba, bh, bw, bt, bid)
+}
+
+/// Bakes RGBA conifer `needles`: radiating pine needle sprays on woody shoots + coverage mips.
+#[inline(never)]
+pub fn bake_needles(res: usize, _scale: Real, seed: u32, c1: V3, c2: V3, rough: Real, bump: Real) -> [Img; 3] {
+    let mut alb = init_img(res, true, String::new());
+    alb.has_alpha = true;
+    let mut rgh = init_img(res, false, String::new());
+    let mut heights: Vec<f32> = room(res.times(res));
+    let inv = rl(1.0) / rl(res.f64());
+    let aa = inv * 1.30;
+    let (wood1, wood2) = (lin(vf(0.32, 0.20, 0.12)), lin(vf(0.16, 0.10, 0.06)));
+    let tip_hi = lin(vf(0.34, 0.52, 0.16));
+    let fill = c1.lerp(c2, rl(0.5));
+    // Central shoot + 4 lateral conifer shoots: (x0, y0, x1, y1, needle_len, needle_hw, pairs).
+    let shoots: [(f64, f64, f64, f64, f64, f64, usize); 5] = [
+        (0.50, 0.04, 0.50, 0.88, 0.16, 0.0082, 22),
+        (0.50, 0.22, 0.18, 0.48, 0.15, 0.0076, 16),
+        (0.50, 0.28, 0.82, 0.54, 0.15, 0.0076, 16),
+        (0.50, 0.48, 0.22, 0.76, 0.13, 0.0072, 14),
+        (0.50, 0.54, 0.78, 0.80, 0.13, 0.0072, 14),
+    ];
+    for y in 0..res {
+        calm();
+        let v = rl(1.0) - (rl(y.f64()) + 0.5) * inv;
+        for x in 0..res {
+            let u = (rl(x.f64()) + 0.5) * inv;
+            let mottle = fbm_xy(u * 18.0, v * 18.0, 0, 0, 2, seed ^ 0x3A17);
+            let (mut ba, mut bh, mut col, mut rv) = (rl(0.0), rl(0.5), fill, rough);
+            for (si, &(x0, y0, x1, y1, nl, nw, cnt)) in shoots.iter().enumerate() {
+                let (a, h, w_f, nt, nid) = eval_shoot(u, v, rl(x0), rl(y0), rl(x1), rl(y1), rl(nl), rl(nw), cnt, aa, si as u32, seed);
+                if a > ba || (a > rl(0.45) && h > bh) {
+                    let c = if w_f > rl(0.5) {
+                        wood1.lerp(wood2, mottle).mul(rl(0.75) + rl(0.40) * (h - rl(0.5)))
+                    } else {
+                        let base = c2.lerp(c1, clamp(nt * 0.72 + nid * 0.28, rl(0.0), rl(1.0)));
+                        base.lerp(tip_hi, smoothstep(rl(0.62), rl(1.0), nt) * (rl(0.24) + rl(0.22) * nid))
+                            .mul(rl(0.78) + rl(0.32) * nt + rl(0.10) * (mottle - 0.5))
+                    };
+                    if a >= ba { ba = a; }
+                    (bh, col) = (h, c);
+                    rv = if w_f > rl(0.5) { clamp(rough + rl(0.22), rl(0.1), rl(1.0)) } else { clamp(rough * (rl(0.84) + rl(0.26) * (rl(1.0) - nt)), rl(0.12), rl(1.0)) };
+                }
+            }
+            heights.put(bh.to_f32());
+            alb.raw.push(pack_srgb(col) | (to_u8(ba) << 24));
+            let r8 = to_u8(rv);
+            rgh.raw.push(r8 | (r8 << 8) | (r8 << 16));
+        }
+    }
+    let nrm = bake_normals(&heights, res, bump * 1.9, false);
+    free!(heights);
+    shrink_alpha_coverage(&mut alb, rl(0.5));
+    shrink(&mut rgh);
+    [alb, rgh, nrm]
+}

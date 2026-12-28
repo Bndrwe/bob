@@ -1,0 +1,27 @@
+# Foliage Etapa 4: 3-Species Woodland Biome (Oak + Pine + Shrub + 0KB 3D Grass)
+# check: oak_wood pine_wood shrub_wood
+include("stdlib/foliage_aaa.pipe")
+
+_oak = oak_tree(seed=41, h=1.80, r=0.20, res=256, cards=5, forks=4)
+oak_wood = _oak[0] | move(-2.35, 0.35, 0.0)
+oak_leaves = _oak[1] | move(-2.35, 0.35, 0.0)
+
+_pine = pine_tree(seed=17, h=2.05, r=0.14, res=256, cards=5, forks=4)
+pine_wood = _pine[0] | move(2.35, 0.45, 0.0)
+pine_leaves = _pine[1] | move(2.35, 0.45, 0.0)
+
+_shrub = shrub_bush(seed=73, h=0.64, r=0.055, res=256, cards=5)
+shrub_wood = _shrub[0] | move(-0.10, -1.65, 0.0)
+shrub_leaves = _shrub[1] | move(-0.10, -1.65, 0.0)
+
+grass_center = grass_bed(w=4.0, d=3.4, blades=950, h=0.26, width=0.021, bend=0.36, clump=0.60, seed=31)
+  | move(0.0, -0.35, 0.0)
+grass_pine = grass_bed(w=3.0, d=2.8, blades=700, h=0.23, width=0.019, bend=0.34, clump=0.58, seed=53)
+  | move(2.15, -0.20, 0.0)
+grass_oak = grass_bed(w=3.0, d=2.8, blades=700, h=0.27, width=0.022, bend=0.40, clump=0.64, seed=71)
+  | move(-2.15, -0.15, 0.0)
+
+ground(color=(0.40, 0.36, 0.27), roughness=0.94, shader="noise", color2=(0.25, 0.31, 0.17), scale=8, bump=0.26)
+world(physical=2.0, sun=(-1.0, -0.78, 0.64), sun_strength=5.4)
+camera((0.0, -12.4, 2.70), (0.0, 0.0, 2.45), fov=40)
+render(size=(768, 768), spp=32, denoise=true)

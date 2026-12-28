@@ -1489,8 +1489,17 @@ impl Args<'_> {
         self.asked.set(asked);
         let mut j = 0;
         while j < self.kw.len() {
-            let (k, alias, v) = &self.kw[j];
-            if is(k, name) || among(name, alias) {
+            let (k, _, v) = &self.kw[j];
+            if is(k, name) {
+                self.used.set(self.used.get() | 1u64 << ((j & 63) as u32));
+                return Some(v);
+            }
+            j += 1;
+        }
+        j = 0;
+        while j < self.kw.len() {
+            let (_, alias, v) = &self.kw[j];
+            if among(name, alias) {
                 self.used.set(self.used.get() | 1u64 << ((j & 63) as u32));
                 return Some(v);
             }
@@ -4352,11 +4361,11 @@ impl Interp {
             /* pbr_tex */ 53 => {
                 let kind = match a.get(1, w!("kind")) {
                     None => 0,
-                    Some(Value::Str(s)) | Some(Value::Sym(s)) => which(s, "scales fibers pores iris gradient sprig bark"),
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => which(s, "scales fibers pores iris gradient sprig bark needles"),
                     Some(_) => usize::MAX,
                 };
                 if kind == usize::MAX {
-                    return Err(m!("pbr_tex: kind must be scales, fibers, pores, iris, gradient, sprig or bark").fail());
+                    return Err(m!("pbr_tex: kind must be scales, fibers, pores, iris, gradient, sprig, bark or needles").fail());
                 }
                 if m.faces.is_empty() {
                     return Err(m!("pbr_tex: needs a non-empty part").fail());
@@ -4367,8 +4376,8 @@ impl Interp {
                 let (dc1, dc2) = texgen::default_colors(kind);
                 let c1 = a.col(5, w!("c1"), dc1);
                 let c2 = a.col(6, w!("c2"), dc2);
-                let drough = if kind == 3 { rl(0.02) } else if kind == 5 { rl(0.72) } else if kind == 6 { rl(0.85) } else { rl(0.5) };
-                let dbump = if kind == 6 { rl(0.6) } else { rl(0.4) };
+                let drough = if kind == 3 { rl(0.02) } else if kind == 5 { rl(0.72) } else if kind == 6 { rl(0.85) } else if kind == 7 { rl(0.56) } else { rl(0.5) };
+                let dbump = if kind == 6 { rl(0.6) } else if kind == 7 { rl(0.55) } else { rl(0.4) };
                 let rough = a.num(7, w!("roughness"), drough);
                 let bump = a.num(8, w!("bump"), dbump);
                 if !res_f.is_finite()
@@ -4391,7 +4400,7 @@ impl Interp {
                     return Err(m!("pbr_tex: at most 255 textures per scene").fail());
                 }
                 if m.mat.uv().is_empty() {
-                    let mut uv = if kind == 5 { crate::texgen_foliage::card_uv_more(&m) } else { unwrap(&m, rl(45.0), rl(0.01)) };
+                    let mut uv = if kind == 5 || kind == 7 { crate::texgen_foliage::card_uv_more(&m) } else { unwrap(&m, rl(45.0), rl(0.01)) };
                     if uv.is_empty() {
                         uv = texgen::box_uv_more(&m);
                     }
@@ -4417,7 +4426,7 @@ impl Interp {
                 m.mat.ti[0] = base.plus(1) as u8;
                 m.mat.ti[1] = base.plus(2) as u8;
                 m.mat.ti[4] = base.plus(3) as u8;
-                if kind == 5 {
+                if kind == 5 || kind == 7 {
                     m.mat.alpha_cutoff = rl(0.5);
                     m.mat.double_sided = true;
                 }
@@ -5989,7 +5998,7 @@ fn extruded(a: &Args, z0: Real, z1: Real, strict: bool, warn: &mut Vec<String>, 
 }
 
 fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(String, usize, bool)>, art2d: &Vec<art2d::ArtImg>, missing_art2d: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
-    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import branch import_mesh heightfield from_silhouette");
+    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import branch import_mesh heightfield from_silhouette grass_patch");
     let mut m = match k {
         /* box cube */ 0 | 1 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
@@ -6280,6 +6289,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(
                 art2d::from_silhouette(f_im.unwrap(), s_im, h_v, depth_v, res_r.round().to_usize(), sm_r.round().to_usize())?
             }
         }
+        /* grass_patch */ 35 => grass_patch_prim(a)?,
         _ => return Ok(None),
     };
     // Those that stand along an axis.
@@ -6389,6 +6399,33 @@ fn branch_prim(a: &Args) -> Result<BoxMesh, Fail> {
         return Err(m!("branch: flare/gnarliness must be 0..2 and force finite with length <= 5").fail());
     }
     Ok(make_branch(seed, depth.to_usize(), h, r, spread, taper, twist, forks.to_usize(), segs.to_usize(), roots.to_usize(), flare, gnarliness, force))
+}
+
+/// grass_patch(w=2, d=2, blades=400, h=0.22, width=0.018, bend=0.35, clump=0.5, c_root=(0.08,0.16,0.04), c_tip=(0.30,0.48,0.11), seed=0):
+/// 0KB-texture 3D V-folded grass blades with root-to-tip vertex colors and AO/wind alpha.
+#[inline(never)]
+fn grass_patch_prim(a: &Args) -> Result<BoxMesh, Fail> {
+    let w = a.num(0, w!("w"), rl(2.0));
+    let d = a.num(1, w!("d"), rl(2.0));
+    let blades = a.num(2, w!("blades"), rl(400.0));
+    let h = a.num(3, w!("h"), rl(0.22));
+    let width = a.num(4, w!("width"), rl(0.018));
+    let bend = a.num(5, w!("bend"), rl(0.35));
+    let clump = a.num(6, w!("clump"), rl(0.5));
+    let c_root = a.col(7, w!("c_root"), lin(vf(0.08, 0.16, 0.04)));
+    let c_tip = a.col(8, w!("c_tip"), lin(vf(0.30, 0.48, 0.11)));
+    let seed = a.num(9, w!("seed"), rl(0.0));
+    if !(w.is_finite() && w > rl(0.0) && d.is_finite() && d > rl(0.0)
+        && h.is_finite() && h > rl(0.0) && width.is_finite() && width > rl(0.0)
+        && blades.is_finite() && blades == blades.floor() && blades >= rl(1.0) && blades <= rl(20000.0)
+        && bend.is_finite() && bend >= rl(0.0) && bend <= rl(1.5)
+        && clump.is_finite() && clump >= rl(0.0) && clump <= rl(1.0)
+        && seed.is_finite())
+    {
+        return Err(m!("grass_patch: w/d/h/width > 0, blades 1..=20000, bend 0..=1.5, clump 0..=1, finite seed").fail());
+    }
+    let (m, _) = crate::foliage::make_grass_patch(w, d, blades.to_usize(), h, width, bend, clump, c_root, c_tip, seed);
+    Ok(m)
 }
 
 /// thread(r_minor, r_major=1.15 r_minor, pitch=0.3 r_minor, turns=4, segs=28): Sculta's screw

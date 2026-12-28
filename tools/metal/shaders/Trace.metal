@@ -323,7 +323,7 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
         m = strand_material(sc, s);
     } else {
         m = material_at(sc, raw, s.p, n, s.tri, d, fp, travel * cfg.params.z);
-        m.base *= s.ao;
+        m.base *= s.vcol * s.ao;
         m.strand = false;
 #ifdef BOB_AIR
         m.flake = false;
@@ -332,7 +332,7 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
     }
 #else
     Mat m = material_at(sc, raw, s.p, n, s.tri, d, fp, travel * cfg.params.z);
-    m.base *= s.ao;
+    m.base *= s.vcol * s.ao;
 #endif
     if (blur > 0.0f && m.transmission <= 0.0f) {
         m.rough = max(m.rough,blur);
