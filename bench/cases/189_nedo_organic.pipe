@@ -1,0 +1,15 @@
+# handmade case: Onda 4.1 NeDO organic 3-layer cloth + soft-body over CC0 mount + bust/cylinder, WT=ok, collider visible without --scene
+# check: all *
+_mount = import_mesh("bench/fixtures/cc0_mount.obj", repair=true)
+_torso = cyl(0.16, 0.34, segs=16, at=(-0.18, 0.0, 0.56))
+_shoulders = sphere(0.21, segs=16, rings=10, at=(-0.18, 0.0, 0.74))
+collider = _mount | add(_torso) | add(_shoulders) | mat("ceramic", color=(0.82, 0.80, 0.76))
+
+_grid = [[(-0.18 + (x - 2.0) * 0.115, (y - 2.0) * 0.115, 0.99 - 0.024 * ((x - 2.0) * (x - 2.0) + (y - 2.0) * (y - 2.0)) / 4.0) for x in range(5)] for y in range(5)]
+mantle = sheet(rows=_grid, t=0.010) | drape(collider, weights="", steps=4, gravity=9.8, stiffness=0.80, margin=0.004, layers=3) | smooth(40) | mat("fabric", color=(0.72, 0.16, 0.20))
+
+pouch = icosphere(0.14, 1, at=(0.24, 0.0, 0.68)) | soft_body(collider, weights="", steps=4, gravity=9.8, stiffness=0.84, margin=0.004) | smooth(45) | mat("rubber", color=(0.18, 0.48, 0.76))
+
+camera((0.05, -2.05, 1.12), (0.0, 0.0, 0.50), fov=36)
+light("area", at=(-1.6, -2.0, 2.8), look=(0, 0, 0.50), power=300, size=1.3)
+light("area", at=(1.8, -1.4, 2.0), look=(0, 0, 0.50), power=140, size=1.0)
