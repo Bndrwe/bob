@@ -4,7 +4,7 @@
 use crate::at::cold::{At, AtMut, StrSpan};
 use crate::conv::{Shift, Strict, ToF64, ToU32};
 use crate::csg::Grid;
-use crate::export::{box_uvs, mean_color, mikktspace, part_pivot, put_channel, put_hex, shade, solid, unit_mm, weld, yup, zip, Shaded, Xml};
+use crate::export::{self, box_uvs, mean_color, mikktspace, part_pivot, put_channel, put_hex, shade, solid, unit_mm, weld, yup, zip, Shaded, Xml};
 use crate::math::*;
 use crate::mesh::*;
 use crate::packed::{DATA, STARTS};
@@ -89,7 +89,7 @@ struct Fill<'a> {
     mid: V3,
     /// What a number is rounded to, as in `Dot`.
     fine: Real,
-    /// Export flags for USD (`to in 12..=13`): bit 0 = auto box UVs, bit 1 = MikkTSpace tangents.
+    /// Export flags for USD (`to in 12..=13`): bit 0 = auto box UVs, bit 1 = MikkTSpace tangents, bit 2 = LOD UV sanitize.
     flags: u8,
 }
 
@@ -355,6 +355,9 @@ impl<'a> Fill<'a> {
             let mut sh = shade(m);
             if (self.flags & 3) != 0 && sh.uv.is_empty() {
                 box_uvs(&mut sh);
+            }
+            if (self.flags & 4) != 0 && !sh.uv.is_empty() {
+                export::sanitize_uvs(&mut sh.uv);
             }
             if (self.flags & 2) != 0 {
                 mikktspace(&mut sh, false);

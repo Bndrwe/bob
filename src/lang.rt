@@ -3854,7 +3854,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4302,6 +4302,7 @@ impl Interp {
                 let ratio = a.num(2, w!("ratio"), rl(0.5));
                 let voxel = a.num(3, w!("voxel"), rl(0.0));
                 let si = a.num(4, w!("smooth_iters"), rl(4.0));
+                let quads = a.boolean(5, w!("quads"), false);
                 if !(tt.is_finite() && tt == tt.floor() && tt >= rl(0.0) && tt <= rl(1_000_000.0)
                     && ratio.is_finite() && ratio > rl(0.0) && ratio <= rl(1.0)
                     && voxel.is_finite() && voxel >= rl(0.0)
@@ -4309,7 +4310,7 @@ impl Interp {
                 {
                     return Err(m!("retopo: target_tris >= 0, 0 < ratio <= 1, voxel >= 0, smooth_iters 0..64").fail());
                 }
-                let (out, stuck, lost) = retopo::retopo(&m, tt.to_usize(), ratio, voxel, si.to_usize(), &mut self.scene.warn)?;
+                let (out, stuck, lost) = retopo::retopo(&m, tt.to_usize(), ratio, voxel, si.to_usize(), quads, &mut self.scene.warn)?;
                 if stuck {
                     self.note(words!(m!("decimate stopped early to keep the part whole")));
                 }
@@ -4317,6 +4318,29 @@ impl Interp {
                     self.note(words!(m!("decimate changed the shape: use more faces")));
                 }
                 out
+            }
+            /* inflate */ 51 => {
+                let amt = a.num(1, w!("amount"), rl(0.05));
+                let it = a.num(2, w!("iters"), rl(1.0));
+                if !(amt.is_finite() && it.is_finite() && it == it.floor() && it >= rl(0.0) && it <= rl(64.0)) || m.faces.is_empty() {
+                    return Err(m!("inflate: needs a part, finite amount and iters 0..64").fail());
+                }
+                crate::mend::inflate(&mut m, amt, it.to_usize());
+                m
+            }
+            /* crease */ 52 => {
+                let amp = a.num(1, w!("amp"), rl(0.04));
+                let scale = a.num(2, w!("scale"), rl(3.0));
+                let sharp = a.num(3, w!("sharpness"), rl(2.0));
+                let seed = a.num(4, w!("seed"), rl(0.0));
+                let sub = whole(a, 5, w!("subdivs"), 0, 0, 256);
+                if !(amp.is_finite() && scale.is_finite() && scale > rl(0.0)
+                    && sharp.is_finite() && sharp > rl(0.0) && sharp <= rl(32.0)
+                    && seed.is_finite()) || m.faces.is_empty()
+                {
+                    return Err(m!("crease: needs a part, finite amp/seed, scale > 0, sharpness 0..32").fail());
+                }
+                crate::mend::crease(m, amp, scale, sharp, seed, sub)
             }
             _ => m,
         }))
