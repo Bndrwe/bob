@@ -29,6 +29,13 @@ def resolve_bob(explicit: str | None = None) -> Path:
     return REPO_ROOT / "target/bob-metal"
 
 
+def _sanitize_weights(weights: str) -> str:
+    w = weights.replace("\\", "/").strip()
+    if w and (w.startswith("/") or ".." in w.split("/") or ":" in w or "\x00" in w or not w.endswith(".nedo")):
+        raise ValueError(f"unsafe weights path: {weights!r}")
+    return w
+
+
 def _paeth(a: int, b: int, c: int) -> int:
     p = a + b - c
     pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
@@ -40,13 +47,10 @@ def read_png(path: Path) -> tuple[int, int, list[list[float]], list[list[float]]
     raw = path.read_bytes()
     if raw[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"{path}: invalid PNG signature")
-    pos, w, h, depth, ctype, interlace = 8, 0, 0, 8, 0, 0
-    pal: list[tuple[int, int, int]] = []
-    idat = bytearray()
+    pos, w, h, depth, ctype, interlace, pal, idat = 8, 0, 0, 8, 0, 0, [], bytearray()
     while pos + 8 <= len(raw):
         ln, tag = struct.unpack_from(">I4s", raw, pos)
-        chunk = raw[pos + 8 : pos + 8 + ln]
-        pos += 12 + ln
+        chunk, pos = raw[pos + 8 : pos + 8 + ln], pos + 12 + ln
         if tag == b"IHDR":
             w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", chunk)
         elif tag == b"PLTE":
@@ -58,12 +62,10 @@ def read_png(path: Path) -> tuple[int, int, list[list[float]], list[list[float]]
     ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
     if interlace != 0 or depth not in (8, 16) or ch is None or w <= 0 or h <= 0:
         raise ValueError(f"{path}: unsupported PNG (w={w}, h={h}, depth={depth}, ctype={ctype})")
-    bpc, bpp = depth // 8, ch * (depth // 8)
-    stride, data = w * bpp, zlib.decompress(bytes(idat))
-    prev, luma, alpha, idx = bytearray(stride), [], [], 0
+    bpc, bpp, data = depth // 8, ch * (depth // 8), zlib.decompress(bytes(idat))
+    stride, prev, luma, alpha, idx = w * bpp, bytearray(w * bpp), [], [], 0
     for _ in range(h):
-        flt, row = data[idx], bytearray(data[idx + 1 : idx + 1 + stride])
-        idx += 1 + stride
+        flt, row, idx = data[idx], bytearray(data[idx + 1 : idx + 1 + stride]), idx + 1 + stride
         if flt == 1:
             for i in range(bpp, stride):
                 row[i] = (row[i] + row[i - bpp]) & 0xFF
@@ -76,8 +78,7 @@ def read_png(path: Path) -> tuple[int, int, list[list[float]], list[list[float]]
         elif flt == 4:
             for i in range(stride):
                 row[i] = (row[i] + _paeth(row[i - bpp] if i >= bpp else 0, prev[i], prev[i - bpp] if i >= bpp else 0)) & 0xFF
-        prev = row
-        lr, ar = [], []
+        prev, lr, ar = row, [], []
         for x in range(w):
             o = x * bpp
             if ctype in (0, 4):
@@ -107,11 +108,9 @@ def sample_heightmap(path: Path, nx: int = 12, ny: int = 12) -> list[list[float]
 
 
 def sample_silhouette(path: Path, bands: int = 10) -> list[tuple[float, float, float]]:
-    """Extracts bottom-to-top (z_frac, center_x_norm, half_width_norm) from a silhouette PNG."""
     w, h, luma, alpha = read_png(path)
     corners = ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))
-    use_alpha = min(alpha[y][x] for x, y in corners) < 0.5
-    bg = sum(luma[y][x] for x, y in corners) / 4.0
+    use_alpha, bg = min(alpha[y][x] for x, y in corners) < 0.5, sum(luma[y][x] for x, y in corners) / 4.0
     prof = []
     for bi in range(bands):
         y = max(0, min(h - 1, h - 1 - int((bi + 0.5) * h / bands)))
@@ -165,14 +164,19 @@ def emit_recipe(prompt: str, domain: str, seed: int = 1, art: Path | None = None
             f'sculpture = join([_ped, _form]) | align_z0(0) | smooth(50) | mat("ceramic", color="#c6966e", roughness=0.45) | unwrap()\n'
             + _tail(f"({ht*1.2:.2f}, {-ht*1.6:.2f}, {ht*0.9:.2f})", f"(0, 0, {ht*0.48:.2f})")
         )
-    if any(k in p for k in ("hero", "heroi", "herói", "cape", "capa", "cloak", "manto", "drape", "nedo", "knight", "cavaleiro", "statue", "estatua", "estátua")):
-        sc = 2.6 if domain == "arch" else 1.0
+    want_drape = any(k in p for k in ("cape", "capa", "cloak", "manto", "mantle", "drape", "nedo", "knight", "cavaleiro", "statue", "estatua", "estátua"))
+    want_nature = any(k in p for k in ("tree", "arvore", "árvore", "rock", "rocha", "boulder", "stone", "pedra", "forest", "floresta", "terrain", "terreno", "landscape"))
+    if want_drape and not want_nature:
+        sc, w_lit = (2.6 if domain == "arch" else 1.0), json.dumps(_sanitize_weights(weights))
         return (
-            f'# Auto-crafted NeDO draped hero ({domain})\ninclude("stdlib/organic_aaa.pipe")\n'
-            f'_ped = box({0.58*sc:.3f}, {0.58*sc:.3f}, {0.16*sc:.3f}, z0=0) | bevel(all, {0.025*sc:.4f})\n'
-            f'_collider = _ped | add(cyl({0.13*sc:.3f}, {0.42*sc:.3f}, segs=18, z0={0.14*sc:.3f})) | add(sphere({0.19*sc:.3f}, segs=20, rings=12, at=(0, 0, {0.58*sc:.3f}))) | add(sphere({0.11*sc:.3f}, segs=18, rings=10, at=(0, 0, {0.82*sc:.3f})))\n'
-            f'hero = draped_hero(_collider, weights="{weights}") | mat("fabric", color="#8c2428", roughness=0.74)\n'
-            + _tail(f"({1.25*sc:.2f}, {-1.65*sc:.2f}, {0.95*sc:.2f})", f"(0, 0, {0.46*sc:.2f})")
+            f'# Auto-crafted NeDO draped hero statue ({domain})\ninclude("stdlib/organic_aaa.pipe")\n'
+            f'hero_pedestal = box({0.58*sc:.3f}, {0.58*sc:.3f}, {0.16*sc:.3f}, z0=0) | bevel(all, {0.025*sc:.4f}) | mat("marble", color="#9f9a90", roughness=0.72) | unwrap()\n'
+            f'_torso = cyl({0.13*sc:.3f}, {0.40*sc:.3f}, segs=20, z0={0.16*sc:.3f})\n'
+            f'_shoulders = sphere({0.21*sc:.3f}, segs=22, rings=12) | scale(1.22, 0.72, 0.78) | move(0, 0, {0.54*sc:.3f})\n'
+            f'_neck_head = join([cyl({0.062*sc:.3f}, {0.14*sc:.3f}, segs=16, z0={0.65*sc:.3f}), sphere({0.105*sc:.3f}, segs=20, rings=12, at=(0, 0, {0.82*sc:.3f}))])\n'
+            f'hero_statue = _torso | smooth_add(_shoulders, {0.06*sc:.4f}, voxel_size={0.016*sc:.4f}) | smooth_add(_neck_head, {0.04*sc:.4f}, voxel_size={0.016*sc:.4f}) | smooth_mesh(iters=4, lambda=0.5, mu=-0.53) | retopo(target_tris=1200, smooth_iters=3) | align_z0({0.155*sc:.4f}) | smooth(52) | mat("brass", color="#755c3c", metallic=0.76, roughness=0.38) | unwrap()\n'
+            f'hero_cloak = hero_cloak_sheet(bbox(hero_statue)) | drape(hero_statue, weights={w_lit}, steps=6, gravity=9.8, stiffness=0.8, margin=0.004, layers=2) | smooth(45) | mat("fabric", color="#76171d", roughness=0.82) | unwrap()\n'
+            + _tail(f"({1.35*sc:.2f}, {-1.85*sc:.2f}, {1.05*sc:.2f})", f"(0, 0, {0.48*sc:.2f})")
         )
     if domain == "arch" or any(k in p for k in ("pavilion", "pavilh", "house", "casa", "building", "edif", "temple", "facade", "fachada", "tower", "torre")):
         return (
@@ -192,18 +196,26 @@ def emit_recipe(prompt: str, domain: str, seed: int = 1, art: Path | None = None
     if any(k in p for k in ("creature", "criatura", "quadruped", "animal", "beast", "wolf", "horse", "dog")):
         sc = 2.6 if domain == "arch" else 1.1
         return f'# Auto-crafted organic quadruped ({domain})\ninclude("stdlib/organic_aaa.pipe")\ncreature = organic_creature_base(scale={sc:.2f}, voxel={0.012*sc:.4f}) | mat("ceramic", color="#b89878", roughness=0.52)\n' + _tail(f"({1.4*sc:.2f}, {-1.8*sc:.2f}, {0.9*sc:.2f})", f"(0, 0, {0.38*sc:.2f})")
-    if any(k in p for k in ("tree", "arvore", "árvore", "rock", "rocha", "boulder", "forest", "floresta", "organic", "organico", "orgânico", "terrain", "terreno")):
+    if want_nature or any(k in p for k in ("organic", "organico", "orgânico")):
         wt = any(k in p for k in ("tree", "arvore", "árvore", "forest", "floresta", "organic", "organico", "orgânico"))
         wr = any(k in p for k in ("rock", "rocha", "boulder", "stone", "pedra", "forest", "floresta", "organic", "organico", "orgânico"))
         wtr = any(k in p for k in ("terrain", "terreno", "landscape"))
+        th, tx = (1.8 if domain == "furniture" else 2.3), (-0.38 if (wt and wr) else 0.0)
         lines = [f'# Auto-crafted organic nature asset ({domain})', 'include("stdlib/organic_aaa.pipe")']
         if wtr:
             lines.append(f'ground = organic_terrain_patch(w=3.2, d=3.2, h=0.55, seed={seed}) | mat("clay", color="#7d725c", roughness=0.88)')
         if wt or (not wr and not wtr):
-            lines.append(f'tree = organic_tree(seed={seed}, h={1.8 if domain == "furniture" else 2.4:.2f}, roots=5) | mat("walnut", color="#5e452e", roughness=0.72)')
+            lines.append(f'tree_trunk = organic_trunk(seed={seed}, h={th:.2f}, roots=5) | move({tx:.2f}, 0, 0) | mat("walnut", color="#4e3524", roughness=0.88)')
+            lines.append(f'tree_canopy = organic_canopy(seed={seed}, h={th:.2f}) | move({tx:.2f}, 0, 0) | mat("leaf", color="#3a6d33", roughness=0.72)')
         if wr:
-            lines.append(f'rock = organic_rock(seed={seed + 3}, r=0.52, amp=0.11) | move({-1.05 if wt else 0.0:.2f}, -0.35, 0) | mat("concrete", color="#84827d", roughness=0.85)')
-        return "\n".join(lines) + "\n" + _tail("(3.2, -4.0, 2.2)", "(0, 0, 0.9)", 38)
+            rx = 1.05 if wt else 0.0
+            lines.append(
+                f'rock = join([organic_rock(seed={seed + 3}, r=0.54, amp=0.14) | scale(1.38, 1.04, 0.56) | align_z0(0), '
+                f'organic_rock(seed={seed + 9}, r=0.38, amp=0.12) | scale(1.26, 0.92, 0.54) | align_z0(0) | move(0.18, -0.14, 0.24), '
+                f'organic_rock(seed={seed + 15}, r=0.25, amp=0.09) | scale(1.18, 0.88, 0.52) | align_z0(0) | move(-0.22, 0.10, 0.42)]) '
+                f'| align_z0(0) | move({rx:.2f}, -0.25, 0) | mat("concrete", color="#7a7d80", roughness=0.88) | unwrap()'
+            )
+        return "\n".join(lines) + "\n" + _tail("(1.4, -5.6, 2.0)", "(0.15, -0.1, 1.15)", 38)
     if domain == "furniture":
         return (
             '# Auto-crafted AAA furniture console\ninclude("stdlib/arch_aaa.pipe")\n_leg = box(0.08, 0.08, 0.72, z0=0) | bevel(all, 0.012)\n'
@@ -211,12 +223,11 @@ def emit_recipe(prompt: str, domain: str, seed: int = 1, art: Path | None = None
             'top = box(1.36, 0.72, 0.06, z0=0.70) | bevel(all, 0.015) | inset(top, 0.08, depth=-0.01) | mat("walnut", color="#6b4b32") | unwrap()\n'
             + _tail("(1.8, -2.2, 1.3)", "(0, 0, 0.42)")
         )
-    return f'# Auto-crafted organic prop ({domain})\ninclude("stdlib/organic_aaa.pipe")\nasset = organic_rock(seed={seed}, r=0.55, amp=0.11) | mat("marble", color="#b8b4aa", roughness=0.65)\n' + _tail("(1.6, -2.0, 1.1)", "(0, 0, 0.45)")
+    return f'# Auto-crafted organic prop ({domain})\ninclude("stdlib/organic_aaa.pipe")\nasset = organic_rock(seed={seed}, r=0.55, amp=0.13) | mat("marble", color="#b8b4aa", roughness=0.65)\n' + _tail("(1.6, -2.0, 1.1)", "(0, 0, 0.45)")
 
 
 def _split_top_blocks(src: str) -> list[tuple[str | None, list[str]]]:
-    blocks, assign_re = [], re.compile(r"^([A-Za-z][A-Za-z0-9_]*)\s*=(?!=)")
-    cur_name, cur_lines, depth = None, [], 0
+    blocks, assign_re, cur_name, cur_lines, depth = [], re.compile(r"^([A-Za-z][A-Za-z0-9_]*)\s*=(?!=)"), None, [], 0
     for line in src.splitlines():
         s = line.strip()
         if cur_name is not None:
@@ -238,46 +249,33 @@ def _split_top_blocks(src: str) -> list[tuple[str | None, list[str]]]:
 
 
 def _inject_ops(block_lines: list[str], geom_ops: list[str], ensure_uv: bool, fix_fur: bool) -> list[str]:
-    text = "\n".join(block_lines)
-    if fix_fur:
-        text = re.sub(r"fur\(([^)]*?)export\s*=\s*(?:0|false)", r"fur(\1export=true", text)
+    text = re.sub(r"fur\(([^)]*?)export\s*=\s*(?:0|false)", r"fur(\1export=true", "\n".join(block_lines)) if fix_fur else "\n".join(block_lines)
     if geom_ops:
         m = re.search(r"\n?\s*\|\s*(?:mat|unwrap|fur)\s*\(", text)
         ops_str = "".join(f" | {op}" for op in geom_ops)
         text = (text[: m.start()] + ops_str + text[m.start() :]) if m else (text + ops_str)
-    if ensure_uv and "unwrap(" not in text:
-        text += " | unwrap()"
-    return text.splitlines()
+    return (text + " | unwrap()" if (ensure_uv and "unwrap(" not in text) else text).splitlines()
 
 
 def apply_repairs(src: str, doc: dict[str, Any], domain: str) -> tuple[str, list[str]]:
     """Deterministic repair pass mapping lint issues to align_z0/bevel/inset/retopo/repair/unwrap/scale."""
     issues, parts = doc.get("lint", {}).get("issues", []), doc.get("parts", {})
     part_ops: dict[str, list[str]] = {}
-    need_uv, need_fur, actions = set(), set(), []
-    scene_scale: float | None = None
+    need_uv, need_fur, actions, scene_scale = set(), set(), [], None
     for it in issues:
         if it["code"] == "human_scale_check" and it["part"] == "scene" and parts:
             lo = [min(p["bbox_min"][k] for p in parts.values()) for k in range(3)]
             hi = [max(p["bbox_max"][k] for p in parts.values()) for k in range(3)]
             dx, dy, dz = [max(hi[k] - lo[k], 1e-5) for k in range(3)]
             span = max(dx, dy, dz)
-            if domain == "arch":
-                k = max(2.2 / dz, 2.2 / span) if (dz < 1.8 or span < 1.5) else (80.0 / span if span > 120.0 else 1.0)
-            elif domain == "furniture":
-                k = min(2.8 / span, 2.2 / dz) if (span > 3.5 or dz > 2.8) else (0.8 / span if span < 0.2 else 1.0)
-            else:
-                k = 3.0 / span if span > 4.0 else (0.5 / span if span < 0.01 else 1.0)
+            k = (max(2.2 / dz, 2.2 / span) if (dz < 1.8 or span < 1.5) else (80.0 / span if span > 120.0 else 1.0)) if domain == "arch" else ((min(2.8 / span, 2.2 / dz) if (span > 3.5 or dz > 2.8) else (0.8 / span if span < 0.2 else 1.0)) if domain == "furniture" else (3.0 / span if span > 4.0 else (0.5 / span if span < 0.01 else 1.0)))
             if abs(k - 1.0) > 1e-3:
                 scene_scale = round(k, 4)
                 actions.append(f"scene:scale({scene_scale})")
-
     by_part: dict[str, list[dict[str, Any]]] = {}
-    tris_over = any(i["part"] == "scene" and i["code"] == "game_budget" and "tris=" in i["metric"] for i in issues)
     for it in issues:
         if it["part"] != "scene":
             by_part.setdefault(it["part"], []).append(it)
-
     for pname, pits in by_part.items():
         codes, pi = {i["code"] for i in pits}, parts.get(pname, {})
         lo, hi = pi.get("bbox_min", [0, 0, 0]), pi.get("bbox_max", [0.5, 0.5, 0.5])
@@ -310,8 +308,7 @@ def apply_repairs(src: str, doc: dict[str, Any], domain: str) -> tuple[str, list
         if any(i["code"] == "game_budget" and "fur export=false" in i["metric"] for i in pits):
             need_fur.add(pname)
             actions.append(f"{pname}:fur_export_true")
-
-    if tris_over and parts:
+    if any(i["part"] == "scene" and i["code"] == "game_budget" and "tris=" in i["metric"] for i in issues) and parts:
         per = max(400, int(TRI_LIMITS[domain] * 0.78) // max(len(parts), 1))
         for pname, pi in parts.items():
             if int(pi.get("faces", 0)) > per:
@@ -321,7 +318,6 @@ def apply_repairs(src: str, doc: dict[str, Any], domain: str) -> tuple[str, list
     if scene_scale is not None:
         for pname in parts:
             part_ops.setdefault(pname, []).extend([f"scale({scene_scale})", "align_z0(0)"])
-
     out = [l for bn, bl in _split_top_blocks(src) for l in (_inject_ops(bl, part_ops.get(bn, []), bn in need_uv, bn in need_fur) if bn and (bn in part_ops or bn in need_uv or bn in need_fur) else bl)]
     return "\n".join(out) + "\n", actions
 
@@ -352,7 +348,7 @@ def craft(out_dir: Path, prompt: str = "", domain: str | None = None, bob: Path 
         history.append({"iter": it + 1, "issues_before": len(issues), "actions": actions})
         src = repaired
     recipe_path.write_text(src, encoding="utf-8")
-    glb, usdz, png = out_dir / "model.glb", out_dir / "model.usdz", out_dir / "preview.png"
+    glb, usdz, png, rep_path = out_dir / "model.glb", out_dir / "model.usdz", out_dir / "preview.png", out_dir / "report.json"
     args = ["eval", "--json", "--lint", "--domain", dom, "--tangents", "--lods"] + (["--scene"] if len(last_doc.get("parts", {})) > 1 else [])
     fin = run_bob(bob_bin, args + ["--out", str(glb), "--out", str(usdz), "--render", str(png), str(recipe_path)])
     if fin.returncode != 0:
@@ -360,16 +356,26 @@ def craft(out_dir: Path, prompt: str = "", domain: str | None = None, bob: Path 
     fin_doc = json.loads(fin.stdout)
     wt_all = bool(fin_doc.get("parts")) and all(p.get("watertight", False) for p in fin_doc["parts"].values())
     files = {"model.glb": glb, "model_lod1.glb": out_dir / "model_lod1.glb", "model_lod2.glb": out_dir / "model_lod2.glb", "model.usdz": usdz, "preview.png": png, "recipe.pipe": recipe_path}
-    report = {
-        "ok": bool(fin_doc.get("lint", {}).get("ok", False)) and wt_all, "domain": dom, "prompt": prompt,
-        "recipe_bytes": recipe_path.stat().st_size, "repair_iterations": len(history), "repair_history": history,
-        "watertight_all": wt_all, "lint": fin_doc.get("lint", {}), "parts": fin_doc.get("parts", {}),
-        "outputs": {k: {"path": str(v), "bytes": v.stat().st_size if v.is_file() else 0} for k, v in files.items()},
-    }
-    rep_path = out_dir / "report.json"
+    outputs = {k: {"path": str(v), "bytes": v.stat().st_size if v.is_file() else 0} for k, v in files.items()}
+    outputs["report.json"] = {"path": str(rep_path), "bytes": 0}
+    report = {"ok": bool(fin_doc.get("lint", {}).get("ok", False)) and wt_all, "domain": dom, "prompt": prompt, "recipe_bytes": recipe_path.stat().st_size, "repair_iterations": len(history), "repair_history": history, "watertight_all": wt_all, "lint": fin_doc.get("lint", {}), "parts": fin_doc.get("parts", {}), "outputs": outputs}
+    for _ in range(2):
+        outputs["report.json"]["bytes"] = len((json.dumps(report, indent=2) + "\n").encode("utf-8"))
     rep_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    report["outputs"]["report.json"] = {"path": str(rep_path), "bytes": rep_path.stat().st_size}
     return report
+
+
+def _load_brief(raw: str) -> dict[str, Any]:
+    if not raw:
+        return {}
+    if raw.lstrip().startswith("{"):
+        return json.loads(raw)
+    try:
+        if Path(raw).is_file():
+            return json.loads(Path(raw).read_text(encoding="utf-8"))
+    except OSError:
+        pass
+    return json.loads(raw)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -380,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--seed", type=int, default=1)
     ns = ap.parse_args(argv)
-    brief = json.loads(Path(ns.brief).read_text(encoding="utf-8") if Path(ns.brief).is_file() else ns.brief) if ns.brief else {}
+    brief = _load_brief(ns.brief)
     opt = lambda k, v: Path(v or brief[k]).resolve() if (v or brief.get(k)) else None
     rep = craft(Path(ns.out_dir).resolve(), ns.prompt or str(brief.get("prompt", "")), ns.domain or brief.get("domain"), resolve_bob(ns.bob or None), opt("art", ns.art), opt("side", ns.side), opt("heightmap", ns.heightmap), opt("recipe", ns.recipe), int(brief.get("seed", ns.seed)), str(ns.weights or brief.get("weights", "")))
     print(json.dumps({"ok": rep["ok"], "domain": rep["domain"], "repairs": rep["repair_iterations"], "issues": len(rep["lint"].get("issues", [])), "watertight_all": rep["watertight_all"]}))
