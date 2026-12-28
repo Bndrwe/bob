@@ -1,0 +1,20 @@
+# 2D art to 3D: topographic PNG heightfield + 1-view elliptical & 2-view visual-hull silhouettes.
+# check: all *
+
+# 1. Topographic relief heightfield with flat z=0 base and [0,1] UVs.
+relief = heightfield("bench/fixtures/art_height.png", w=1.4, d=1.4, h=0.36, base=0.08, res=48, at=(-0.95, 0, 0))
+  | mat("clay", color="#c69c72", roughness=0.52)
+
+# 2. 1-view silhouette (elliptical 2D inflation profile, z0=0).
+emblem_1v = from_silhouette("bench/fixtures/art_front.png", h=1.1, depth=0.32, res=48, smooth_iters=3, at=(0.45, -0.40, 0))
+  | mat("ceramic", color="#4a7c9b", roughness=0.30, subsurface=0.15)
+
+# 3. 2-view visual hull silhouette (front & side intersection) + surface displacement.
+vessel_2v = from_silhouette("bench/fixtures/art_front.png", side="bench/fixtures/art_side.png", h=1.2, depth=0.48, res=48, smooth_iters=3, at=(0.55, 0.42, 0))
+  | displace("noise", amp=0.006, scale=8.0, seed=3, octaves=2)
+  | mat("bronze", color="#b07d4f", metallic=0.72, roughness=0.32)
+
+light("area", at=(-2.0, -2.5, 3.0), look=(0, 0, 0.45), power=420, size=1.4)
+light("area", at=(2.2, -1.4, 2.0), look=(0, 0, 0.45), power=180, size=1.0)
+camera((0.35, -3.1, 1.55), (-0.1, 0.0, 0.45), fov=36)
+render(size=(800, 600), spp=24)

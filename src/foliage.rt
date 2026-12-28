@@ -1,0 +1,162 @@
+// Foliage AAA utilities: spherical canopy normal transfer, inner ambient occlusion, and wind weights.
+
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64, ToI64, ToUsize};
+use crate::math::*;
+use crate::mesh::Mesh;
+
+/// Clamps `x` to `[0, 1]` and quantizes to `0..=255`.
+#[inline(never)]
+fn to_byte(x: Real) -> u8 {
+    if !x.is_finite() {
+        return 0;
+    }
+    (clamp(x, rl(0.0), rl(1.0)) * rl(255.0) + rl(0.5)).to_usize().min(255) as u8
+}
+
+/// Deterministic `[0, 1]` per-vertex phase hash from quantized position and `seed`.
+#[inline(never)]
+fn vert_hash(v: V3, seed: u32) -> Real {
+    let mut h = seed.wrapping_mul(0x9e37_79b9) ^ 0x85eb_ca6b;
+    for c in [v.x, v.y, v.z] {
+        let q = ((c + 0.0) * 1000.0).round().to_i64() as u32;
+        h = hash32(h ^ q);
+    }
+    rl((h & 0x00ff_ffff) as f64 / 16_777_215.0)
+}
+
+/// Smooth area-weighted per-vertex normals from face geometry.
+#[inline(never)]
+fn smooth_vert_normals(m: &Mesh) -> Vec<V3> {
+    let nv = m.verts.len();
+    let mut acc = filled(nv, V3::zero());
+    for f in &m.faces {
+        calm();
+        if f.len() < 3 {
+            continue;
+        }
+        let n = ring_normal(f.len(), |i| *m.verts.at(*f.at(i) as usize));
+        for vi in f {
+            let i = *vi as usize;
+            if i < nv {
+                *acc.at_mut(i) = acc.at(i).add(n);
+            }
+        }
+    }
+    for n in acc.iter_mut() {
+        let l2 = n.len2();
+        *n = if l2 > rl(1e-24) && l2.is_finite() { n.mul(rl(1.0) / l2.sqrt()) } else { vf(0.0, 0.0, 1.0) };
+    }
+    acc
+}
+
+/// Maximum Euclidean distance from `c` across all vertices.
+#[inline(never)]
+fn max_dist(verts: &Vec<V3>, c: V3) -> Real {
+    let mut r_max = rl(0.0);
+    for v in verts {
+        calm();
+        r_max = fmax(r_max, v.sub(c).len());
+    }
+    r_max
+}
+
+/// Inner AO in `[0.2, 1.0]` encoded as `u8`: `0.2 + 0.8 * (d / r_max)`.
+#[inline(never)]
+fn ao_byte(d: Real, r_max: Real) -> u8 {
+    let t = if r_max > rl(1e-12) { clamp(d / r_max, rl(0.0), rl(1.0)) } else { rl(1.0) };
+    to_byte(rl(0.2) + rl(0.8) * t)
+}
+
+/// Transfers smooth spherical canopy normals `(v - c).norm()` blended with original vertex normals
+/// into `More::nrm`, and writes Inner AO (`0.2 + 0.8 * d / r_max`) into `More::vcol.A`
+/// (preserving existing RGB channels or initializing them to 255).
+#[inline(never)]
+pub fn canopy_normals(m: &mut Mesh, center: Option<V3>, blend: Real) {
+    let nv = m.verts.len();
+    if nv == 0 {
+        return;
+    }
+    let (lo, hi) = m.bbox();
+    let c = center.unwrap_or_else(|| lo.lerp(hi, rl(0.5)));
+    let r_max = max_dist(&m.verts, c);
+    let b = clamp(blend, rl(0.0), rl(1.0));
+    let has_prev_nrm = m.mat.nrm().len() == nv;
+    let mut base_nrm = if has_prev_nrm { Vec::new() } else { smooth_vert_normals(m) };
+    let has_vcol = m.mat.vcol().len() == nv;
+    let mut out_nrm: Vec<V3> = room(nv);
+    let mut out_vcol: Vec<[u8; 4]> = room(nv);
+    let mut i = 0;
+    while i < nv {
+        calm();
+        let v = *m.verts.at(i);
+        let dv = v.sub(c);
+        let d = dv.len();
+        let sn = if d > rl(1e-12) { dv.mul(rl(1.0) / d) } else { vf(0.0, 0.0, 1.0) };
+        let orig = if has_prev_nrm { *m.mat.nrm().at(i) } else { *base_nrm.at(i) };
+        let mixed = orig.lerp(sn, b);
+        let l2 = mixed.len2();
+        let n = if l2 > rl(1e-24) && l2.is_finite() { mixed.mul(rl(1.0) / l2.sqrt()) } else { sn };
+        out_nrm.put(n);
+        let a = ao_byte(d, r_max);
+        let rgb = if has_vcol {
+            let p = *m.mat.vcol().at(i);
+            [p[0], p[1], p[2]]
+        } else {
+            [255, 255, 255]
+        };
+        out_vcol.put([rgb[0], rgb[1], rgb[2], a]);
+        i = i.up();
+    }
+    free!(base_nrm);
+    m.mat.set_attr(Some(out_vcol), Some(out_nrm));
+}
+
+/// Writes foliage wind animation weights into `More::vcol` (`RGBA8`, clamped `0..=255`):
+/// - `R`: `(z_rel)^2 * sway` (primary trunk/canopy bend, rigid below `lo.z + trunk_h`)
+/// - `G`: `(r_xy / r_max) * sway` (radial branch sway)
+/// - `B`: `hash(v, seed) * flutter` (per-vertex leaf flutter phase)
+/// - `A`: preserves existing alpha (e.g., Inner AO from `canopy_normals`) or computes Inner AO.
+#[inline(never)]
+pub fn wind_weights(m: &mut Mesh, trunk_h: Real, sway: Real, flutter: Real, seed: Real) {
+    let nv = m.verts.len();
+    if nv == 0 {
+        return;
+    }
+    let (lo, hi) = m.bbox();
+    let mid = lo.lerp(hi, rl(0.5));
+    let z_base = lo.z + fmax(trunk_h, rl(0.0));
+    let z_span = hi.z - z_base;
+    let mut r_xy_max = rl(0.0);
+    for v in &m.verts {
+        calm();
+        let dx = v.x - mid.x;
+        let dy = v.y - mid.y;
+        r_xy_max = fmax(r_xy_max, (dx * dx + dy * dy).sqrt());
+    }
+    let has_vcol = m.mat.vcol().len() == nv;
+    let r_max = if has_vcol { rl(0.0) } else { max_dist(&m.verts, mid) };
+    let seed_u32 = seed.round().to_i64() as u32;
+    let mut out_vcol: Vec<[u8; 4]> = room(nv);
+    let mut i = 0;
+    while i < nv {
+        calm();
+        let v = *m.verts.at(i);
+        let z_rel = if z_span > rl(1e-12) { clamp((v.z - z_base) / z_span, rl(0.0), rl(1.0)) } else { rl(0.0) };
+        let dx = v.x - mid.x;
+        let dy = v.y - mid.y;
+        let r_xy = (dx * dx + dy * dy).sqrt();
+        let r_rel = if r_xy_max > rl(1e-12) { clamp(r_xy / r_xy_max, rl(0.0), rl(1.0)) } else { rl(0.0) };
+        let r_ch = to_byte(z_rel * z_rel * sway);
+        let g_ch = to_byte(r_rel * sway);
+        let b_ch = to_byte(vert_hash(v, seed_u32) * flutter);
+        let a_ch = if has_vcol {
+            m.mat.vcol().at(i)[3]
+        } else {
+            ao_byte(v.sub(mid).len(), r_max)
+        };
+        out_vcol.put([r_ch, g_ch, b_ch, a_ch]);
+        i = i.up();
+    }
+    m.mat.set_vcol(out_vcol);
+}

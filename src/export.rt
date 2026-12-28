@@ -10,6 +10,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::rig::{self, Rig};
 use crate::text::{fail, Fail, is, same as same_text, lower, st, trim, Piece, Quoted, Sep};
+use std::sync::Arc;
 
 /// Render-ready triangle soup with crease-aware vertex normals.
 #[derive(Drop)]
@@ -26,6 +27,8 @@ pub struct Shaded {
     pub fan: Vec<u32>,
     /// Per-corner (from `mikktspace`) or per-vertex (from `weld`) MikkTSpace tangent `(tx, ty, tz, w)`.
     pub tan: Vec<[Real; 4]>,
+    /// Per-corner (from `shade`) or per-vertex (from `weld`) RGBA8 vertex color; empty when none.
+    pub col: Vec<[u8; 4]>,
 }
 
 impl Shaded {
@@ -70,12 +73,14 @@ fn bends(root: &mut Vec<u32>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<bool> {
 }
 
 pub fn shade(m: &Mesh) -> Box<Shaded> {
-    // UVs and weights are for the triangles as they are.
-    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() { m.even_mesh() } else { m.tri_mesh() };
+    let has_col = m.mat.vcol().len() == m.verts.len() && !m.verts.is_empty();
+    let has_nrm = m.mat.nrm().len() == m.verts.len() && !m.verts.is_empty();
+    // UVs, weights, vertex colors and custom normals are for the triangles as they are.
+    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() && !has_col && !has_nrm { m.even_mesh() } else { m.tri_mesh() };
     let nt = ts.len();
     let mut fnorm: Vec<V3> = room(nt);
     let mut farea: Vec<Real> = room(nt);
-    let mut out = Box::new(Shaded { pos: vs, nrm: room(nt.times(3)), idx: room(nt.times(3)), uv: m.uvs(), fan: Vec::new(), tan: Vec::new() });
+    let mut out = Box::new(Shaded { pos: vs, nrm: room(nt.times(3)), idx: room(nt.times(3)), uv: m.uvs(), fan: Vec::new(), tan: Vec::new(), col: if has_col { room(nt.times(3)) } else { Vec::new() } });
     for t in &ts {
         let at = |c: usize| *out.pos.at(t[c % 3] as usize);
         let a = at(0);
@@ -85,9 +90,21 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
         fnorm.put(n);
         for i in t {
             calm();
-            out.nrm.put(n);
+            let vi = *i as usize;
+            let cn = if has_nrm {
+                m.mat.nrm().get(vi).copied().filter(|v| v.len2() > rl(1e-24)).map_or(n, |v| v.norm())
+            } else {
+                n
+            };
+            out.nrm.put(cn);
             out.idx.put(*i);
+            if has_col {
+                out.col.put(m.mat.vcol().get(vi).copied().unwrap_or([255, 255, 255, 255]));
+            }
         }
+    }
+    if has_nrm {
+        return out;
     }
     let crease = m.crease();
     if crease <= rl(0.0) {
@@ -325,7 +342,7 @@ pub fn box_uvs(sh: &mut Shaded) {
 
 /// Clamps UVs to finite `[0, 1]` after QEM LOD decimation so extrapolated UVs stay in range.
 #[inline(never)]
-fn sanitize_uvs(uv: &mut Vec<V3>) {
+pub fn sanitize_uvs(uv: &mut Vec<V3>) {
     for t in uv.iter_mut() {
         let u = if t.x.is_finite() { clamp(t.x, rl(0.0), rl(1.0)) } else { rl(0.0) };
         let v = if t.y.is_finite() { clamp(t.y, rl(0.0), rl(1.0)) } else { rl(0.0) };
@@ -491,11 +508,11 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
     // The last of the new vertices in each bucket, and for each of them the one before it there.
     let mut last = filled32(cap, u32::MAX);
     let mut before: Vec<u32> = Vec::new();
-    let mut out = Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: room(n), uv: Vec::new(), fan: Vec::new(), tan: Vec::new() });
+    let mut out = Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: room(n), uv: Vec::new(), fan: Vec::new(), tan: Vec::new(), col: Vec::new() });
     let mut i = 0;
     while i < n {
-        // The same as an earlier corner in all but its UVs and tangents.
-        if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty() && sh.tan.is_empty()) {
+        // The same as an earlier corner in all but its UVs, tangents and colors.
+        if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty() && sh.tan.is_empty() && sh.col.is_empty()) {
             if (r as usize) < i {
                 let c = *out.idx.at(r as usize);
                 out.idx.put(c);
@@ -503,7 +520,7 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
                 continue;
             }
         }
-        let (p, q, t, tn) = (canon(sh.at(i)), snap_nrm((*sh.nrm.at(i))), sh.uv.get(i), sh.tan.get(i).copied().map(canon_tan));
+        let (p, q, t, tn, cl) = (canon(sh.at(i)), snap_nrm((*sh.nrm.at(i))), sh.uv.get(i), sh.tan.get(i).copied().map(canon_tan), sh.col.get(i).copied());
         let mut k = mix(mix(0, p), q);
         if let Some(t) = t {
             k = mix(k, *t);
@@ -512,12 +529,16 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
             k = mix(k, v3(tn[0], tn[1], tn[2]));
             k = (k ^ tn[3].to_f32().to_bits() as u64).wrapping_mul(0x100_0000_01b3);
         }
+        if let Some(cl) = cl {
+            let packed = (cl[0] as u64) | ((cl[1] as u64) << 8) | ((cl[2] as u64) << 16) | ((cl[3] as u64) << 24);
+            k = (k ^ packed).wrapping_mul(0x100_0000_01b3);
+        }
         // Each product carries what differs up, not down.
         let k = (k >> 40) as usize & cap.minus(1);
         let mut c = (*last.at(k));
         while c != u32::MAX {
             let d = c as usize;
-            if same((*out.pos.at(d)), p) && same((*out.nrm.at(d)), q) && src.get(d) == src.get(i) && t.map_or(true, |t| same(*out.uv.at(d), *t)) && tn.map_or(true, |tn| same_tan(*out.tan.at(d), tn)) {
+            if same((*out.pos.at(d)), p) && same((*out.nrm.at(d)), q) && src.get(d) == src.get(i) && t.map_or(true, |t| same(*out.uv.at(d), *t)) && tn.map_or(true, |tn| same_tan(*out.tan.at(d), tn)) && cl.map_or(true, |cl| *out.col.at(d) == cl) {
                 break;
             }
             c = (*before.at(d));
@@ -534,6 +555,9 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
             }
             if let Some(tn) = tn {
                 out.tan.put(tn);
+            }
+            if let Some(cl) = cl {
+                out.col.put(cl);
             }
             // At most i of them so far: the corners to come still have theirs.
             if let Some(v) = src.get(i).copied() {
@@ -702,6 +726,51 @@ pub fn solid(kind: &str, name: &str, m: &Mesh, why: &mut String) {
 }
 
 
+/// Appends one file entry to zip output and central directory buffers.
+#[inline(never)]
+fn zip_entry(out: &mut Vec<u8>, dir: &mut Vec<u8>, table: &Vec<u32>, name: &str, data: &[u8], small: bool) {
+    // Data that is not packed starts at a multiple of 64 bytes, as USDZ wants it.
+    let pad = if small { 0 } else { 98usize.minus(out.len().plus(name.len()) & 63) & 63 | 64 };
+    let mut packed = if small { deflate(data) } else { Vec::new() };
+    let z: &[u8] = if small { &packed } else { data };
+    let (at, from) = (out.len().u32(), dir.len());
+    add(dir, b"PK\x01\x02\x14\0\x14\0\0\0");
+    dir.put(if small { 8 } else { 0 });
+    add(dir, b"\0\0\0\x21\0");
+    for v in [crc(table, data), z.len().u32(), data.len().u32(), name.len().plus(pad.times(65536)).u32()] {
+        push_u32(dir, v);
+    }
+    // The local header is the central one without its signature and first version.
+    add(out, b"PK\x03\x04");
+    add(out, dir.span(from.plus(6), dir.len()));
+    add(dir, &[0; 10]);
+    push_u32(dir, at);
+    add(dir, name.as_bytes());
+    add(out, name.as_bytes());
+    if pad > 0 {
+        let mut gap = filled(pad, 0u8);
+        // Its kind and size.
+        (*gap.far_mut(0), *gap.far_mut(1), *gap.far_mut(2)) = (0x86, 0x19, (pad.minus(4) & 255) as u8);
+        add(out, &gap);
+        add(dir, &gap);
+        discard(gap);
+    }
+    add(out, z);
+    free!(packed);
+}
+
+#[inline(never)]
+fn zip_end(out: &mut Vec<u8>, mut dir: Vec<u8>, n: u32) {
+    let at = out.len().u32();
+    add(out, &dir);
+    add(out, b"PK\x05\x06\0\0\0\0");
+    push_u32(out, n.times(65537));
+    push_u32(out, dir.len().u32());
+    free!(dir);
+    push_u32(out, at);
+    add(out, &[0; 2]);
+}
+
 /// A zip archive of files, deflated if `small`, dated 1980-01-01 so equal models give equal bytes. `files`
 /// has the name and the text of each, all with a `\u{1}` between them.
 #[inline(never)]
@@ -715,44 +784,26 @@ pub fn zip(files: &str, small: bool) -> Vec<u8> {
         let (name, data) = (files.span(i, a), files.span(a.up(), b).as_bytes());
         n = n.up();
         i = b.up();
-        // Data that is not packed starts at a multiple of 64 bytes, as USDZ wants it.
-        let pad = if small { 0 } else { 98usize.minus(out.len().plus(name.len()) & 63) & 63 | 64 };
-        let mut packed = if small { deflate(data) } else { Vec::new() };
-        let z: &[u8] = if small { &packed } else { data };
-        let (at, from) = (out.len().u32(), dir.len());
-        add(&mut dir, b"PK\x01\x02\x14\0\x14\0\0\0");
-        dir.put(if small { 8 } else { 0 });
-        add(&mut dir, b"\0\0\0\x21\0");
-        for v in [crc(&table, data), z.len().u32(), data.len().u32(), name.len().plus(pad.times(65536)).u32()] {
-            push_u32(&mut dir, v);
-        }
-        // The local header is the central one without its signature and first version.
-        add(&mut out, b"PK\x03\x04");
-        add(&mut out, dir.span(from.plus(6), dir.len()));
-        add(&mut dir, &[0; 10]);
-        push_u32(&mut dir, at);
-        add(&mut dir, name.as_bytes());
-        add(&mut out, name.as_bytes());
-        if pad > 0 {
-            let mut gap = filled(pad, 0u8);
-            // Its kind and size.
-            (*gap.far_mut(0), *gap.far_mut(1), *gap.far_mut(2)) = (0x86, 0x19, (pad.minus(4) & 255) as u8);
-            add(&mut out, &gap);
-            add(&mut dir, &gap);
-            discard(gap);
-        }
-        add(&mut out, z);
-        free!(packed);
+        zip_entry(&mut out, &mut dir, &table, name, data, small);
     }
     free!(table);
-    let at = out.len().u32();
-    add(&mut out, &dir);
-    add(&mut out, b"PK\x05\x06\0\0\0\0");
-    push_u32(&mut out, n.times(65537));
-    push_u32(&mut out, dir.len().u32());
-    free!(dir);
-    push_u32(&mut out, at);
-    add(&mut out, &[0; 2]);
+    zip_end(&mut out, dir, n);
+    out
+}
+
+/// A zip archive of arbitrary `(name, bytes)` entries (64-byte aligned when `!small`, for USDZ).
+#[inline(never)]
+pub fn zip_bytes(entries: &Vec<(String, Vec<u8>)>, small: bool) -> Vec<u8> {
+    let (mut out, mut dir) = (Vec::new(), Vec::new());
+    let mut table = crc_table();
+    let mut n = 0u32;
+    for (name, data) in entries {
+        calm();
+        n = n.up();
+        zip_entry(&mut out, &mut dir, &table, name, data, small);
+    }
+    free!(table);
+    zip_end(&mut out, dir, n);
     out
 }
 
@@ -956,10 +1007,10 @@ fn level(x: Real, light: bool) -> u8 {
     (if light { crate::render::srgb(x) } else { x } * 255.0 + 0.5).to_usize().min(255) as u8
 }
 
-/// Adds the PNG of a picture for a glTF material, as map `k` of `Material::ti`: sRGB colour, or
+/// Adds the PNG of a picture for a glTF/USDZ material, as map `k` of `Material::ti`: sRGB colour, or
 /// roughness in green (metallicFactor counts for blue at its full), or as it is.
 #[inline(never)]
-fn picture(im: &Img, k: u32, bin: &mut Vec<u8>) {
+pub fn picture(im: &Img, k: u32, bin: &mut Vec<u8>) {
     let mut px: Vec<u8> = Vec::new();
     for i in 0..im.w.times(im.h).times(3) {
         let c = im.at(i / 3);
@@ -1027,6 +1078,26 @@ fn material(mt: &Material, scene: Option<&Scene>, pics: &mut Vec<u32>, ext_used:
     put!(mat, '}');
     free!(ext);
     mat
+}
+
+/// Writes glTF node `extras.bob_physics` when the part has a `phys_bind()`.
+#[inline(never)]
+fn put_phys(nodes: &mut String, p: Option<&Arc<PhysBind>>) {
+    let Some(pb) = p else { return };
+    put!(
+        *nodes,
+        t!(",\"extras\":{\"bob_physics\":{\"kind\":"),
+        Quoted(phys_kind_name(pb.kind), true),
+        w!(",\"stiffness\":"),
+        Jf(pb.stiffness),
+        w!(",\"damping\":"),
+        Jf(pb.damping),
+        w!(",\"mass\":"),
+        Jf(pb.mass),
+        w!(",\"bone\":"),
+        Quoted(&pb.bone, true),
+        w!("}}")
+    );
 }
 
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
@@ -1129,14 +1200,17 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             pi = pi.plus(1);
         }
         if let Some(index) = grp.map(|gi| *emitted.at(gi)).filter(|i| *i < usize::MAX) {
-            put!(nodes, w!(",\"mesh\":"), index, '}');
+            put!(nodes, w!(",\"mesh\":"), index);
+            put_phys(&mut nodes, part.mat.phys());
+            put!(nodes, '}');
             continue;
         }
-        let still = take.is_none() && m.mat.uv().is_empty() && (flags & 3) == 0;
+        let still = take.is_none() && m.mat.uv().is_empty() && m.mat.vcol().is_empty() && m.mat.nrm().is_empty() && (flags & 3) == 0;
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
-        let mut sh = if as_one.is_none() { shade(m) } else { Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new() }) };
+        let mut sh = if as_one.is_none() { shade(m) } else { Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new(), col: Vec::new() }) };
         if as_one.is_none() && sh.idx.is_empty() {
             // glTF forbids empty accessors: an empty part is a bare named node.
+            put_phys(&mut nodes, part.mat.phys());
             put!(nodes, '}');
             continue;
         }
@@ -1159,6 +1233,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             if let Some(t) = take {
                 put!(nodes, w!(",\"skin\":"), number(&mut skins, t));
             }
+            put_phys(&mut nodes, part.mat.phys());
             put!(nodes, '}');
             put!(meshes, if mi > 0 { "]}," } else { "" }, "{\"name\":", Quoted(name, false), w!(",\"primitives\":["));
             mi = mi.plus(1);
@@ -1246,6 +1321,16 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             table(&mut views, &mut accessors, tan_acc, at, sh.tan.len().times(16), sh.tan.len(), "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
             extra_n = extra_n.up();
         }
+        let mut col_acc = 0usize;
+        if !sh.col.is_empty() {
+            let at = bin.len();
+            for c in &sh.col {
+                add(&mut bin, c);
+            }
+            col_acc = n_view.plus(more).plus(extra_n);
+            table(&mut views, &mut accessors, col_acc, at, sh.col.len().times(4), sh.col.len(), "5121,\"normalized\":true,\"type\":\"VEC4\"", ",\"target\":34962", "");
+            extra_n = extra_n.up();
+        }
         let mat = material(&m.mat, scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
         let mat_i = mat_keys.iter().position(|k| is(k, &mat)).unwrap_or(mat_keys.len());
@@ -1262,6 +1347,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         }
         if !sh.tan.is_empty() {
             put!(meshes, ",\"TANGENT\":", tan_acc);
+        }
+        if !sh.col.is_empty() {
+            put!(meshes, ",\"COLOR_0\":", col_acc);
         }
         put!(meshes, "},\"indices\":", n_nrm.plus(1), ",\"material\":", mat_i, '}');
         n_acc = n_acc.plus(more).plus(extra_n);

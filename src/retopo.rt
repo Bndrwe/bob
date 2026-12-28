@@ -1,7 +1,7 @@
 // Polygon subdivision, Taubin surface smoothing, retopology pipeline and `topology_qa` lint check.
 
 use crate::at::{At, AtMut};
-use crate::conv::{Strict, ToF64, ToU32};
+use crate::conv::{Strict, ToF64, ToU32, ToUsize};
 use crate::lint::Issue;
 use crate::math::*;
 use crate::mend::repair;
@@ -204,7 +204,115 @@ pub fn smooth_mesh(m: &mut Mesh, iters: usize, lambda: Real, mu: Real) {
     m.drape(None);
 }
 
-/// Retopology pipeline: optional voxel remesh -> Taubin smooth -> QEM decimate (+ rebind) -> repair if !WT.
+/// Greedily pairs manifold triangles into quads by `0.6*dot(n0,n1) + 0.4*ortho`
+/// (`dot >= 0.70`, convex, no duplicate diagonal) + 1 light Taubin valence relaxation pass.
+#[inline(never)]
+fn quad_merge(m: &mut Mesh) {
+    let nf = m.faces.len();
+    if nf < 2 { return; }
+    let mut list = ops::face_sides(m);
+    let mut all_edges: Vec<u64> = Vec::new();
+    let mut i = 0;
+    while i < list.len() {
+        calm();
+        let (a, b, _) = *list.at(i);
+        all_edges.put(ekey(a, b));
+        i = i.up();
+        while i < list.len() && list.at(i).0 == a && list.at(i).1 == b { i = i.up(); }
+    }
+    let mut cands: Vec<(usize, usize, u32, u32, u32, u32, u64)> = Vec::new();
+    let mut keys: Vec<u64> = Vec::new();
+    i = 0;
+    while i < list.len() {
+        calm();
+        let (a, b, f0) = *list.at(i);
+        let mut j = i.up();
+        while j < list.len() && list.at(j).0 == a && list.at(j).1 == b { j = j.up(); }
+        if j.minus(i) == 2 {
+            let f1 = list.at(i.up()).2;
+            let (t0, t1) = (m.faces.at(f0), m.faces.at(f1));
+            if t0.len() == 3 && t1.len() == 3 && f0 != f1 {
+                let (r0, r1) = (ops::runs(t0, a, b), ops::runs(t1, a, b));
+                if r0 != r1 {
+                    let (u, v) = if r0 { (a, b) } else { (b, a) };
+                    let c = if *t0.at(0) != u && *t0.at(0) != v { *t0.at(0) } else if *t0.at(1) != u && *t0.at(1) != v { *t0.at(1) } else { *t0.at(2) };
+                    let d = if *t1.at(0) != u && *t1.at(0) != v { *t1.at(0) } else if *t1.at(1) != u && *t1.at(1) != v { *t1.at(1) } else { *t1.at(2) };
+                    let dk = ekey(c, d);
+                    let pos = all_edges.partition_point(|e| *e < dk);
+                    if c != d && !(pos < all_edges.len() && *all_edges.at(pos) == dk) {
+                        let q = [*m.verts.at(u as usize), *m.verts.at(d as usize), *m.verts.at(v as usize), *m.verts.at(c as usize)];
+                        let n0 = q[2].sub(q[0]).cross(q[3].sub(q[0])).norm_in();
+                        let n1 = q[0].sub(q[2]).cross(q[1].sub(q[2])).norm_in();
+                        let dn = n0.dot(n1);
+                        if n0.len2() > rl(1e-12) && n1.len2() > rl(1e-12) && dn >= rl(0.70) {
+                            let nm = n0.add(n1);
+                            let (mut ok, mut csum, mut k) = (true, rl(0.0), 0usize);
+                            while k < 4 {
+                                let (ea, eb) = (q[k.up() & 3].sub(q[k]), q[k.plus(3) & 3].sub(q[k]));
+                                let (la, lb) = (ea.len(), eb.len());
+                                if la <= rl(1e-12) || lb <= rl(1e-12) || !(ea.cross(eb).dot(nm) > rl(1e-12) * la * lb) {
+                                    ok = false; break;
+                                }
+                                let ca = ea.dot(eb).abs() / (la * lb);
+                                if ca > rl(0.96) { ok = false; break; }
+                                csum = csum + ca;
+                                k = k.up();
+                            }
+                            if ok {
+                                let sc = clamp(rl(0.6) * dn + rl(0.4) * (rl(1.0) - rl(0.25) * csum), rl(0.0), rl(1.0));
+                                keys.put((((rl(1.0) - sc) * rl(1e9)).round().to_usize() as u64) << 32 | cands.len() as u64);
+                                cands.put((f0, f1, u, d, v, c, dk));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = j;
+    }
+    free!(list, all_edges);
+    if cands.is_empty() { free!(cands, keys); return; }
+    let mut ord = sort_order(&keys);
+    free!(keys);
+    let mut used = filled(nf, false);
+    let mut cap = 64usize;
+    while cap < cands.len().times(2) { cap = cap.times(2); }
+    let mut seen_d: Vec<u64> = filled(cap, u64::MAX);
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    let mut merged = 0usize;
+    for oi in &ord {
+        calm();
+        let (f0, f1, u, d, v, c, dk) = *cands.at(*oi);
+        if *used.at(f0) || *used.at(f1) { continue; }
+        let mut h = ((dk.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 32) as usize & cap.minus(1);
+        let mut clash = false;
+        while *seen_d.at(h) != u64::MAX {
+            if *seen_d.at(h) == dk { clash = true; break; }
+            h = h.up() & cap.minus(1);
+        }
+        if clash { continue; }
+        *seen_d.at_mut(h) = dk;
+        *used.at_mut(f0) = true;
+        *used.at_mut(f1) = true;
+        let mut q = room(4);
+        q.put(u); q.put(d); q.put(v); q.put(c);
+        faces.put(q);
+        merged = merged.up();
+    }
+    free!(ord, cands, seen_d);
+    for (fi, f) in m.faces.iter().enumerate() {
+        if !*used.at(fi) {
+            let mut cf = room(f.len());
+            for v in f { cf.put(*v); }
+            faces.put(cf);
+        }
+    }
+    free!(used);
+    renew(&mut m.faces, faces);
+    if merged > 0 { smooth_mesh(m, 1, rl(0.33), rl(-0.35)); }
+}
+
+/// Retopology pipeline: optional voxel remesh -> Taubin smooth -> QEM decimate -> optional quad merge -> rebind -> repair if !WT.
 #[inline(never)]
 pub fn retopo(
     m: &Mesh,
@@ -212,6 +320,7 @@ pub fn retopo(
     ratio: Real,
     voxel: Real,
     smooth_iters: usize,
+    quads: bool,
     warn: &mut Vec<String>,
 ) -> Result<(BoxMesh, bool, bool), Fail> {
     if m.faces.is_empty() {
@@ -230,23 +339,24 @@ pub fn retopo(
         smooth_mesh(&mut cur, smooth_iters, rl(0.5), rl(-0.53));
     }
     let (mut stuck, mut lost) = (false, false);
+    let mut from = Vec::new();
     if target_tris > 0 || ratio < rl(1.0) {
         let (dr, df) = if target_tris > 0 {
             (rl(f64::NAN), rl(target_tris.f64()))
         } else {
             (ratio, rl(f64::NAN))
         };
-        let mut from = Vec::new();
         (stuck, lost) = crate::decimate::decimate(&mut cur, dr, df, &mut from)?;
-        if let Some(b) = &b {
-            rig::rebind(&mut cur, b, &from);
-        }
-        free!(from);
-    } else if let Some(b) = &b {
-        let mut from = iota32(cur.verts.len().u32());
-        rig::rebind(&mut cur, b, &from);
-        free!(from);
+    } else if b.is_some() {
+        renew(&mut from, iota32(cur.verts.len().u32()));
     }
+    if quads {
+        quad_merge(&mut cur);
+    }
+    if let Some(b) = &b {
+        rig::rebind(&mut cur, b, &from);
+    }
+    free!(from);
     if !is_watertight(&cur) {
         repair(&mut cur, rl(0.0), true, true);
     }
@@ -256,58 +366,88 @@ pub fn retopo(
     Ok((cur, stuck, lost))
 }
 
-/// Lint check `topology_qa`: O(T) zero-alloc degenerate/NM/inverted-volume error and sliver triangle warn.
+/// Lint check `topology_qa`: O(F) degenerate/NM/inverted-volume error, sliver warn, and high-valence pole warn.
 #[inline(never)]
 pub fn check_topology_qa(name: &str, m: &Mesh, r: &Report, lo: V3, hi: V3, issues: &mut Vec<Issue>) {
-    if m.faces.is_empty() {
+    let nf = m.faces.len();
+    if nf == 0 {
         return;
     }
     let diag = hi.sub(lo).len();
     let eps = rl(1e-12) * diag * diag;
-    let mut degen = 0usize;
-    let mut slivers = 0usize;
-    let mut max_ar = rl(0.0);
+    let nv = m.verts.len();
+    let check_val = nf >= 64;
+    let mut val: Vec<u16> = if check_val { filled(nv, 0u16) } else { Vec::new() };
+    let mut nsum: Vec<V3> = if check_val { filled(nv, V3::zero()) } else { Vec::new() };
+    let (mut degen, mut slivers, mut max_ar) = (0usize, 0usize, rl(0.0));
     for f in &m.faces {
         calm();
         let k = f.len();
+        let mut fnu = V3::zero();
         if k < 3 {
             degen = degen.up();
         } else if k == 3 {
-            let a = *m.verts.at(*f.at(0) as usize);
-            let b = *m.verts.at(*f.at(1) as usize);
-            let c = *m.verts.at(*f.at(2) as usize);
-            let e0 = b.sub(a);
-            let e1 = c.sub(b);
-            let e2 = a.sub(c);
-            let area = e0.cross(c.sub(a)).len() * 0.5;
+            let (a, b, c) = (*m.verts.at(*f.at(0) as usize), *m.verts.at(*f.at(1) as usize), *m.verts.at(*f.at(2) as usize));
+            let (e0, e1, e2) = (b.sub(a), c.sub(b), a.sub(c));
+            let cr = e0.cross(c.sub(a));
+            let cl = cr.len();
+            let area = cl * 0.5;
             if !(area > eps) {
                 degen = degen.up();
             } else {
-                let l0_2 = e0.len2();
-                let l1_2 = e1.len2();
-                let l2_2 = e2.len2();
+                if check_val { fnu = cr.mul(rl(1.0) / cl); }
+                let (l0_2, l1_2, l2_2) = (e0.len2(), e1.len2(), e2.len2());
                 let l_max2 = fmax(l0_2, fmax(l1_2, l2_2));
                 if l_max2 > rl(24.0) * area {
                     let (l0, l1, l2) = (l0_2.sqrt(), l1_2.sqrt(), l2_2.sqrt());
-                    let c0 = e0.dot(e2).abs() / (l0 * l2);
-                    let c1 = e0.dot(e1).abs() / (l0 * l1);
-                    let c2 = e1.dot(e2).abs() / (l1 * l2);
+                    let (c0, c1, c2) = (e0.dot(e2).abs() / (l0 * l2), e0.dot(e1).abs() / (l0 * l1), e1.dot(e2).abs() / (l1 * l2));
                     if fmin(c0, fmin(c1, c2)) > rl(0.02) {
                         slivers = slivers.up();
                         let ar = l_max2 / (rl(2.0) * area);
-                        if ar > max_ar {
-                            max_ar = ar;
-                        }
+                        if ar > max_ar { max_ar = ar; }
                     }
                 }
             }
         } else {
-            let area = ring_normal(k, |j| *m.verts.at(*f.at(j) as usize)).len() * 0.5;
-            if !(area > eps) {
+            let rn = ring_normal(k, |j| *m.verts.at(*f.at(j) as usize));
+            let cl = rn.len();
+            if !(cl * 0.5 > eps) {
                 degen = degen.up();
+            } else if check_val {
+                fnu = rn.mul(rl(1.0) / cl);
+            }
+        }
+        if check_val && k >= 3 {
+            for v in f {
+                let vi = *v as usize;
+                *val.at_mut(vi) = val.at(vi).saturating_add(1);
+                *nsum.at_mut(vi) = nsum.at(vi).add(fnu);
             }
         }
     }
+    let (mut bad_poles, mut axial_poles, mut max_val) = (0usize, 0usize, 0usize);
+    if check_val {
+        let btol = fmax(diag * rl(1e-3), rl(1e-6));
+        for vi in 0..nv {
+            let v = *val.at(vi) as usize;
+            if v > 14 {
+                let nl = nsum.at(vi).len();
+                if nl < rl(0.995) * v.f64() {
+                    let p = *m.verts.at(vi);
+                    let nu = if nl > rl(1e-12) { nsum.at(vi).mul(rl(1.0) / nl) } else { V3::zero() };
+                    let axial = ((p.x - lo.x).abs() <= btol && nu.x <= rl(-0.85))
+                        || ((hi.x - p.x).abs() <= btol && nu.x >= rl(0.85))
+                        || ((p.y - lo.y).abs() <= btol && nu.y <= rl(-0.85))
+                        || ((hi.y - p.y).abs() <= btol && nu.y >= rl(0.85))
+                        || ((p.z - lo.z).abs() <= btol && nu.z <= rl(-0.85))
+                        || ((hi.z - p.z).abs() <= btol && nu.z >= rl(0.85));
+                    if axial { axial_poles = axial_poles.up(); } else { bad_poles = bad_poles.up(); }
+                    if v > max_val { max_val = v; }
+                }
+            }
+        }
+    }
+    free!(val, nsum);
     let bad_vol = r.watertight && !(r.volume > rl(0.0));
     if degen > 0 || r.nonmanifold_edges > 0 || bad_vol {
         issues.push(Issue {
@@ -318,12 +458,21 @@ pub fn check_topology_qa(name: &str, m: &Mesh, r: &Report, lo: V3, hi: V3, issue
             fix: "retopo()/repair()",
         });
     }
-    if slivers > 0 && slivers.times(20) >= m.faces.len() {
+    if slivers > 0 && slivers.times(20) >= nf {
         issues.push(Issue {
             code: "topology_qa",
             severity: "warn",
             part: st(name),
             metric: cat!(w!("slivers="), slivers, w!(" max_ar="), Fixed(max_ar, 1)),
+            fix: "retopo()/repair()",
+        });
+    }
+    if bad_poles > 0 || axial_poles > 2 {
+        issues.push(Issue {
+            code: "topology_qa",
+            severity: "warn",
+            part: st(name),
+            metric: cat!(w!("max_valence="), max_val),
             fix: "retopo()/repair()",
         });
     }

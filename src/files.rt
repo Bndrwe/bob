@@ -4,11 +4,12 @@
 use crate::at::cold::{At, AtMut, StrSpan};
 use crate::conv::{Shift, Strict, ToF64, ToU32};
 use crate::csg::Grid;
-use crate::export::{box_uvs, mean_color, mikktspace, part_pivot, put_channel, put_hex, shade, solid, unit_mm, weld, yup, zip, Shaded, Xml};
+use crate::export::{self, box_uvs, mean_color, mikktspace, part_pivot, picture, put_channel, put_hex, shade, solid, unit_mm, weld, yup, zip, zip_bytes, Shaded, Xml};
+use crate::lang::Scene;
 use crate::math::*;
 use crate::mesh::*;
 use crate::packed::{DATA, STARTS};
-use crate::text::{is, Fail, Piece, Quoted, Sep};
+use crate::text::{is, st, Fail, Piece, Quoted, Sep};
 use crate::uv::inflate;
 
 // The patterns, by their numbers for `unpacked`: of STEP the parts around the solids,
@@ -89,8 +90,18 @@ struct Fill<'a> {
     mid: V3,
     /// What a number is rounded to, as in `Dot`.
     fine: Real,
-    /// Export flags for USD (`to in 12..=13`): bit 0 = auto box UVs, bit 1 = MikkTSpace tangents.
+    /// Export flags for USD (`to in 12..=13`): bit 0 = auto box UVs, bit 1 = MikkTSpace tangents, bit 2 = LOD UV sanitize.
     flags: u8,
+    /// Optional scene for USDZ (`to == 13`) embedded UV textures.
+    scene: Option<&'a Scene>,
+    usdz: bool,
+    usd_tex: Vec<(usize, u32)>,
+}
+
+/// Filename of texture `(img_idx, map_kind)` inside a USDZ archive.
+#[inline(never)]
+fn usd_tex_name(idx: usize, k: u32) -> String {
+    cat!(w!("tex_"), idx, if k == 0 { "_c.png" } else if k == 1 { "_r.png" } else { "_n.png" })
 }
 
 /// A text in quotes for STEP: letters outside ASCII are written by their numbers.
@@ -133,15 +144,15 @@ impl Piece for Dot {
 
 #[inline(never)]
 fn no_mesh() -> Box<Shaded> {
-    Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new() })
+    Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new(), col: Vec::new() })
 }
 
 impl<'a> Fill<'a> {
     #[inline(never)]
-    fn new(parts: &'a Vec<(&'a str, &'a Mesh)>, to: usize, flags: u8) -> Box<Fill<'a>> {
+    fn new(parts: &'a Vec<(&'a str, &'a Mesh)>, to: usize, flags: u8, scene: Option<&'a Scene>) -> Box<Fill<'a>> {
         // The texts are unpacked from the first on, and 3MF is an early one.
         let end = if to == 3 { MF3.plus(1) } else { STARTS.len().minus(1) };
-        Box::new(Fill { texts: inflate(DATA, *STARTS.at(end) as usize), out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: no_mesh(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9), flags: if to == 12 || to == 13 { flags } else { 0 } })
+        Box::new(Fill { texts: inflate(DATA, *STARTS.at(end) as usize), out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: no_mesh(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9), flags: if to == 12 || to == 13 { flags } else { 0 }, scene, usdz: to == 13, usd_tex: Vec::new() })
     }
 
     /// Adds pattern `k`.
@@ -246,6 +257,7 @@ impl<'a> Fill<'a> {
             }
             b'h' => self.load(name, m),
             b'G' => self.game_attrs(),
+            b'X' => self.usd_mat(name, mt),
             b'A' => put!(self.out, &self.lists[0]),
             b'B' => put!(self.out, &self.lists[1]),
             b'#' => {
@@ -346,6 +358,70 @@ impl<'a> Fill<'a> {
         }
     }
 
+    #[inline(never)]
+    fn usd_add_tex(&mut self, idx: usize, k: u32) -> String {
+        if !self.usd_tex.iter().any(|e| e.0 == idx && e.1 == k) {
+            self.usd_tex.put((idx, k));
+        }
+        usd_tex_name(idx, k)
+    }
+
+    /// Emits USD `UsdPreviewSurface` shader and, for USDZ parts with UV textures, `UsdPrimvarReader_float2` + `UsdUVTexture`.
+    #[inline(never)]
+    fn usd_mat(&mut self, name: &str, mt: &Material) {
+        let find_img = |slot: u8| -> Option<usize> {
+            if !self.usdz || self.sh.uv.is_empty() || slot == 0 {
+                return None;
+            }
+            let idx = (slot as usize).minus(1);
+            self.scene.and_then(|sc| sc.images.get(idx)).filter(|im| !im.raw.is_empty()).map(|_| idx)
+        };
+        let (c_idx, r_idx, n_idx) = (find_img(mt.ti[0]), find_img(mt.ti[1]), find_img(mt.ti[4]));
+        let id = if c_idx.is_some() || r_idx.is_some() || n_idx.is_some() { self.ident(name) } else { String::new() };
+        if !id.is_empty() {
+            put!(self.out, "def Shader \"st\"{\nuniform token info:id=\"UsdPrimvarReader_float2\"\ntoken inputs:varname=\"st\"\nfloat2 outputs:result\n}\n");
+            for (slot, sh_name, k, cs, out_decl, nrm_xform) in [
+                (c_idx, "tc", 0u32, "sRGB", "float3 outputs:rgb", false),
+                (r_idx, "tr", 1u32, "raw", "float outputs:g", false),
+                (n_idx, "tn", 4u32, "raw", "float3 outputs:rgb", true),
+            ] {
+                if let Some(idx) = slot {
+                    let fname = self.usd_add_tex(idx, k);
+                    put!(
+                        self.out,
+                        "def Shader \"", sh_name, "\"{\nuniform token info:id=\"UsdUVTexture\"\nasset inputs:file=@", fname,
+                        "@\nfloat2 inputs:st.connect=</model/", id, "/look/st.outputs:result>\ntoken inputs:sourceColorSpace=\"", cs,
+                        "\"\ntoken inputs:wrapS=\"repeat\"\ntoken inputs:wrapT=\"repeat\"\n",
+                        if nrm_xform { "float4 inputs:scale=(2,2,2,1)\nfloat4 inputs:bias=(-1,-1,-1,0)\n" } else { "" },
+                        out_decl, "\n}\n"
+                    );
+                }
+            }
+        }
+        let c = mean_color(mt);
+        let e = mt.emissive.mul(mt.emission_strength);
+        let op = mt.alpha * (1.0 - 0.8 * mt.transmission);
+        let f = rl(1e9);
+        put!(self.out, "def Shader \"s\"{\nuniform token info:id=\"UsdPreviewSurface\"\n");
+        if c_idx.is_some() {
+            put!(self.out, "color3f inputs:diffuseColor.connect=</model/", id, "/look/tc.outputs:rgb>\n");
+        } else {
+            put!(self.out, "color3f inputs:diffuseColor=(", Dot(c.x, f, false), ',', Dot(c.y, f, false), ',', Dot(c.z, f, false), ")\n");
+        }
+        put!(self.out, "color3f inputs:emissiveColor=(", Dot(e.x, f, false), ',', Dot(e.y, f, false), ',', Dot(e.z, f, false), ")\n");
+        put!(self.out, "float inputs:metallic=", Dot(mt.metallic, f, false), '\n');
+        if r_idx.is_some() {
+            put!(self.out, "float inputs:roughness.connect=</model/", id, "/look/tr.outputs:g>\n");
+        } else {
+            put!(self.out, "float inputs:roughness=", Dot(mt.roughness, f, false), '\n');
+        }
+        put!(self.out, "float inputs:opacity=", Dot(op, f, false), '\n');
+        if n_idx.is_some() {
+            put!(self.out, "normal3f inputs:normal.connect=</model/", id, "/look/tn.outputs:rgb>\n");
+        }
+        put!(self.out, "token outputs:surface\n}\n");
+    }
+
     /// Reads the mesh of a part.
     #[inline(never)]
     fn load(&mut self, name: &str, m: &Mesh) {
@@ -355,6 +431,9 @@ impl<'a> Fill<'a> {
             let mut sh = shade(m);
             if (self.flags & 3) != 0 && sh.uv.is_empty() {
                 box_uvs(&mut sh);
+            }
+            if (self.flags & 4) != 0 && !sh.uv.is_empty() {
+                export::sanitize_uvs(&mut sh.uv);
             }
             if (self.flags & 2) != 0 {
                 mikktspace(&mut sh, false);
@@ -366,7 +445,7 @@ impl<'a> Fill<'a> {
             for k in ts.as_flattened() {
                 idx.put(*k);
             }
-            Box::new(Shaded { pos, nrm: Vec::new(), idx, uv: Vec::new(), fan: Vec::new(), tan: Vec::new() })
+            Box::new(Shaded { pos, nrm: Vec::new(), idx, uv: Vec::new(), fan: Vec::new(), tan: Vec::new(), col: Vec::new() })
         };
         let n = self.sh.idx.len() / 3;
         if self.kind == 0 {
@@ -939,7 +1018,7 @@ impl<'a> Fill<'a> {
 
 /// A file of kind `to`, as `cli::WRITES` has them, from 3 on.
 #[inline(never)]
-pub fn write(to: usize, parts: &Vec<(&str, &Mesh)>, unit: &str, flags: u8) -> Result<Vec<u8>, Fail> {
+pub fn write(to: usize, parts: &Vec<(&str, &Mesh)>, unit: &str, flags: u8, scene: Option<&Scene>) -> Result<Vec<u8>, Fail> {
     if to == 3 && parts.is_empty() {
         return Err(m!("3MF: no parts to write").fail());
     }
@@ -960,7 +1039,7 @@ pub fn write(to: usize, parts: &Vec<(&str, &Mesh)>, unit: &str, flags: u8) -> Re
     if !why.is_empty() {
         return Err(Box::new(why));
     }
-    let mut f = Fill::new(parts, to, flags);
+    let mut f = Fill::new(parts, to, flags, scene);
     // PLY and OFF have the numbers as they are, 3MF, STEP and AMF millimetres, the others metres.
     let mm = unit_mm(unit);
     if !kind.is_empty() {
@@ -971,9 +1050,6 @@ pub fn write(to: usize, parts: &Vec<(&str, &Mesh)>, unit: &str, flags: u8) -> Re
     if to == 14 && parts.iter().all(|p| p.1.faces.is_empty()) {
         return Err(m!("nothing to draw").fail());
     }
-    if to == 13 {
-        put!(f.out, w!("model.usda\u{1}"));
-    }
     if to == 4 || to == 5 {
         f.step();
     } else if to == 14 {
@@ -981,10 +1057,29 @@ pub fn write(to: usize, parts: &Vec<(&str, &Mesh)>, unit: &str, flags: u8) -> Re
     } else {
         f.add(if to == 3 { MF3 } else { PLY.plus(to.min(12).minus(6)) });
     }
-    let (out, work) = (std::mem::take(&mut f.out), f.work);
+    let (out, work, mut usd_tex) = (std::mem::take(&mut f.out), f.work, std::mem::take(&mut f.usd_tex));
     if out.len().max(work.saturating_mul(8)) > 1 << 30 {
+        free!(usd_tex);
         return Err(m!("too large for this format").fail());
     }
     // 3MF and USDZ are zip archives.
-    Ok(if to == 3 || to == 13 { zip(&out, to == 3) } else { out.into_bytes() })
+    if to == 13 {
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        entries.put((st("model.usda"), out.into_bytes()));
+        if let Some(sc) = scene {
+            for (idx, k) in &usd_tex {
+                calm();
+                if let Some(im) = sc.images.get(*idx) {
+                    let mut png_buf = Vec::new();
+                    picture(im, *k, &mut png_buf);
+                    entries.put((usd_tex_name(*idx, *k), png_buf));
+                }
+            }
+        }
+        let z = zip_bytes(&entries, false);
+        free!(entries, usd_tex);
+        return Ok(z);
+    }
+    free!(usd_tex);
+    Ok(if to == 3 { zip(&out, true) } else { out.into_bytes() })
 }

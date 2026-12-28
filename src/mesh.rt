@@ -151,6 +151,32 @@ pub struct More {
     /// Where rot() took the axes since the part was made, so that patterns turn with it.
     pub axes: [V3; 3],
     pub fur: Option<Arc<Fur>>,
+    pub phys: Option<Arc<PhysBind>>,
+    /// Per-vertex RGBA8 colors (wind weights, inner AO).
+    pub vcol: Vec<[u8; 4]>,
+    /// Per-vertex custom unit normals (canopy normal transfer).
+    pub nrm: Vec<V3>,
+}
+
+/// Physics binding metadata exported as glTF node `extras.bob_physics` (`0=soft, 1=cloth, 2=rigid, 3=feather`).
+#[derive(Drop, Clone, Debug)]
+pub struct PhysBind {
+    pub kind: u8,
+    pub stiffness: Real,
+    pub damping: Real,
+    pub mass: Real,
+    pub bone: String,
+}
+
+#[inline(never)]
+pub fn phys_kind_name(k: u8) -> &'static str {
+    match k {
+        0 => "soft",
+        1 => "cloth",
+        2 => "rigid",
+        3 => "feather",
+        _ => "soft",
+    }
 }
 
 /// A coat of hair, grass or pile, as fur() was told of it. `render` makes the strands.
@@ -278,15 +304,50 @@ impl Material {
     /// Sets the UVs, and with some `bind` how bind() bent the part.
     #[inline(never)]
     pub fn set(&mut self, bind: Option<Arc<Bind>>, uv: Vec<V3>) {
-        self.keep(bind, Some(uv), self.axes(), None);
+        self.keep(bind, Some(uv), self.axes(), None, None);
     }
 
     #[inline(never)]
-    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>) {
+    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>, phys: Option<Arc<PhysBind>>) {
         let bind = bind.or(self.bind().cloned());
         let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.uv.clone()));
         let fur = fur.or(self.fur().cloned());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur })));
+        let phys = phys.or(self.phys().cloned());
+        let vcol = self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone());
+        let nrm = self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm })));
+    }
+
+    #[inline(never)]
+    pub fn vcol(&self) -> &[[u8; 4]] {
+        self.more.as_ref().map_or(&[], |m| &m.vcol)
+    }
+
+    #[inline(never)]
+    pub fn nrm(&self) -> &[V3] {
+        self.more.as_ref().map_or(&[], |m| &m.nrm)
+    }
+
+    #[inline(never)]
+    pub fn set_vcol(&mut self, vcol: Vec<[u8; 4]>) {
+        self.set_attr(Some(vcol), None);
+    }
+
+    #[inline(never)]
+    pub fn set_nrm(&mut self, nrm: Vec<V3>) {
+        self.set_attr(None, Some(nrm));
+    }
+
+    #[inline(never)]
+    pub fn set_attr(&mut self, vcol: Option<Vec<[u8; 4]>>, nrm: Option<Vec<V3>>) {
+        let bind = self.bind().cloned();
+        let uv = self.more.as_ref().map_or(Vec::new(), |m| m.uv.clone());
+        let axes = self.axes();
+        let fur = self.fur().cloned();
+        let phys = self.phys().cloned();
+        let vcol = vcol.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.vcol.clone()));
+        let nrm = nrm.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.nrm.clone()));
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, phys, vcol, nrm })));
     }
 
     #[inline(never)]
@@ -296,7 +357,17 @@ impl Material {
 
     #[inline(never)]
     pub fn set_fur(&mut self, f: Fur) {
-        self.keep(None, None, self.axes(), Some(Arc::new(f)));
+        self.keep(None, None, self.axes(), Some(Arc::new(f)), None);
+    }
+
+    #[inline(never)]
+    pub fn phys(&self) -> Option<&Arc<PhysBind>> {
+        self.more.as_ref().and_then(|m| m.phys.as_ref())
+    }
+
+    #[inline(never)]
+    pub fn set_phys(&mut self, p: PhysBind) {
+        self.keep(None, None, self.axes(), None, Some(Arc::new(p)));
     }
 
     /// Notes the turn `m`, for the patterns.
@@ -305,7 +376,7 @@ impl Material {
         let [x, y, z] = self.axes();
         let axes = [m.vector(x), m.vector(y), m.vector(z)];
         if axes != AXES {
-            self.keep(None, None, axes, None);
+            self.keep(None, None, axes, None, None);
         }
     }
 
@@ -558,7 +629,22 @@ impl Mesh {
             i = i.up();
         }
         self.drape(None);
-        if m.det() < rl(0.0) { self.invert(); }
+        let det = m.det();
+        if det < rl(0.0) { self.invert(); }
+        if !self.mat.nrm().is_empty() {
+            let a = &m.m;
+            let (r0, r1, r2) = (v3(a[0], a[1], a[2]), v3(a[4], a[5], a[6]), v3(a[8], a[9], a[10]));
+            let (c0, c1, c2) = (r1.cross(r2), r2.cross(r0), r0.cross(r1));
+            let s = if det < rl(0.0) { rl(-1.0) } else { rl(1.0) };
+            let mut ns: Vec<V3> = room(self.mat.nrm().len());
+            for n in self.mat.nrm() {
+                calm();
+                let t = v3(c0.dot(*n) * s, c1.dot(*n) * s, c2.dot(*n) * s);
+                let l2 = t.len2();
+                ns.put(if l2 > rl(1e-24) && l2.is_finite() { t.mul(rl(1.0) / l2.sqrt()) } else { *n });
+            }
+            self.mat.set_nrm(ns);
+        }
         if let Some(p) = &mut self.pivot {
             p.at = m.point(p.at);
         }

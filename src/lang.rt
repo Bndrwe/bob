@@ -9,6 +9,7 @@ use crate::csg::*;
 use crate::math::*;
 use crate::mesh::*;
 use crate::anim::{self, Path, Spring, Swing, Tip};
+use crate::art2d;
 use crate::blend::blend;
 use crate::flat;
 use crate::gauge::*;
@@ -18,6 +19,7 @@ use crate::unwrap::unwrap;
 use crate::ops;
 use crate::retopo;
 use crate::rig::{self, Rig};
+use crate::texgen;
 use std::sync::Arc;
 use crate::num::parse_f64;
 use crate::packed;
@@ -1243,6 +1245,10 @@ pub struct Interp {
     pub weights: Vec<nedo::Model>,
     /// NeDO weight paths requested by the script that are not loaded yet, with their line.
     pub missing_weights: Vec<(String, usize)>,
+    /// 2D PNG images read by the CLI for heightfield()/from_silhouette(), keyed by path.
+    pub art2d: Vec<art2d::ArtImg>,
+    /// 2D PNG paths requested by the script that are not loaded yet, with their line.
+    pub missing_art2d: Vec<(String, usize)>,
     /// Whether a self-crossing outline is an error (`--strict`, the default) or a warning.
     pub strict: bool,
     /// The frame being evaluated, the number of frames and frames a second.
@@ -2200,7 +2206,7 @@ pub fn once(warn: &mut Vec<String>, w: String) {
 impl Interp {
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), weights: Vec::new(), missing_weights: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), weights: Vec::new(), missing_weights: Vec::new(), art2d: Vec::new(), missing_art2d: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2209,6 +2215,7 @@ impl Interp {
         std::mem::swap(self, &mut old);
         std::mem::swap(&mut self.assets, &mut old.assets);
         std::mem::swap(&mut self.weights, &mut old.weights);
+        std::mem::swap(&mut self.art2d, &mut old.art2d);
         std::mem::swap(&mut self.binds, &mut old.binds);
         std::mem::swap(&mut self.swings, &mut old.swings);
         std::mem::swap(&mut self.moves, &mut old.moves);
@@ -2383,7 +2390,7 @@ impl Interp {
         let mut warn = std::mem::take(&mut self.scene.warn);
         let r = self.eval_inner(e);
         if let Ok(Value::Mesh(m)) = &r {
-            if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && self.missing_weights.is_empty() && size.plus(m.verts.len()) < 1 << 19 {
+            if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && self.missing_weights.is_empty() && self.missing_art2d.is_empty() && size.plus(m.verts.len()) < 1 << 19 {
                 // It takes the place of those it is made of.
                 while self.kept.len() > n {
                     discard(self.kept.pop());
@@ -2780,7 +2787,7 @@ impl Interp {
                 }
                 // A part that is only measured is still shown and written;
                 // hosts/targets/colliders of attach/morph/drape/soft_body remain visible without --scene.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print coat") || among(name, CHECKS)) {
                     self.unuse(mark);
                 } else if self.scene.used.len() > mark_ref && among(name, "attach morph drape soft_body") {
                     self.unuse(mark_ref);
@@ -2943,7 +2950,7 @@ impl Interp {
         // Primitives.
         a.diameters();
         let line = self.line;
-        if let Some(m) = primitive(name, &a, &mut self.assets, &mut self.missing_assets, line, self.strict, &mut self.scene.warn)? {
+        if let Some(m) = primitive(name, &a, &mut self.assets, &mut self.missing_assets, &self.art2d, &mut self.missing_art2d, line, self.strict, &mut self.scene.warn)? {
             return Ok(mesh_val(place(m, &a)?));
         }
         if let Some(v) = self.rig_op(name, a)? {
@@ -3854,7 +3861,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex coat phys_bind canopy_normals wind_weights");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4302,6 +4309,7 @@ impl Interp {
                 let ratio = a.num(2, w!("ratio"), rl(0.5));
                 let voxel = a.num(3, w!("voxel"), rl(0.0));
                 let si = a.num(4, w!("smooth_iters"), rl(4.0));
+                let quads = a.boolean(5, w!("quads"), false);
                 if !(tt.is_finite() && tt == tt.floor() && tt >= rl(0.0) && tt <= rl(1_000_000.0)
                     && ratio.is_finite() && ratio > rl(0.0) && ratio <= rl(1.0)
                     && voxel.is_finite() && voxel >= rl(0.0)
@@ -4309,7 +4317,7 @@ impl Interp {
                 {
                     return Err(m!("retopo: target_tris >= 0, 0 < ratio <= 1, voxel >= 0, smooth_iters 0..64").fail());
                 }
-                let (out, stuck, lost) = retopo::retopo(&m, tt.to_usize(), ratio, voxel, si.to_usize(), &mut self.scene.warn)?;
+                let (out, stuck, lost) = retopo::retopo(&m, tt.to_usize(), ratio, voxel, si.to_usize(), quads, &mut self.scene.warn)?;
                 if stuck {
                     self.note(words!(m!("decimate stopped early to keep the part whole")));
                 }
@@ -4317,6 +4325,195 @@ impl Interp {
                     self.note(words!(m!("decimate changed the shape: use more faces")));
                 }
                 out
+            }
+            /* inflate */ 51 => {
+                let amt = a.num(1, w!("amount"), rl(0.05));
+                let it = a.num(2, w!("iters"), rl(1.0));
+                if !(amt.is_finite() && it.is_finite() && it == it.floor() && it >= rl(0.0) && it <= rl(64.0)) || m.faces.is_empty() {
+                    return Err(m!("inflate: needs a part, finite amount and iters 0..64").fail());
+                }
+                crate::mend::inflate(&mut m, amt, it.to_usize());
+                m
+            }
+            /* crease */ 52 => {
+                let amp = a.num(1, w!("amp"), rl(0.04));
+                let scale = a.num(2, w!("scale"), rl(3.0));
+                let sharp = a.num(3, w!("sharpness"), rl(2.0));
+                let seed = a.num(4, w!("seed"), rl(0.0));
+                let sub = whole(a, 5, w!("subdivs"), 0, 0, 256);
+                if !(amp.is_finite() && scale.is_finite() && scale > rl(0.0)
+                    && sharp.is_finite() && sharp > rl(0.0) && sharp <= rl(32.0)
+                    && seed.is_finite()) || m.faces.is_empty()
+                {
+                    return Err(m!("crease: needs a part, finite amp/seed, scale > 0, sharpness 0..32").fail());
+                }
+                crate::mend::crease(m, amp, scale, sharp, seed, sub)
+            }
+            /* pbr_tex */ 53 => {
+                let kind = match a.get(1, w!("kind")) {
+                    None => 0,
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => which(s, "scales fibers pores iris gradient"),
+                    Some(_) => usize::MAX,
+                };
+                if kind == usize::MAX {
+                    return Err(m!("pbr_tex: kind must be scales, fibers, pores, iris or gradient").fail());
+                }
+                if m.faces.is_empty() {
+                    return Err(m!("pbr_tex: needs a non-empty part").fail());
+                }
+                let res_f = a.num(2, w!("res"), rl(256.0));
+                let scale = a.num(3, w!("scale"), rl(8.0));
+                let seed_f = a.num(4, w!("seed"), rl(0.0));
+                let (dc1, dc2) = texgen::default_colors(kind);
+                let c1 = a.col(5, w!("c1"), dc1);
+                let c2 = a.col(6, w!("c2"), dc2);
+                let rough = a.num(7, w!("roughness"), if kind == 3 { rl(0.02) } else { rl(0.5) });
+                let bump = a.num(8, w!("bump"), rl(0.4));
+                if !res_f.is_finite()
+                    || res_f != res_f.floor()
+                    || res_f < rl(16.0)
+                    || res_f > rl(1024.0)
+                    || !scale.is_finite()
+                    || scale <= rl(0.0)
+                    || !seed_f.is_finite()
+                    || !(c1.x.is_finite() && c1.y.is_finite() && c1.z.is_finite() && c2.x.is_finite() && c2.y.is_finite() && c2.z.is_finite())
+                    || !rough.is_finite()
+                    || rough < rl(0.0)
+                    || rough > rl(1.0)
+                    || !bump.is_finite()
+                    || bump < rl(0.0)
+                {
+                    return Err(m!("pbr_tex: res 16..=1024, scale > 0, roughness 0..=1, bump >= 0 and finite args").fail());
+                }
+                if self.scene.tex.len().plus(3) > 255 {
+                    return Err(m!("pbr_tex: at most 255 textures per scene").fail());
+                }
+                if m.mat.uv().is_empty() {
+                    let mut uv = unwrap(&m, rl(45.0), rl(0.01));
+                    if uv.is_empty() {
+                        uv = texgen::box_uv_more(&m);
+                    }
+                    m.mat.set(None, uv);
+                }
+                let sbits = (seed_f + 0.0).get().to_bits();
+                let seed = hash32((sbits as u32) ^ ((sbits >> 32) as u32));
+                let [alb, rgh, nrm] = texgen::bake(kind, res_f.to_usize(), scale, seed, c1, c2, rough, bump);
+                while self.scene.images.len() < self.scene.tex.len() {
+                    self.scene.images.put(Img::new(String::new()));
+                }
+                let base = self.scene.tex.len();
+                self.scene.tex.put(cat!(w!("@pbr_"), base, w!("_c")));
+                self.scene.tex.put(cat!(w!("@pbr_"), base, w!("_r")));
+                self.scene.tex.put(cat!(w!("@pbr_"), base, w!("_n")));
+                self.scene.images.put(alb);
+                self.scene.images.put(rgh);
+                self.scene.images.put(nrm);
+                m.mat.color = V3::splat(rl(1.0));
+                m.mat.set_shader("");
+                m.mat.roughness = rough;
+                m.mat.bump = bump;
+                m.mat.ti[0] = base.plus(1) as u8;
+                m.mat.ti[1] = base.plus(2) as u8;
+                m.mat.ti[4] = base.plus(3) as u8;
+                self.timed = true;
+                m
+            }
+            /* coat */ 54 => {
+                let proto = a.mesh(1, w!("proto"))?;
+                let cnt = a.num(2, w!("count"), rl(120.0));
+                let flow = a.vec3(3, w!("flow"), vf(0.0, -1.0, -0.3));
+                let tilt = a.num(4, w!("tilt"), rl(0.35));
+                let scale = a.num(5, w!("scale"), rl(1.0));
+                let taper = a.num(6, w!("taper"), rl(0.25));
+                let jitter = a.num(7, w!("jitter"), rl(0.15));
+                let lay = a.num(8, w!("layers"), rl(1.0));
+                let seed = a.num(9, w!("seed"), rl(0.0));
+                let zmin = a.num(10, w!("zmin"), rl(-1e9));
+                let zmax = a.num(11, w!("zmax"), rl(1e9));
+                let valid = cnt.is_finite() && cnt == cnt.floor() && cnt >= rl(1.0) && cnt <= rl(20000.0)
+                    && flow.x.is_finite() && flow.y.is_finite() && flow.z.is_finite()
+                    && tilt.is_finite() && tilt >= rl(-1.0) && tilt <= rl(1.0)
+                    && scale.is_finite() && scale > rl(0.0)
+                    && taper.is_finite() && taper >= rl(0.0) && taper <= rl(1.0)
+                    && jitter.is_finite() && jitter >= rl(0.0) && jitter <= rl(1.0)
+                    && lay.is_finite() && lay == lay.floor() && lay >= rl(1.0) && lay <= rl(8.0)
+                    && seed.is_finite() && zmin.is_finite() && zmax.is_finite() && zmin <= zmax;
+                if !valid {
+                    let_go(proto);
+                    return Err(m!("coat: count 1..20000, scale > 0, tilt -1..1, taper/jitter 0..1, layers 1..8, zmin <= zmax, finite args").fail());
+                }
+                let cfg = crate::coat::CoatCfg {
+                    count: cnt.to_usize(),
+                    flow,
+                    tilt,
+                    scale,
+                    taper,
+                    jitter,
+                    layers: lay.to_usize(),
+                    seed,
+                    zmin,
+                    zmax,
+                };
+                let r = crate::coat::coat(&m, &proto, &cfg);
+                let_go(proto);
+                let (out, capped) = r?;
+                if capped {
+                    self.note(words!(m!("coat clamped instances to stay within 120000 tris")));
+                }
+                out
+            }
+            /* phys_bind */ 55 => {
+                let kind = match a.get(1, w!("kind")) {
+                    None => 0usize,
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => which(s, "soft cloth rigid feather"),
+                    Some(_) => usize::MAX,
+                };
+                if kind == usize::MAX {
+                    return Err(m!("phys_bind: kind must be soft, cloth, rigid or feather").fail());
+                }
+                let stiffness = a.num(2, w!("stiffness"), rl(0.8));
+                let damping = a.num(3, w!("damping"), rl(0.15));
+                let mass = a.num(4, w!("mass"), rl(1.0));
+                if !(stiffness.is_finite() && stiffness >= rl(0.0) && stiffness <= rl(1.0)
+                    && damping.is_finite() && damping >= rl(0.0) && damping <= rl(1.0)
+                    && mass.is_finite() && mass > rl(0.0))
+                {
+                    return Err(m!("phys_bind: stiffness and damping must be 0..1, mass > 0").fail());
+                }
+                let bone = match a.get(5, w!("bone")) {
+                    None => String::new(),
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => st(s),
+                    Some(_) => return Err(m!("phys_bind: bone must be a string").fail()),
+                };
+                m.mat.set_phys(PhysBind { kind: kind as u8, stiffness, damping, mass, bone });
+                m
+            }
+            /* canopy_normals */ 56 => {
+                let center = match a.get(1, w!("center")) {
+                    None => None,
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) if is(s, "auto") => None,
+                    Some(v) => match to_v3(v) {
+                        Some(p) if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() => Some(p),
+                        _ => return Err(bad_arg("canopy_normals", "center", m!("auto or (x, y, z)"), "")),
+                    },
+                };
+                let blend = a.num(2, w!("blend"), rl(0.85));
+                if !blend.is_finite() || blend < rl(0.0) || blend > rl(1.0) {
+                    return Err(m!("canopy_normals: blend must be 0..1").fail());
+                }
+                crate::foliage::canopy_normals(&mut m, center, blend);
+                m
+            }
+            /* wind_weights */ 57 => {
+                let trunk_h = a.num(1, w!("trunk_h"), rl(0.0));
+                let sway = a.num(2, w!("sway"), rl(1.0));
+                let flutter = a.num(3, w!("flutter"), rl(1.0));
+                let seed = a.num(4, w!("seed"), rl(0.0));
+                if !(trunk_h.is_finite() && trunk_h >= rl(0.0) && sway.is_finite() && sway >= rl(0.0) && flutter.is_finite() && flutter >= rl(0.0) && seed.is_finite()) {
+                    return Err(m!("wind_weights: trunk_h, sway, flutter >= 0 and finite seed").fail());
+                }
+                crate::foliage::wind_weights(&mut m, trunk_h, sway, flutter, seed);
+                m
             }
             _ => m,
         }))
@@ -5751,8 +5948,8 @@ fn extruded(a: &Args, z0: Real, z1: Real, strict: bool, warn: &mut Vec<String>, 
     ok.map(|_| m)
 }
 
-fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(String, usize, bool)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
-    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import branch import_mesh");
+fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(String, usize, bool)>, art2d: &Vec<art2d::ArtImg>, missing_art2d: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
+    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import branch import_mesh heightfield from_silhouette");
     let mut m = match k {
         /* box cube */ 0 | 1 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
@@ -5973,6 +6170,74 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(
                     m
                 }
                 None => Mesh::new(),
+            }
+        }
+        /* heightfield */ 33 => {
+            let mut path = a.word(0, w!("path"), "");
+            if path.is_empty() {
+                path = a.word(99, w!("file"), "");
+            }
+            if !art2d::safe_png_path(&path) {
+                return Err(words!(m!("heightfield: unsafe PNG path '"), path, '\''));
+            }
+            let w_v = a.num(1, w!("w"), rl(2.0));
+            let d_v = a.num(2, w!("d"), rl(2.0));
+            let h_v = a.num(3, w!("h"), rl(0.5));
+            let base_v = a.num(4, w!("base"), rl(0.1));
+            let res_r = a.num(5, w!("res"), rl(64.0));
+            if !(w_v.is_finite() && d_v.is_finite() && h_v.is_finite() && base_v.is_finite() && res_r.is_finite()) || w_v <= rl(0.0) || d_v <= rl(0.0) || base_v <= rl(0.0) || h_v < rl(0.0) || res_r < rl(2.0) || res_r > rl(256.0) {
+                free!(path);
+                return Err(m!("heightfield: need w, d, base > 0, h >= 0, res in 2..=256").fail());
+            }
+            match art2d.iter().find(|im| is(&im.path, &path)) {
+                Some(im) => {
+                    free!(path);
+                    art2d::heightfield(im, w_v, d_v, h_v, base_v, res_r.round().to_usize())?
+                }
+                None => {
+                    missing_art2d.put((path, line));
+                    Mesh::new()
+                }
+            }
+        }
+        /* from_silhouette */ 34 => {
+            let mut front = a.word(0, w!("front"), "");
+            let mut side = a.word(1, w!("side"), "");
+            if !art2d::safe_png_path(&front) {
+                free!(side);
+                return Err(words!(m!("from_silhouette: unsafe front PNG path '"), front, '\''));
+            }
+            if !side.is_empty() && !art2d::safe_png_path(&side) {
+                free!(front);
+                return Err(words!(m!("from_silhouette: unsafe side PNG path '"), side, '\''));
+            }
+            let h_v = a.num(2, w!("h"), rl(2.0));
+            let depth_v = a.num(3, w!("depth"), rl(0.6));
+            let res_r = a.num(4, w!("res"), rl(64.0));
+            let sm_r = a.num(5, w!("smooth_iters"), rl(3.0));
+            if !(h_v.is_finite() && depth_v.is_finite() && res_r.is_finite() && sm_r.is_finite()) || h_v <= rl(0.0) || depth_v <= rl(0.0) || res_r < rl(8.0) || res_r > rl(128.0) || sm_r < rl(0.0) || sm_r > rl(20.0) {
+                free!(front, side);
+                return Err(m!("from_silhouette: need h, depth > 0, res in 8..=128, smooth_iters in 0..=20").fail());
+            }
+            let f_im = art2d.iter().find(|im| is(&im.path, &front));
+            let s_im = if side.is_empty() { None } else { art2d.iter().find(|im| is(&im.path, &side)) };
+            let mut wait = false;
+            if f_im.is_none() {
+                missing_art2d.put((front, line));
+                wait = true;
+            } else {
+                free!(front);
+            }
+            if !side.is_empty() && s_im.is_none() {
+                missing_art2d.put((side, line));
+                wait = true;
+            } else {
+                free!(side);
+            }
+            if wait {
+                Mesh::new()
+            } else {
+                art2d::from_silhouette(f_im.unwrap(), s_im, h_v, depth_v, res_r.round().to_usize(), sm_r.round().to_usize())?
             }
         }
         _ => return Ok(None),

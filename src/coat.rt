@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use crate::at::cold::{At, AtMut};
-use crate::conv::{Strict, ToU32};
+use crate::conv::{Strict, ToF64, ToU32, ToUsize};
+use crate::lang::rand;
 use crate::math::*;
 use crate::mesh::*;
 use crate::render::{coat_tone, Hair, Section};
 use crate::rig::{rebind, Bind};
+use crate::text::Fail;
 
 /// Puts `m`, which bind() bent as `b` says, back to rest.
 #[inline(never)]
@@ -119,4 +121,280 @@ pub fn tubes(hair: &Hair, looks: &Vec<V3>, k: usize, of: &Mesh, bind: Option<&Ar
     }
     free!(from, ts);
     m
+}
+
+
+/// Strict triangle cap for `coat()` output meshes.
+const MAX_COAT_TRIS: usize = 120_000;
+
+/// Configuration for flow-oriented surface coverage `coat()`.
+pub struct CoatCfg {
+    pub count: usize,
+    pub flow: V3,
+    pub tilt: Real,
+    pub scale: Real,
+    pub taper: Real,
+    pub jitter: Real,
+    pub layers: usize,
+    pub seed: Real,
+    pub zmin: Real,
+    pub zmax: Real,
+}
+
+#[inline(never)]
+fn cell_hash(ix: i64, iy: i64, iz: i64, mask: usize) -> usize {
+    let h = ix.wrapping_mul(73856093) ^ iy.wrapping_mul(19349663) ^ iz.wrapping_mul(83492791);
+    h.unsigned_abs().usize() & mask
+}
+
+#[inline(never)]
+fn nearest_d2(p: V3, placed: &[V3], head: &[usize], next: &[usize], inv_cell: Real, mask: usize) -> Real {
+    let mut best = rl(1e300);
+    if placed.len() <= 64 || mask == 0 {
+        let mut i = 0;
+        while i < placed.len() {
+            calm();
+            let d2 = p.sub(*placed.at(i)).len2();
+            if d2 < best {
+                best = d2;
+            }
+            i = i.up();
+        }
+        return best;
+    }
+    let ix = (p.x * inv_cell).floor().to_i64();
+    let iy = (p.y * inv_cell).floor().to_i64();
+    let iz = (p.z * inv_cell).floor().to_i64();
+    let mut dz: i64 = -1;
+    while dz <= 1 {
+        let mut dy: i64 = -1;
+        while dy <= 1 {
+            let mut dx: i64 = -1;
+            while dx <= 1 {
+                let h = cell_hash(ix.wrapping_add(dx), iy.wrapping_add(dy), iz.wrapping_add(dz), mask);
+                let mut idx = *head.at(h);
+                while idx != usize::MAX {
+                    calm();
+                    let d2 = p.sub(*placed.at(idx)).len2();
+                    if d2 < best {
+                        best = d2;
+                    }
+                    idx = *next.at(idx);
+                }
+                dx = dx.wrapping_add(1);
+            }
+            dy = dy.wrapping_add(1);
+        }
+        dz = dz.wrapping_add(1);
+    }
+    best
+}
+
+#[inline(never)]
+fn sample_tri(tris: &[(V3, V3, V3, V3)], cdf: &[Real], total_area: Real, u0: Real, u1: Real, u2: Real) -> (V3, V3) {
+    let target = u0 * total_area;
+    let idx = cdf.partition_point(|a| *a < target).min(tris.len().minus(1));
+    let (a, b, c, n) = *tris.at(idx);
+    let r = u1.sqrt();
+    let p = a.mul(1.0 - r).add(b.mul(r * (1.0 - u2))).add(c.mul(r * u2));
+    (p, n)
+}
+
+/// Right-handed (`det = +1`) flow-oriented frame with Givens tilt and local yaw/pitch jitter, scaled by `sc`.
+#[inline(never)]
+fn build_frame(n: V3, flow: V3, tilt: Real, yaw: Real, pitch: Real, sc: Real) -> (V3, V3, V3) {
+    let proj = flow.sub(n.mul(flow.dot(n)));
+    let t = if proj.len2() > rl(1e-12) { proj.norm() } else { perp(n) };
+    let s = t.cross(n).norm();
+    let a = tilt * PI * 0.5;
+    let (sa, ca) = (a.sin(), a.cos());
+    let ez = n.mul(ca).add(t.mul(sa));
+    let ey = t.mul(ca).sub(n.mul(sa));
+    let ex = s;
+    let (sy, cy) = (yaw.sin(), yaw.cos());
+    let ex1 = ex.mul(cy).add(ey.mul(sy));
+    let ey1 = ey.mul(cy).sub(ex.mul(sy));
+    let (sp, cp) = (pitch.sin(), pitch.cos());
+    let ey2 = ey1.mul(cp).add(ez.mul(sp));
+    let ez2 = ez.mul(cp).sub(ey1.mul(sp));
+    (ex1.mul(sc), ey2.mul(sc), ez2.mul(sc))
+}
+
+/// Agnostic flow-oriented surface coverage of `proto` instances across `host`.
+/// Preserves winding (`det = +1`, `WT=ok` if `proto` is `WT=ok`), clones `proto.mat`, and propagates UVs in `O(N)`.
+#[inline(never)]
+pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool), Fail> {
+    if host.verts.is_empty() || host.faces.is_empty() || proto.verts.is_empty() || proto.faces.is_empty() {
+        return Err(m!("coat: host and proto must be non-empty meshes").fail());
+    }
+    let (mut pvs, mut pts) = proto.tri_mesh();
+    let proto_tris = pts.len();
+    if proto_tris == 0 {
+        free!(pvs, pts);
+        return Err(m!("coat: host and proto must be non-empty meshes").fail());
+    }
+    if proto_tris > MAX_COAT_TRIS {
+        free!(pvs, pts);
+        return Err(m!("coat: proto exceeds 120000 tris limit").fail());
+    }
+    let (plo, phi) = extent(&pvs);
+    let anchor = v3((plo.x + phi.x) * 0.5, (plo.y + phi.y) * 0.5, plo.z);
+    let proto_h = fmax(phi.z - plo.z, rl(0.1) * phi.sub(plo).len());
+    let mut vi = 0;
+    while vi < pvs.len() {
+        calm();
+        *pvs.at_mut(vi) = pvs.at(vi).sub(anchor);
+        vi = vi.up();
+    }
+    let has_uv = !proto.mat.uv().is_empty();
+    let mut psoup = Vec::new();
+    if has_uv {
+        proto.soup(&mut psoup);
+    }
+
+    let flow_dir = if cfg.flow.len2() > rl(1e-12) { cfg.flow.norm() } else { vf(0.0, 0.0, -1.0) };
+    let (mut hvs, mut hts) = host.tri_mesh();
+    let mut tris: Vec<(V3, V3, V3, V3)> = Vec::new();
+    let mut cdf: Vec<Real> = Vec::new();
+    let mut total_area = rl(0.0);
+    let (mut d_min, mut d_max) = (rl(1e300), rl(-1e300));
+    let mut hi = 0;
+    while hi < hts.len() {
+        calm();
+        let t = *hts.at(hi);
+        let (a, b, c) = (*hvs.at(t[0] as usize), *hvs.at(t[1] as usize), *hvs.at(t[2] as usize));
+        let cz = (a.z + b.z + c.z) * (1.0 / 3.0);
+        if cz >= cfg.zmin && cz <= cfg.zmax {
+            let rn = tri_normal(a, b, c);
+            let l2 = rn.len2();
+            if l2 > rl(1e-24) && l2.is_finite() {
+                let area2 = l2.sqrt();
+                total_area = total_area + area2;
+                tris.put((a, b, c, rn.mul(rl(1.0) / area2)));
+                cdf.put(total_area);
+                let (da, db, dc) = (a.dot(flow_dir), b.dot(flow_dir), c.dot(flow_dir));
+                d_min = fmin(d_min, fmin(da, fmin(db, dc)));
+                d_max = fmax(d_max, fmax(da, fmax(db, dc)));
+            }
+        }
+        hi = hi.up();
+    }
+    free!(hvs, hts);
+    if tris.is_empty() {
+        free!(pvs, pts, psoup, tris, cdf);
+        return Err(m!("coat: no host triangles in [zmin, zmax]").fail());
+    }
+
+    let max_inst = MAX_COAT_TRIS.over(proto_tris);
+    let req_inst = cfg.count.saturating_mul(cfg.layers);
+    let capped = req_inst > max_inst;
+    let total_inst = if capped { max_inst } else { req_inst };
+
+    let mut out = Mesh::new();
+    out.look_of(proto);
+    let mut out_uv = if has_uv { room(total_inst.times(proto_tris).times(6)) } else { Vec::new() };
+    let span = d_max - d_min;
+
+    let mut layer = 0;
+    while layer < cfg.layers {
+        let rem = if layer < total_inst.modulo(cfg.layers) { 1 } else { 0 };
+        let layer_n = if !capped { cfg.count } else { total_inst.over(cfg.layers).plus(rem) };
+        if layer_n > 0 {
+            let lseed = cfg.seed + rl(layer.f64() * 131071.0);
+            let mut placed: Vec<V3> = room(layer_n);
+            let mut buckets = 0usize;
+            if layer_n > 64 {
+                buckets = 256;
+                while buckets < layer_n.times(2) && buckets < 65536 {
+                    buckets = buckets.times(2);
+                }
+            }
+            let mask = if buckets > 0 { buckets.minus(1) } else { 0 };
+            let mut head = if buckets > 0 { filled(buckets, usize::MAX) } else { Vec::new() };
+            let mut next = if buckets > 0 { filled(layer_n, usize::MAX) } else { Vec::new() };
+            let cell = fmax((total_area * 0.5 / layer_n.f64()).sqrt(), rl(1e-6));
+            let inv_cell = rl(1.0) / cell;
+
+            let mut i = 0;
+            while i < layer_n {
+                calm();
+                let ncand = if placed.is_empty() { 1 } else { 5 };
+                let mut best_d2 = rl(-1.0);
+                let (mut best_p, mut best_n) = (V3::zero(), AXES[2]);
+                let mut k = 0;
+                while k < ncand {
+                    let bi = i.times(20).plus(k.times(3));
+                    let u0 = rand(rl(bi.f64()), lseed);
+                    let u1 = rand(rl(bi.plus(1).f64()), lseed);
+                    let u2 = rand(rl(bi.plus(2).f64()), lseed);
+                    let (cp, cn) = sample_tri(&tris, &cdf, total_area, u0, u1, u2);
+                    let d2 = if placed.is_empty() { rl(1.0) } else { nearest_d2(cp, &placed, &head, &next, inv_cell, mask) };
+                    if d2 > best_d2 {
+                        best_d2 = d2;
+                        best_p = cp;
+                        best_n = cn;
+                    }
+                    k = k.up();
+                }
+                let pidx = placed.len();
+                placed.put(best_p);
+                if mask > 0 {
+                    let h = cell_hash((best_p.x * inv_cell).floor().to_i64(), (best_p.y * inv_cell).floor().to_i64(), (best_p.z * inv_cell).floor().to_i64(), mask);
+                    *next.at_mut(pidx) = *head.at(h);
+                    *head.at_mut(h) = pidx;
+                }
+
+                let u = if span > rl(1e-9) { clamp((best_p.dot(flow_dir) - d_min) / span, rl(0.0), rl(1.0)) } else { rl(0.0) };
+                let jr = rand(rl(i.times(20).plus(15).f64()), lseed) * 2.0 - 1.0;
+                let jy = rand(rl(i.times(20).plus(16).f64()), lseed) * 2.0 - 1.0;
+                let jp = rand(rl(i.times(20).plus(17).f64()), lseed) * 2.0 - 1.0;
+                let l_scale = fmax(rl(1.0) - rl(layer.f64()) * 0.07, rl(0.5));
+                let taper_f = fmax(rl(1.0) - cfg.taper * u, rl(0.1));
+                let sc = fmax(cfg.scale * l_scale * taper_f * (rl(1.0) + cfg.jitter * 0.3 * jr), rl(1e-6));
+                let root_off = proto_h * sc * fmin(rl(-0.015) + rl(layer.f64()) * 0.002, rl(0.0));
+                let dest = best_p.add(best_n.mul(root_off));
+                let l_tilt = if layer > 0 && cfg.tilt.abs() > rl(1e-6) {
+                    let sign = if cfg.tilt < rl(0.0) { rl(-1.0) } else { rl(1.0) };
+                    clamp(cfg.tilt - sign * rl(layer.f64()) * 0.07, rl(-1.0), rl(1.0))
+                } else {
+                    cfg.tilt
+                };
+                let (bx, by, bz) = build_frame(best_n, cfg.flow, l_tilt, jy * cfg.jitter * 0.35, jp * cfg.jitter * 0.35, sc);
+
+                let vstart = out.verts.len();
+                let vbase = vstart.u32();
+                let mut vj = 0;
+                while vj < pvs.len() {
+                    let q = *pvs.at(vj);
+                    out.verts.put(dest.add(bx.mul(q.x)).add(by.mul(q.y)).add(bz.mul(q.z)));
+                    vj = vj.up();
+                }
+                let mut ti = 0;
+                while ti < pts.len() {
+                    let t = *pts.at(ti);
+                    out.tri(vbase.plus(t[0]), vbase.plus(t[1]), vbase.plus(t[2]));
+                    if has_uv {
+                        out_uv.put(*out.verts.at(vstart.plus(t[0] as usize)));
+                        out_uv.put(*out.verts.at(vstart.plus(t[1] as usize)));
+                        out_uv.put(*out.verts.at(vstart.plus(t[2] as usize)));
+                        let ub = ti.times(6).plus(3);
+                        out_uv.put(*psoup.at(ub));
+                        out_uv.put(*psoup.at(ub.plus(1)));
+                        out_uv.put(*psoup.at(ub.plus(2)));
+                    }
+                    ti = ti.up();
+                }
+                i = i.up();
+            }
+            free!(placed, head, next);
+        }
+        layer = layer.up();
+    }
+    if has_uv {
+        out.mat.set(None, out_uv);
+    } else {
+        free!(out_uv);
+    }
+    free!(pvs, pts, psoup, tris, cdf);
+    Ok((out, capped))
 }

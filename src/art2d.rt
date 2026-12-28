@@ -1,0 +1,404 @@
+// 2D art to 3D mesh generators: safe PNG heightfield() and 1/2-view from_silhouette() (MIT).
+//
+// Reuses `uv::{inflate, unfilter, byte, face}`, `export::adler`, `ops::{separate_cells, surface_net}`
+// and `retopo::smooth_mesh` for watertight quad outputs.
+
+use crate::at::{At, AtMut, Span};
+use crate::conv::{Strict, ToF64, ToU32, ToUsize};
+use crate::export::adler;
+use crate::math::*;
+use crate::mesh::*;
+use crate::ops::{separate_cells, surface_net};
+use crate::retopo::smooth_mesh;
+use crate::text::{has, starts, Fail};
+use crate::uv::{byte, face as uv_face, inflate, unfilter};
+
+pub const MAX_PNG_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_PNG_DIM: usize = 1024;
+
+/// Decoded 2D PNG image cached on `Interp` for `heightfield()` and `from_silhouette()`.
+#[derive(Drop)]
+pub struct ArtImg {
+    pub path: String,
+    pub w: usize,
+    pub h: usize,
+    pub has_alpha: bool,
+    pub luma: Vec<f32>,
+    pub alpha: Vec<f32>,
+    pub contrast: Vec<f32>,
+}
+
+/// Validates a relative `.png` path: blocks empty, leading `/`, `..`, `\`, `:`, NUL, and non-`.png`.
+#[inline(never)]
+pub fn safe_png_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    let n = b.len();
+    n > 4 && !starts(path, "/") && !has(path, "..") && !has(path, "\\") && !has(path, ":")
+        && !b.iter().any(|&c| c == 0)
+        && *b.at(n.minus(4)) == b'.' && (*b.at(n.minus(3)) | 32) == b'p'
+        && (*b.at(n.minus(2)) | 32) == b'n' && (*b.at(n.minus(1)) | 32) == b'g'
+}
+
+#[inline(never)]
+fn be32(b: &[u8], i: usize) -> usize {
+    (byte(b, i) << 24) | (byte(b, i.up()) << 16) | (byte(b, i.plus(2)) << 8) | byte(b, i.plus(3))
+}
+
+#[inline(always)]
+fn sample_ch(d: &[u8], off: usize, size: usize) -> f32 {
+    if size == 1 { byte(d, off) as f32 / 255.0 } else { ((byte(d, off) << 8) | byte(d, off.up())) as f32 / 65535.0 }
+}
+
+/// Reads normalized `[r, g, b, a]` at pixel `(x, y)` using `meta = [pal, pal_len, trns, trns_len, row, bpp, kind, size]`.
+#[inline(never)]
+fn px_rgba(b: &[u8], d: &[u8], meta: &[usize; 8], x: usize, y: usize) -> [f32; 4] {
+    let (pal, pal_len, trns, trns_len, row, bpp, kind, size) =
+        (meta[0], meta[1], meta[2], meta[3], meta[4], meta[5], meta[6], meta[7]);
+    let at = row.times(y).up().plus(x.times(bpp));
+    if kind == 0 {
+        let g = sample_ch(d, at, size);
+        [g, g, g, 1.0]
+    } else if kind == 2 {
+        [sample_ch(d, at, size), sample_ch(d, at.plus(size), size), sample_ch(d, at.plus(size.times(2)), size), 1.0]
+    } else if kind == 3 {
+        let idx = byte(d, at);
+        let p3 = idx.times(3);
+        if p3.plus(2) < pal_len {
+            let a = if idx < trns_len { byte(b, trns.plus(idx)) as f32 / 255.0 } else { 1.0 };
+            [byte(b, pal.plus(p3)) as f32 / 255.0, byte(b, pal.plus(p3.up())) as f32 / 255.0, byte(b, pal.plus(p3.plus(2))) as f32 / 255.0, a]
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        }
+    } else if kind == 4 {
+        let g = sample_ch(d, at, size);
+        [g, g, g, sample_ch(d, at.plus(size), size)]
+    } else {
+        [sample_ch(d, at, size), sample_ch(d, at.plus(size), size), sample_ch(d, at.plus(size.times(2)), size), sample_ch(d, at.plus(size.times(3)), size)]
+    }
+}
+
+/// Decodes a non-interlaced 8/16-bit PNG (types 0/2/3/4/6, <=1024x1024, <=4MB) into luma, alpha and corner RGB contrast.
+#[inline(never)]
+pub fn decode_png_rgba(path: String, b: &[u8]) -> Result<ArtImg, Fail> {
+    if b.len() > MAX_PNG_BYTES { return Err(m!("art2d: PNG exceeds 4 MB limit").fail()); }
+    if b.len() < 33 || b.span(0, 8) != b"\x89PNG\r\n\x1a\n" || be32(b, 8) != 13 || be32(b, 12) != 0x49484452 {
+        return Err(m!("art2d: invalid PNG header").fail());
+    }
+    let (w, h, depth, kind) = (be32(b, 16), be32(b, 20), byte(b, 24), byte(b, 25));
+    if w == 0 || h == 0 || w > MAX_PNG_DIM || h > MAX_PNG_DIM {
+        return Err(m!("art2d: PNG dimensions must be 1..=1024").fail());
+    }
+    let ch = byte(b"\x01\x00\x03\x01\x02\x00\x04", kind);
+    if ch == 0 || (depth != 8 && depth != 16) || (kind == 3 && depth != 8) || byte(b, 26) != 0 || byte(b, 27) != 0 || byte(b, 28) != 0 {
+        return Err(m!("art2d: unsupported PNG format (need non-interlaced 8/16-bit type 0/2/3/4/6)").fail());
+    }
+    let (size, bpp) = (depth / 8, ch.times(depth / 8));
+    let (row, need) = (w.times(bpp).up(), w.times(bpp).up().times(h));
+    let (mut z, mut pal, mut pal_len, mut trns, mut trns_len, mut saw_iend, mut i) = (Vec::new(), 0, 0, 0, 0, false, 8usize);
+    while i < b.len() {
+        calm();
+        if i.plus(12) > b.len() { free!(z); return Err(m!("art2d: truncated PNG chunk").fail()); }
+        let (n, tag) = (be32(b, i), be32(b, i.plus(4)));
+        if n > b.len().minus(i.plus(12)) { free!(z); return Err(m!("art2d: truncated PNG chunk").fail()); }
+        let data_at = i.plus(8);
+        if tag == 0x49444154 {
+            for k in 0..n { z.put(*b.at(data_at.plus(k))); }
+        } else if tag == 0x504c5445 {
+            (pal, pal_len) = (data_at, n);
+        } else if tag == 0x74524e53 {
+            (trns, trns_len) = (data_at, n);
+        } else if tag == 0x49454e44 {
+            saw_iend = true;
+            break;
+        }
+        i = data_at.plus(n).plus(4);
+    }
+    if !saw_iend || z.len() < 6 || (kind == 3 && pal_len < 3) {
+        free!(z);
+        return Err(m!("art2d: incomplete or invalid PNG data").fail());
+    }
+    let (cmf, flg) = (byte(&z, 0), byte(&z, 1));
+    if (cmf & 0x0f) != 8 || (flg & 0x20) != 0 || (cmf.times(256).plus(flg)).modulo(31) != 0 {
+        free!(z);
+        return Err(m!("art2d: corrupt PNG zlib stream").fail());
+    }
+    let mut d = inflate(&z, need);
+    let ok_z = d.len() == need && adler(&d) as usize == be32(&z, z.len().minus(4));
+    free!(z);
+    if !ok_z { free!(d); return Err(m!("art2d: corrupt PNG zlib stream").fail()); }
+    for y in 0..h {
+        if byte(&d, y.times(row)) > 4 { free!(d); return Err(m!("art2d: invalid PNG scanline filter").fail()); }
+    }
+    unfilter(&mut d, row, bpp);
+    let meta = [pal, pal_len, trns, trns_len, row, bpp, kind, size];
+    let c0 = px_rgba(b, &d, &meta, 0, 0);
+    let c1 = px_rgba(b, &d, &meta, w.minus(1), 0);
+    let c2 = px_rgba(b, &d, &meta, 0, h.minus(1));
+    let c3 = px_rgba(b, &d, &meta, w.minus(1), h.minus(1));
+    let bg = [(c0[0] + c1[0] + c2[0] + c3[0]) * 0.25, (c0[1] + c1[1] + c2[1] + c3[1]) * 0.25, (c0[2] + c1[2] + c2[2] + c3[2]) * 0.25];
+    let np = w.times(h);
+    let (mut luma, mut alpha, mut contrast, mut has_alpha) = (room(np), room(np), room(np), false);
+    for py in 0..h {
+        calm();
+        for px in 0..w {
+            let c = px_rgba(b, &d, &meta, px, py);
+            luma.put(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]);
+            alpha.put(c[3]);
+            if c[3] < 0.99 { has_alpha = true; }
+            let (dr, dg, db) = (c[0] - bg[0], c[1] - bg[1], c[2] - bg[2]);
+            contrast.put((dr * dr + dg * dg + db * db).sqrt());
+        }
+    }
+    free!(d);
+    Ok(ArtImg { path, w, h, has_alpha, luma, alpha, contrast })
+}
+
+#[inline(never)]
+fn bilinear_luma(img: &ArtImg, u: Real, v: Real) -> Real {
+    let (wm, hm) = (img.w.minus(1), img.h.minus(1));
+    let fx = clamp(u, rl(0.0), rl(1.0)) * rl(wm.f64());
+    let fy = (rl(1.0) - clamp(v, rl(0.0), rl(1.0))) * rl(hm.f64());
+    let (x0, y0) = (fx.floor().to_usize().min(wm), fy.floor().to_usize().min(hm));
+    let (x1, y1) = (x0.up().min(wm), y0.up().min(hm));
+    let (tx, ty) = (fx - rl(x0.f64()), fy - rl(y0.f64()));
+    let (r0, r1) = (y0.times(img.w), y1.times(img.w));
+    let (s00, s10) = (rl(*img.luma.at(r0.plus(x0)) as f64), rl(*img.luma.at(r0.plus(x1)) as f64));
+    let (s01, s11) = (rl(*img.luma.at(r1.plus(x0)) as f64), rl(*img.luma.at(r1.plus(x1)) as f64));
+    let (top, bot) = (s00 + (s10 - s00) * tx, s01 + (s11 - s01) * tx);
+    top + (bot - top) * ty
+}
+
+/// Watertight solid heightfield over `[-w/2, w/2] x [-d/2, d/2]`, flat base `z = 0`, UVs `[0, 1]`.
+#[inline(never)]
+pub fn heightfield(img: &ArtImg, w: Real, d: Real, h: Real, base: Real, res: usize) -> Result<BoxMesh, Fail> {
+    if !(w.is_finite() && d.is_finite() && h.is_finite() && base.is_finite()) || w <= rl(0.0) || d <= rl(0.0) || base <= rl(0.0) || h < rl(0.0) || res < 2 || res > 256 {
+        return Err(m!("heightfield: need w, d, base > 0, h >= 0, res in 2..=256").fail());
+    }
+    let (nx, ny) = (res, res);
+    let (stride, perim) = (nx.up(), nx.plus(ny).times(2));
+    let mut m = Mesh::new();
+    let mut vt: Vec<V3> = room(stride.times(ny.up()).plus(perim).up());
+    for iy in 0..=ny {
+        calm();
+        let v = rl(iy.f64()) / rl(ny.f64());
+        let y = (v - rl(0.5)) * d;
+        for ix in 0..=nx {
+            let u = rl(ix.f64()) / rl(nx.f64());
+            m.add_vert(v3((u - rl(0.5)) * w, y, base + h * bilinear_luma(img, u, v)));
+            vt.put(v3(u, v, rl(1.0)));
+        }
+    }
+    for iy in 0..ny {
+        calm();
+        for ix in 0..nx {
+            let a = iy.times(stride).plus(ix).u32();
+            m.quad(a, a.plus(1), a.plus(1).plus(stride.u32()), a.plus(stride.u32()));
+        }
+    }
+    let mut top_ring: Vec<u32> = room(perim);
+    for i in 0..nx { top_ring.put(i.u32()); }
+    for j in 0..ny { top_ring.put(j.times(stride).plus(nx).u32()); }
+    for i in (1..=nx).rev() { top_ring.put(ny.times(stride).plus(i).u32()); }
+    for j in (1..=ny).rev() { top_ring.put(j.times(stride).u32()); }
+    let mut bot_ring: Vec<u32> = room(perim);
+    for k in 0..perim {
+        let tid = (*top_ring.at(k)) as usize;
+        let p = *m.verts.at(tid);
+        bot_ring.put(m.add_vert(v3(p.x, p.y, rl(0.0))));
+        vt.put(*vt.at(tid));
+    }
+    let bot_c = m.add_vert(V3::zero());
+    vt.put(vf(0.5, 0.5, 1.0));
+    for k in 0..perim {
+        calm();
+        let kn = k.up().modulo(perim);
+        let (t0, t1, b0, b1) = (*top_ring.at(k), *top_ring.at(kn), *bot_ring.at(k), *bot_ring.at(kn));
+        m.quad(b0, b1, t1, t0);
+        m.tri(bot_c, b1, b0);
+    }
+    let mut uv_soup: Vec<V3> = room(m.faces.len().times(12));
+    for f in &m.faces { calm(); uv_face(&m, f, f, &vt, &mut uv_soup); }
+    m.mat.set(None, uv_soup);
+    m.smooth = rl(70.0);
+    free!(vt, top_ring, bot_ring);
+    Ok(m)
+}
+
+#[inline(always)]
+fn is_fg(img: &ArtImg, x: usize, y: usize) -> bool {
+    let idx = y.times(img.w).plus(x);
+    if img.has_alpha { *img.alpha.at(idx) > 0.5f32 } else { *img.contrast.at(idx) > 0.15f32 }
+}
+
+#[inline(never)]
+fn mask_bbox(img: &ArtImg) -> Option<(usize, usize, usize, usize)> {
+    let (mut x0, mut x1, mut y0, mut y1, mut any) = (img.w, 0usize, img.h, 0usize, false);
+    for y in 0..img.h {
+        calm();
+        for x in 0..img.w {
+            if is_fg(img, x, y) {
+                any = true;
+                if x < x0 { x0 = x; } if x > x1 { x1 = x; }
+                if y < y0 { y0 = y; } if y > y1 { y1 = y; }
+            }
+        }
+    }
+    if any { Some((x0, x1, y0, y1)) } else { None }
+}
+
+/// 2-pass Chamfer 2D distance transform (`target` cells start at 0).
+#[inline(never)]
+fn edt2d(mask: &Vec<u8>, w: usize, h: usize, target: u8, border_zero: bool) -> Vec<f32> {
+    let n = w.times(h);
+    let mut d: Vec<f32> = filled(n, 1e6f32);
+    for i in 0..n { if *mask.at(i) == target { *d.at_mut(i) = 0.0f32; } }
+    let diag = 1.41421356f32;
+    for y in 0..h {
+        calm();
+        for x in 0..w {
+            let idx = y.times(w).plus(x);
+            let mut v = *d.at(idx);
+            if border_zero && (x == 0 || y == 0 || x.up() == w || y.up() == h) && v > 1.0f32 { v = 1.0f32; }
+            if x > 0 { v = v.min(*d.at(idx.minus(1)) + 1.0f32); }
+            if y > 0 {
+                let up = idx.minus(w);
+                v = v.min(*d.at(up) + 1.0f32);
+                if x > 0 { v = v.min(*d.at(up.minus(1)) + diag); }
+                if x.up() < w { v = v.min(*d.at(up.up()) + diag); }
+            }
+            *d.at_mut(idx) = v;
+        }
+    }
+    for y in (0..h).rev() {
+        calm();
+        for x in (0..w).rev() {
+            let idx = y.times(w).plus(x);
+            let mut v = *d.at(idx);
+            if x.up() < w { v = v.min(*d.at(idx.up()) + 1.0f32); }
+            if y.up() < h {
+                let dn = idx.plus(w);
+                v = v.min(*d.at(dn) + 1.0f32);
+                if x.up() < w { v = v.min(*d.at(dn.up()) + diag); }
+                if x > 0 { v = v.min(*d.at(dn.minus(1)) + diag); }
+            }
+            *d.at_mut(idx) = v;
+        }
+    }
+    d
+}
+
+#[inline(never)]
+fn chamfer_sdf2d(mask: &Vec<u8>, w: usize, h: usize) -> Vec<f32> {
+    let (mut d_out, mut d_in) = (edt2d(mask, w, h, 1, false), edt2d(mask, w, h, 0, true));
+    let n = w.times(h);
+    let mut sdf: Vec<f32> = room(n);
+    for i in 0..n {
+        sdf.put(if *mask.at(i) != 0 { -(*d_in.at(i) - 0.5f32) } else { *d_out.at(i) - 0.5f32 });
+    }
+    free!(d_out, d_in);
+    sdf
+}
+
+#[inline(never)]
+fn sample_mask_grid(img: &ArtImg, nu: usize, nv: usize, u0: f64, u1: f64, v0: f64, v1: f64) -> Vec<u8> {
+    let mut out: Vec<u8> = room(nu.times(nv));
+    for iz in 0..nv {
+        calm();
+        let v = v0 + (iz.f64() + 0.5) / nv.f64() * (v1 - v0);
+        let py = ((1.0 - v) * img.h.f64()).floor().clamp(0.0, img.h.minus(1).f64()) as usize;
+        for iu in 0..nu {
+            let u = u0 + (iu.f64() + 0.5) / nu.f64() * (u1 - u0);
+            let px = (u * img.w.f64()).floor().clamp(0.0, img.w.minus(1).f64()) as usize;
+            out.put(if is_fg(img, px, py) { 1u8 } else { 0u8 });
+        }
+    }
+    out
+}
+
+/// Watertight 3D solid from 1-view (elliptical profile) or 2-view (`front & side` visual hull) PNG silhouettes, grounded at `z0 = 0`.
+#[inline(never)]
+pub fn from_silhouette(front: &ArtImg, side: Option<&ArtImg>, h: Real, depth: Real, res: usize, smooth_iters: usize) -> Result<BoxMesh, Fail> {
+    if !(h.is_finite() && depth.is_finite()) || h <= rl(0.0) || depth <= rl(0.0) || res < 8 || res > 128 || smooth_iters > 20 {
+        return Err(m!("from_silhouette: need h, depth > 0, res in 8..=128, smooth_iters in 0..=20").fail());
+    }
+    let Some((fx0, fx1, fy0, fy1)) = mask_bbox(front) else {
+        return Err(m!("from_silhouette: empty front silhouette mask").fail());
+    };
+    let side_box = match side {
+        Some(s) => match mask_bbox(s) {
+            Some(b) => Some(b),
+            None => return Err(m!("from_silhouette: empty side silhouette mask").fail()),
+        },
+        None => None,
+    };
+    let (fu0, fu1) = (fx0.f64() / front.w.f64(), fx1.up().f64() / front.w.f64());
+    let (v0, v1) = (1.0 - fy1.up().f64() / front.h.f64(), 1.0 - fy0.f64() / front.h.f64());
+    let w_x = h * rl((fx1.up().minus(fx0)).f64() / (fy1.up().minus(fy0)).f64());
+    let nz = res;
+    let nx = clamp((rl(res.f64()) * w_x / h).round(), rl(8.0), rl(128.0)).to_usize();
+    let ny = clamp((rl(res.f64()) * depth / h).round(), rl(12.0), rl(res.max(12).f64())).to_usize();
+    let mut f_mask = sample_mask_grid(front, nx, nz, fu0, fu1, v0, v1);
+    let mut f_sdf = chamfer_sdf2d(&f_mask, nx, nz);
+    let dims = [nx.plus(4), ny.plus(4), nz.plus(4)];
+    let step = [1usize, dims[0], dims[0].times(dims[1])];
+    let n = step[2].times(dims[2]);
+    let (mut votes, mut dist) = (filled(n, 0u8), filled(n, rl(1.0)));
+    match (side, side_box) {
+        (Some(s), Some((sx0, sx1, _, _))) => {
+            let mut s_mask = sample_mask_grid(s, ny, nz, sx0.f64() / s.w.f64(), sx1.up().f64() / s.w.f64(), v0, v1);
+            let mut s_sdf = chamfer_sdf2d(&s_mask, ny, nz);
+            for iz in 0..nz {
+                calm();
+                let (z_off, f_row, s_row) = (iz.plus(2).times(step[2]), iz.times(nx), iz.times(ny));
+                for iy in 0..ny {
+                    let (yz_off, ds) = (z_off.plus(iy.plus(2).times(step[1])), *s_sdf.at(s_row.plus(iy)));
+                    for ix in 0..nx {
+                        let df = *f_sdf.at(f_row.plus(ix));
+                        let sd = if df > ds { df } else { ds };
+                        let p = yz_off.plus(ix.plus(2));
+                        *votes.at_mut(p) = if sd < 0.0f32 { 3 } else { 0 };
+                        *dist.at_mut(p) = clamp(rl(sd.abs() as f64), rl(1e-6), rl(1.0));
+                    }
+                }
+            }
+            free!(s_mask, s_sdf);
+        }
+        _ => {
+            let mut r_max = 1.0f32;
+            for i in 0..f_sdf.len() { r_max = r_max.max(-*f_sdf.at(i)); }
+            let hy = ny.f64() as f32 * 0.5f32;
+            let scale_cell = r_max.min(hy);
+            for iz in 0..nz {
+                calm();
+                let (z_off, f_row) = (iz.plus(2).times(step[2]), iz.times(nx));
+                for iy in 0..ny {
+                    let yz_off = z_off.plus(iy.plus(2).times(step[1]));
+                    let yn = ((iy.f64() as f32 + 0.5f32) - hy) / hy;
+                    let yn2 = yn * yn;
+                    for ix in 0..nx {
+                        let u = (1.0f32 + *f_sdf.at(f_row.plus(ix)) / r_max).max(0.0f32);
+                        let sd = ((u * u + yn2).sqrt() - 1.0f32) * scale_cell;
+                        let p = yz_off.plus(ix.plus(2));
+                        *votes.at_mut(p) = if sd < 0.0f32 { 3 } else { 0 };
+                        *dist.at_mut(p) = clamp(rl(sd.abs() as f64), rl(1e-6), rl(1.0));
+                    }
+                }
+            }
+        }
+    }
+    free!(f_mask, f_sdf);
+    let ok = separate_cells(step, &mut votes, &dist);
+    let mut m = surface_net(dims, step, &votes, &dist, rl(0.05));
+    free!(votes, dist);
+    if !ok || m.faces.is_empty() { let_go(m); return Err(m!("from_silhouette: no closed 3D volume produced").fail()); }
+    let (cx, cy, cz0) = (rl(2.0 + (nx.f64() - 1.0) * 0.5), rl(2.0 + (ny.f64() - 1.0) * 0.5), rl(2.0));
+    let (sx, sy, sz) = (w_x / rl(nx.f64()), depth / rl(ny.f64()), h / rl(nz.f64()));
+    for p in m.verts.iter_mut() { calm(); *p = v3((p.x - cx) * sx, (p.y - cy) * sy, (p.z - cz0) * sz); }
+    if smooth_iters > 0 { smooth_mesh(&mut m, smooth_iters, rl(0.5), rl(-0.53)); }
+    let (lo, _) = m.bbox();
+    let dz = -lo.z;
+    for p in m.verts.iter_mut() { p.z = p.z + dz; }
+    if !is_watertight(&m) { let_go(m); return Err(m!("from_silhouette: resulting mesh is not watertight").fail()); }
+    m.smooth = rl(60.0);
+    Ok(m)
+}
