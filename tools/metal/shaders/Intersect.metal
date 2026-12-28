@@ -121,9 +121,34 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
 }
 
 // What of the light along d passes triangle tri, `distance` from where the ray began.
-inline float3 passes(const thread Scene &sc, uint tri, float3 d, float distance) {
+inline float3 passes(const thread Scene &sc, uint tri, float2 bary_uv, float3 p, float3 d, float distance) {
     const device RawMat &m = sc.materials[as_type<uint>(sc.attrs[tri].n0.w)];
     float alpha = saturate(m.color.w);
+    uint cutoff_u8 = (m.images.w >> 8u) & 255u;
+    if (m.images.x > 0u && (cutoff_u8 > 0u || m.color.w < 1.0f)) {
+        float tex_a = 1.0f;
+        if (m.pattern.w < 0.0f) {
+            const device float4 *first = sc.edges + 3u * as_type<uint>(sc.attrs[tri].n1.w);
+            const device float4 *t = first + uint(-m.pattern.w);
+            float3 at = t[0].xyz, s1 = t[1].xyz - at, s2 = t[2].xyz - at;
+            if (at.z * t[1].z * t[2].z > 0.0f) {
+                float2 uv = (at + s1 * bary_uv.x + s2 * bary_uv.y).xy;
+                if (isfinite(uv.x) && isfinite(uv.y)) {
+                    ImageInfo im = sc.info[m.images.x - 1u];
+                    if (im.width && im.height && im.length) {
+                        tex_a = saturate(mat_around4(im, sc.pixels, uint3(0u, im.width, im.height), uv).w);
+                    }
+                }
+            }
+        } else {
+            float tile = max(m.pattern.w, 1e-3f);
+            tex_a = saturate(mat_photo4(sc.info[m.images.x - 1u], sc.pixels, p, float3(0.0f), geometric_normal(sc, tri), tile).w);
+        }
+        alpha *= tex_a;
+    }
+    if (cutoff_u8 > 0u) {
+        alpha = alpha < float(cutoff_u8) * (1.0f / 255.0f) ? 0.0f : 1.0f;
+    }
     float tm = alpha * saturate(m.pbr.z) * (1.0f - saturate(m.pbr.x));
     if (alpha >= 1.0f && tm <= 0.0f) return 0.0f;
     float c = dot(geometric_normal(sc, tri), d);
@@ -164,7 +189,7 @@ inline float3 visibility(const thread Scene &sc, float3 o, float3 d, float maxT)
         auto h = isect.intersect(ray(o, d, lo, maxT), sc.geometry);
         if (h.type == intersection_type::none) return PAST_FUR(tr);
         if (opaque) return 0.0f;
-        tr *= passes(sc, h.primitive_id, d, h.distance);
+        tr *= passes(sc, h.primitive_id, h.triangle_barycentric_coord, o + d * h.distance, d, h.distance);
         if (max3(tr) < 1e-3f) return 0.0f;
         lo = as_type<float>(as_type<uint>(h.distance) + 1u); // next positive float
     }

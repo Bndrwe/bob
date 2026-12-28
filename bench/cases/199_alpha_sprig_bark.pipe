@@ -1,0 +1,10 @@
+# Foliage Etapa 1: Alpha Cutout (MASK) + Double-Sided + Procedural `sprig` & `bark`
+
+trunk = cyl(0.28, 1.38, segs=48, z0=0) | smooth(45) | pbr_tex("bark", res=512, scale=3, seed=11) | move(-0.66, 0.12, 0)
+sprig_front = plane(1.05, 1.25) | pbr_tex("sprig", res=512, seed=7) | rot(90, 0, -18) | move(0.28, -0.08, 0.64)
+sprig_side = plane(0.95, 1.15) | pbr_tex("sprig", res=512, seed=23) | rot(90, 0, 138) | move(1.12, 0.24, 0.59)
+
+ground(color=(0.72, 0.69, 0.62), roughness=0.92, shader="noise", color2=(0.60, 0.57, 0.50), scale=5, bump=0.2)
+world(physical=2, sun=(-1.05, -0.82, 0.78), sun_strength=4.8)
+camera((0.26, -3.25, 1.32), (0.18, 0.18, 0.62), fov=35)
+render(size=(1024, 768), spp=48, denoise=true)

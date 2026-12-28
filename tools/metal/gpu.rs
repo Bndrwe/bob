@@ -134,6 +134,12 @@ fn f4(x: Real, y: Real, z: Real, w: Real) -> F4 {
 }
 
 fn material(m: &Material, tex: Place) -> RawMat {
+    let cutoff = if m.alpha_cutoff > super::rl(0.0) {
+        ((m.alpha_cutoff.to_f32().clamp(0.0, 1.0) * 255.0).round() as u32).clamp(1, 255)
+    } else {
+        0
+    };
+    let flags = (m.brush as u32 & 3) | ((m.double_sided as u32) << 2) | (cutoff << 8);
     RawMat {
         fields: [
             xyz(m.color, m.alpha.to_f32()),
@@ -150,7 +156,7 @@ fn material(m: &Material, tex: Place) -> RawMat {
             xyz(tex.2, m.fin as f32),
             xyz(tex.3, m.fin_k.to_f32()),
         ],
-        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, m.brush as u32],
+        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, flags],
     }
 }
 
@@ -245,7 +251,7 @@ pub(super) fn render(
         if env {
             hdri = info;
         }
-        pixels.extend((0..n).map(|j| xyz(img.at(j), if env { ctx.env.cdf[j].to_f32() } else { 0.0 })));
+        pixels.extend((0..n).map(|j| xyz(img.at(j), if env { ctx.env.cdf[j].to_f32() } else { img.alpha_at(j).to_f32() })));
     }
     if ctx.mats.iter().flat_map(|m| m.ti).any(|id| id as usize > images.len()) {
         return Err("missing texture referenced by a material".to_owned());

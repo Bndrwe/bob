@@ -30,7 +30,7 @@ Example:
  camera((2,-2.5,1.8), (0,0,0.4), fov=35)
 
 @materials
-mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=, clearcoat=, sheen=, emissive=(r,g,b), emission=strength, alpha=)
+mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=, clearcoat=, sheen=, emissive=(r,g,b), emission=strength, alpha=, alpha_cutoff=0..1, double_sided=false)
  Colours (color=, color2=, emissive=, light and world colours) are sRGB as in CSS: (r,g,b) from 0 to 1, or a hex string, #rrggbb in quotes.
  A name containing a preset uses it (old_steel is steel); without color= a colour word tints it: red green navy beige ..., dark or light. Others are plain. color(r,g,b,a) sets only the colour.
  shader=checker|noise|marble|wood|gradient|brick|voronoi|wave|stripes|alpine|windows|ripple, color2=, scale= (without it, set by the size of the part), bump= (ripple: water streaks, bump=8)
@@ -142,7 +142,7 @@ bisect(normal=(0,0,1),offset=0,clear_inner=false) keeps the side opposite the no
 remesh(voxel_size=0) rebuilds a quad surface (0: bbox diagonal / 28; voxel_size at least 1/512 of the longest side)
 smooth_add(b,r,voxel_size=0,at=) smooth_cut smooth_intersect (sadd scut sintersect): a round of about r where they meet, as one fine mesh; what is thinner than a voxel is lost; voxel_size here is at least 1/512 of the longest side
 unwrap(angle=45,margin=0.01): UVs for texture=: cut where it turns more than angle, laid flat and packed into the unit square, margin apart; in the GLB. Last, after cuts and bevels. vcolor, tangents and decal_anchor are left out with a warning
-pbr_tex(kind="scales"|"fibers"|"pores"|"iris"|"gradient",res=256,scale=8,seed=0,c1=,c2=,roughness=0.5,bump=0.4): bakes procedural PBR albedo, roughness and OpenGL normal maps (auto-UVs if missing; iris default roughness=0.02) for CPU/Metal RT, GLB and USDZ
+pbr_tex(kind="scales"|"fibers"|"pores"|"iris"|"gradient"|"sprig"|"bark",res=256,scale=8,seed=0,c1=,c2=,roughness=0.5,bump=0.4): bakes procedural PBR albedo, roughness and OpenGL normal maps (auto-UVs if missing; iris roughness=0.02; sprig RGBA cutout roughness=0.72 alpha_cutoff=0.5 double_sided=true; bark roughness=0.85 bump=0.6) for CPU/Metal RT, GLB and USDZ
 decimate(ratio|faces=N): fewer triangles (without either up to half, as far as the shape stays), bind() weights stay
 join(part,[parts],...): one part of meshes as they are, no boolean: fast for many overlapping pieces (branches)
 tube(...,segs=12,cap=,scales=) arc_tube(...,segs=24): ring segments; sphere and torus take rings=

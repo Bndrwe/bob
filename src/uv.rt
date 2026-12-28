@@ -410,9 +410,11 @@ pub fn decode_png(b: &[u8], srgb: bool, im: &mut Img) -> bool {
     if bpp > 0 && byte(b, 24) == size.times(8) && size < 3 && byte(b, 28) == 0 && w > 0 && h > 0 && d.len() == row.saturating_mul(h) && adler(&d) as usize == be(&z, z.len().saturating_sub(4)) {
         unfilter(&mut d, row, bpp);
         let k = if ch < 3 { 0 } else { size };
+        im.has_alpha = ch == 4 || ch == 2;
         for i in 0..w.times(h) {
             let at = row.times(i.over(w)).up().plus(i.modulo(w).times(bpp));
-            let c = if kind == 3 { rgb(b, pal.plus(byte(&d, at).times(3)), 1) } else { rgb(&d, at, k) };
+            let a = if im.has_alpha { (byte(&d, at.plus(size.times(ch.minus(1)))) & 255) as u32 } else { 255 };
+            let c = (if kind == 3 { rgb(b, pal.plus(byte(&d, at).times(3)), 1) } else { rgb(&d, at, k) }) | a << 24;
             im.raw.push(c);
         }
     }
@@ -458,6 +460,9 @@ pub fn smaller((at, w, h): (usize, usize, usize)) -> (usize, usize, usize) {
 /// Adds ever smaller copies to a picture, each half the size of the last, which keep far away
 /// surfaces from shimmering.
 pub fn shrink(im: &mut Img) {
+    if im.has_alpha {
+        return crate::texgen_foliage::shrink_alpha_coverage(im, rl(0.5));
+    }
     let mut from = (0usize, im.w, im.h);
     while from.1.max(from.2) > 1 {
         let to = smaller(from);

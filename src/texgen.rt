@@ -10,13 +10,13 @@ use crate::render::srgb;
 use crate::uv::shrink;
 
 #[inline(always)]
-fn smoothstep(e0: Real, e1: Real, x: Real) -> Real {
+pub(crate) fn smoothstep(e0: Real, e1: Real, x: Real) -> Real {
     let t = clamp((x - e0) / (e1 - e0), rl(0.0), rl(1.0));
     t * t * (3.0 - 2.0 * t)
 }
 
 #[inline(always)]
-fn wrap_i(v: i64, p: usize) -> u32 {
+pub(crate) fn wrap_i(v: i64, p: usize) -> u32 {
     if p == 0 {
         return v as u32;
     }
@@ -25,7 +25,7 @@ fn wrap_i(v: i64, p: usize) -> u32 {
 }
 
 #[inline(always)]
-fn hash2u(ix: u32, iy: u32, seed: u32) -> u32 {
+pub(crate) fn hash2u(ix: u32, iy: u32, seed: u32) -> u32 {
     hash32(ix.wrapping_mul(0x9E37_79B1) ^ iy.wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D))
 }
 
@@ -116,6 +116,8 @@ pub fn default_colors(kind: usize) -> (V3, V3) {
         1 => (lin(vf(0.58, 0.42, 0.27)), lin(vf(0.30, 0.20, 0.12))), // fibers
         2 => (lin(vf(0.76, 0.58, 0.48)), lin(vf(0.50, 0.34, 0.27))), // pores
         3 => (lin(vf(0.15, 0.44, 0.60)), lin(vf(0.74, 0.48, 0.18))), // iris
+        5 => (lin(vf(0.24, 0.38, 0.13)), lin(vf(0.11, 0.21, 0.08))), // sprig
+        6 => (lin(vf(0.42, 0.36, 0.30)), lin(vf(0.29, 0.24, 0.19))), // bark
         _ => (lin(vf(0.14, 0.30, 0.56)), lin(vf(0.86, 0.52, 0.30))), // gradient
     }
 }
@@ -154,7 +156,7 @@ pub fn box_uv_more(m: &Mesh) -> Vec<V3> {
 }
 
 #[inline(never)]
-fn init_img(res: usize, is_srgb: bool, of: String) -> Img {
+pub(crate) fn init_img(res: usize, is_srgb: bool, of: String) -> Img {
     let mut im = Img::new(of);
     im.w = res;
     im.h = res;
@@ -168,12 +170,12 @@ fn init_img(res: usize, is_srgb: bool, of: String) -> Img {
 }
 
 #[inline(always)]
-fn to_u8(x: Real) -> u32 {
+pub(crate) fn to_u8(x: Real) -> u32 {
     (clamp(x, rl(0.0), rl(1.0)) * 255.0 + 0.5).to_usize_in().min(255) as u32
 }
 
 #[inline(always)]
-fn pack_srgb(c: V3) -> u32 {
+pub(crate) fn pack_srgb(c: V3) -> u32 {
     let r = to_u8(srgb(clamp(c.x, rl(0.0), rl(1.0))));
     let g = to_u8(srgb(clamp(c.y, rl(0.0), rl(1.0))));
     let b = to_u8(srgb(clamp(c.z, rl(0.0), rl(1.0))));
@@ -181,7 +183,7 @@ fn pack_srgb(c: V3) -> u32 {
 }
 
 #[inline(always)]
-fn pack_lin(c: V3) -> u32 {
+pub(crate) fn pack_lin(c: V3) -> u32 {
     to_u8(c.x) | (to_u8(c.y) << 8) | (to_u8(c.z) << 16)
 }
 
@@ -268,6 +270,12 @@ fn sample_pbr(kind: usize, u: Real, v: Real, scale: Real, per: usize, seed: u32,
 /// Bakes `[albedo, roughness, normal]` `Img` maps (each `res x res` with 256-tone LUT and mipmaps).
 #[inline(never)]
 pub fn bake(kind: usize, res: usize, scale: Real, seed: u32, c1: V3, c2: V3, rough: Real, bump: Real) -> [Img; 3] {
+    if kind == 5 {
+        return crate::texgen_foliage::bake_sprig(res, scale, seed, c1, c2, rough, bump);
+    }
+    if kind == 6 {
+        return crate::texgen_foliage::bake_bark(res, scale, seed, c1, c2, rough, bump);
+    }
     let mut alb = init_img(res, true, String::new());
     let mut rgh = init_img(res, false, String::new());
     let mut nrm = init_img(res, false, String::new());

@@ -65,10 +65,11 @@ inline LightSample emissive_sample(const thread Scene &sc, float3 p, thread Rng 
     float dist = sqrt(dsq);
     float3 wi = dv / dist;
     float3 ng = geometric_normal(sc, e.tri);
-    float co = -dot(ng,wi);
+    const device RawMat &raw = sc.materials[as_type<uint>(sc.attrs[e.tri].n0.w)];
+    bool ds = (raw.images.w & 4u) != 0u;
+    float co = ds ? abs(dot(ng, wi)) : -dot(ng, wi);
     if (co <= 1e-6f) return {};
     float pdf = e.lum * dsq / (total * co);
-    const device RawMat &raw = sc.materials[as_type<uint>(sc.attrs[e.tri].n0.w)];
     float3 le = raw.emission.xyz;
     if (raw.pattern.x != 0.0f || raw.images.x > 0) {
         float3 n = ng;
@@ -333,7 +334,11 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
     }
     if (dot(n,s.ng) < 0.0f) n = s.n;
     float eps = epsilon_at(s.p);
-    if (m.alpha < 1.0f && (m.alpha <= 0.0f || rng.f() >= m.alpha)) {
+    uint cutoff_u8 = (raw.images.w >> 8u) & 255u;
+    bool discard_hit = cutoff_u8 > 0u
+        ? (m.alpha < float(cutoff_u8) * (1.0f / 255.0f))
+        : (m.alpha < 1.0f && (m.alpha <= 0.0f || rng.f() >= m.alpha));
+    if (discard_hit) {
         if (++passes > 64) return false;
         // Advance the same ray past the cutout. Restarting at the rounded
         // hit point can count a large triangle twice and inflate coverage.
@@ -371,7 +376,8 @@ inline bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s,
 #endif
         guide = false;
     }
-    if (max3(m.emit) > 0.0f && s.front && !counted) {
+    bool ds = (raw.images.w & 4u) != 0u;
+    if (max3(m.emit) > 0.0f && (s.front || ds) && !counted) {
         float w = 1.0f;
         if (pdf > 0.0f && cfg.params.w > 0.0f) {
             float dt = s.t;

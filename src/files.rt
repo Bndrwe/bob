@@ -256,7 +256,7 @@ impl<'a> Fill<'a> {
                 put!(self.out, s);
             }
             b'h' => self.load(name, m),
-            b'G' => self.game_attrs(),
+            b'G' => self.game_attrs(mt),
             b'X' => self.usd_mat(name, mt),
             b'A' => put!(self.out, &self.lists[0]),
             b'B' => put!(self.out, &self.lists[1]),
@@ -330,9 +330,12 @@ impl<'a> Fill<'a> {
         (if self.kind == 1 { yup(v.sub(self.mid)) } else { v }).mul(self.size)
     }
 
-    /// Emits USD `primvars:st` and `primvars:tangent` when present.
+    /// Emits USD `doubleSided`, `primvars:st` and `primvars:tangent` when present.
     #[inline(never)]
-    fn game_attrs(&mut self) {
+    fn game_attrs(&mut self, mt: &Material) {
+        if mt.double_sided {
+            put!(self.out, "uniform bool doubleSided = 1\n");
+        }
         if !self.sh.uv.is_empty() {
             put!(self.out, "texCoord2f[] primvars:st=[");
             for (k, uv) in self.sh.uv.iter().enumerate() {
@@ -377,11 +380,12 @@ impl<'a> Fill<'a> {
             self.scene.and_then(|sc| sc.images.get(idx)).filter(|im| !im.raw.is_empty()).map(|_| idx)
         };
         let (c_idx, r_idx, n_idx) = (find_img(mt.ti[0]), find_img(mt.ti[1]), find_img(mt.ti[4]));
+        let has_tex_alpha = c_idx.and_then(|idx| self.scene.and_then(|sc| sc.images.get(idx))).is_some_and(|im| im.has_alpha);
         let id = if c_idx.is_some() || r_idx.is_some() || n_idx.is_some() { self.ident(name) } else { String::new() };
         if !id.is_empty() {
             put!(self.out, "def Shader \"st\"{\nuniform token info:id=\"UsdPrimvarReader_float2\"\ntoken inputs:varname=\"st\"\nfloat2 outputs:result\n}\n");
             for (slot, sh_name, k, cs, out_decl, nrm_xform) in [
-                (c_idx, "tc", 0u32, "sRGB", "float3 outputs:rgb", false),
+                (c_idx, "tc", 0u32, "sRGB", if has_tex_alpha { "float3 outputs:rgb\nfloat outputs:a" } else { "float3 outputs:rgb" }, false),
                 (r_idx, "tr", 1u32, "raw", "float outputs:g", false),
                 (n_idx, "tn", 4u32, "raw", "float3 outputs:rgb", true),
             ] {
@@ -415,7 +419,14 @@ impl<'a> Fill<'a> {
         } else {
             put!(self.out, "float inputs:roughness=", Dot(mt.roughness, f, false), '\n');
         }
-        put!(self.out, "float inputs:opacity=", Dot(op, f, false), '\n');
+        if has_tex_alpha {
+            put!(self.out, "float inputs:opacity.connect=</model/", id, "/look/tc.outputs:a>\n");
+        } else {
+            put!(self.out, "float inputs:opacity=", Dot(op, f, false), '\n');
+        }
+        if mt.alpha_cutoff > rl(0.0) {
+            put!(self.out, "float inputs:opacityThreshold=", Dot(clamp(mt.alpha_cutoff, rl(0.0), rl(1.0)), f, false), '\n');
+        }
         if n_idx.is_some() {
             put!(self.out, "normal3f inputs:normal.connect=</model/", id, "/look/tn.outputs:rgb>\n");
         }
