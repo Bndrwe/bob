@@ -1551,7 +1551,11 @@ pub fn revolve(profile: &Vec<(Real, Real)>, segs: usize, phase: Real) -> BoxMesh
     m
 }
 
-pub fn make_cyl(r: Real, h: Real, segs: usize) -> BoxMesh {
+pub fn make_cyl(r: Real, h: Real, segs: usize, open: bool) -> BoxMesh {
+    if open {
+        let profile = circle(r, segs);
+        return loft_z(&vec![(-h * 0.5, profile.clone()), (h * 0.5, profile)], segs, rl(0.0), false, true);
+    }
     revolve(&vec![(r, -h * 0.5), (r, h * 0.5)], segs, rl(0.0))
 }
 
@@ -1998,6 +2002,13 @@ pub fn sweep(path_in: &Vec<V3>, prof: &Vec<(Real, Real)>, scale: &Vec<Real>, twi
         }
         rings.put(ring);
     }
+    if cap == NO_CAP {
+        let mut m = surface(&rings, true);
+        if scale.iter().any(|s| *s == rl(0.0)) {
+            weld(&mut m, tol);
+        }
+        return m;
+    }
     if !closed && !rings.is_empty() {
         if cap == 1 {
             rings.reverse();
@@ -2101,15 +2112,64 @@ fn quad_n(g: &Vec<Vec<V3>>, r: usize, c: usize, nu: usize) -> V3 {
     a.at(cn).sub(p0).cross(p2).add(p2.cross(b.at(c).sub(p0)))
 }
 
+/// Index in the list of sweep cap styles, after flat, round and round_tip.
+pub const NO_CAP: usize = 3;
+
+fn grid_width(g: &Vec<Vec<V3>>, wrap: bool) -> usize {
+    let cols = g.first().map_or(0, |r| r.len());
+    if g.len() < 2 || cols < 2 || (wrap && cols < 3) || g.iter().any(|r| r.len() != cols) { 0 } else { cols }
+}
+
+/// One layer, wound along the columns then the rows. A wrapped grid shares
+/// geometry at the seam but the two sides of the seam have distinct U values.
+#[inline(never)]
+pub fn surface(g: &Vec<Vec<V3>>, wrap: bool) -> BoxMesh {
+    let rows = g.len();
+    let cols = grid_width(g, wrap);
+    let mut m = Mesh::new();
+    if cols == 0 {
+        return m;
+    }
+    let nu = if wrap { cols } else { cols - 1 };
+    let stride = nu.up();
+    let mut vt = room(rows.times(stride));
+    for (r, row) in g.iter().enumerate() {
+        for p in row {
+            m.add_vert(*p);
+        }
+        for c in 0..stride {
+            vt.put(v3(rl(c.f64()) / nu.f64(), rl(r.f64()) / (rows - 1).f64(), rl(1.0)));
+        }
+    }
+    let mut uv = Vec::new();
+    for r in 0..rows - 1 {
+        for c in 0..nu {
+            let area2 = quad_n(g, r, c, nu).len2();
+            if !area2.is_finite() || area2 == rl(0.0) {
+                return Mesh::new();
+            }
+            let a = r.times(cols).plus(c);
+            let b = r.times(cols).plus(c.up() % cols);
+            let t = r.times(stride).plus(c);
+            let f = vec![a.u32(), b.u32(), b.plus(cols).u32(), a.plus(cols).u32()];
+            let coords = vec![t.u32(), t.up().u32(), t.up().plus(stride).u32(), t.plus(stride).u32()];
+            crate::uv::face(&m, &f, &coords, &vt, &mut uv);
+            m.faces.put(f);
+        }
+    }
+    m.mat.set(None, uv);
+    m
+}
+
 /// Thickens a grid of points (rows of one length) into a solid: each point moves `a` along its
 /// normal for the front and `b` against it for the back, and rims join the two round the edge.
 /// `wrap` joins each row's last point to its first. Sculta's sheet, and its loft with a wall.
 #[inline(never)]
 pub fn thicken(g: &Vec<Vec<V3>>, a: Real, b: Real, wrap: bool) -> BoxMesh {
     let rows = g.len();
-    let cols = if rows > 0 { g.at(0).len() } else { 0 };
+    let cols = grid_width(g, wrap);
     let mut m = Mesh::new();
-    if rows < 2 || cols < 2 || (wrap && cols < 3) || g.iter().any(|r| r.len() != cols) {
+    if cols == 0 {
         return m;
     }
     // Each point's normal: the sum of its quads' normals, as Sculta takes it.
@@ -2239,7 +2299,7 @@ fn align_ring(prev: &Vec<V3>, cur: &Vec<V3>) -> Vec<V3> {
 /// Sculta's loft: sections (z, profile) in rising z, each with `n` points or more (shorter ones
 /// gain points along their edges), turned to line up with the one below when `align`, and joined
 /// with flat caps, or as an open wall `t` thick.
-pub fn loft_z(zs: &Vec<(Real, Vec<(Real, Real)>)>, n: usize, t: Real, align: bool) -> BoxMesh {
+pub fn loft_z(zs: &Vec<(Real, Vec<(Real, Real)>)>, n: usize, t: Real, align: bool, open: bool) -> BoxMesh {
     let mut rings: Vec<Vec<V3>> = Vec::new();
     for (z, p) in zs {
         if p.len() < 3 {
@@ -2255,7 +2315,7 @@ pub fn loft_z(zs: &Vec<(Real, Vec<(Real, Real)>)>, n: usize, t: Real, align: boo
         }
         rings.put(r);
     }
-    if t > rl(1e-9) { thicken(&rings, rl(0.0), t, true) } else { skin(&rings, false) }
+    if open { surface(&rings, true) } else if t > rl(1e-9) { thicken(&rings, rl(0.0), t, true) } else { skin(&rings, false) }
 }
 
 /// The characters of Sculta's 5x7 text font, and each one's 7 rows (top first), 5 bits a row
