@@ -34,7 +34,8 @@ let suite = [
     ["test_game_export", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_game_export.py"],
     ["test_glb_instances", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_glb_instances.py"],
     ["test_obj_uv", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_obj_uv.py"],
-    ["fuzz_cases", "BOB=\"$PWD/target/bob-metal\" python3 bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe"],
+    ["test_nedo", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_nedo.py"],
+    ["fuzz_cases", "BOB=\"$PWD/target/bob-metal\" python3 bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe"],
 ];
 
 for item in suite {

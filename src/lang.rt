@@ -13,6 +13,7 @@ use crate::blend::blend;
 use crate::flat;
 use crate::gauge::*;
 use crate::mend::*;
+use crate::nedo;
 use crate::unwrap::unwrap;
 use crate::ops;
 use crate::rig::{self, Rig};
@@ -1237,6 +1238,10 @@ pub struct Interp {
     pub assets: Vec<Loaded>,
     /// Mesh paths the script asked for that are not loaded yet, with their line and safe flag.
     pub missing_assets: Vec<(String, usize, bool)>,
+    /// NeDO `.nedo` weights read by the CLI, keyed by their path.
+    pub weights: Vec<nedo::Model>,
+    /// NeDO weight paths requested by the script that are not loaded yet, with their line.
+    pub missing_weights: Vec<(String, usize)>,
     /// Whether a self-crossing outline is an error (`--strict`, the default) or a warning.
     pub strict: bool,
     /// The frame being evaluated, the number of frames and frames a second.
@@ -2194,7 +2199,7 @@ pub fn once(warn: &mut Vec<String>, w: String) {
 impl Interp {
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), weights: Vec::new(), missing_weights: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2202,6 +2207,7 @@ impl Interp {
         let mut old = Interp::new();
         std::mem::swap(self, &mut old);
         std::mem::swap(&mut self.assets, &mut old.assets);
+        std::mem::swap(&mut self.weights, &mut old.weights);
         std::mem::swap(&mut self.binds, &mut old.binds);
         std::mem::swap(&mut self.swings, &mut old.swings);
         std::mem::swap(&mut self.moves, &mut old.moves);
@@ -2376,7 +2382,7 @@ impl Interp {
         let mut warn = std::mem::take(&mut self.scene.warn);
         let r = self.eval_inner(e);
         if let Ok(Value::Mesh(m)) = &r {
-            if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && size.plus(m.verts.len()) < 1 << 19 {
+            if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && self.missing_weights.is_empty() && size.plus(m.verts.len()) < 1 << 19 {
                 // It takes the place of those it is made of.
                 while self.kept.len() > n {
                     discard(self.kept.pop());
@@ -2771,10 +2777,11 @@ impl Interp {
                 for (k, alias, v) in kwargs {
                     kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
-                // A part that is only measured is still shown and written.
+                // A part that is only measured is still shown and written;
+                // hosts/targets/colliders of attach/morph/drape/soft_body remain visible without --scene.
                 if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print") || among(name, CHECKS)) {
                     self.unuse(mark);
-                } else if self.scene.used.len() > mark_ref && (w!("attach").is(name) || w!("morph").is(name)) {
+                } else if self.scene.used.len() > mark_ref && among(name, "attach morph drape soft_body") {
                     self.unuse(mark_ref);
                 }
                 if let (true, Some(Expr::Name(n))) = (is(name, "inst") || is(name, "instance"), args.first()) {
@@ -3846,7 +3853,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4232,6 +4239,40 @@ impl Interp {
                     }
                     None => return Err(missing("attach", "host")),
                 }
+                m
+            }
+            /* drape soft_body */ 47 | 48 => {
+                let is_cloth = k == 47;
+                let collider = a.mesh(1, w!("collider"))?;
+                let wpath = a.word(2, w!("weights"), "");
+                let steps = count_of(a, 3, w!("steps"), rl(8.0), 1.0, 64.0)?;
+                let gravity = a.num(4, w!("gravity"), rl(9.8));
+                let stiffness = a.num(5, w!("stiffness"), if is_cloth { rl(0.8) } else { rl(0.85) });
+                let margin = a.num(6, w!("margin"), rl(0.004));
+                let layers = if is_cloth { count_of(a, 7, w!("layers"), rl(1.0), 1.0, 8.0)? } else { 1 };
+                if !gravity.is_finite() || !stiffness.is_finite() || stiffness < rl(0.0) || stiffness > rl(1.0) || !margin.is_finite() || margin < rl(0.0) {
+                    return Err(m!("drape/soft_body: gravity must be finite, stiffness 0..1, margin >= 0").fail());
+                }
+                let mut mdl_idx = usize::MAX;
+                if !wpath.is_empty() {
+                    if !nedo::safe_nedo_path(&wpath) {
+                        return Err(words!(name, m!(": unsafe weights path (must be relative .nedo without /, .., \\, : or NUL)")));
+                    }
+                    let mut wi = 0;
+                    while wi < self.weights.len() && !is(&self.weights.at(wi).path, &wpath) {
+                        wi = wi.up();
+                    }
+                    if wi < self.weights.len() {
+                        mdl_idx = wi;
+                    } else {
+                        self.missing_weights.put((wpath, self.line));
+                        let_go(collider);
+                        return Ok(Some(m));
+                    }
+                }
+                let mdl = if mdl_idx < usize::MAX { Some(self.weights.at(mdl_idx)) } else { None };
+                nedo::solve(&mut m, &collider, mdl, is_cloth, steps, gravity, stiffness, margin, layers)?;
+                let_go(collider);
                 m
             }
             _ => m,

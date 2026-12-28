@@ -2022,15 +2022,33 @@ fn resolve_mesh_path(script: &str, path: &str) -> String {
     st(path)
 }
 
-/// Evaluates the script, reading mesh files it asks for into `it.assets` and rerunning until
-/// every requested mesh is loaded.
+/// Reads and validates a `.nedo` v1 neural weights file (capped at 2 MB).
+#[unconfined]
+#[inline(never)]
+fn load_nedo(path: String) -> Result<crate::nedo::Model, Fail> {
+    if !crate::nedo::safe_nedo_path(&path) {
+        return Err(words!(path, m!(": unsafe weights path")));
+    }
+    let mut data = Vec::new();
+    let cap = (crate::nedo::MAX_NEDO_BYTES.plus(1)) as u64;
+    opened(std::fs::OpenOptions::new().read(true), &path)
+        .and_then(|f| f.take(cap).read_to_end(&mut data))
+        .map_err(|e| io_failed("reading ", &path, &e))?;
+    let r = crate::nedo::parse(path, &data);
+    free!(data);
+    r
+}
+
+/// Evaluates the script, reading mesh files it asks for into `it.assets` and `.nedo` weights
+/// into `it.weights`, rerunning until every requested file is loaded.
 #[unconfined]
 #[inline(never)]
 fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) -> Result<(), Fail> {
     let mut rounds = 0;
     let mut res = eval_at(it, src, o, f, n, fps);
-    while !it.missing_assets.is_empty() && rounds < 1000 {
+    while (!it.missing_assets.is_empty() || !it.missing_weights.is_empty()) && rounds < 1000 {
         let wanted = std::mem::take(&mut it.missing_assets);
+        let wanted_w = std::mem::take(&mut it.missing_weights);
         let mut added = false;
         for (path, line, safe) in &wanted {
             if !it.assets.iter().any(|f| is(&f.path, path)) {
@@ -2045,6 +2063,12 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
                     loaded.path = st(path);
                 }
                 it.assets.put(loaded);
+                added = true;
+            }
+        }
+        for (path, line) in &wanted_w {
+            if !it.weights.iter().any(|w| is(&w.path, path)) {
+                it.weights.put(load_nedo(st(path)).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
                 added = true;
             }
         }
