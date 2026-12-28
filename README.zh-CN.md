@@ -15,8 +15,8 @@
 如果你想支持 Bob 的后续开发，欢迎[请我喝杯咖啡](https://buymeacoffee.com/bndrw88)。
 有关安装配置和功能的问题，请参阅 [FAQ](docs/FAQ.md)。
 
-- **小巧。** 单个静态二进制文件只有 1,265,689 字节，无需任何依赖。
-- **速度快。** 在 Bob 的 31 个部件基准测试中，速度最高可达 Blender 的 618 倍（平均 253 倍）、
+- **小巧。** 单个静态二进制文件只有 1,249,792 字节，无需任何依赖。
+- **速度快。** 在 Bob 的 31 个部件基准测试中，速度最高可达 Blender 的 654 倍（平均 249 倍）、
   Sculta 0.5.1 的 2.9 倍（平均 1.9 倍），详见[测试数据与局限](#基准测试)。
   长脚本也跑得快，在一块板上连续切削 160 次，构建只需约 0.05 秒。
 - **照片级真实感。** CPU 路径追踪器支持 HDRI、物理天空、逼真的金属和玻璃、次表面散射、
@@ -115,22 +115,22 @@ irm https://raw.githubusercontent.com/bndrwe/bob/main/tools/install.ps1 | iex
 以下命令适用于 Linux（另见 [Windows 说明](tools/gpu/README.md)）。
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.2/bob-gpu-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.3/bob-gpu-linux-x86_64
 chmod +x ~/.local/bin/bob-gpu
 bob-gpu devices                             # the cards that it can use
 bob-gpu render --out house.png house.pipe
 ```
 
 在 Windows 11 和 WSL 中，NVIDIA RTX 2050、4070 和 4090 笔记本显卡已通过自检。
-也有用户报告，在 Linux 上使用 AMD Radeon 880M 通过了自检。
-Windows 上的 AMD 显卡和其他型号的 AMD 显卡都还没试过，因此对 AMD 的支持仍属实验性质。
+另有用户报告，Linux 上的 Radeon 880M 和 Windows 11 上的 Radeon RX 6900 XT 也通过了自检。
+在更多型号经过测试之前，对 AMD 显卡的支持仍属实验性质。
 `bob-gpu check` 可以[测试你的显卡](tools/gpu/README.md#try-your-card)，并将结果写入一个便于发送的文件。
 
 如果需要带骨骼绑定、动画片段和混合形状的 FBX 文件，可以使用另一个独立程序 `bob-fbx`。
 以下命令适用于 Linux（另见 [Windows 和 macOS 说明](docs/FBX.md)）。
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.2/bob-fbx-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.3/bob-fbx-linux-x86_64
 chmod +x ~/.local/bin/bob-fbx
 bob-fbx eval --scene --out scene.fbx scene.pipe
 ```
@@ -221,8 +221,8 @@ bob spec        # the language; bob spec gear for one name, bob spec all for eve
   `--fast` 或 `render(fast=true)` 让 CPU 直接绘制画面，跳过光线追踪。
   这种模式支持阴影、天空和灯光的反射、玻璃和毛发，不支持运动模糊、镜头模糊、雪和雨。场景中有这些效果时会发出警告。
   `render(transparent=true)` 会输出便于合成的 RGBA PNG，隐藏地面和天空背景，同时保留天空对模型的照明。
-  也有 GPU 版本。单独下载的 [bob-gpu](tools/gpu/README.md) 支持 Linux 和 Windows 上的 NVIDIA 显卡。
-  对 AMD 显卡的支持仍属实验性质，目前只在 Linux 上的一款显卡上运行过。
+  也有 GPU 版本。单独下载的 [bob-gpu](tools/gpu/README.md) 支持 Linux 和 Windows 上的 NVIDIA 和 AMD 显卡。
+  对 AMD 显卡的支持仍属实验性质。
   其他实验性版本包括适用于 Apple Silicon 的 [Metal](tools/metal/README.md)，
   以及适用于 Windows 上 NVIDIA 显卡的 [CUDA/OptiX](tools/optix/README.md)。
 - **动画。** 场景中的任何元素都可以动起来，支持关键帧、运动路径和运动模糊。
@@ -252,6 +252,8 @@ Bob 的语言设计遵循 Sculta-Pipe（Sculta 原名 Forma）。只要 Sculta �
   运行 `python3 tools/glb_uv.py in.glb out.glb` 即可用相同的盒状投影补上。
   `python3 tools/glb_shapes.py` 能根据同一模型的不同版本生成混合形状（变形目标），例如眨眼或微笑（见[操作方法](docs/FAQ.md)）。
   `python3 tools/glb_merge.py in.glb out.glb` 会将使用同一材质的部件合并为一个网格，以减少游戏引擎中的绘制调用次数。每个部件仍会保留自己的命名节点。
+  `bob eval --merge --out f.glb f.pipe` 能将任意颜色的部件合并为一个使用单一材质的网格。
+  `python3 tools/glb_atlas.py in.glb out.glb` 则借助纹理图集，对带纹理的部件做同样的合并。
 - **3D 打印和切片软件。** 使用 3MF 或 STL。`bob eval --scene --out model.3mf part.pipe` 会保留各部件的名称和颜色，
   并以毫米为单位写入文件，因此请设置 `units("mm")`（默认单位为米）。每个部件都必须水密。
   文件不包含打印机设置或打印平台上的排布信息。`bob inspect --json part.stl` 可报告文件中模型的边界、体积和水密性。
@@ -295,16 +297,16 @@ Blender 插件 `tools/blender/bob_import.py` 能把这些着色器和实拍贴�
 
 | | Bob | Sculta 0.5.1 | Blender 4.0.2 |
 |---|---|---|---|
-| 全程耗时（启动、构建、保存 GLB） | 2.45 ms | 4.74 ms（Bob 的 1.9 倍） | 620 ms（Bob 的 253 倍） |
-| 仅建模耗时 | 0.92 ms | 1.80 ms（Bob 的 2.0 倍） | 28.3 ms（Bob 的 31 倍） |
-| 峰值内存 | 1.76 MB | 8.01 MB（Bob 的 4.5 倍） | 223 MB（Bob 的 127 倍） |
-| 冷启动 | 0.80 ms | 1.65 ms | 412 ms |
-| 程序大小 | 1.27 MB | 7.28 MB | 149 MB，另有 466 MB 的库文件 |
+| 全程耗时（启动、构建、保存 GLB） | 2.46 ms | 4.73 ms（Bob 的 1.9 倍） | 613 ms（Bob 的 249 倍） |
+| 仅建模耗时 | 1.00 ms | 1.89 ms（Bob 的 1.9 倍） | 31.5 ms（Bob 的 32 倍） |
+| 峰值内存 | 1.72 MB | 7.99 MB（Bob 的 4.7 倍） | 220 MB（Bob 的 128 倍） |
+| 冷启动 | 0.95 ms | 2.05 ms | 411 ms |
+| 程序大小 | 1.25 MB | 7.28 MB | 149 MB，另有 466 MB 的库文件 |
 | 脚本长度（单词和符号数） | 70 | 70（同一份脚本） | 719（含必需的 bpy 辅助函数） |
 | 封闭实体 | 32 / 32 | 32 / 32 | 32 / 32 |
 
-在全部 31 个部件上，Bob 都比 Sculta 快，速度为后者的 1.2 至 2.9 倍。
-按全程耗时比较，Bob 在每个部件上也都比 Blender 快，速度为后者的 79 至 618 倍。
+在全部 31 个部件上，Bob 都比 Sculta 快，速度为后者的 1.3 至 2.9 倍。
+按全程耗时比较，Bob 在每个部件上也都比 Blender 快，速度为后者的 57 至 654 倍。
 由于使用共享机器，单个部件的速度比会有一定波动。这些是 Bob 自己的测试部件，体量小、构建快，因此 Blender 的耗时主要花在启动上。
 
 以下在 Bob 和 Sculta 0.5.1 上原样运行相同脚本，统计从启动到保存 GLB 的耗时，取几何平均值。
@@ -312,8 +314,8 @@ Blender 插件 `tools/blender/bob_import.py` 能把这些着色器和实拍贴�
 | | 速度比（Bob / Sculta） | Bob 更快的用例数 |
 |---|---|---|
 | Sculta 自己的切削测试 | 2.2 倍 | 8 / 8 |
-| Sculta 的 100 个较大模型，每个最多 30 个部件 | 2.0 倍 | 100 / 100 |
-| 规模递增的脚本（切削、合并、球体、循环） | 2.1 倍 | 18 / 18 |
+| Sculta 的 100 个较大模型，每个最多 30 个部件 | 1.9 倍 | 98 / 100 |
+| 规模递增的脚本（切削、合并、球体、循环） | 2.1 倍 | 17 / 18 |
 
 给含 400 个点的轮廓倒角约需 0.01 秒。在一块板上开四个 64 边形孔并应用 `bevel(all)`，构建约需 0.03 秒，孔沿保持精确。
 在一个 384x192 的球体上切出 268 个陨石坑约需 1.1 秒。
