@@ -2787,7 +2787,7 @@ impl Interp {
                 }
                 // A part that is only measured is still shown and written;
                 // hosts/targets/colliders of attach/morph/drape/soft_body remain visible without --scene.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print coat") || among(name, CHECKS)) {
                     self.unuse(mark);
                 } else if self.scene.used.len() > mark_ref && among(name, "attach morph drape soft_body") {
                     self.unuse(mark_ref);
@@ -3861,7 +3861,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex coat");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4417,6 +4417,50 @@ impl Interp {
                 m.mat.ti[4] = base.plus(3) as u8;
                 self.timed = true;
                 m
+            }
+            /* coat */ 54 => {
+                let proto = a.mesh(1, w!("proto"))?;
+                let cnt = a.num(2, w!("count"), rl(120.0));
+                let flow = a.vec3(3, w!("flow"), vf(0.0, -1.0, -0.3));
+                let tilt = a.num(4, w!("tilt"), rl(0.35));
+                let scale = a.num(5, w!("scale"), rl(1.0));
+                let taper = a.num(6, w!("taper"), rl(0.25));
+                let jitter = a.num(7, w!("jitter"), rl(0.15));
+                let lay = a.num(8, w!("layers"), rl(1.0));
+                let seed = a.num(9, w!("seed"), rl(0.0));
+                let zmin = a.num(10, w!("zmin"), rl(-1e9));
+                let zmax = a.num(11, w!("zmax"), rl(1e9));
+                let valid = cnt.is_finite() && cnt == cnt.floor() && cnt >= rl(1.0) && cnt <= rl(20000.0)
+                    && flow.x.is_finite() && flow.y.is_finite() && flow.z.is_finite()
+                    && tilt.is_finite() && tilt >= rl(-1.0) && tilt <= rl(1.0)
+                    && scale.is_finite() && scale > rl(0.0)
+                    && taper.is_finite() && taper >= rl(0.0) && taper <= rl(1.0)
+                    && jitter.is_finite() && jitter >= rl(0.0) && jitter <= rl(1.0)
+                    && lay.is_finite() && lay == lay.floor() && lay >= rl(1.0) && lay <= rl(8.0)
+                    && seed.is_finite() && zmin.is_finite() && zmax.is_finite() && zmin <= zmax;
+                if !valid {
+                    let_go(proto);
+                    return Err(m!("coat: count 1..20000, scale > 0, tilt -1..1, taper/jitter 0..1, layers 1..8, zmin <= zmax, finite args").fail());
+                }
+                let cfg = crate::coat::CoatCfg {
+                    count: cnt.to_usize(),
+                    flow,
+                    tilt,
+                    scale,
+                    taper,
+                    jitter,
+                    layers: lay.to_usize(),
+                    seed,
+                    zmin,
+                    zmax,
+                };
+                let r = crate::coat::coat(&m, &proto, &cfg);
+                let_go(proto);
+                let (out, capped) = r?;
+                if capped {
+                    self.note(words!(m!("coat clamped instances to stay within 120000 tris")));
+                }
+                out
             }
             _ => m,
         }))

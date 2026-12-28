@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease unwrap pbr_tex smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease coat unwrap pbr_tex smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -158,6 +158,7 @@ smooth_mesh(iters=5,lambda=0.5,mu=-0.53): Taubin 1-ring surface smoothing (locks
 retopo(target_tris=0,ratio=0.5,voxel=0,smooth_iters=4,quads=false): optional voxel remesh, Taubin smooth, QEM decimate (+ rebind), optional quad merge and watertight repair
 inflate(amount=0.05,iters=1): pushes vertices along area-weighted normals with safe clamp and 1 light Taubin pass, preserving UVs
 crease(amp=0.04,scale=3,sharpness=2,seed=0,subdivs=0): deterministic 3D ridge groove with bounded tangential pinch, preserving UVs
+coat(proto,count=120,flow=(0,-1,-0.3),tilt=0.35,scale=1,taper=0.25,jitter=0.15,layers=1,seed=0,zmin=-1e9,zmax=1e9): flow-oriented surface coverage of proto instances over host (<=120000 tris, preserves UVs; host stays visible without --scene)
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...
 @cli
 bob eval [--json|--full] [--lint] [--domain arch|prop|furniture] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]

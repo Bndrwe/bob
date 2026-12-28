@@ -109,9 +109,10 @@ if bob_bin != "" {
         ["art2d", "bench/test_art2d.py"],
         ["organic_topo", "bench/test_organic_topo.py"],
         ["texgen", "bench/test_texgen.py"],
+        ["coat", "bench/test_coat.py"],
         ["hardening", "bench/test_hardening.py"],
         ["craft", "bench/test_craft.py"],
-        ["fuzz_cases", "bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe bench/cases/189_nedo_organic.pipe bench/cases/190_sdf_organic_hi.pipe bench/cases/191_organic_retopo.pipe bench/cases/192_art_to_3d.pipe bench/cases/193_organic_sculpt.pipe bench/cases/194_organic_stdlib.pipe bench/cases/195_pbr_texgen.pipe"],
+        ["fuzz_cases", "bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe bench/cases/189_nedo_organic.pipe bench/cases/190_sdf_organic_hi.pipe bench/cases/191_organic_retopo.pipe bench/cases/192_art_to_3d.pipe bench/cases/193_organic_sculpt.pipe bench/cases/194_organic_stdlib.pipe bench/cases/195_pbr_texgen.pipe bench/cases/196_organic_coat.pipe"],
     ];
     for item in bench_suite {
         let name = item[0];
