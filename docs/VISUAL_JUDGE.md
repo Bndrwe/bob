@@ -11,8 +11,16 @@ Local, deterministic visual quality scorer (`0..10`) and anti-slop gate for `bob
 2. **Layer 2 — Apple FastVLM MLX (`tools/visual_judge/judge.py`)**:
    - Runs `mlx-community/FastVLM-0.5B-bf16` locally on MLX via Q-Align next-token logit probabilities (deterministic, zero JSON-parse drift).
    - Scores 4 axes (`0..10`): `organic_realism`, `anatomy_silhouette`, `material_microdetail`, `lighting_composition`.
-   - Evaluates 6 binary slop detectors (`P(Yes) > 0.50`): `clay_look`, `broccoli_canopy`, `pinecone_feathers`, `stick_limbs`, `floating_parts`, `bad_framing`.
+   - Evaluates 9 binary slop detectors (`P(Yes) > 0.50` per `FLAG_THRESHOLDS`):
+     - **Organic/composition (6)**: `clay_look`, `broccoli_canopy`, `pinecone_feathers`, `stick_limbs`, `floating_parts`, `bad_framing`.
+     - **Relief/material slop (3)**:
+       - `flat_painted_texture`: flat 2D patterns painted onto smooth cylinders, cones, spheres, or flat cardboard cutouts without genuine 3D overlapping relief.
+       - `blobby_displacement`: lumpy, glossy, puffed-up corncob/meatball vertex displacement or crumpled bumpy spheres with dark pinched creases.
+       - `procedural_voronoi_slop`: obvious generic Voronoi cells, crumpled aluminum-foil texture, or mottled airbrushed CGI shader-ball blotches.
    - `composite_10 = 0.85 * mean(vlm_axes) + 0.15 * vision.aesthetic_10`.
+3. **Deterministic Image Sanity Check (`compute_image_sanity`)**:
+   - Zero-dependency luminance variance (`luma_std`) and edge energy (`edge_mean`) check (PIL fast-path in VLM mode; stdlib PNG fallback for small offline PNGs).
+   - Deterministically flags degenerate flat/blank frames (`luma_std < 2.0` or `edge_mean < 0.25`) as `flat_painted_texture` without false-positiving on real shaded renders.
 
 ## Strict Gate Policy
 
@@ -62,3 +70,17 @@ Apple Vision alone scores clean studio clay renders highly (`8.50–9.14`), conf
 | `07_onda6_chicken_lifecycle.png` | 8.50 | 4.81 | 4.21 | 6.24 | 6.21 | **5.84** | `clay_look`, `pinecone_feathers` | **FAIL (2)** |
 | `06_onda5_art_craft_hero.png` | 8.71 | 4.28 | 4.67 | 6.26 | 5.93 | **5.80** | `broccoli_canopy`, `stick_limbs` | **FAIL (2)** |
 | `08_onda7_foliage_aaa.png` | 9.14 | 4.17 | 4.65 | 6.09 | 6.11 | **5.84** | `clay_look`, `broccoli_canopy`, `stick_limbs` | **FAIL (2)** |
+
+### Relief/Material Slop Calibration (M4 Pro, macOS 26.6.2)
+
+Red-green calibration across 4 bad procedural/relief renders vs. our real botanical reference (`threshold = 0.50`, zero path hardcoding):
+
+| Render | Vision `10` | `composite` | `min_axis` | `flat_painted` | `blobby_disp` | `voronoi_slop` | `edge_mean` | Relief Flags Triggered | Verdict (Exit) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `texgraph/203_showcase.png` (v1 flat painted) | 8.76 | **6.19** | 5.24 | **0.731** | **0.593** | **0.731** | 4.61 | `flat_painted_texture`, `blobby_displacement`, `procedural_voronoi_slop` | **FAIL (2)** |
+| `texgraph-v2/203_showcase.png` (v2 blurry relief) | 8.66 | **6.33** | 5.38 | **0.593** | **0.731** | **0.622** | 5.53 | `flat_painted_texture`, `blobby_displacement`, `procedural_voronoi_slop` | **FAIL (2)** |
+| `texgraph-v3/closeup_feather_scales.png` (corncob + cardboard) | 9.00 | **6.60** | 5.75 | **0.679** | **0.593** | 0.294 | 9.44 | `flat_painted_texture`, `blobby_displacement` | **FAIL (2)** |
+| `texgraph-v3/closeup_comb_rock.png` (meatball + foil rock) | 7.94 | **5.89** | 4.83 | 0.321 | **0.777** | **0.651** | 8.89 | `blobby_displacement`, `procedural_voronoi_slop` | **FAIL (2)** |
+| `etapa4-360/closeup_grass_pine.png` (botanical ref) | 7.88 | 6.32 | 5.15 | 0.407 | 0.202 | 0.321 | 13.96 | **none** (0 false positives) | FAIL (axes only) |
+
+> **RuVector HNSW feedback note**: `harness-kit visual-judge feedback --reject ... --domain bob` currently fails in this torch-free MLX environment (`Real visual-judge runner failed: Missing 'target' path in runner request.`, and its SigLIP embedder requires `torch` + `transformers`), so local calibration relies on FastVLM Q-Align + deterministic image sanity until `harness-kit` supports torch-free MLX/ONNX feedback embeddings.
