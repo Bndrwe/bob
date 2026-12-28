@@ -1,11 +1,14 @@
-"""Stage 1 Avian Anatomy Base regression suite (stdlib/fauna_aaa.pipe + 206_chicken_anatomy_base.pipe).
+"""Stage 3 Avian Full Lifecycle & Layered Plumage regression suite.
 
 Verifies:
-1. stdlib/fauna_aaa.pipe emits 0 top-level parts (pure `def` macros).
-2. `avian_base(age=0.0 / 0.5 / 1.0)` evaluates cleanly with WT=ok on every closed mesh part,
-   strictly grounded feet (`z_min == 0.0`, 0 floating), and monotonic chick->pullet->adult height growth.
+1. stdlib/fauna_aaa.pipe, stdlib/fauna_head_aaa.pipe, and stdlib/fauna_plumage_aaa.pipe emit 0 top-level parts.
+2. `avian_base(age=0.0 / 0.5 / 1.0)` evaluates cleanly with WT=ok on all 12 closed anatomy parts,
+   non-empty alpha-cutout plumage layers (alphaMode=MASK, doubleSided=True), strictly grounded feet (`z_min == 0.0`),
+   and monotonic chick->pullet->adult height & comb growth.
 3. Native `phys_bind` (`soft`, `feather`, `rigid`) exported in GLB `extras.bob_physics`.
-4. `bench/cases/206_chicken_anatomy_base.pipe` exports `--compact` GLB with `check_glb == 0` errors.
+4. Standalone `--compact` GLB export for 1 adult hen AND 1 chick (`check_glb == 0` errors).
+5. `bench/cases/206_chicken_anatomy_base.pipe` exports full 3-stage lifecycle (`chick_`, `pullet_`, `hen_`)
+   with `--compact` GLB and `check_glb == 0` errors.
 """
 import json
 import os
@@ -36,7 +39,14 @@ HEAD_PART_NAMES = (
     "head_beak",
     "head_comb_wattles",
 )
-ALL_PART_NAMES = PART_NAMES + HEAD_PART_NAMES
+PLUMAGE_PART_NAMES = (
+    "plumage_body",
+    "plumage_neck_head",
+    "plumage_wings",
+    "plumage_tail",
+)
+WATERTIGHT_PART_NAMES = PART_NAMES + HEAD_PART_NAMES
+ALL_PART_NAMES = WATERTIGHT_PART_NAMES + PLUMAGE_PART_NAMES
 
 
 def parse_glb_json(raw: bytes):
@@ -60,14 +70,14 @@ class ChickenAnatomyTests(unittest.TestCase):
         )
 
     def test_stdlib_zero_parts(self):
-        for lib in ("stdlib/fauna_aaa.pipe", "stdlib/fauna_head_aaa.pipe"):
+        for lib in ("stdlib/fauna_aaa.pipe", "stdlib/fauna_head_aaa.pipe", "stdlib/fauna_plumage_aaa.pipe"):
             r = self.run_bob("eval", "--json", "-", script=f'include("{lib}")\n')
             self.assertEqual(r.returncode, 0, f"{lib}: {r.stderr or r.stdout}")
             rep = json.loads(r.stdout)
             self.assertTrue(rep["ok"], f"{lib}: eval not ok")
             self.assertEqual(rep["parts"], {}, f"{lib} must emit 0 top-level parts")
 
-    def test_age_progression_watertight_grounded_and_phys_bind(self):
+    def test_age_progression_watertight_plumage_and_compact_glb(self):
         heights = {}
         comb_vols = {}
         for age in (0.0, 0.5, 1.0):
@@ -83,12 +93,16 @@ class ChickenAnatomyTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, f"age={age}: {r.stderr or r.stdout}")
                 rep = json.loads(r.stdout)
                 self.assertTrue(rep["ok"], f"age={age}: eval not ok")
-                for name in ALL_PART_NAMES:
+                for name in WATERTIGHT_PART_NAMES:
                     self.assertIn(name, rep["parts"], f"age={age}: missing {name}")
                     p = rep["parts"][name]
                     self.assertTrue(p["watertight"], f"age={age}: {name} not watertight: {p}")
                     self.assertGreater(p["volume"], 0.0, f"age={age}: {name} non-positive volume")
                     self.assertGreater(p["faces"], 0, f"age={age}: {name} empty mesh")
+                for name in PLUMAGE_PART_NAMES:
+                    self.assertIn(name, rep["parts"], f"age={age}: missing {name}")
+                    p = rep["parts"][name]
+                    self.assertGreater(p["faces"], 0, f"age={age}: {name} empty plumage layer")
 
                 # Feet must be grounded cleanly at z_min == 0 (0 floating, 0 sunk).
                 self.assertAlmostEqual(rep["parts"]["leg_core"]["bbox_min"][2], 0.0, places=4,
@@ -98,11 +112,13 @@ class ChickenAnatomyTests(unittest.TestCase):
                 heights[age] = rep["parts"]["body"]["bbox_max"][2]
                 comb_vols[age] = rep["parts"]["head_comb_wattles"]["volume"]
 
-                # Verify GLB validity & native phys_bind export in extras.bob_physics.
+                # Verify standalone --compact GLB validity, MASK alpha-cutout plumage, & extras.bob_physics.
                 errs, _ = check_glb(str(glb))
                 self.assertEqual(errs, [], f"age={age}: check_glb errors: {errs}")
                 doc = parse_glb_json(glb.read_bytes())
                 nodes = node_by_name(doc)
+                masked_mats = [m for m in doc.get("materials", []) if m.get("alphaMode") == "MASK" and m.get("doubleSided")]
+                self.assertGreaterEqual(len(masked_mats), 1, f"age={age}: missing MASK+doubleSided plumage material")
                 expected_kinds = {
                     "body": "soft",
                     "wings": "feather",
@@ -116,6 +132,10 @@ class ChickenAnatomyTests(unittest.TestCase):
                     "head_eyelids": "soft",
                     "head_beak": "rigid",
                     "head_comb_wattles": "soft",
+                    "plumage_body": "feather",
+                    "plumage_neck_head": "feather",
+                    "plumage_wings": "feather",
+                    "plumage_tail": "feather",
                 }
                 for name, kind in expected_kinds.items():
                     self.assertIn(name, nodes, f"age={age}: node {name} missing in GLB")
@@ -128,7 +148,7 @@ class ChickenAnatomyTests(unittest.TestCase):
         self.assertLess(comb_vols[0.0], comb_vols[0.5], f"comb/wattles must grow from chick to pullet: {comb_vols}")
         self.assertLess(comb_vols[0.5], comb_vols[1.0], f"comb/wattles must grow from pullet to adult: {comb_vols}")
 
-    def test_case_206_compact_glb_and_grounded_pair(self):
+    def test_case_206_compact_glb_and_full_lifecycle(self):
         self.assertTrue(CASE_206.exists(), "missing bench/cases/206_chicken_anatomy_base.pipe")
         with tempfile.TemporaryDirectory() as td:
             glb = Path(td) / "206_compact.glb"
@@ -136,11 +156,15 @@ class ChickenAnatomyTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
             rep = json.loads(r.stdout)
             self.assertTrue(rep["ok"])
-            for prefix in ("hen_", "chick_"):
-                for name in PART_NAMES:
+            for prefix in ("hen_", "pullet_", "chick_"):
+                for name in WATERTIGHT_PART_NAMES:
                     full = prefix + name
                     self.assertIn(full, rep["parts"], f"missing {full}")
                     self.assertTrue(rep["parts"][full]["watertight"], f"{full} not watertight")
+                for name in PLUMAGE_PART_NAMES:
+                    full = prefix + name
+                    self.assertIn(full, rep["parts"], f"missing {full}")
+                    self.assertGreater(rep["parts"][full]["faces"], 0, f"{full} empty plumage")
                 self.assertAlmostEqual(rep["parts"][prefix + "leg_core"]["bbox_min"][2], 0.0, places=4)
                 self.assertAlmostEqual(rep["parts"][prefix + "leg_claws"]["bbox_min"][2], 0.0, places=4)
 
@@ -148,12 +172,11 @@ class ChickenAnatomyTests(unittest.TestCase):
             self.assertEqual(errs, [], f"206 --compact GLB errors: {errs}")
             doc = parse_glb_json(glb.read_bytes())
             nodes = node_by_name(doc)
-            self.assertEqual(nodes["hen_body"]["extras"]["bob_physics"]["kind"], "soft")
-            self.assertEqual(nodes["hen_wings"]["extras"]["bob_physics"]["kind"], "feather")
-            self.assertEqual(nodes["hen_tail"]["extras"]["bob_physics"]["kind"], "feather")
-            self.assertEqual(nodes["hen_leg_core"]["extras"]["bob_physics"]["kind"], "rigid")
-            self.assertEqual(nodes["chick_body"]["extras"]["bob_physics"]["kind"], "soft")
-            self.assertEqual(nodes["chick_leg_core"]["extras"]["bob_physics"]["kind"], "rigid")
+            for prefix in ("hen_", "pullet_", "chick_"):
+                self.assertEqual(nodes[prefix + "body"]["extras"]["bob_physics"]["kind"], "soft")
+                self.assertEqual(nodes[prefix + "plumage_body"]["extras"]["bob_physics"]["kind"], "feather")
+                self.assertEqual(nodes[prefix + "plumage_tail"]["extras"]["bob_physics"]["kind"], "feather")
+                self.assertEqual(nodes[prefix + "leg_core"]["extras"]["bob_physics"]["kind"], "rigid")
 
 
 if __name__ == "__main__":

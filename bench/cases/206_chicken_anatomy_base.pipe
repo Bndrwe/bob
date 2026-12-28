@@ -1,43 +1,78 @@
-# Stage 1 Avian Anatomy Base Showcase: Adult Hen (age=1.0) + Downy Chick (age=0.0)
-# Grounded cleanly at z=0 on textured packed dirt with 3D v2 meadow grass tufts in warm afternoon raking sun.
-# check: hen_body chick_body hen_leg_core chick_leg_core
+# Stage 3 Avian Full Lifecycle Showcase: Downy Chick (age=0.0) + Pullet (age=0.5) + Adult Hen (age=1.0)
+# Layered alpha-cutout plumage + chick golden down halo, grounded at z=0 on packed dirt + 3D v2 meadow grass.
+# check: hen_body pullet_body chick_body hen_leg_core pullet_leg_core chick_leg_core
 include("stdlib/fauna_aaa.pipe")
 
-# ---- 1. Adult Hen (age=1.0) standing in 3/4 profile facing left-front (matching ref_chicken_adult.jpg) ----
+# ---- 1. Adult Hen (age=1.0) in 3/4 profile facing left-front (matching ref_chicken_adult.jpg) ----
 _hen = avian_base(age=1.0, seed=11)
-hen_body        = _hen[0] | rot(0, 0, -68) | move(-0.11, 0.02, 0.0)
-hen_wings       = _hen[1] | rot(0, 0, -68) | move(-0.11, 0.02, 0.0)
-hen_tail        = _hen[2] | rot(0, 0, -68) | move(-0.11, 0.02, 0.0)
-hen_leg_core    = _hen[3] | rot(0, 0, -68) | move(-0.11, 0.02, 0.0)
-hen_leg_scutes  = _hen[4] | rot(0, 0, -68) | move(-0.11, 0.02, 0.0)
-hen_leg_lips    = _hen[5] | rot(0, 0, -68) | move(-0.11, 0.02, 0.0)
-hen_leg_creases = _hen[6] | rot(0, 0, -68) | move(-0.11, 0.02, 0.0)
-hen_leg_claws   = _hen[7] | rot(0, 0, -68) | move(-0.11, 0.02, 0.0)
+hen_body              = _hen[0]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_wings             = _hen[1]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_tail              = _hen[2]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_leg_core          = _hen[3]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_leg_scutes        = _hen[4]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_leg_lips          = _hen[5]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_leg_creases       = _hen[6]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_leg_claws         = _hen[7]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_head_eyes         = _hen[8]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_head_eyelids      = _hen[9]  | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_head_beak         = _hen[10] | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_head_comb_wattles = _hen[11] | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_plumage_body      = _hen[12] | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_plumage_neck_head = _hen[13] | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_plumage_wings     = _hen[14] | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
+hen_plumage_tail      = _hen[15] | rot(0, 0, -68) | move(-0.24, 0.03, 0.0)
 
-# ---- 2. Downy Chick (age=0.0) standing in 3/4 profile facing right-front (matching ref_chick_downy.jpg) ----
+# ---- 2. Pullet / Franga (age=0.5) in 3/4 profile facing front-left ----
+_pul = avian_base(age=0.5, seed=19)
+pullet_body              = _pul[0]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_wings             = _pul[1]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_tail              = _pul[2]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_leg_core          = _pul[3]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_leg_scutes        = _pul[4]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_leg_lips          = _pul[5]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_leg_creases       = _pul[6]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_leg_claws         = _pul[7]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_head_eyes         = _pul[8]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_head_eyelids      = _pul[9]  | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_head_beak         = _pul[10] | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_head_comb_wattles = _pul[11] | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_plumage_body      = _pul[12] | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_plumage_neck_head = _pul[13] | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_plumage_wings     = _pul[14] | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+pullet_plumage_tail      = _pul[15] | rot(0, 0, -42) | move(0.05, -0.02, 0.0)
+
+# ---- 3. Downy Chick (age=0.0) in 3/4 profile facing right-front (matching ref_chick_downy.jpg) ----
 _chk = avian_base(age=0.0, seed=29)
-chick_body        = _chk[0] | rot(0, 0, 58) | move(0.20, -0.05, 0.0)
-chick_wings       = _chk[1] | rot(0, 0, 58) | move(0.20, -0.05, 0.0)
-chick_tail        = _chk[2] | rot(0, 0, 58) | move(0.20, -0.05, 0.0)
-chick_leg_core    = _chk[3] | rot(0, 0, 58) | move(0.20, -0.05, 0.0)
-chick_leg_scutes  = _chk[4] | rot(0, 0, 58) | move(0.20, -0.05, 0.0)
-chick_leg_lips    = _chk[5] | rot(0, 0, 58) | move(0.20, -0.05, 0.0)
-chick_leg_creases = _chk[6] | rot(0, 0, 58) | move(0.20, -0.05, 0.0)
-chick_leg_claws   = _chk[7] | rot(0, 0, 58) | move(0.20, -0.05, 0.0)
+chick_body              = _chk[0]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_wings             = _chk[1]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_tail              = _chk[2]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_leg_core          = _chk[3]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_leg_scutes        = _chk[4]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_leg_lips          = _chk[5]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_leg_creases       = _chk[6]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_leg_claws         = _chk[7]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_head_eyes         = _chk[8]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_head_eyelids      = _chk[9]  | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_head_beak         = _chk[10] | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_head_comb_wattles = _chk[11] | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_plumage_body      = _chk[12] | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_plumage_neck_head = _chk[13] | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_plumage_wings     = _chk[14] | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
+chick_plumage_tail      = _chk[15] | rot(0, 0, 58) | move(0.27, -0.07, 0.0)
 
-# ---- 3. 3D V-Folded Meadow Grass Tufts framing the packed dirt patch (z0=0) ----
-grass_back = grass_patch(w=2.4, d=1.2, blades=1350, h=0.22, width=0.010, bend=0.45, clump=0.52,
-                         c_root=(0.06, 0.12, 0.03), c_tip=(0.28, 0.42, 0.11), seed=61) | move(0.02, 0.88, 0.0)
-grass_left = grass_patch(w=0.80, d=0.75, blades=420, h=0.13, width=0.009, bend=0.48, clump=0.58,
-                         c_root=(0.06, 0.12, 0.03), c_tip=(0.27, 0.40, 0.11), seed=62) | move(-0.62, 0.06, 0.0)
+# ---- 4. 3D V-Folded Meadow Grass Tufts framing the packed dirt patch (z0=0) ----
+grass_back  = grass_patch(w=2.8, d=1.2, blades=1350, h=0.22, width=0.010, bend=0.45, clump=0.52,
+                          c_root=(0.06, 0.12, 0.03), c_tip=(0.28, 0.42, 0.11), seed=61) | move(0.02, 0.92, 0.0)
+grass_left  = grass_patch(w=0.80, d=0.75, blades=420, h=0.13, width=0.009, bend=0.48, clump=0.58,
+                          c_root=(0.06, 0.12, 0.03), c_tip=(0.27, 0.40, 0.11), seed=62) | move(-0.78, 0.08, 0.0)
 grass_right = grass_patch(w=0.80, d=0.75, blades=420, h=0.14, width=0.009, bend=0.48, clump=0.58,
-                          c_root=(0.06, 0.12, 0.03), c_tip=(0.26, 0.39, 0.10), seed=63) | move(0.64, 0.08, 0.0)
+                          c_root=(0.06, 0.12, 0.03), c_tip=(0.26, 0.39, 0.10), seed=63) | move(0.76, 0.08, 0.0)
 
-# ---- 4. Warm Afternoon Raking Sunlight + Packed Dirt Ground ----
+# ---- 5. Warm Afternoon Raking Sunlight + Packed Dirt Ground ----
 ground(color=(0.30, 0.22, 0.15), color2=(0.16, 0.11, 0.07), roughness=0.95, shader="noise", scale=38, bump=0.92)
 world(physical=2.2, sun=(-0.82, -0.44, 0.36), strength=0.68, fog=0.022, fog_color=(0.76, 0.77, 0.72), fog_height=18)
-light("area", at=(-1.4, -0.9, 1.05), look=(0.02, 0.0, 0.16), size=(0.55, 0.55), power=135, color="#ffecd0")
-light("area", at=(1.5, -1.0, 1.40), look=(0.02, 0.0, 0.16), size=(1.5, 1.3), power=48, color="#cbe0ff")
-light("area", at=(0.2, 1.5, 1.25), look=(0.02, 0.0, 0.16), size=(1.3, 1.1), power=75, color="#ffe8cc")
-camera((-0.05, -0.96, 0.25), (0.01, 0.0, 0.16), fov=34)
-render(size=(768, 768), spp=32, denoise=true, round=0)
+light("area", at=(-1.4, -0.9, 1.05), look=(0.0, 0.0, 0.16), size=(0.55, 0.55), power=135, color="#ffecd0")
+light("area", at=(1.5, -1.0, 1.40), look=(0.0, 0.0, 0.16), size=(1.5, 1.3), power=48, color="#cbe0ff")
+light("area", at=(0.2, 1.5, 1.25), look=(0.0, 0.0, 0.16), size=(1.3, 1.1), power=85, color="#ffe8cc")
+camera((-0.02, -1.16, 0.26), (0.01, 0.0, 0.16), fov=34)
+render(size=(1024, 768), spp=32, denoise=true, round=0)

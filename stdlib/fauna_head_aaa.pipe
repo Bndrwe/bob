@@ -62,21 +62,21 @@ def avian_eyes(age=1.0, seed=1, a=_hd_a(age)) = [
 ]
 
 # ---- 2. Sculpted Keratin Beak (Curved Upper Culmen + Lower Mandible + Tomia Seam + Basal Cere) ----
-def _bk_y0(a) = _hd_hy(a) - _hd_hr(a) * (0.86 + 0.16 * a)
+def _bk_y0(a) = _hd_hy(a) - _hd_hr(a) * (0.86 + 0.14 * a)
 def _bk_z0(a) = _hd_hz(a) - _hd_hr(a) * (0.14 + 0.04 * a)
-def _bk_len(a) = 0.0124 + 0.0168 * a
+def _bk_len(a) = 0.0124 + 0.0132 * a
 
 # Upper mandible (arched culmen overhanging lower mandible, sleek triangular-arch cross-section).
 def _bk_upper(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = loft(
   [[
     (
-      ((0.0046 + 0.0032 * a) * ((1.0 - k / 16.0) ** 0.76) + 0.00045)
+      ((0.0046 + 0.0036 * a) * ((1.0 - k / 16.0) ** 0.72) + 0.00048)
         * cos(radians(360.0 * j / 20))
-        * (0.82 if sin(radians(360.0 * j / 20)) > 0.35 else 1.0),
+        * (0.84 if sin(radians(360.0 * j / 20)) > 0.35 else 1.0),
       y0 - L * (k / 16.0),
-      z0 + (0.0012 + 0.0014 * a) * (1.0 - k / 16.0)
-        - (0.0024 + 0.0094 * a) * ((k / 16.0) ** 1.85)
-        + ((0.0038 + 0.0042 * a) * ((1.0 - k / 16.0) ** 0.72) + 0.00035)
+      z0 + (0.0012 + 0.0015 * a) * (1.0 - k / 16.0)
+        - (0.0024 + 0.0080 * a) * ((k / 16.0) ** 1.85)
+        + ((0.0038 + 0.0046 * a) * ((1.0 - k / 16.0) ** 0.70) + 0.00038)
           * (sin(radians(360.0 * j / 20)) if sin(radians(360.0 * j / 20)) >= 0.0 else 0.18 * sin(radians(360.0 * j / 20)))
     ) for j in range(20)
   ] for k in range(17)],
@@ -87,10 +87,10 @@ def _bk_upper(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = loft(
 def _bk_lower(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a) * 0.80) = loft(
   [[
     (
-      ((0.0039 + 0.0026 * a) * ((1.0 - k / 14.0) ** 0.78) + 0.00035) * cos(radians(360.0 * j / 18)),
+      ((0.0039 + 0.0030 * a) * ((1.0 - k / 14.0) ** 0.74) + 0.00038) * cos(radians(360.0 * j / 18)),
       y0 + 0.0010 - L * (k / 14.0),
-      z0 - (0.0002 + 0.0005 * a) - (0.0016 + 0.0056 * a) * ((k / 14.0) ** 1.75)
-        + ((0.0024 + 0.0026 * a) * ((1.0 - k / 14.0) ** 0.74) + 0.00028)
+      z0 - (0.0002 + 0.0005 * a) - (0.0016 + 0.0048 * a) * ((k / 14.0) ** 1.75)
+        + ((0.0024 + 0.0029 * a) * ((1.0 - k / 14.0) ** 0.72) + 0.00030)
           * (0.16 * sin(radians(360.0 * j / 18)) if sin(radians(360.0 * j / 18)) >= 0.0 else sin(radians(360.0 * j / 18)))
     ) for j in range(18)
   ] for k in range(15)],
