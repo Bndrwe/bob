@@ -1,0 +1,11 @@
+# procedural PBR texture baker showcase: all 5 patterns (scales, fibers, pores, iris, gradient)
+# check: all *
+scales_orb = sphere(0.42, segs=36, rings=18, at=(-2.0, 0, 0.42)) | pbr_tex("scales", res=256, scale=8, seed=1)
+fibers_cyl = cyl(0.35, 0.82, segs=36, at=(-1.0, 0, 0.41)) | pbr_tex("fibers", res=256, scale=8, seed=2)
+pores_orb = sphere(0.42, segs=36, rings=18, at=(0.0, 0, 0.42)) | pbr_tex("pores", res=256, scale=8, seed=3)
+iris_orb = sphere(0.42, segs=36, rings=18, at=(1.0, 0, 0.42)) | pbr_tex("iris", res=256, scale=8, seed=4)
+grad_box = box(0.76, 0.76, 0.82, at=(2.0, 0, 0.41)) | bevel(all, 0.06, segs=3) | pbr_tex("gradient", res=256, scale=6, seed=5)
+camera((0.0, -6.2, 2.0), (0.0, 0, 0.42), fov=36)
+light("area", at=(-2.5, -3.0, 3.8), look=(0.0, 0, 0.4), size=2.4, power=220)
+light("area", at=(2.8, -1.8, 2.4), look=(0.0, 0, 0.4), size=1.6, power=90)
+world(color=(0.14, 0.16, 0.20))

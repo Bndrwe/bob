@@ -18,6 +18,7 @@ use crate::unwrap::unwrap;
 use crate::ops;
 use crate::retopo;
 use crate::rig::{self, Rig};
+use crate::texgen;
 use std::sync::Arc;
 use crate::num::parse_f64;
 use crate::packed;
@@ -3854,7 +3855,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo pbr_tex");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4317,6 +4318,75 @@ impl Interp {
                     self.note(words!(m!("decimate changed the shape: use more faces")));
                 }
                 out
+            }
+            /* pbr_tex */ 51 => {
+                let kind = match a.get(1, w!("kind")) {
+                    None => 0,
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => which(s, "scales fibers pores iris gradient"),
+                    Some(_) => usize::MAX,
+                };
+                if kind == usize::MAX {
+                    return Err(m!("pbr_tex: kind must be scales, fibers, pores, iris or gradient").fail());
+                }
+                if m.faces.is_empty() {
+                    return Err(m!("pbr_tex: needs a non-empty part").fail());
+                }
+                let res_f = a.num(2, w!("res"), rl(256.0));
+                let scale = a.num(3, w!("scale"), rl(8.0));
+                let seed_f = a.num(4, w!("seed"), rl(0.0));
+                let (dc1, dc2) = texgen::default_colors(kind);
+                let c1 = a.col(5, w!("c1"), dc1);
+                let c2 = a.col(6, w!("c2"), dc2);
+                let rough = a.num(7, w!("roughness"), if kind == 3 { rl(0.02) } else { rl(0.5) });
+                let bump = a.num(8, w!("bump"), rl(0.4));
+                if !res_f.is_finite()
+                    || res_f != res_f.floor()
+                    || res_f < rl(16.0)
+                    || res_f > rl(1024.0)
+                    || !scale.is_finite()
+                    || scale <= rl(0.0)
+                    || !seed_f.is_finite()
+                    || !(c1.x.is_finite() && c1.y.is_finite() && c1.z.is_finite() && c2.x.is_finite() && c2.y.is_finite() && c2.z.is_finite())
+                    || !rough.is_finite()
+                    || rough < rl(0.0)
+                    || rough > rl(1.0)
+                    || !bump.is_finite()
+                    || bump < rl(0.0)
+                {
+                    return Err(m!("pbr_tex: res 16..=1024, scale > 0, roughness 0..=1, bump >= 0 and finite args").fail());
+                }
+                if self.scene.tex.len().plus(3) > 255 {
+                    return Err(m!("pbr_tex: at most 255 textures per scene").fail());
+                }
+                if m.mat.uv().is_empty() {
+                    let mut uv = unwrap(&m, rl(45.0), rl(0.01));
+                    if uv.is_empty() {
+                        uv = texgen::box_uv_more(&m);
+                    }
+                    m.mat.set(None, uv);
+                }
+                let sbits = (seed_f + 0.0).get().to_bits();
+                let seed = hash32((sbits as u32) ^ ((sbits >> 32) as u32));
+                let [alb, rgh, nrm] = texgen::bake(kind, res_f.to_usize(), scale, seed, c1, c2, rough, bump);
+                while self.scene.images.len() < self.scene.tex.len() {
+                    self.scene.images.put(Img::new(String::new()));
+                }
+                let base = self.scene.tex.len();
+                self.scene.tex.put(cat!(w!("@pbr_"), base, w!("_c")));
+                self.scene.tex.put(cat!(w!("@pbr_"), base, w!("_r")));
+                self.scene.tex.put(cat!(w!("@pbr_"), base, w!("_n")));
+                self.scene.images.put(alb);
+                self.scene.images.put(rgh);
+                self.scene.images.put(nrm);
+                m.mat.color = V3::splat(rl(1.0));
+                m.mat.set_shader("");
+                m.mat.roughness = rough;
+                m.mat.bump = bump;
+                m.mat.ti[0] = base.plus(1) as u8;
+                m.mat.ti[1] = base.plus(2) as u8;
+                m.mat.ti[4] = base.plus(3) as u8;
+                self.timed = true;
+                m
             }
             _ => m,
         }))

@@ -1,0 +1,325 @@
+// Procedural PBR texture baker: heightfield + cavity AO -> albedo (sRGB), roughness (linear) and
+// OpenGL tangent-space normal map (Sobel 3x3), with `uv::shrink` mipmaps, in a single CPU pass.
+
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64, ToU32};
+use crate::lang::lin;
+use crate::math::*;
+use crate::mesh::{extent, Img, Mesh};
+use crate::render::srgb;
+use crate::uv::shrink;
+
+#[inline(always)]
+fn smoothstep(e0: Real, e1: Real, x: Real) -> Real {
+    let t = clamp((x - e0) / (e1 - e0), rl(0.0), rl(1.0));
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline(always)]
+fn wrap_i(v: i64, p: usize) -> u32 {
+    if p == 0 {
+        return v as u32;
+    }
+    let r = (v.unsigned_abs() as usize).modulo(p);
+    (if v < 0 && r > 0 { p.minus(r) } else { r }) as u32
+}
+
+#[inline(always)]
+fn hash2u(ix: u32, iy: u32, seed: u32) -> u32 {
+    hash32(ix.wrapping_mul(0x9E37_79B1) ^ iy.wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D))
+}
+
+#[inline(always)]
+fn hash2f(ix: i64, iy: i64, per: usize, seed: u32) -> Real {
+    let h = hash2u(wrap_i(ix, per), wrap_i(iy, per), seed);
+    rl((h >> 8).f64() * (1.0 / 16777216.0))
+}
+
+/// 2D smooth value noise in [0, 1], periodic when `per > 0`.
+#[inline(never)]
+fn vnoise2(x: Real, y: Real, per: usize, seed: u32) -> Real {
+    let (xi, yi) = (x.floor(), y.floor());
+    let (tx, ty) = (x - xi, y - yi);
+    let (fx, fy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+    let (ix, iy) = (xi.to_i64_in(), yi.to_i64_in());
+    let c00 = hash2f(ix, iy, per, seed);
+    let c10 = hash2f(ix.wrapping_add(1), iy, per, seed);
+    let c01 = hash2f(ix, iy.wrapping_add(1), per, seed);
+    let c11 = hash2f(ix.wrapping_add(1), iy.wrapping_add(1), per, seed);
+    let a = c00 + (c10 - c00) * fx;
+    let b = c01 + (c11 - c01) * fx;
+    a + (b - a) * fy
+}
+
+/// 2D fractal Brownian motion in [0, 1], doubling period per octave when `per > 0`.
+#[inline(never)]
+fn fbm2(x: Real, y: Real, per: usize, oct: usize, seed: u32) -> Real {
+    let (mut sum, mut amp, mut norm) = (rl(0.0), rl(0.5), rl(0.0));
+    let (mut px, mut py, mut p) = (x, y, per);
+    let mut s = seed;
+    let mut k = 0;
+    while k < oct {
+        sum += amp * vnoise2(px, py, p, s);
+        norm += amp;
+        px = px * 2.0;
+        py = py * 2.0;
+        p = p.times(2);
+        amp *= 0.5;
+        s = s.wrapping_add(0x27D4_EB2D);
+        k = k.up();
+    }
+    sum / fmax(norm, rl(1e-9))
+}
+
+/// 2D Voronoi returning `(f1, f2, cell_hash)` on a lattice periodic with `per` when `per > 0`.
+#[inline(never)]
+fn voronoi2(x: Real, y: Real, per: usize, seed: u32, stagger: bool) -> (Real, Real, Real) {
+    let (xi, yi) = (x.floor(), y.floor());
+    let (ix, iy) = (xi.to_i64_in(), yi.to_i64_in());
+    let (mut f1, mut f2, mut cid) = (rl(1e9), rl(1e9), rl(0.0));
+    let mut dy: i64 = -1;
+    while dy <= 1 {
+        let cy = iy.wrapping_add(dy);
+        let row_shift = if stagger && (cy & 1) != 0 { rl(0.5) } else { rl(0.0) };
+        let mut dx: i64 = -1;
+        while dx <= 1 {
+            let cx = ix.wrapping_add(dx);
+            let ux = wrap_i(cx, per);
+            let uy = wrap_i(cy, per);
+            let h1 = hash2u(ux, uy, seed);
+            let h2 = hash32(h1 ^ 0x517C_C1B7);
+            let jx = rl(0.16) + rl((h1 >> 8).f64() * (0.68 / 16777216.0));
+            let jy = rl(0.16) + rl((h2 >> 8).f64() * (0.68 / 16777216.0));
+            let px = rl(cx as f64) + jx + row_shift;
+            let py = rl(cy as f64) + jy;
+            let (rx, ry) = (px - x, py - y);
+            let d = (rx * rx + ry * ry).sqrt();
+            if d < f1 {
+                f2 = f1;
+                f1 = d;
+                cid = rl(((h1 ^ h2) >> 8).f64() * (1.0 / 16777216.0));
+            } else if d < f2 {
+                f2 = d;
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+    (f1, f2, cid)
+}
+
+/// Default linear RGB color pair `(c1, c2)` for each procedural PBR kind.
+#[inline(never)]
+pub fn default_colors(kind: usize) -> (V3, V3) {
+    match kind {
+        0 => (lin(vf(0.24, 0.44, 0.22)), lin(vf(0.10, 0.19, 0.11))), // scales
+        1 => (lin(vf(0.58, 0.42, 0.27)), lin(vf(0.30, 0.20, 0.12))), // fibers
+        2 => (lin(vf(0.76, 0.58, 0.48)), lin(vf(0.50, 0.34, 0.27))), // pores
+        3 => (lin(vf(0.15, 0.44, 0.60)), lin(vf(0.74, 0.48, 0.18))), // iris
+        _ => (lin(vf(0.14, 0.30, 0.56)), lin(vf(0.86, 0.52, 0.30))), // gradient
+    }
+}
+
+/// Fallback box-projection UVs in `More::uv` format `[p0, p1, p2, uv0, uv1, uv2]` per triangle.
+#[inline(never)]
+pub fn box_uv_more(m: &Mesh) -> Vec<V3> {
+    let (mut vs, mut ts) = m.tri_mesh();
+    let (lo, hi) = extent(&vs);
+    let ext = hi.sub(lo);
+    let max_ext = fmax(ext.x, fmax(ext.y, ext.z));
+    let inv = if max_ext > rl(1e-30) && max_ext.is_finite() { rl(1.0) / max_ext } else { rl(0.0) };
+    let mut out = room(ts.len().times(6));
+    for t in &ts {
+        calm();
+        let (a, b, c) = (*vs.at(t[0] as usize), *vs.at(t[1] as usize), *vs.at(t[2] as usize));
+        let n = b.sub(a).cross(c.sub(a));
+        let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
+        out.put(a);
+        out.put(b);
+        out.put(c);
+        for p in [a, b, c] {
+            let q = p.sub(lo).mul(inv);
+            let (u, v) = if ax >= ay && ax >= az {
+                (if n.x >= rl(0.0) { q.y } else { rl(1.0) - q.y }, q.z)
+            } else if ay >= az {
+                (if n.y >= rl(0.0) { rl(1.0) - q.x } else { q.x }, q.z)
+            } else {
+                (if n.z >= rl(0.0) { q.x } else { rl(1.0) - q.x }, q.y)
+            };
+            out.put(v3(clamp(u, rl(0.0), rl(1.0)), clamp(v, rl(0.0), rl(1.0)), rl(1.0)));
+        }
+    }
+    free!(vs, ts);
+    out
+}
+
+#[inline(never)]
+fn init_img(res: usize, is_srgb: bool, of: String) -> Img {
+    let mut im = Img::new(of);
+    im.w = res;
+    im.h = res;
+    im.tones = 256;
+    im.raw = room(res.times(res));
+    for i in 0..256 {
+        let c = V3::splat(rl(i.f64()) / 255.0);
+        im.add(if is_srgb { lin(c) } else { c });
+    }
+    im
+}
+
+#[inline(always)]
+fn to_u8(x: Real) -> u32 {
+    (clamp(x, rl(0.0), rl(1.0)) * 255.0 + 0.5).to_usize_in().min(255) as u32
+}
+
+#[inline(always)]
+fn pack_srgb(c: V3) -> u32 {
+    let r = to_u8(srgb(clamp(c.x, rl(0.0), rl(1.0))));
+    let g = to_u8(srgb(clamp(c.y, rl(0.0), rl(1.0))));
+    let b = to_u8(srgb(clamp(c.z, rl(0.0), rl(1.0))));
+    r | (g << 8) | (b << 16)
+}
+
+#[inline(always)]
+fn pack_lin(c: V3) -> u32 {
+    to_u8(c.x) | (to_u8(c.y) << 8) | (to_u8(c.z) << 16)
+}
+
+/// Evaluates one texel `(u, v)` in `[0, 1]^2` -> `(height, albedo_linear, roughness)`.
+#[inline(never)]
+fn sample_pbr(kind: usize, u: Real, v: Real, scale: Real, per: usize, seed: u32, c1: V3, c2: V3, rough: Real) -> (Real, V3, Real) {
+    match kind {
+        /* scales: Voronoi F2 - F1 + domain warping */
+        0 => {
+            let (px, py) = (u * scale, v * scale);
+            let wx = (fbm2(px, py, per, 2, seed ^ 0x1A2B) - 0.5) * 0.45;
+            let wy = (fbm2(px + 3.7, py + 1.9, per, 2, seed ^ 0x3C4D) - 0.5) * 0.45;
+            let (f1, f2, cid) = voronoi2(px + wx, py + wy, per, seed, true);
+            let edge = clamp((f2 - f1) * 1.45, rl(0.0), rl(1.0));
+            let dome = smoothstep(rl(0.02), rl(0.55), edge) * (rl(1.0) - f1 * 0.35);
+            let h = clamp(dome, rl(0.0), rl(1.0));
+            let ao = clamp(rl(0.32) + rl(0.68) * smoothstep(rl(0.0), rl(0.38), edge), rl(0.0), rl(1.0));
+            let col = c1.lerp(c2, clamp(cid * 0.65 + (rl(1.0) - h) * 0.35, rl(0.0), rl(1.0))).mul(ao);
+            let rgh = clamp(rough * (rl(1.20) - rl(0.40) * h), rl(0.02), rl(1.0));
+            (h, col, rgh)
+        }
+        /* fibers: directional anisotropic fbm + curl */
+        1 => {
+            let (ax, ay) = (u * scale, v * scale);
+            let curl = (fbm2(ax, ay, per, 3, seed ^ 0x71E3) - 0.5) * 1.4;
+            let n_hi = fbm2(ax * 4.0 + curl, ay, per.times(4), 4, seed ^ 0x29A1);
+            let strand = rl(0.5) + rl(0.5) * ((ax * 3.0 + curl * 2.2) * (PI * 2.0)).sin();
+            let h = clamp(n_hi * 0.60 + strand * 0.40, rl(0.0), rl(1.0));
+            let ao = clamp(rl(0.40) + rl(0.60) * h, rl(0.0), rl(1.0));
+            let bundle = fbm2(ax, ay, per, 2, seed ^ 0x4F19);
+            let col = c1.lerp(c2, clamp(bundle * 0.5 + (rl(1.0) - h) * 0.5, rl(0.0), rl(1.0))).mul(ao);
+            let rgh = clamp(rough * (rl(1.22) - rl(0.36) * h), rl(0.02), rl(1.0));
+            (h, col, rgh)
+        }
+        /* pores: 4-octave fbm + micro-pores / cavity AO */
+        2 => {
+            let (px, py) = (u * scale, v * scale);
+            let base = fbm2(px, py, per, 4, seed);
+            let (f1, _, _) = voronoi2(px * 3.0, py * 3.0, per.times(3), seed ^ 0x6B8D, false);
+            let pit = smoothstep(rl(0.07), rl(0.28), f1);
+            let micro = vnoise2(px * 6.0, py * 6.0, per.times(6), seed ^ 0x9E21);
+            let h = clamp(base * 0.45 + pit * 0.45 + micro * 0.10, rl(0.0), rl(1.0));
+            let ao = clamp(rl(0.28) + rl(0.72) * pit * (rl(0.75) + rl(0.25) * base), rl(0.0), rl(1.0));
+            let col = c1.lerp(c2, clamp(base * 0.7 + (rl(1.0) - pit) * 0.3, rl(0.0), rl(1.0))).mul(ao);
+            let rgh = clamp(rough * (rl(0.84) + rl(0.36) * (rl(1.0) - pit) + rl(0.12) * base), rl(0.02), rl(1.0));
+            (h, col, rgh)
+        }
+        /* iris: black pupil + radial iris fibers + dark limbal ring */
+        3 => {
+            let (dx, dy) = (u - 0.5, v - 0.5);
+            let r = (dx * dx + dy * dy).sqrt() * 2.0;
+            let th = dy.atan2(dx);
+            let (ct, st) = (th.cos(), th.sin());
+            let k = fmax(scale, rl(2.0));
+            let ang_lo = fbm2(ct * k * 0.5 + 4.1, st * k * 0.5 + 2.7, 0, 3, seed);
+            let ang_hi = fbm2(ct * k * 1.8 + r * 2.5, st * k * 1.8 + r * 2.5, 0, 4, seed ^ 0x55AA);
+            let pupil_r = rl(0.26) + (ang_lo - 0.5) * 0.04;
+            let pupil = smoothstep(pupil_r - 0.025, pupil_r + 0.025, r);
+            let coll = smoothstep(rl(0.26), rl(0.46), r) * (rl(1.0) - smoothstep(rl(0.46), rl(0.68), r));
+            let limbal = rl(1.0) - smoothstep(rl(0.74), rl(0.95), r);
+            let sclera = smoothstep(rl(0.93), rl(0.99), r);
+            let stroma = c1.lerp(c2, clamp(coll * 0.75 + ang_hi * 0.55 - 0.15, rl(0.0), rl(1.0)));
+            let ao = clamp(rl(0.55) + rl(0.45) * ang_hi, rl(0.0), rl(1.0));
+            let iris_col = stroma.mul(ao * (rl(0.12) + rl(0.88) * limbal)).mul(pupil);
+            let col = iris_col.lerp(vf(0.72, 0.70, 0.67), sclera);
+            let h = clamp(pupil * (rl(0.30) + rl(0.55) * ang_hi * limbal + rl(0.15) * coll) + rl(0.20) * sclera, rl(0.0), rl(1.0));
+            let rgh = clamp(rough * (rl(0.80) + rl(0.40) * (rl(1.0) - ang_hi)) + sclera * 0.15, rl(0.01), rl(1.0));
+            (h, col, rgh)
+        }
+        /* gradient: V axis + organic noise */
+        _ => {
+            let (px, py) = (u * scale, v * scale);
+            let n = fbm2(px, py, per, 4, seed);
+            let t = clamp(v + (n - 0.5) * 0.36, rl(0.0), rl(1.0));
+            let h = clamp(t * 0.45 + n * 0.55, rl(0.0), rl(1.0));
+            let ao = clamp(rl(0.70) + rl(0.30) * n, rl(0.0), rl(1.0));
+            let col = c1.lerp(c2, t).mul(ao);
+            let rgh = clamp(rough * (rl(0.82) + rl(0.36) * (rl(1.0) - n)), rl(0.02), rl(1.0));
+            (h, col, rgh)
+        }
+    }
+}
+
+/// Bakes `[albedo, roughness, normal]` `Img` maps (each `res x res` with 256-tone LUT and mipmaps).
+#[inline(never)]
+pub fn bake(kind: usize, res: usize, scale: Real, seed: u32, c1: V3, c2: V3, rough: Real, bump: Real) -> [Img; 3] {
+    let mut alb = init_img(res, true, String::new());
+    let mut rgh = init_img(res, false, String::new());
+    let mut nrm = init_img(res, false, String::new());
+    let mut heights: Vec<f32> = room(res.times(res));
+    // Periodic lattice wrap when `scale` is a positive integer (seamless tiling on [0,1]^2).
+    let per = if kind != 3 && scale >= rl(1.0) && (scale - scale.round()).abs() < rl(1e-5) {
+        scale.round().to_usize().max(1)
+    } else {
+        0
+    };
+    let inv = rl(1.0) / rl(res.f64());
+    for y in 0..res {
+        calm();
+        let v = rl(1.0) - (rl(y.f64()) + 0.5) * inv;
+        for x in 0..res {
+            let u = (rl(x.f64()) + 0.5) * inv;
+            let (h, col, r) = sample_pbr(kind, u, v, scale, per, seed, c1, c2, rough);
+            heights.put(h.to_f32());
+            alb.raw.push(pack_srgb(col));
+            let rv = to_u8(r);
+            rgh.raw.push(rv | (rv << 8) | (rv << 16));
+        }
+    }
+    // 3x3 Sobel normal map in OpenGL tangent space (+X right, +Y up/v+, +Z out).
+    let wrap = kind != 3;
+    let strength = fmax(bump, rl(0.0)) * 5.0;
+    let at_h = |ix: usize, iy: usize| rl(f64::from(*heights.at(iy.times(res).plus(ix))));
+    for y in 0..res {
+        calm();
+        let ym = if y > 0 { y.minus(1) } else if wrap { res.minus(1) } else { 0 };
+        let yp = if y.up() < res { y.up() } else if wrap { 0 } else { res.minus(1) };
+        for x in 0..res {
+            let xm = if x > 0 { x.minus(1) } else if wrap { res.minus(1) } else { 0 };
+            let xp = if x.up() < res { x.up() } else if wrap { 0 } else { res.minus(1) };
+            let tl = at_h(xm, ym);
+            let tc = at_h(x, ym);
+            let tr = at_h(xp, ym);
+            let ml = at_h(xm, y);
+            let mr = at_h(xp, y);
+            let bl = at_h(xm, yp);
+            let bc = at_h(x, yp);
+            let br = at_h(xp, yp);
+            // +x = +u, -y = +v (top row y=0 is v=1).
+            let gx = ((tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl)) * 0.125;
+            let gy = ((tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br)) * 0.125;
+            let n = v3(-gx * strength, -gy * strength, rl(1.0)).norm_in();
+            nrm.raw.push(pack_lin(v3(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5)));
+        }
+    }
+    free!(heights);
+    shrink(&mut alb);
+    shrink(&mut rgh);
+    shrink(&mut nrm);
+    [alb, rgh, nrm]
+}

@@ -861,37 +861,47 @@ fn numbered(path: &str, k: usize) -> String {
 
 
 /// Reads the pictures the scene names (paths from the working directory): the textures, then
-/// the environment. Those that are among the `old` ones are taken from there.
+/// the environment. Preserves already-populated slots (e.g. procedural `pbr_tex` images), and
+/// takes any matching cached ones from `old`.
 #[unconfined]
 fn load_images(sc: &mut Scene, old: &mut Vec<Img>) -> Result<(), Fail> {
-    if !sc.images.is_empty() {
-        return Ok(());
-    }
     // Only the optional environment may be empty. Skipping a map shifts every later index.
     if sc.tex.iter().any(|f| nth(f, 0).is_empty()) {
         return Err(m!("expected a non-empty texture path").fail());
     }
-    sc.tex.put(st(&sc.world.hdri));
     let small = sc.uv_maps();
-    for (i, f) in sc.tex.iter().enumerate() {
-        if !f.is_empty() {
-            let color = |m: &Material| m.ti[0] as usize == i.up();
-            let color = sc.parts.iter().any(|p| color(&p.1.mat)) || color(&sc.render.ground_mat);
-            let of = cat!(usize::from(small).times(2).plus(usize::from(color)), f);
-            if let Some(j) = old.iter().position(|im| is(&im.of, &of)) {
-                sc.images.put(old.swap_remove(j));
-                continue;
-            }
-            let d = read_bytes("can't read the picture ", f)?;
-            let mut im = Img::new(of);
-            if !(if d.starts_with(b"\x89PNG") { decode_png(&d, color, &mut im) } else { decode_hdr(&d, &mut im) }) {
-                return Err(words!(m!("can't read the picture "), f, m!(": not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)")));
-            }
-            if small {
-                shrink(&mut im);
-            }
-            sc.images.put(im);
+    let n_tex = sc.tex.len();
+    let want = n_tex.plus(usize::from(!sc.world.hdri.is_empty()));
+    while sc.images.len() < want {
+        sc.images.put(Img::new(String::new()));
+    }
+    for i in 0..want {
+        if !sc.images.at(i).raw.is_empty() {
+            continue;
         }
+        let is_env = i == n_tex;
+        let f = if is_env { sc.world.hdri.as_str() } else { sc.tex.at(i).as_str() };
+        if f.is_empty() || starts(f, "@pbr_") {
+            continue;
+        }
+        let color = !is_env && {
+            let c = |m: &Material| m.ti[0] as usize == i.up();
+            sc.parts.iter().any(|p| c(&p.1.mat)) || c(&sc.render.ground_mat)
+        };
+        let of = cat!(usize::from(small).times(2).plus(usize::from(color)), f);
+        if let Some(j) = old.iter().position(|im| is(&im.of, &of)) {
+            *sc.images.at_mut(i) = old.swap_remove(j);
+            continue;
+        }
+        let d = read_bytes("can't read the picture ", f)?;
+        let mut im = Img::new(of);
+        if !(if d.starts_with(b"\x89PNG") { decode_png(&d, color, &mut im) } else { decode_hdr(&d, &mut im) }) {
+            return Err(words!(m!("can't read the picture "), f, m!(": not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)")));
+        }
+        if small {
+            shrink(&mut im);
+        }
+        *sc.images.at_mut(i) = im;
     }
     Ok(())
 }
@@ -1579,7 +1589,10 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
             }
             animated(&mut it, &all, src, o, n, fps)?
         } else if to < 99 {
-            files::write(to, &picked(&it.scene, &all), &it.scene.units, ef)?
+            if to == 13 && it.scene.uv_maps() {
+                load_images(&mut it.scene, &mut Vec::new())?;
+            }
+            files::write(to, &picked(&it.scene, &all), &it.scene.units, ef, Some(&it.scene))?
         } else {
             return Err(words!(m!("unsupported output format: "), path));
         };
@@ -1628,7 +1641,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
                     let mut empty_spans: Vec<Clip> = Vec::new();
                     export::glb(&lod_parts, Some(&it.scene), &Vec::new(), &mut empty_spans, fps, lod_ef)
                 } else if to < 99 {
-                    files::write(to, &lod_parts, &it.scene.units, lod_ef)?
+                    files::write(to, &lod_parts, &it.scene.units, lod_ef, Some(&it.scene))?
                 } else {
                     return Err(words!(m!("unsupported output format: "), path));
                 };
