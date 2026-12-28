@@ -287,6 +287,37 @@ class ImportMorphAttachTest(unittest.TestCase):
             self.assertGreater(part["volume"], 0.0)
         self.assertLess(data["elapsed_ms"], 20.0, f"eval took {data['elapsed_ms']:.2f} ms (wall {wall_ms:.2f} ms)")
 
+    def test_attach_and_morph_keep_host_and_target_visible_without_scene(self):
+        # Default render (NO --scene) of 186_cc0_attach.pipe must include host `pedestal`
+        # alongside `cap` and `flange` (48 + 248 = 296 tris) and report positive visible pixels.
+        case = ROOT / "bench/cases/186_cc0_attach.pipe"
+        png = self.dir / "preview.png"
+        run = self.run_bob(
+            "eval", str(case), "--render", str(png), "--preview", "--fast",
+            cwd=ROOT,
+        )
+        self.assertEqual(run.returncode, 0, f"stderr={run.stderr}\nstdout={run.stdout}")
+        self.assertIn("tris=296", run.stdout, run.stdout)
+        self.assertTrue(png.is_file() and png.stat().st_size > 100)
+
+        vis = self.run_bob("eval", "--json", "--visibility", str(case), cwd=ROOT)
+        self.assertEqual(vis.returncode, 0, vis.stderr)
+        vparts = json.loads(vis.stdout)["visibility"]["parts"]
+        for name in ("pedestal", "cap", "flange"):
+            self.assertIn(name, vparts, vparts)
+            self.assertGreater(vparts[name]["visible_pixels"], 0, f"{name} hidden in default scene")
+
+        # morph() keeps its named target visible while still hiding the piped source part.
+        vis_m = self.eval_json(
+            'src = box(1, 1, 1)\n'
+            'tgt = box(1, 1, 1, at=(3, 0, 0))\n'
+            'out = src | morph(tgt, weight=0.5)\n',
+            extra=("--visibility",),
+        )["visibility"]["parts"]
+        self.assertEqual(vis_m["src"]["visible_pixels"], 0)
+        self.assertGreater(vis_m["tgt"]["visible_pixels"], 0)
+        self.assertGreater(vis_m["out"]["visible_pixels"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

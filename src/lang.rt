@@ -2754,6 +2754,7 @@ impl Interp {
             Expr::Call(it, at, what) => {
                 let (name, args, kwargs) = &**it;
                 let mark = self.scene.used.len();
+                let mut mark_ref = mark;
                 let more = std::mem::replace(&mut self.more, false);
                 self.more = self.step_of(e).is_some() && args.first().map_or(false, |x| self.step_of(x).is_some());
                 let mut pos = room(args.len());
@@ -2762,6 +2763,7 @@ impl Interp {
                     pos.put(self.eval(x)?);
                     // What the first one leaves to do waits for the others.
                     if pos.len() == 1 {
+                        mark_ref = self.scene.used.len();
                         std::mem::swap(&mut self.owed, &mut owed);
                     }
                 }
@@ -2772,6 +2774,8 @@ impl Interp {
                 // A part that is only measured is still shown and written.
                 if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print") || among(name, CHECKS)) {
                     self.unuse(mark);
+                } else if self.scene.used.len() > mark_ref && (w!("attach").is(name) || w!("morph").is(name)) {
+                    self.unuse(mark_ref);
                 }
                 if let (true, Some(Expr::Name(n))) = (is(name, "inst") || is(name, "instance"), args.first()) {
                     let mut n = n.as_str();
