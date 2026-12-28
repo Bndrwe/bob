@@ -24,6 +24,8 @@ pub struct Shaded {
     /// From `shade`, the first corner with the same vertex and the same normal; empty for a part
     /// without smooth edges.
     pub fan: Vec<u32>,
+    /// Per-corner (from `mikktspace`) or per-vertex (from `weld`) MikkTSpace tangent `(tx, ty, tz, w)`.
+    pub tan: Vec<[Real; 4]>,
 }
 
 impl Shaded {
@@ -73,7 +75,7 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
     let nt = ts.len();
     let mut fnorm: Vec<V3> = room(nt);
     let mut farea: Vec<Real> = room(nt);
-    let mut out = Box::new(Shaded { pos: vs, nrm: room(nt.times(3)), idx: room(nt.times(3)), uv: m.uvs(), fan: Vec::new() });
+    let mut out = Box::new(Shaded { pos: vs, nrm: room(nt.times(3)), idx: room(nt.times(3)), uv: m.uvs(), fan: Vec::new(), tan: Vec::new() });
     for t in &ts {
         let at = |c: usize| *out.pos.at(t[c % 3] as usize);
         let a = at(0);
@@ -244,6 +246,203 @@ fn same(a: V3, b: V3) -> bool {
     a.x.to_f32().to_bits() == b.x.to_f32().to_bits() && a.y.to_f32().to_bits() == b.y.to_f32().to_bits() && a.z.to_f32().to_bits() == b.z.to_f32().to_bits()
 }
 
+/// Canonical +0 on all 4 components of a tangent.
+#[inline(never)]
+fn canon_tan(t: [Real; 4]) -> [Real; 4] {
+    [t[0] + 0.0, t[1] + 0.0, t[2] + 0.0, t[3] + 0.0]
+}
+
+/// Whether two tangents store the same f32 bits.
+#[inline(never)]
+fn same_tan(a: [Real; 4], b: [Real; 4]) -> bool {
+    a[0].to_f32().to_bits() == b[0].to_f32().to_bits()
+        && a[1].to_f32().to_bits() == b[1].to_f32().to_bits()
+        && a[2].to_f32().to_bits() == b[2].to_f32().to_bits()
+        && a[3].to_f32().to_bits() == b[3].to_f32().to_bits()
+}
+
+/// Fallback unit vector orthogonal to unit normal `n`.
+#[inline(never)]
+fn ortho_fallback(n: V3) -> V3 {
+    let a = if n.x.abs() < rl(0.9) { vf(1.0, 0.0, 0.0) } else { vf(0.0, 1.0, 0.0) };
+    a.sub(n.mul(n.dot(a))).norm_in()
+}
+
+/// Triplanar / box projection UVs in [0, 1] per triangle when `sh.uv` is empty.
+/// Chooses the dominant axis of `|face_normal|` with front-face orientation;
+/// axis seams split naturally in `weld()`.
+#[inline(never)]
+pub fn box_uvs(sh: &mut Shaded) {
+    let nc = sh.idx.len();
+    if !sh.uv.is_empty() || nc == 0 {
+        return;
+    }
+    let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
+    for c in 0..nc {
+        let p = sh.at(c);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    let ext = hi.sub(lo);
+    let max_ext = fmax(ext.x, fmax(ext.y, ext.z));
+    let inv = if max_ext > rl(1e-30) && max_ext.is_finite() { rl(1.0) / max_ext } else { rl(0.0) };
+    sh.uv = room(nc);
+    let nt = nc / 3;
+    for t in 0..nt {
+        calm();
+        let o = t.times(3);
+        let (a, b, c) = (sh.at(o), sh.at(o.plus(1)), sh.at(o.plus(2)));
+        let mut n = b.sub(a).cross(c.sub(a));
+        if n.len2() <= rl(1e-300) {
+            n = *sh.nrm.at(o);
+        }
+        let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
+        let axis = if ax >= ay && ax >= az { 0usize } else if ay >= az { 1 } else { 2 };
+        let pos_side = if axis == 0 { n.x >= rl(0.0) } else if axis == 1 { n.y >= rl(0.0) } else { n.z >= rl(0.0) };
+        let mut k = 0;
+        while k < 3 {
+            let q = sh.at(o.plus(k)).sub(lo).mul(inv);
+            let (u, v) = if axis == 0 {
+                (if pos_side { q.y } else { rl(1.0) - q.y }, q.z)
+            } else if axis == 1 {
+                (if pos_side { rl(1.0) - q.x } else { q.x }, q.z)
+            } else {
+                (if pos_side { q.x } else { rl(1.0) - q.x }, q.y)
+            };
+            sh.uv.put(v3(clamp(u, rl(0.0), rl(1.0)), clamp(v, rl(0.0), rl(1.0)), rl(1.0)));
+            k = k.up();
+        }
+    }
+}
+
+/// MikkTSpace-compatible per-corner tangent space `(tx, ty, tz, w)` in Z-up coordinates.
+/// Call after `shade()` (+ `box_uvs()` if needed) and before `weld()`.
+/// `flip_v = true` uses `(u, 1 - v)` for glTF 2.0; `flip_v = false` uses `(u, v)` for USD.
+#[inline(never)]
+pub fn mikktspace(sh: &mut Shaded, flip_v: bool) {
+    let nc = sh.idx.len();
+    sh.tan.clear();
+    if nc == 0 || sh.uv.len() != nc {
+        return;
+    }
+    let mut ct: Vec<V3> = room(nc);
+    let mut cw: Vec<bool> = room(nc);
+    let mut cang: Vec<Real> = room(nc);
+    let nt = nc / 3;
+    for t in 0..nt {
+        calm();
+        let o = t.times(3);
+        let (p0, p1, p2) = (sh.at(o), sh.at(o.plus(1)), sh.at(o.plus(2)));
+        let uv_at = |c: usize| -> (Real, Real) {
+            let t = *sh.uv.at(c);
+            let u = if t.x.is_finite() { t.x } else { rl(0.0) };
+            let v = if t.y.is_finite() { t.y } else { rl(0.0) };
+            (u, if flip_v { rl(1.0) - v } else { v })
+        };
+        let ((u0, v0), (u1, v1), (u2, v2)) = (uv_at(o), uv_at(o.plus(1)), uv_at(o.plus(2)));
+        let (e1, e2) = (p1.sub(p0), p2.sub(p0));
+        let (du1, dv1, du2, dv2) = (u1 - u0, v1 - v0, u2 - u0, v2 - v0);
+        let det = du1 * dv2 - du2 * dv1;
+        let (t_tri, b_tri) = if det.abs() > rl(1e-30) && det.is_finite() {
+            let r = rl(1.0) / det;
+            (e1.mul(dv2).sub(e2.mul(dv1)).mul(r), e2.mul(du1).sub(e1.mul(du2)).mul(r))
+        } else {
+            (V3::zero(), V3::zero())
+        };
+        let mut k = 0;
+        while k < 3 {
+            let c = o.plus(k);
+            let mut n = snap_nrm(*sh.nrm.at(c));
+            if n.len2() <= rl(1e-12) {
+                n = vf(0.0, 0.0, 1.0);
+            }
+            let tc0 = t_tri.sub(n.mul(n.dot(t_tri)));
+            let l2 = tc0.len2();
+            let (tc, wpos) = if l2 > rl(1e-30) && l2.is_finite() {
+                let tc = tc0.mul(rl(1.0) / l2.sqrt());
+                let h = n.cross(tc).dot(b_tri);
+                (tc, !(h < rl(0.0)))
+            } else {
+                (ortho_fallback(n), true)
+            };
+            let pk = sh.at(c);
+            let d1 = sh.at(o.plus(k.plus(1).modulo(3))).sub(pk);
+            let d2 = sh.at(o.plus(k.plus(2).modulo(3))).sub(pk);
+            let ang = d1.cross(d2).len().atan2(d1.dot(d2));
+            let ang = if ang > rl(1e-12) && ang.is_finite() { ang } else { rl(1e-6) };
+            ct.put(tc);
+            cw.put(wpos);
+            cang.put(ang);
+            k = k.up();
+        }
+    }
+    let mut cap = 64usize;
+    while cap < nc {
+        cap = cap.times(2);
+    }
+    let mut last = filled32(cap, u32::MAX);
+    let mut before: Vec<u32> = Vec::new();
+    let mut g_pos: Vec<V3> = Vec::new();
+    let mut g_nrm: Vec<V3> = Vec::new();
+    let mut g_uv: Vec<V3> = Vec::new();
+    let mut g_w: Vec<bool> = Vec::new();
+    let mut g_sum: Vec<V3> = Vec::new();
+    let mut cgrp: Vec<u32> = room(nc);
+    for c in 0..nc {
+        calm();
+        let p = canon(sh.at(c));
+        let mut n = snap_nrm(*sh.nrm.at(c));
+        if n.len2() <= rl(1e-12) {
+            n = vf(0.0, 0.0, 1.0);
+        }
+        let uv = canon(*sh.uv.at(c));
+        let wpos = *cw.at(c);
+        let h = mix(mix(mix(0, p), n), uv) ^ if wpos { 0x9e37_79b9_7f4a_7c15 } else { 0 };
+        let bkt = (h >> 40) as usize & cap.minus(1);
+        let mut g = *last.at(bkt);
+        while g != u32::MAX {
+            let d = g as usize;
+            if same(*g_pos.at(d), p) && same(*g_nrm.at(d), n) && same(*g_uv.at(d), uv) && *g_w.at(d) == wpos {
+                break;
+            }
+            g = *before.at(d);
+        }
+        if g == u32::MAX {
+            let d = before.len();
+            g = d.u32_in();
+            before.put(*last.at(bkt));
+            *last.at_mut(bkt) = g;
+            g_pos.put(p);
+            g_nrm.put(n);
+            g_uv.put(uv);
+            g_w.put(wpos);
+            g_sum.put(V3::zero());
+        }
+        let d = g as usize;
+        *g_sum.at_mut(d) = g_sum.at(d).add(ct.at(c).mul(*cang.at(c)));
+        cgrp.put(g);
+    }
+    let ng = g_pos.len();
+    let mut g_tan: Vec<[Real; 4]> = room(ng);
+    for d in 0..ng {
+        calm();
+        let n = *g_nrm.at(d);
+        let s = *g_sum.at(d);
+        let t = s.sub(n.mul(n.dot(s)));
+        let l2 = t.len2();
+        let tu = if l2 > rl(1e-24) && l2.is_finite() { t.mul(rl(1.0) / l2.sqrt()) } else { ortho_fallback(n) };
+        let w = if *g_w.at(d) { rl(1.0) } else { rl(-1.0) };
+        g_tan.put(canon_tan([tu.x, tu.y, tu.z, w]));
+    }
+    sh.tan = room(nc);
+    for c in 0..nc {
+        sh.tan.put(*g_tan.at(*cgrp.at(c) as usize));
+    }
+    free!(ct, cang, last, before, g_pos, g_nrm, g_uv, g_sum, cgrp, g_tan);
+    discard(cw);
+    discard(g_w);
+}
+
 /// Path of photo map `ti` (1-based into `Scene::tex`); empty when there is none.
 #[inline(never)]
 fn tex_path<'a>(scene: Option<&'a Scene>, ti: u8) -> &'a str {
@@ -274,11 +473,11 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
     // The last of the new vertices in each bucket, and for each of them the one before it there.
     let mut last = filled32(cap, u32::MAX);
     let mut before: Vec<u32> = Vec::new();
-    let mut out = Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: room(n), uv: Vec::new(), fan: Vec::new() });
+    let mut out = Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: room(n), uv: Vec::new(), fan: Vec::new(), tan: Vec::new() });
     let mut i = 0;
     while i < n {
-        // The same as an earlier corner in all but its UVs.
-        if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty()) {
+        // The same as an earlier corner in all but its UVs and tangents.
+        if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty() && sh.tan.is_empty()) {
             if (r as usize) < i {
                 let c = *out.idx.at(r as usize);
                 out.idx.put(c);
@@ -286,17 +485,21 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
                 continue;
             }
         }
-        let (p, q, t) = (canon(sh.at(i)), snap_nrm((*sh.nrm.at(i))), sh.uv.get(i));
+        let (p, q, t, tn) = (canon(sh.at(i)), snap_nrm((*sh.nrm.at(i))), sh.uv.get(i), sh.tan.get(i).copied().map(canon_tan));
         let mut k = mix(mix(0, p), q);
         if let Some(t) = t {
             k = mix(k, *t);
+        }
+        if let Some(tn) = tn {
+            k = mix(k, v3(tn[0], tn[1], tn[2]));
+            k = (k ^ tn[3].to_f32().to_bits() as u64).wrapping_mul(0x100_0000_01b3);
         }
         // Each product carries what differs up, not down.
         let k = (k >> 40) as usize & cap.minus(1);
         let mut c = (*last.at(k));
         while c != u32::MAX {
             let d = c as usize;
-            if same((*out.pos.at(d)), p) && same((*out.nrm.at(d)), q) && src.get(d) == src.get(i) && t.map_or(true, |t| same(*out.uv.at(d), *t)) {
+            if same((*out.pos.at(d)), p) && same((*out.nrm.at(d)), q) && src.get(d) == src.get(i) && t.map_or(true, |t| same(*out.uv.at(d), *t)) && tn.map_or(true, |tn| same_tan(*out.tan.at(d), tn)) {
                 break;
             }
             c = (*before.at(d));
@@ -310,6 +513,9 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
             out.nrm.put(q);
             if let Some(t) = t {
                 out.uv.put(*t);
+            }
+            if let Some(tn) = tn {
+                out.tan.put(tn);
             }
             // At most i of them so far: the corners to come still have theirs.
             if let Some(v) = src.get(i).copied() {
@@ -693,6 +899,18 @@ fn push_uvs(bin: &mut Vec<u8>, uv: &Vec<V3>) {
     }
 }
 
+/// Adds MikkTSpace tangents `(yup(T.xyz), w)` as glTF VEC4 f32.
+#[inline(never)]
+fn push_tangents(bin: &mut Vec<u8>, tan: &Vec<[Real; 4]>) {
+    for t in tan {
+        let q = yup(v3(t[0], t[1], t[2]));
+        push_f32(bin, q.x);
+        push_f32(bin, q.y);
+        push_f32(bin, q.z);
+        push_f32(bin, t[3]);
+    }
+}
+
 /// Adds the pictures `pics` (see `sheets`) as buffer views from `n` on, and gives the JSON for them.
 fn pictures(scene: Option<&Scene>, pics: &Vec<u32>, n: usize, bin: &mut Vec<u8>, views: &mut String) -> String {
     let (mut a, mut b) = (String::new(), String::new());
@@ -793,7 +1011,8 @@ fn material(mt: &Material, scene: Option<&Scene>, pics: &mut Vec<u32>, ext_used:
 
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
 /// `takes` holds the skeleton of every part that moves with one, pose by pose, at `fps` a second.
-pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>, spans: &mut Vec<Clip>, fps: usize) -> Vec<u8> {
+/// `flags`: bit 0 = auto box UVs, bit 1 = MikkTSpace tangents, bit 2 = skip `glb_instances` (LODs).
+pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>, spans: &mut Vec<Clip>, fps: usize, flags: u8) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let mut meshes = String::new();
     let mut accessors = String::new();
@@ -806,9 +1025,13 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
     let mut n_acc = 0;
     let mut n_view = 0;
     let mut pi = 0;
-    let groups = match scene {
-        Some(sc) => sc.glb_instances.as_ref(),
-        None => None,
+    let groups = if (flags & 4) != 0 {
+        None
+    } else {
+        match scene {
+            Some(sc) => sc.glb_instances.as_ref(),
+            None => None,
+        }
     };
     // The mesh of each group of copies; usize::MAX until it is written.
     let mut emitted = filled(groups.map_or(0, |g| g.groups), usize::MAX);
@@ -889,13 +1112,21 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
-        let still = take.is_none() && m.mat.uv().is_empty();
+        let still = take.is_none() && m.mat.uv().is_empty() && (flags & 3) == 0;
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
-        let sh = if as_one.is_none() { shade(m) } else { Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new() }) };
+        let mut sh = if as_one.is_none() { shade(m) } else { Box::new(Shaded { pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Vec::new(), fan: Vec::new(), tan: Vec::new() }) };
         if as_one.is_none() && sh.idx.is_empty() {
             // glTF forbids empty accessors: an empty part is a bare named node.
             put!(nodes, '}');
             continue;
+        }
+        if as_one.is_none() {
+            if (flags & 3) != 0 && sh.uv.is_empty() {
+                box_uvs(&mut sh);
+            }
+            if (flags & 2) != 0 {
+                mikktspace(&mut sh, true);
+            }
         }
         if let Some(gi) = grp {
             *emitted.at_mut(gi) = mi;
@@ -975,10 +1206,22 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             shares(t, src.span(0, sh.pos.len()), &mut bin, &mut views, &mut accessors, n_view.plus(3));
         }
         let more = if take.is_some() { 5 } else if own { 3 } else { 1 };
+        let mut extra_n = 0usize;
+        let mut uv_acc = 0usize;
         if !sh.uv.is_empty() {
             let at = bin.len();
             push_uvs(&mut bin, &sh.uv);
-            table(&mut views, &mut accessors, n_view.plus(more), at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
+            uv_acc = n_view.plus(more).plus(extra_n);
+            table(&mut views, &mut accessors, uv_acc, at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
+            extra_n = extra_n.up();
+        }
+        let mut tan_acc = 0usize;
+        if !sh.tan.is_empty() {
+            let at = bin.len();
+            push_tangents(&mut bin, &sh.tan);
+            tan_acc = n_view.plus(more).plus(extra_n);
+            table(&mut views, &mut accessors, tan_acc, at, sh.tan.len().times(16), sh.tan.len(), "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
+            extra_n = extra_n.up();
         }
         let mat = material(&m.mat, scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
@@ -992,10 +1235,13 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             put!(meshes, w!(",\"JOINTS_0\":"), n_acc.plus(3), ",\"WEIGHTS_0\":", n_acc.plus(4));
         }
         if !sh.uv.is_empty() {
-            put!(meshes, ",\"TEXCOORD_0\":", n_acc.plus(more));
+            put!(meshes, ",\"TEXCOORD_0\":", uv_acc);
+        }
+        if !sh.tan.is_empty() {
+            put!(meshes, ",\"TANGENT\":", tan_acc);
         }
         put!(meshes, "},\"indices\":", n_nrm.plus(1), ",\"material\":", mat_i, '}');
-        n_acc = n_acc.plus(more).plus(if sh.uv.is_empty() { 0 } else { 1 });
+        n_acc = n_acc.plus(more).plus(extra_n);
         n_view = n_acc;
         free!(src);
     }
