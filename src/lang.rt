@@ -1874,7 +1874,7 @@ fn to_mesh(v: &Value) -> Option<BoxMesh> {
             for x in xs.iter() {
                 parts.put(to_mesh(x)?);
             }
-            Some(union_all(parts))
+            Some(if parts.iter().any(|m| !is_watertight(m)) { ops::join_parts(parts) } else { union_all(parts) })
         }
         _ => None,
     }
@@ -1909,7 +1909,28 @@ fn to_pts3(v: &Value) -> Option<Vec<V3>> {
     }
 }
 
-const CAPS: &str = "flat round round_tip";
+/// A closed path has no ends. Round caps are specific to sweeps.
+fn cap_style(a: &Args, sweep: bool, closed: bool) -> Result<usize, Fail> {
+    if !matches!(a.kw(w!("cap")), None | Some(Value::Str(_)) | Some(Value::Sym(_))) {
+        return Err(words!(a.fname, m!(": cap must be a name")));
+    }
+    let cap = a.choice(99, w!("cap"), 0, "flat round round_tip none");
+    if !sweep && cap != 0 && cap != NO_CAP {
+        return Err(words!(a.fname, m!(": use cap=flat or cap=none")));
+    }
+    if closed && cap == NO_CAP {
+        return Err(words!(a.fname, m!(": cap=none needs an open path")));
+    }
+    Ok(cap)
+}
+
+#[inline(never)]
+fn need_solid(name: &str, m: &Mesh) -> Result<(), Fail> {
+    if !m.faces.is_empty() && !is_watertight(m) {
+        return Err(words!(name, m!(": needs a watertight solid")));
+    }
+    Ok(())
+}
 
 /// How large a sweep's profile is along its path: 1 to scale_end=, or scale= or scales=, one number or
 /// some.
@@ -1939,6 +1960,11 @@ fn loft_prim(a: &Args) -> Result<BoxMesh, Fail> {
     let _ = (a.kw(w!("segs")), a.kw(w!("t")), a.kw(w!("align")), a.kw(w!("closed")));
     // Sculta's exact=true asks for sections of one point count, which are lofted as they are.
     let exact = a.boolean(99, w!("exact"), false);
+    let closed = a.boolean(99, w!("closed"), false);
+    let open = cap_style(a, false, closed)? == NO_CAP;
+    if open && a.num(2, w!("t"), rl(0.0)) != rl(0.0) {
+        return Err(m!("loft: cap=none requires t=0").fail());
+    }
     let mut m = if !zs.is_empty() && zs.len() == xs.len() {
         let k = zs.iter().map(|z| z.1.len()).max().unwrap_or(0);
         let same = zs.iter().all(|z| z.1.len() == k);
@@ -1948,7 +1974,7 @@ fn loft_prim(a: &Args) -> Result<BoxMesh, Fail> {
         }
         let n = if same { k } else { count_of(a, 1, w!("segs"), rl(24.0), 8.0, 128.0)?.max(k) };
         let t = a.num(2, w!("t"), rl(0.0));
-        loft_z(&zs, n, t, a.boolean(99, w!("align"), true))
+        loft_z(&zs, n, t, a.boolean(99, w!("align"), true), open)
     } else {
         // Sections of one point are tips: repeated to the others' length, then welded shut.
         let mut secs = Vec::new();
@@ -1960,20 +1986,25 @@ fn loft_prim(a: &Args) -> Result<BoxMesh, Fail> {
         }
         for s in secs.iter_mut() {
             if s.len() == 1 {
+                if open {
+                    return Err(m!("loft: cap=none needs rings, not point tips").fail());
+                }
                 let p = *s.at(0);
                 while s.len() < k {
                     s.put(p);
                 }
             }
         }
-        skin(&secs, a.boolean(99, w!("closed"), false))
+        if open { surface(&secs, true) } else { skin(&secs, closed) }
     };
     free!(xs, zs);
     if m.faces.is_empty() {
         let_go(m);
         return Err(m!("loft: needs 2 or more sections: [(x,y,z), ...] of one point count (3 or more; one point is a tip), or Sculta's (z, [(x, y), ...]) at different z").fail());
     }
-    weld(&mut m, rl(1e-12));
+    if !open {
+        weld(&mut m, rl(1e-12));
+    }
     Ok(m)
 }
 
@@ -1986,10 +2017,14 @@ fn sheet_prim(a: &Args) -> Result<BoxMesh, Fail> {
         }
     }
     let t = a.num(1, w!("t"), rl(0.02));
-    let m = thicken(&g, t * rl(0.5), t * rl(0.5), a.boolean(2, w!("wrap_u"), false));
-    if m.faces.is_empty() || t <= rl(1e-6) {
+    let wrap = a.boolean(2, w!("wrap_u"), false);
+    if !t.is_finite() || (t != rl(0.0) && t <= rl(1e-6)) {
+        return Err(m!("sheet: use t=0 for one layer or t above 0.000001").fail());
+    }
+    let m = if t == rl(0.0) { surface(&g, wrap) } else { thicken(&g, t * rl(0.5), t * rl(0.5), wrap) };
+    if m.faces.is_empty() {
         let_go(m);
-        return Err(m!("sheet: needs 2 or more rows of the same number (2 or more, 3 with wrap_u) of (x,y,z) points and t > 0").fail());
+        return Err(m!("sheet: needs a nondegenerate grid of 2 or more equal rows of (x,y,z) points (at least 2 per row, 3 with wrap_u)").fail());
     }
     free!(g);
     Ok(m)
@@ -2151,6 +2186,115 @@ fn sym_op(s: &str, lo: u8, hi: u8) -> Option<u8> {
         k = k.plus(1);
     }
     None
+}
+
+/// Coordinates of an indexed mesh. Unlike a placement, each tuple must
+/// have exactly the declared number of coordinates.
+#[inline(never)]
+fn mesh_points(value: Option<&Value>, dim: usize) -> Result<Vec<V3>, Fail> {
+    let rows = match value {
+        Some(Value::List(xs)) => xs,
+        _ => return Err(m!("mesh: expected a list of points").fail()),
+    };
+    let mut points = room(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        let p = match row {
+            Value::List(xs) if xs.len() == dim => to_v3(row),
+            _ => None,
+        };
+        match p {
+            Some(p) if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() => {
+                points.put(if dim == 2 { v3(p.x, p.y, rl(1.0)) } else { p });
+            }
+            _ => return Err(words!(w!("mesh: "), if dim == 2 { "UV " } else { "vertex " }, i, w!(" needs "), dim, m!(" finite numbers"))),
+        }
+    }
+    Ok(points)
+}
+
+/// Keep the author's indices, face order and winding, including for open surfaces.
+#[inline(never)]
+fn indexed_mesh(a: &Args) -> Result<BoxMesh, Fail> {
+    let mut m = Mesh::new();
+    m.verts = mesh_points(a.get(0, w!("vertices")), 3)?;
+    let n = m.verts.len();
+    if n < 3 || n > u32::MAX as usize {
+        return Err(m!("mesh: needs at least 3 vertices with 32-bit indices").fail());
+    }
+    let faces = match a.get(1, w!("faces")) {
+        Some(Value::List(fs)) if !fs.is_empty() => fs,
+        _ => return Err(m!("mesh: needs a nonempty list of faces").fail()),
+    };
+    let mut seen = filled(n, usize::MAX);
+    for (i, face) in faces.iter().enumerate() {
+        let xs = match face {
+            Value::List(xs) if xs.len() >= 3 => xs,
+            _ => return Err(words!(w!("mesh: face "), i, m!(" needs at least 3 vertex indices"))),
+        };
+        let mut f = room(xs.len());
+        for index in xs.iter() {
+            let j = match index {
+                Value::Num(x) if *x >= rl(0.0) && *x < rl(n.f64()) && x.floor() == *x => x.to_usize(),
+                _ => return Err(words!(w!("mesh: face "), i, m!(" needs integer indices from 0 to "), n.minus(1))),
+            };
+            if *seen.at(j) == i {
+                return Err(words!(w!("mesh: face "), i, m!(" repeats vertex "), j));
+            }
+            *seen.at_mut(j) = i;
+            f.put(j.u32());
+        }
+        if !simple_face(&m, &f) {
+            return Err(words!(w!("mesh: face "), i, m!(" is degenerate or crosses itself")));
+        }
+        m.faces.put(f);
+    }
+    for (j, last) in seen.iter().enumerate() {
+        if *last == usize::MAX {
+            return Err(words!(w!("mesh: vertex "), j, m!(" is not used by any face")));
+        }
+    }
+    free!(seen);
+    let r = report(&m);
+    if r.nonmanifold_edges > 0 || (r.boundary_edges == 0 && !r.watertight) {
+        return Err(m!("mesh: non-manifold edge or inconsistent face winding").fail());
+    }
+    if r.watertight && r.shells == 1 && r.volume == rl(0.0) {
+        return Err(m!("mesh: closed component has zero volume; check for doubled faces").fail());
+    }
+    if let Some(uvs) = a.get(2, w!("uvs")) {
+        let mut vt = mesh_points(Some(uvs), 2)?;
+        if vt.len() != n {
+            return Err(m!("mesh: uvs needs one (u,v) per vertex").fail());
+        }
+        crate::uv::indexed(&mut m, &mut vt);
+    }
+    Ok(m)
+}
+
+/// Check the outline in the dominant plane before triangulating it.
+#[inline(never)]
+fn simple_face(m: &Mesh, f: &Vec<u32>) -> bool {
+    let p = |i: usize| *m.verts.at(*f.at(i) as usize);
+    let n = ring_normal(f.len(), p);
+    if !n.len2().is_finite() || n.len2() == rl(0.0) {
+        return false;
+    }
+    if f.len() == 3 {
+        return true;
+    }
+    let a = if n.x.abs() > n.y.abs() { 0 } else { 1 };
+    let a = if n.axis(a).abs() > n.z.abs() { a } else { 2 };
+    let mut outline = room(f.len());
+    for i in 0..f.len() {
+        let q = p(i);
+        outline.put((q.axis(a.plus(1) % 3), q.axis(a.plus(2) % 3)));
+    }
+    for i in 0..f.len() {
+        if outline.at(i) == outline.at(i.up() % f.len()) {
+            return false;
+        }
+    }
+    !ops::crosses(&outline)
 }
 
 /// Index `n` into a list of `len`, from its end when negative.
@@ -3458,9 +3602,11 @@ impl Interp {
             /* add union */ 0 | 1 => {
                 if a.pos.len() == 1 && a.kw(w!("at")).is_none() {
                     let m = a.mesh(0, w!("parts"))?;
+                    need_solid(name, &m)?;
                     return Ok(mesh_val(self.settle(m)));
                 }
                 let base = a.base(w!("base"))?;
+                need_solid(name, &base)?;
                 let ts = self.tools(&a)?;
                 // A part has one material: say when the tool's is dropped.
                 if let Some(t) = ts.first() {
@@ -3474,6 +3620,7 @@ impl Interp {
             }
             /* cut subtract difference */ 2 | 3 | 4 => {
                 let base = a.base(w!("base"))?;
+                need_solid(name, &base)?;
                 let (mut bl, mut bh) = base.bbox();
                 for (op, us, _) in &self.owed {
                     for u in us {
@@ -3498,6 +3645,7 @@ impl Interp {
             }
             /* intersect */ 5 => {
                 let base = a.base(w!("base"))?;
+                need_solid(name, &base)?;
                 let tool = self.tool(&a)?;
                 Ok(mesh_val(boolean_in(base, &tool, Op::Intersect)))
             }
@@ -3692,6 +3840,7 @@ impl Interp {
             }
             /* volume */ 19 => {
                 let m = a.base(w!("part"))?;
+                need_solid(name, &m)?;
                 Ok(Value::Num(m.volume()))
             }
             /* bbox */ 20 => {
@@ -3859,11 +4008,14 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip");
         if k == usize::MAX {
             return Ok(None);
         }
         let mut m = a.base(w!("part"))?;
+        if matches!(k, 12..=14 | 33..=38) {
+            need_solid(name, &m)?;
+        }
         Ok(Some(match k {
             /* move translate */ 0 | 1 => {
                 m.transform(&Mat::translate(a.xyz([w!("x"), w!("y"), w!("z")], rl(0.0))));
@@ -3892,7 +4044,7 @@ impl Interp {
             /* mirror */ 5 => {
                 let s = V3::splat(rl(1.0)).sub(AXES[a.axis(1, 0) % 3].mul_far(rl(2.0)));
                 let mm = m.transformed(&Mat::scale(s));
-                union_all(vec![m, mm])
+                ops::pattern(vec![m, mm])
             }
             /* array */ 7 => {
                 let n = copies_of(a, rl(2.0))?;
@@ -4048,6 +4200,10 @@ impl Interp {
                 }
                 m
             }
+            /* flip */ 44 => {
+                m.invert();
+                m
+            }
             /* repair */ 39 => {
                 let tol = a.num(1, w!("weld_tol"), rl(0.0));
                 let ok = tol >= rl(0.0) && tol.is_finite();
@@ -4166,6 +4322,7 @@ impl Interp {
             };
             for x in &xs {
                 if let Value::Mesh(m) = x {
+                    need_solid(a.fname, m)?;
                     for p in &ps {
                         o.put(m.transformed(&Mat::translate(*p)));
                     }
@@ -4880,7 +5037,11 @@ fn binop(op: u8, mut a: Value, mut b: Value) -> Result<Value, Fail> {
             if all { Ok(std::mem::replace(&mut a, Value::None)) } else { Err(m!("vector arithmetic needs numbers").fail()) }
         }
         (Value::Mesh(x), Value::Mesh(y)) => match op {
-            OP_ADD | OP_SUB | OP_MUL => Ok(mesh_val(boolean(x, y, if op == OP_ADD { Op::Union } else if op == OP_SUB { Op::Subtract } else { Op::Intersect }))),
+            OP_ADD | OP_SUB | OP_MUL => {
+                need_solid(op_name(op), x)?;
+                need_solid(op_name(op), y)?;
+                Ok(mesh_val(boolean(x, y, if op == OP_ADD { Op::Union } else if op == OP_SUB { Op::Subtract } else { Op::Intersect })))
+            }
             _ => Err(words!("cannot apply ", op_name(op), w!(" to meshes"))),
         },
         (a, b) => Err(words!("cannot apply '", op_name(op), w!("' to a "), a.kind(), w!(" and a "), b.kind())),
@@ -5573,7 +5734,7 @@ fn extruded(a: &Args, z0: Real, z1: Real, strict: bool, warn: &mut Vec<String>, 
 }
 
 fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
-    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import");
+    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import mesh");
     let mut m = match k {
         /* box cube */ 0 | 1 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
@@ -5591,7 +5752,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             if r <= rl(0.0) || h <= rl(0.0) {
                 return Err(m!("cyl: r and h must be positive").fail());
             }
-            make_cyl(r, h, segs)
+            make_cyl(r, h, segs, cap_style(a, false, false)? == NO_CAP)
         }
         /* cone */ 4 => {
             let r0 = a.num(0, w!("r0"), rl(0.5));
@@ -5663,7 +5824,12 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             let mut sc = scales(a);
             let one = rs.len() == 1;
             let mut ring = circle(if one { *rs.at(0) } else { rl(1.0) }, segs);
-            let m = sweep(&path, &ring, if one { &sc } else { &rs }, rl(0.0), a.boolean(99, w!("closed"), false), false, V3::zero(), a.choice(99, w!("cap"), 0, CAPS));
+            let closed = a.boolean(99, w!("closed"), false);
+            let cap = cap_style(a, true, closed)?;
+            if cap == NO_CAP && rs.iter().any(|r| !r.is_finite() || *r <= rl(0.0)) {
+                return Err(m!("tube: cap=none needs positive finite radii").fail());
+            }
+            let m = sweep(&path, &ring, if one { &sc } else { &rs }, rl(0.0), closed, false, V3::zero(), cap);
             free!(ring, sc, rs, path);
             if m.faces.is_empty() {
                 return Err(m!("tube: path needs at least 2 distinct points (3 if closed)").fail());
@@ -5676,7 +5842,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             let mut sc = scales(a);
             let closed = a.boolean(99, w!("closed"), false);
             let top = a.vec3(99, w!("up"), V3::zero());
-            let m = sweep(&path, &prof, &sc, a.num(99, w!("twist"), rl(0.0)), closed, true, top, a.choice(99, w!("cap"), 0, CAPS));
+            let m = sweep(&path, &prof, &sc, a.num(99, w!("twist"), rl(0.0)), closed, true, top, cap_style(a, true, closed)?);
             if m.faces.is_empty() {
                 return Err(if closed {
                     m!("sweep: needs a profile of 3 or more points and a closed path of 3 or more distinct points that does not double back")
@@ -5733,10 +5899,20 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
         /* plane */ 25 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
             let sy = a.num(1, w!("sy"), sx);
-            make_box(sx, sy, a.num(99, w!("t"), rl(0.001)))
+            let t = a.num(99, w!("t"), rl(0.001));
+            if !(sx > rl(0.0) && sy > rl(0.0) && t >= rl(0.0)) || !(sx + sy + t).is_finite() {
+                return Err(m!("plane: needs positive sizes and t of zero or more").fail());
+            }
+            if t == rl(0.0) {
+                let (x, y, z) = (sx * 0.5, sy * 0.5, rl(0.0));
+                surface(&vec![vec![v3(-x, -y, z), v3(x, -y, z)], vec![v3(-x, y, z), v3(x, y, z)]], false)
+            } else {
+                make_box(sx, sy, t)
+            }
         }
         /* gear */ 26 => gear_prim(a)?,
         /* thread helix */ 27 | 28 => thread_prim(a)?,
+        /* mesh */ 31 => indexed_mesh(a)?,
         /* load import */ 29 | 30 if a.kw(w!("parts")).is_none() => {
             let up = a.boolean(99, w!("yup"), false);
             let part = a.word(99, w!("part"), "");
@@ -6059,7 +6235,7 @@ fn place(mut m: BoxMesh, a: &Args) -> Result<BoxMesh, Fail> {
             for p in ps {
                 parts.put(m.transformed(&Mat::translate(p)));
             }
-            m = union_all(parts);
+            m = ops::pattern(parts);
         }
     }
     Ok(m)
