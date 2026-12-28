@@ -2923,24 +2923,998 @@ pub fn voxel(size: Real, long: Real, warn: &mut Vec<String>) -> Real {
     size
 }
 
-/// Surface Nets in voxel coordinates. Cap the longest axis at 128 samples. Warns of a voxel size
-/// that was raised to that cap, and of parts too thin for it.
+/// The voxel size asked for by remesh(), or 1/512 of the `long` side and a warning if it is finer.
+#[inline(never)]
+fn remesh_voxel(size: Real, long: Real, warn: &mut Vec<String>) -> Real {
+    let least = long / 512.0;
+    if size < least {
+        warn.put(cat!(m!("voxel_size is too fine, 1/512 of the part is used")));
+        return least;
+    }
+    size
+}
+
+const SPARSE_EMPTY: u32 = u32::MAX;
+const SPARSE_DIST_MAX: u16 = 65535;
+const MAX_SPARSE_BLOCKS: usize = 98_304;
+
+/// Narrow-band sparse 8x8x8 tiled voxel grid for fine remesh() resolutions (> 1/128 up to 1/512).
+#[derive(Drop)]
+struct SparseGrid {
+    dims: [usize; 3],
+    bdims: [usize; 3],
+    bstep: [usize; 3],
+    dir: Vec<u32>,
+    bulk_votes: Vec<u8>,
+    votes: Vec<[u8; 512]>,
+    dist: Vec<[u16; 512]>,
+}
+
+#[inline]
+fn pack_dist_u16(d: Real) -> u16 {
+    let v = (clamp(d, rl(0.0), rl(1.0)) * 65535.0 + 0.5).floor().to_usize();
+    (v.min(65535) & 65535) as u16
+}
+
+impl SparseGrid {
+    #[inline(never)]
+    fn new(dims: [usize; 3]) -> SparseGrid {
+        let bdims = [
+            dims[0].plus(7) >> 3,
+            dims[1].plus(7) >> 3,
+            dims[2].plus(7) >> 3,
+        ];
+        let bstep = [1usize, bdims[0], bdims[0].times(bdims[1])];
+        let nb = bstep[2].times(bdims[2]);
+        SparseGrid {
+            dims,
+            bdims,
+            bstep,
+            dir: filled32(nb, SPARSE_EMPTY),
+            bulk_votes: filled(nb, 0u8),
+            votes: Vec::new(),
+            dist: Vec::new(),
+        }
+    }
+
+    #[inline(never)]
+    fn ensure_block(&mut self, bi: usize) -> Result<usize, Fail> {
+        let cur = *self.dir.at(bi);
+        if cur != SPARSE_EMPTY {
+            return Ok(cur as usize);
+        }
+        let idx = self.votes.len();
+        if idx >= MAX_SPARSE_BLOCKS {
+            return Err(m!("remesh: surface is too dense at this voxel size, try a larger voxel_size").fail());
+        }
+        if idx == self.votes.capacity() {
+            let add = (MAX_SPARSE_BLOCKS.minus(idx)).min(4096);
+            self.votes.reserve_exact(add);
+            self.dist.reserve_exact(add);
+        }
+        let bv = *self.bulk_votes.at(bi);
+        self.votes.put([bv; 512]);
+        self.dist.put([SPARSE_DIST_MAX; 512]);
+        *self.dir.at_mut(bi) = idx.u32_in();
+        Ok(idx)
+    }
+
+    #[inline(never)]
+    fn ensure_halo(&mut self, x: usize, y: usize, z: usize) -> Result<(), Fail> {
+        let (bx, by, bz) = (x >> 3, y >> 3, z >> 3);
+        let (lx, ly, lz) = (x & 7, y & 7, z & 7);
+        let bx0 = if lx == 0 && bx > 0 { bx.minus(1) } else { bx };
+        let bx1 = if lx == 7 && bx.plus(1) < self.bdims[0] { bx.plus(1) } else { bx };
+        let by0 = if ly == 0 && by > 0 { by.minus(1) } else { by };
+        let by1 = if ly == 7 && by.plus(1) < self.bdims[1] { by.plus(1) } else { by };
+        let bz0 = if lz == 0 && bz > 0 { bz.minus(1) } else { bz };
+        let bz1 = if lz == 7 && bz.plus(1) < self.bdims[2] { bz.plus(1) } else { bz };
+        let mut cz = bz0;
+        while cz <= bz1 {
+            let rz = cz.times(self.bstep[2]);
+            let mut cy = by0;
+            while cy <= by1 {
+                let rzy = rz.plus(cy.times(self.bstep[1]));
+                let mut cx = bx0;
+                while cx <= bx1 {
+                    self.ensure_block(rzy.plus(cx))?;
+                    cx = cx.plus(1);
+                }
+                cy = cy.plus(1);
+            }
+            cz = cz.plus(1);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn vote_at(&self, x: usize, y: usize, z: usize) -> u8 {
+        let bi = (x >> 3).plus((y >> 3).times(self.bstep[1])).plus((z >> 3).times(self.bstep[2]));
+        let blk = *self.dir.at(bi);
+        if blk == SPARSE_EMPTY {
+            *self.bulk_votes.at(bi)
+        } else {
+            self.votes.at(blk as usize)[(x & 7) | ((y & 7) << 3) | ((z & 7) << 6)]
+        }
+    }
+
+    #[inline(always)]
+    fn dist_at(&self, x: usize, y: usize, z: usize) -> u16 {
+        let bi = (x >> 3).plus((y >> 3).times(self.bstep[1])).plus((z >> 3).times(self.bstep[2]));
+        let blk = *self.dir.at(bi);
+        if blk == SPARSE_EMPTY {
+            SPARSE_DIST_MAX
+        } else {
+            self.dist.at(blk as usize)[(x & 7) | ((y & 7) << 3) | ((z & 7) << 6)]
+        }
+    }
+
+    #[inline(never)]
+    fn set_inside_3(&mut self, x: usize, y: usize, z: usize) -> Result<(), Fail> {
+        let bi = (x >> 3).plus((y >> 3).times(self.bstep[1])).plus((z >> 3).times(self.bstep[2]));
+        let blk = self.ensure_block(bi)?;
+        self.votes.at_mut(blk)[(x & 7) | ((y & 7) << 3) | ((z & 7) << 6)] = 3;
+        self.ensure_halo(x, y, z)
+    }
+
+    #[inline(never)]
+    fn cell_uniform(&self, blk: usize, x: usize, y: usize, z: usize) -> bool {
+        let (lx, ly, lz) = (x & 7, y & 7, z & 7);
+        if lx < 7 && ly < 7 && lz < 7 {
+            let v = self.votes.at(blk);
+            let loc = lx | (ly << 3) | (lz << 6);
+            let on = v[loc] >= 2;
+            return (v[loc + 1] >= 2) == on
+                && (v[loc + 8] >= 2) == on
+                && (v[loc + 9] >= 2) == on
+                && (v[loc + 64] >= 2) == on
+                && (v[loc + 65] >= 2) == on
+                && (v[loc + 72] >= 2) == on
+                && (v[loc + 73] >= 2) == on;
+        }
+        let on = self.vote_at(x, y, z) >= 2;
+        for oz in 0..2usize {
+            for oy in 0..2usize {
+                for ox in 0..2usize {
+                    if (self.vote_at(x.plus(ox), y.plus(oy), z.plus(oz)) >= 2) != on {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Sparse 3-axis sweep: collects crossings, counting-sorts by 2D ray, sorts per ray by k,
+/// allocates surface + 1-voxel halo blocks, and accumulates bulk_votes per 8x8 column.
+#[inline(never)]
+fn sparse_voxel_sweep(tris: &Vec<(V3, V3, V3)>, axis: usize, grid: &mut SparseGrid) -> Result<bool, Fail> {
+    let mut simple = true;
+    let u = axis.plus(1) % 3;
+    let v = axis.plus(2) % 3;
+    let nu = *grid.dims.at(u);
+    let nv = *grid.dims.at(v);
+    let nw = *grid.dims.at(axis);
+    let nbu = *grid.bdims.at(u);
+    let nbv = *grid.bdims.at(v);
+    let nbw = *grid.bdims.at(axis);
+    let bsu = *grid.bstep.at(u);
+    let bsv = *grid.bstep.at(v);
+    let bsw = *grid.bstep.at(axis);
+    let lstep = [1usize, 8, 64];
+    let lsu = *lstep.at(u);
+    let lsv = *lstep.at(v);
+    let lsw = *lstep.at(axis);
+
+    let mut c_ray: Vec<u32> = Vec::new();
+    let mut c_pk: Vec<u32> = Vec::new();
+    let project = |p: V3| v3(p.axis(u), p.axis(v), p.axis(axis));
+    for (a, b, c) in tris {
+        let (a, b, c) = (project(*a), project(*b), project(*c));
+        let ab = b.sub(a);
+        let ac = c.sub(a);
+        let det = ab.x * ac.y - ab.y * ac.x;
+        if det.abs() < rl(1e-15) { continue; }
+        let lo = a.min(b).min(c);
+        let hi = a.max(b).max(c);
+        let mut j = lo.y.ceil().to_usize();
+        while j <= hi.y.to_usize() {
+            let mut i = lo.x.ceil().to_usize();
+            while i <= hi.x.to_usize() {
+                let x = rl(i.u32().f64()) - a.x;
+                let y = rl(j.u32().f64()) - a.y;
+                let s = (x * ac.y - y * ac.x) / det;
+                let t = (y * ab.x - x * ab.y) / det;
+                if s >= rl(0.0) && t >= rl(0.0) && s + t <= rl(1.0) {
+                    let w = a.z + s * ab.z + t * ac.z;
+                    let k = w.floor().to_usize();
+                    if i < nu && j < nv && k.plus(1) < nw {
+                        let d16 = pack_dist_u16(w - k.u32().f64());
+                        let sgn = if det < rl(0.0) { 1u32 } else { 0u32 };
+                        c_ray.put(j.times(nu).plus(i).u32_in());
+                        c_pk.put((k.u32_in() << 22) | (sgn << 21) | (d16 as u32));
+                    }
+                }
+                i = i.up();
+            }
+            j = j.plus(1);
+        }
+    }
+
+    // Counting-sort crossings by 2D ray (same two-pass pattern as csg::buckets).
+    let nrays = nu.times(nv);
+    let ncross = c_ray.len();
+    let mut start: Vec<u32> = filled32(nrays.plus(1), 0);
+    for r in &c_ray {
+        let k = (*r as usize).plus(1);
+        *start.at_mut(k) = start.at(k).plus(1);
+    }
+    for r in 0..nrays {
+        calm();
+        *start.at_mut(r.plus(1)) = start.at(r.plus(1)).plus(*start.at(r));
+    }
+    let mut sorted: Vec<u32> = filled32(ncross, 0);
+    let mut ci = 0usize;
+    while ci < ncross {
+        let r = *c_ray.at(ci) as usize;
+        let at = *start.at(r) as usize;
+        *sorted.at_mut(at) = *c_pk.at(ci);
+        *start.at_mut(r) = at.plus(1).u32_in();
+        ci = ci.plus(1);
+    }
+    let mut r = nrays;
+    while r > 0 {
+        *start.at_mut(r) = *start.at(r.minus(1));
+        r = r.minus(1);
+    }
+    *start.at_mut(0) = 0;
+    discard(c_ray);
+    discard(c_pk);
+
+    let mut pos = [0u32; 64];
+    let mut end = [0u32; 64];
+    let mut winding = [0i32; 64];
+    let mut carry_delta = [0i32; 64];
+    let mut carry_dist = [SPARSE_DIST_MAX; 64];
+
+    let mut bv = 0usize;
+    while bv < nbv {
+        let j0 = bv << 3;
+        let rv = (nv.minus(j0)).min(8);
+        let mut bu = 0usize;
+        while bu < nbu {
+            let i0 = bu << 3;
+            let ru = (nu.minus(i0)).min(8);
+            let col_rays = ru.times(rv);
+            let mut has_any = false;
+            let mut lv = 0usize;
+            while lv < rv {
+                let row_ray = (j0.plus(lv)).times(nu).plus(i0);
+                let mut lu = 0usize;
+                while lu < ru {
+                    let ri = lv.times(ru).plus(lu);
+                    let ray = row_ray.plus(lu);
+                    let s = *start.at(ray);
+                    let e = *start.at(ray.plus(1));
+                    pos[ri] = s;
+                    end[ri] = e;
+                    if s < e {
+                        has_any = true;
+                        // Insertion sort this ray's crossings by k (in bits 22..32).
+                        let mut a = (s as usize).plus(1);
+                        let e_u = e as usize;
+                        while a < e_u {
+                            let val = *sorted.at(a);
+                            let mut b = a;
+                            while b > s as usize && *sorted.at(b.minus(1)) > val {
+                                *sorted.at_mut(b) = *sorted.at(b.minus(1));
+                                b = b.minus(1);
+                            }
+                            *sorted.at_mut(b) = val;
+                            a = a.plus(1);
+                        }
+                    }
+                    lu = lu.plus(1);
+                }
+                lv = lv.plus(1);
+            }
+            if !has_any {
+                bu = bu.plus(1);
+                continue;
+            }
+
+            let mut ri = 0usize;
+            while ri < col_rays {
+                winding[ri] = 0;
+                carry_delta[ri] = 0;
+                carry_dist[ri] = SPARSE_DIST_MAX;
+                ri = ri.plus(1);
+            }
+            let mut inside_cnt = 0usize;
+            let mut carry_any = false;
+            let col_bi = bu.times(bsu).plus(bv.times(bsv));
+
+            let mut bw = 0usize;
+            while bw < nbw {
+                let k0 = bw << 3;
+                let rw = (nw.minus(k0)).min(8);
+                let k1 = k0.plus(rw);
+                let bi = col_bi.plus(bw.times(bsw));
+
+                let mut active = carry_any;
+                if !active {
+                    let mut r_idx = 0usize;
+                    while r_idx < col_rays {
+                        if pos[r_idx] < end[r_idx] && ((*sorted.at(pos[r_idx] as usize) >> 22) as usize) < k1 {
+                            active = true;
+                            break;
+                        }
+                        r_idx = r_idx.plus(1);
+                    }
+                }
+
+                if !active {
+                    if inside_cnt == 0 {
+                        // Empty outside block along this axis.
+                    } else if inside_cnt == col_rays && k0 > 0 && k1 < nw {
+                        let cur = *grid.dir.at(bi);
+                        if cur == SPARSE_EMPTY {
+                            *grid.bulk_votes.at_mut(bi) = grid.bulk_votes.at(bi).plus(1);
+                        } else {
+                            let vb = grid.votes.at_mut(cur as usize);
+                            let mut idx = 0usize;
+                            while idx < 512 {
+                                vb[idx] = vb[idx].plus(1);
+                                idx = idx.plus(1);
+                            }
+                        }
+                    } else {
+                        // Lazy promotion: 1..col_rays-1 rays inside (or grid k-boundary).
+                        let blk = grid.ensure_block(bi)?;
+                        let mut lv = 0usize;
+                        while lv < rv {
+                            let mut lu = 0usize;
+                            while lu < ru {
+                                let r_idx = lv.times(ru).plus(lu);
+                                if winding[r_idx] != 0 {
+                                    let base_loc = lu.times(lsu).plus(lv.times(lsv));
+                                    let vb = grid.votes.at_mut(blk);
+                                    let mut lw = 0usize;
+                                    while lw < rw {
+                                        let k = k0.plus(lw);
+                                        if k > 0 && k.plus(1) < nw {
+                                            let loc = base_loc.plus(lw.times(lsw));
+                                            vb[loc] = vb[loc].plus(1);
+                                        }
+                                        lw = lw.plus(1);
+                                    }
+                                }
+                                lu = lu.plus(1);
+                            }
+                            lv = lv.plus(1);
+                        }
+                    }
+                } else {
+                    let blk = grid.ensure_block(bi)?;
+                    let mut next_delta = [0i32; 64];
+                    let mut next_dist = [SPARSE_DIST_MAX; 64];
+                    let mut next_any = false;
+                    let mut lv = 0usize;
+                    while lv < rv {
+                        let mut lu = 0usize;
+                        while lu < ru {
+                            let r_idx = lv.times(ru).plus(lu);
+                            let base_loc = lu.times(lsu).plus(lv.times(lsv));
+                            let mut rd = [0i32; 8];
+                            rd[0] = carry_delta[r_idx];
+                            if carry_dist[r_idx] < SPARSE_DIST_MAX {
+                                let db = grid.dist.at_mut(blk);
+                                if carry_dist[r_idx] < db[base_loc] {
+                                    db[base_loc] = carry_dist[r_idx];
+                                }
+                            }
+                            while pos[r_idx] < end[r_idx] {
+                                let pk = *sorted.at(pos[r_idx] as usize);
+                                let k = (pk >> 22) as usize;
+                                if k >= k1 { break; }
+                                pos[r_idx] = pos[r_idx].plus(1);
+                                let lw = k.minus(k0);
+                                let d16 = (pk & 0xffff) as u16;
+                                let dinv = 65535u16 - d16;
+                                let sgn = if ((pk >> 21) & 1) != 0 { 1i32 } else { -1i32 };
+                                let loc_p = base_loc.plus(lw.times(lsw));
+                                {
+                                    let db = grid.dist.at_mut(blk);
+                                    if d16 < db[loc_p] { db[loc_p] = d16; }
+                                    if lw < 7 && k.plus(1) < nw {
+                                        let loc_q = loc_p.plus(lsw);
+                                        if dinv < db[loc_q] { db[loc_q] = dinv; }
+                                        rd[lw.plus(1)] = rd[lw.plus(1)].plus(sgn);
+                                    } else if k.plus(1) < nw {
+                                        if dinv < next_dist[r_idx] { next_dist[r_idx] = dinv; }
+                                        next_delta[r_idx] = next_delta[r_idx].plus(sgn);
+                                        next_any = true;
+                                    }
+                                }
+                                if lu == 0 || lu == 7 || lv == 0 || lv == 7 || lw == 0 || lw == 7 {
+                                    let mut pt = [0usize; 3];
+                                    pt[u] = i0.plus(lu);
+                                    pt[v] = j0.plus(lv);
+                                    pt[axis] = k;
+                                    grid.ensure_halo(pt[0], pt[1], pt[2])?;
+                                }
+                                if lw == 6 && k.plus(1) < nw {
+                                    let mut pt = [0usize; 3];
+                                    pt[u] = i0.plus(lu);
+                                    pt[v] = j0.plus(lv);
+                                    pt[axis] = k.plus(1);
+                                    grid.ensure_halo(pt[0], pt[1], pt[2])?;
+                                }
+                            }
+                            let mut w = winding[r_idx];
+                            let was_in = w != 0;
+                            {
+                                let vb = grid.votes.at_mut(blk);
+                                let mut lw = 0usize;
+                                while lw < rw {
+                                    w = w.plus(rd[lw]);
+                                    if w > 1 || w < -1 { simple = false; }
+                                    let k = k0.plus(lw);
+                                    if w != 0 && k > 0 && k.plus(1) < nw {
+                                        let loc = base_loc.plus(lw.times(lsw));
+                                        vb[loc] = vb[loc].plus(1);
+                                    }
+                                    lw = lw.plus(1);
+                                }
+                            }
+                            winding[r_idx] = w;
+                            let now_in = w != 0;
+                            if !was_in && now_in {
+                                inside_cnt = inside_cnt.plus(1);
+                            } else if was_in && !now_in {
+                                inside_cnt = inside_cnt.minus(1);
+                            }
+                            lu = lu.plus(1);
+                        }
+                        lv = lv.plus(1);
+                    }
+                    carry_delta = next_delta;
+                    carry_dist = next_dist;
+                    carry_any = next_any;
+                }
+                bw = bw.plus(1);
+            }
+            if inside_cnt != 0 { simple = false; }
+            bu = bu.plus(1);
+        }
+        bv = bv.plus(1);
+    }
+    discard(start);
+    discard(sorted);
+    Ok(simple)
+}
+
+/// Ensures no mixed cell can live in an unallocated block (e.g. open-mesh ray boundary on a tile seam).
+#[inline(never)]
+fn sparse_reconcile(grid: &mut SparseGrid) -> Result<(), Fail> {
+    let mut bz = 0usize;
+    while bz < grid.bdims[2] {
+        let mut by = 0usize;
+        while by < grid.bdims[1] {
+            let mut bx = 0usize;
+            while bx < grid.bdims[0] {
+                let bi = bx.plus(by.times(grid.bstep[1])).plus(bz.times(grid.bstep[2]));
+                if *grid.dir.at(bi) == SPARSE_EMPTY {
+                    let me = *grid.bulk_votes.at(bi) >= 2;
+                    let mut need = false;
+                    let mut d = 1usize;
+                    while d < 8 && !need {
+                        let (dx, dy, dz) = (d & 1, (d >> 1) & 1, (d >> 2) & 1);
+                        let (nx, ny, nz) = (bx.plus(dx), by.plus(dy), bz.plus(dz));
+                        if nx < grid.bdims[0] && ny < grid.bdims[1] && nz < grid.bdims[2] {
+                            let nbi = nx.plus(ny.times(grid.bstep[1])).plus(nz.times(grid.bstep[2]));
+                            let nb = *grid.dir.at(nbi);
+                            if nb == SPARSE_EMPTY {
+                                if (*grid.bulk_votes.at(nbi) >= 2) != me {
+                                    need = true;
+                                }
+                            } else {
+                                let vb = grid.votes.at(nb as usize);
+                                let lx1 = if dx == 1 { 1 } else { (grid.dims[0].minus(nx << 3)).min(8) };
+                                let ly1 = if dy == 1 { 1 } else { (grid.dims[1].minus(ny << 3)).min(8) };
+                                let lz1 = if dz == 1 { 1 } else { (grid.dims[2].minus(nz << 3)).min(8) };
+                                let mut lz = 0usize;
+                                while lz < lz1 && !need {
+                                    let mut ly = 0usize;
+                                    while ly < ly1 && !need {
+                                        let mut lx = 0usize;
+                                        while lx < lx1 {
+                                            if (vb[lx | (ly << 3) | (lz << 6)] >= 2) != me {
+                                                need = true;
+                                                break;
+                                            }
+                                            lx = lx.plus(1);
+                                        }
+                                        ly = ly.plus(1);
+                                    }
+                                    lz = lz.plus(1);
+                                }
+                            }
+                        }
+                        d = d.plus(1);
+                    }
+                    if need {
+                        grid.ensure_block(bi)?;
+                    }
+                }
+                bx = bx.plus(1);
+            }
+            by = by.plus(1);
+        }
+        bz = bz.plus(1);
+    }
+    Ok(())
+}
+
+/// Sparse counterpart of `separate_cells`, visiting only allocated blocks in lexical (z, y, x) order.
+#[inline(never)]
+fn sparse_separate_cells(grid: &mut SparseGrid) -> Result<bool, Fail> {
+    let offs: [(usize, usize, usize); 3] = [(1, 0, 0), (0, 1, 0), (0, 0, 1)];
+    let diag: [(usize, usize, usize); 4] = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)];
+    for _pass in 0..8 {
+        calm();
+        let mut changed = false;
+        let mut bz = 0usize;
+        while bz < grid.bdims[2] {
+            let z0 = bz << 3;
+            let z1 = (z0.plus(8)).min(grid.dims[2].minus(1));
+            let mut by = 0usize;
+            while by < grid.bdims[1] {
+                let y0 = by << 3;
+                let y1 = (y0.plus(8)).min(grid.dims[1].minus(1));
+                let row_bi = bz.times(grid.bstep[2]).plus(by.times(grid.bstep[1]));
+                let mut bx = 0usize;
+                while bx < grid.bdims[0] {
+                    let blk = *grid.dir.at(row_bi.plus(bx));
+                    if blk == SPARSE_EMPTY { bx = bx.plus(1); continue; }
+                    let blk = blk as usize;
+                    let x0 = bx << 3;
+                    let x1 = (x0.plus(8)).min(grid.dims[0].minus(1));
+                    let mut z = z0;
+                    while z < z1 {
+                        let mut y = y0;
+                        while y < y1 {
+                            let mut x = x0;
+                            while x < x1 {
+                                if grid.cell_uniform(blk, x, y, z) {
+                                    x = x.plus(1);
+                                    continue;
+                                }
+                                let mut k = 0usize;
+                                while k < 3 {
+                                    let da = offs[k];
+                                    let db = offs[(k + 1) % 3];
+                                    let a = (x.plus(da.0), y.plus(da.1), z.plus(da.2));
+                                    let b = (x.plus(db.0), y.plus(db.1), z.plus(db.2));
+                                    let c = (a.0.plus(db.0), a.1.plus(db.1), a.2.plus(db.2));
+                                    let on = grid.vote_at(x, y, z) >= 2;
+                                    if on == (grid.vote_at(c.0, c.1, c.2) >= 2)
+                                        && on != (grid.vote_at(a.0, a.1, a.2) >= 2)
+                                        && on != (grid.vote_at(b.0, b.1, b.2) >= 2)
+                                    {
+                                        let (p0, p1) = if on { (a, b) } else { ((x, y, z), c) };
+                                        let pick = if grid.dist_at(p0.0, p0.1, p0.2) < grid.dist_at(p1.0, p1.1, p1.2) { p0 } else { p1 };
+                                        grid.set_inside_3(pick.0, pick.1, pick.2)?;
+                                        changed = true;
+                                    }
+                                    k = k.up();
+                                }
+                                let mut n = 0usize;
+                                let mut nearest = (x, y, z);
+                                let mut best = 70000u32;
+                                let mut same = true;
+                                for d in diag {
+                                    calm();
+                                    let a = (x.plus(d.0), y.plus(d.1), z.plus(d.2));
+                                    let b = (x.plus(1).minus(d.0), y.plus(1).minus(d.1), z.plus(1).minus(d.2));
+                                    let av = grid.vote_at(a.0, a.1, a.2) >= 2;
+                                    if av != (grid.vote_at(b.0, b.1, b.2) >= 2) { same = false; break; }
+                                    if av {
+                                        n = n.up();
+                                    } else {
+                                        for t in [a, b] {
+                                            let dt = grid.dist_at(t.0, t.1, t.2) as u32;
+                                            if dt < best { best = dt; nearest = t; }
+                                        }
+                                    }
+                                }
+                                if same && (n == 1 || n == 3) {
+                                    grid.set_inside_3(nearest.0, nearest.1, nearest.2)?;
+                                    changed = true;
+                                }
+                                x = x.plus(1);
+                            }
+                            y = y.plus(1);
+                        }
+                        z = z.plus(1);
+                    }
+                    bx = bx.plus(1);
+                }
+                by = by.plus(1);
+            }
+            bz = bz.plus(1);
+        }
+        if !changed { return Ok(true); }
+    }
+    Ok(false)
+}
+
+/// Sparse counterpart of `sampled`, querying `dir`/`bulk_votes` without dense allocation.
+#[inline(never)]
+fn sparse_sampled(tris: &Vec<(V3, V3, V3)>, grid: &SparseGrid) -> bool {
+    for t in tris {
+        let mut i = 0usize;
+        loop {
+            let q = t.1.add(grid_point(i % 5, i / 5 % 5, i / 25)).sub(V3::splat(rl(1.5)));
+            let (qx, qy, qz) = (q.x.to_usize(), q.y.to_usize(), q.z.to_usize());
+            if qx < grid.dims[0] && qy < grid.dims[1] && qz < grid.dims[2] && grid.vote_at(qx, qy, qz) > 1 {
+                break;
+            }
+            i = i.plus(1);
+            if i == 125 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Pre-counts mixed cells and quads in active blocks so `out.verts` and `out.faces` allocate exact capacity.
+#[inline(never)]
+fn sparse_count_net(grid: &SparseGrid) -> (usize, usize) {
+    let mut nv = 0usize;
+    let mut nf = 0usize;
+    let mut bz = 0usize;
+    while bz < grid.bdims[2] {
+        let z0 = bz << 3;
+        let z1 = (z0.plus(8)).min(grid.dims[2].minus(1));
+        let mut by = 0usize;
+        while by < grid.bdims[1] {
+            let y0 = by << 3;
+            let y1 = (y0.plus(8)).min(grid.dims[1].minus(1));
+            let row_bi = bz.times(grid.bstep[2]).plus(by.times(grid.bstep[1]));
+            let mut bx = 0usize;
+            while bx < grid.bdims[0] {
+                let blk = *grid.dir.at(row_bi.plus(bx));
+                if blk != SPARSE_EMPTY {
+                    let blk = blk as usize;
+                    let x0 = bx << 3;
+                    let x1 = (x0.plus(8)).min(grid.dims[0].minus(1));
+                    let mut z = z0;
+                    while z < z1 {
+                        let mut y = y0;
+                        while y < y1 {
+                            let mut x = x0;
+                            while x < x1 {
+                                if !grid.cell_uniform(blk, x, y, z) {
+                                    nv = nv.plus(1);
+                                    let on = grid.vote_at(x, y, z) >= 2;
+                                    if (grid.vote_at(x.plus(1), y, z) >= 2) != on { nf = nf.plus(1); }
+                                    if (grid.vote_at(x, y.plus(1), z) >= 2) != on { nf = nf.plus(1); }
+                                    if (grid.vote_at(x, y, z.plus(1)) >= 2) != on { nf = nf.plus(1); }
+                                }
+                                x = x.plus(1);
+                            }
+                            y = y.plus(1);
+                        }
+                        z = z.plus(1);
+                    }
+                }
+                bx = bx.plus(1);
+            }
+            by = by.plus(1);
+        }
+        bz = bz.plus(1);
+    }
+    (nv, nf)
+}
+
+/// Sparse counterpart of `surface_net`: visits only active blocks in (z, by, bx, ly, lx) order,
+/// reusing the 2-slice `ids` ring buffer.
+#[inline(never)]
+fn sparse_surface_net(grid: &SparseGrid, rim: Real) -> BoxMesh {
+    let (nv, nf) = sparse_count_net(grid);
+    let mut out = Mesh::new();
+    out.verts = room(nv);
+    out.faces = room(nf);
+    let dx = grid.dims[0];
+    let slice = dx.times(grid.dims[1]);
+    let mut ids = filled32(slice.times(2), 0);
+    let unit = [vf(1.0, 0.0, 0.0), vf(0.0, 1.0, 0.0), vf(0.0, 0.0, 1.0)];
+
+    let mut bz = 0usize;
+    while bz < grid.bdims[2] {
+        let z0 = bz << 3;
+        let z1 = (z0.plus(8)).min(grid.dims[2].minus(1));
+        let mut z = z0;
+        while z < z1 {
+            let cur_z = (z & 1).times(slice);
+            let prev_z = if z > 0 { ((z.minus(1)) & 1).times(slice) } else { 0 };
+            let mut by = 0usize;
+            while by < grid.bdims[1] {
+                let y0 = by << 3;
+                let y1 = (y0.plus(8)).min(grid.dims[1].minus(1));
+                let row_bi = bz.times(grid.bstep[2]).plus(by.times(grid.bstep[1]));
+                let mut bx = 0usize;
+                while bx < grid.bdims[0] {
+                    let blk = *grid.dir.at(row_bi.plus(bx));
+                    if blk == SPARSE_EMPTY { bx = bx.plus(1); continue; }
+                    let blk = blk as usize;
+                    let x0 = bx << 3;
+                    let x1 = (x0.plus(8)).min(grid.dims[0].minus(1));
+                    let mut y = y0;
+                    while y < y1 {
+                        let row_cur = cur_z.plus(y.times(dx));
+                        let row_prev_z = prev_z.plus(y.times(dx));
+                        let mut x = x0;
+                        while x < x1 {
+                            if grid.cell_uniform(blk, x, y, z) {
+                                x = x.plus(1);
+                                continue;
+                            }
+                            let mut sum = V3::zero();
+                            let mut n = 0usize;
+                            let id = out.verts.len().u32();
+                            let mut edge = 0usize;
+                            while edge < 12 {
+                                let axis = edge / 4;
+                                let corner = edge % 4;
+                                edge = edge.plus(1);
+                                let b = (axis + 1) % 3;
+                                let c = (axis + 2) % 3;
+                                let mut ci = [x, y, z];
+                                if corner == 1 || corner == 3 { ci[b] = ci[b].plus(1); }
+                                if corner >= 2 { ci[c] = ci[c].plus(1); }
+                                let mut cj = ci;
+                                cj[axis] = cj[axis].plus(1);
+                                let inside = grid.vote_at(ci[0], ci[1], ci[2]) >= 2;
+                                if inside == (grid.vote_at(cj[0], cj[1], cj[2]) >= 2) { continue; }
+                                let di = grid.dist_at(ci[0], ci[1], ci[2]).f64();
+                                let dj = grid.dist_at(cj[0], cj[1], cj[2]).f64();
+                                let denom = di + dj;
+                                let t = if denom > 0.0 { clamp(rl(di / denom), rim, 1.0 - rim) } else { rl(0.5) };
+                                let mut pt = unit.at(axis).mul(t);
+                                if corner == 1 || corner == 3 { pt = pt.add(*unit.at(b)); }
+                                if corner >= 2 { pt = pt.add(*unit.at(c)); }
+                                sum = sum.add(pt);
+                                n = n.plus(1);
+                                if corner == 0 {
+                                    let (r, s, q) = if axis == 0 && y > 0 && z > 0 {
+                                        (
+                                            *ids.at(row_prev_z.minus(dx).plus(x)),
+                                            *ids.at(row_prev_z.plus(x)),
+                                            *ids.at(row_cur.minus(dx).plus(x)),
+                                        )
+                                    } else if axis == 1 && x > 0 && z > 0 {
+                                        (
+                                            *ids.at(row_prev_z.plus(x.minus(1))),
+                                            *ids.at(row_cur.plus(x.minus(1))),
+                                            *ids.at(row_prev_z.plus(x)),
+                                        )
+                                    } else if axis == 2 && x > 0 && y > 0 {
+                                        (
+                                            *ids.at(row_cur.minus(dx).plus(x.minus(1))),
+                                            *ids.at(row_cur.minus(dx).plus(x)),
+                                            *ids.at(row_cur.plus(x.minus(1))),
+                                        )
+                                    } else {
+                                        continue;
+                                    };
+                                    if inside { out.quad(r, s, id, q); } else { out.quad(q, id, s, r); }
+                                }
+                            }
+                            *ids.at_mut(row_cur.plus(x)) = out.add_vert(grid_point(x, y, z).add(sum.mul(rl(1.0) / n.u32().f64())));
+                            x = x.plus(1);
+                        }
+                        y = y.plus(1);
+                    }
+                    bx = bx.plus(1);
+                }
+                by = by.plus(1);
+            }
+            z = z.plus(1);
+        }
+        bz = bz.plus(1);
+    }
+    discard(ids);
+    out
+}
+
+/// Direct watertightness check on a pure quad mesh without triangulating (avoids `tri_mesh()` memory).
+#[inline(never)]
+fn quad_watertight(m: &Mesh) -> bool {
+    let nv = m.verts.len();
+    let nf = m.faces.len();
+    if nv == 0 || nf == 0 || nv > 0x3fff_ffff { return false; }
+    let mut end: Vec<u32> = filled32(nv.plus(1), 0);
+    for f in &m.faces {
+        if f.len() != 4 {
+            discard(end);
+            return false;
+        }
+        let (a, b, c, d) = (*f.at(0), *f.at(1), *f.at(2), *f.at(3));
+        if a == b || b == c || c == d || d == a || a == c || b == d
+            || a.max(b).max(c).max(d) as usize >= nv
+        {
+            discard(end);
+            return false;
+        }
+        for v in [a, b, c, d] {
+            let k = (v as usize).plus(1);
+            *end.at_mut(k) = end.at(k).plus(1);
+        }
+    }
+    for v in 0..nv {
+        calm();
+        *end.at_mut(v.plus(1)) = end.at(v.plus(1)).plus(*end.at(v));
+    }
+    let mut at: Vec<(u32, u32)> = filled(nf.times(4), (0, 0));
+    for f in &m.faces {
+        let (a, b, c, d) = (*f.at(0), *f.at(1), *f.at(2), *f.at(3));
+        for (v, x) in [(a, (b, d)), (b, (c, a)), (c, (d, b)), (d, (a, c))] {
+            let e = *end.at(v as usize) as usize;
+            *at.at_mut(e) = x;
+            *end.at_mut(v as usize) = e.plus(1).u32_in();
+        }
+    }
+    let mut seen: Vec<u32> = filled32(nv, 0);
+    let mut lo = 0usize;
+    let mut ok = true;
+    for v in 0..nv {
+        let hi = *end.at(v) as usize;
+        let mark = v.times(2).plus(1).u32_in();
+        let mut i = lo;
+        while i < hi {
+            let x = (*at.at(i)).0 as usize;
+            if *seen.at(x) == mark { ok = false; break; }
+            *seen.at_mut(x) = mark;
+            i = i.plus(1);
+        }
+        if !ok { break; }
+        i = lo;
+        while i < hi {
+            let x = (*at.at(i)).1 as usize;
+            if *seen.at(x) != mark { ok = false; break; }
+            *seen.at_mut(x) = mark.plus(1);
+            i = i.plus(1);
+        }
+        if !ok { break; }
+        lo = hi;
+    }
+    discard(end);
+    free!(at);
+    discard(seen);
+    ok
+}
+
+/// Signed volume and total surface area directly on a quad mesh (zero allocations, no `tri_mesh()`).
+#[inline(never)]
+fn quad_vol_area(m: &Mesh) -> (Real, Real) {
+    let o = m.verts.first().map_or(V3::zero(), |p| *p);
+    let mut vol = rl(0.0);
+    let mut area = rl(0.0);
+    for f in &m.faces {
+        let p0 = *m.verts.at(*f.at(0) as usize);
+        let p1 = *m.verts.at(*f.at(1) as usize);
+        let p2 = *m.verts.at(*f.at(2) as usize);
+        let p3 = *m.verts.at(*f.at(3) as usize);
+        let e01 = p1.sub(p0);
+        let e02 = p2.sub(p0);
+        let e03 = p3.sub(p0);
+        let c1 = e01.cross(e02);
+        let c2 = e02.cross(e03);
+        vol += p0.sub(o).dot(c1.add(c2));
+        area += (c1.len() + c2.len()) * 0.5;
+    }
+    (vol / 6.0, area)
+}
+
+/// Sparse 8x8x8 remesh path for fine grids (`max(dims) > 132`, up to `516`).
+#[inline(never)]
+fn remesh_sparse(
+    m: &Mesh,
+    dims: [usize; 3],
+    h: Real,
+    center: V3,
+    shift: V3,
+    mut tris: Vec<(V3, V3, V3)>,
+    closed: bool,
+    warn: &mut Vec<String>,
+) -> Result<BoxMesh, Fail> {
+    let mut grid = SparseGrid::new(dims);
+    let mut simple = true;
+    let mut a = 0;
+    while a < 3 {
+        if !sparse_voxel_sweep(&tris, a, &mut grid)? { simple = false; }
+        a = a.up();
+    }
+    sparse_reconcile(&mut grid)?;
+    if !sparse_separate_cells(&mut grid)? {
+        let_go(grid);
+        free!(tris);
+        return Err(m!("remesh: ambiguous cells, try a smaller voxel_size").fail());
+    }
+    let mut thin = closed && !sparse_sampled(&tris, &grid);
+    let mut out = sparse_surface_net(&grid, rl(0.2));
+    let_go(grid);
+    if out.faces.is_empty() || !quad_watertight(&out) {
+        free!(tris);
+        let_go(out);
+        return Err(m!("remesh: no closed surface at this voxel size, try a smaller voxel_size").fail());
+    }
+    for p in out.verts.iter_mut() { *p = p.sub(shift); }
+    if simple && closed {
+        let mut target = rl(0.0);
+        for (a, b, c) in &tris {
+            target += a.sub(shift).dot(b.sub(shift).cross(c.sub(shift)));
+        }
+        let target = target.abs() / 6.0;
+        free!(tris);
+        let mut normals: Vec<[f32; 3]> = filled(out.verts.len(), [0.0f32; 3]);
+        for f in &out.faces {
+            let unit = out.face_normal(f);
+            let ux = unit.x.to_f32();
+            let uy = unit.y.to_f32();
+            let uz = unit.z.to_f32();
+            for i in f {
+                let n = normals.at_mut(*i as usize);
+                n[0] += ux;
+                n[1] += uy;
+                n[2] += uz;
+            }
+        }
+        let mut budget = rl(0.45);
+        let mut iter = 0;
+        while iter < 4 && budget > rl(1e-7) {
+            let (volume, area) = quad_vol_area(&out);
+            thin = thin || iter == 0 && volume > target * 2.0;
+            let delta = clamp((target - volume) / area, -budget, budget);
+            if delta.abs() < rl(1e-7) { break; }
+            for i in 0..out.verts.len() {
+                let n = *normals.far(i);
+                let nv = vf(f64::from(n[0]), f64::from(n[1]), f64::from(n[2])).norm();
+                *out.verts.at_mut(i) = out.verts.far(i).add(nv.mul(delta));
+            }
+            budget = budget - delta.abs();
+            iter += 1;
+        }
+        free!(normals);
+    } else {
+        free!(tris);
+    }
+    out.look_of(m);
+    for p in out.verts.iter_mut() { *p = p.mul(h).add(center); }
+    if thin {
+        warn.put(cat!(m!("remesh: what is thinner than a voxel is lost or swollen")));
+    }
+    Ok(out)
+}
+
+/// Surface Nets in voxel coordinates. Cap the longest axis at 512 samples (dense up to 128,
+/// sparse 8x8x8 tiled above 128). Warns of a voxel size raised to that cap, and of thin parts.
 pub fn remesh(m: &Mesh, size: Real, warn: &mut Vec<String>) -> Result<BoxMesh, Fail> {
     let (lo, hi) = m.bbox();
     let span = hi.sub(lo);
     let diag = span.len();
     if !size.is_finite() || size < rl(0.0) { return Err(m!("remesh: voxel_size must be finite and nonnegative").fail()); }
     if !diag.is_finite() || diag <= rl(0.0) || m.faces.is_empty() { return Err(m!("remesh: needs a nonempty part").fail()); }
-    let h = if size == rl(0.0) { diag / 28.0 } else { voxel(size, span.max_comp(), warn) };
+    let h = if size == rl(0.0) { diag / 28.0 } else { remesh_voxel(size, span.max_comp(), warn) };
     if !(rl(1.0) / h).is_finite() || h > diag { return Err(m!("remesh: voxel size out of range").fail()); }
     // Centre the lattice, rounding half-cell ties down. Two empty samples
     // on either side keep the net away from row and slice boundaries.
     let count = |d: Real| fmax(rl(1.0), (d / h + 0.499999999).floor()).to_usize().plus(4);
     let dims = [count(span.x), count(span.y), count(span.z)];
-    let step = [1usize, dims[0], dims[0].times(dims[1])];
-    let n = step[2].times(dims[2]);
-    let mut votes = filled(n, 0u8);
-    let mut dist = filled(n, rl(1.0));
     let center = lo.add(span.mul(rl(0.5)));
     let origin = grid_point(dims[0], dims[1], dims[2]).sub(V3::splat(rl(1.0))).mul(rl(0.5));
     // Move the sample lattice off shared diagonals and vertices.
@@ -2949,6 +3923,13 @@ pub fn remesh(m: &Mesh, size: Real, warn: &mut Vec<String>) -> Result<BoxMesh, F
     let mut tris = tri_list(m);
     let closed = is_watertight(m) || cap_openings(m, &mut tris);
     for t in tris.iter_mut() { *t = (grid(t.0), grid(t.1), grid(t.2)); }
+    if dims[0].max(dims[1]).max(dims[2]) > 132 {
+        return remesh_sparse(m, dims, h, center, shift, tris, closed, warn);
+    }
+    let step = [1usize, dims[0], dims[0].times(dims[1])];
+    let n = step[2].times(dims[2]);
+    let mut votes = filled(n, 0u8);
+    let mut dist = filled(n, rl(1.0));
     // Majority vote keeps a hole parallel to one ray from extending a whole row.
     let mut simple = true;
     let mut a = 0;
