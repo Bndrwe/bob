@@ -482,9 +482,7 @@ fn inputs(src: &str) -> Vec<PathBuf> {
                     }
                     if i < bytes.len() {
                         let s = &line[start..i];
-                        if s.len() <= 400
-                            && WATCHED_EXTS.iter().any(|x| s.len() > x.len() && s.as_bytes()[s.len() - x.len()..].eq_ignore_ascii_case(x.as_bytes()))
-                        {
+                        if WATCHED_EXTS.iter().any(|x| s.len() > x.len() && s.as_bytes()[s.len() - x.len()..].eq_ignore_ascii_case(x.as_bytes())) {
                             let p = PathBuf::from(s);
                             if !v.contains(&p) {
                                 v.push(p);
@@ -570,16 +568,18 @@ fn status(text: &str, error: bool) {
     unsafe { view_status(c.as_ptr(), error as i32) };
 }
 
-fn load(path: &Path, o: &Opts) -> (Option<String>, Result<Interp, Fail>) {
-    let src = match read_script(&path.to_string_lossy(), &[String::new(), String::new()]) {
-        Ok(s) => s,
-        Err(e) => return (None, Err(e)),
-    };
+fn eval_script(src: &str, o: &Opts) -> Result<Interp, Fail> {
     let mut it = Interp::new();
-    let r = eval_loaded(&mut it, &src, o, Real(0.0), 1, 30)
-        .and_then(|_| prepare_frame(&mut it, &src, o, Real(0.0), 1, 30, false))
-        .map(|_| it);
-    (Some(src), r)
+    eval_loaded(&mut it, src, o, Real(0.0), 1, 30)?;
+    prepare_frame(&mut it, src, o, Real(0.0), 1, 30, false)?;
+    Ok(it)
+}
+
+fn watch_from(path: &Path, src: &str, script_stamp: (Option<SystemTime>, u64)) -> (Vec<PathBuf>, Vec<(Option<SystemTime>, u64)>) {
+    let watched: Vec<PathBuf> = std::iter::once(path.to_path_buf()).chain(inputs(src)).collect();
+    let mut seen = stamps(&watched);
+    seen[0] = script_stamp;
+    (watched, seen)
 }
 
 /// Frame budget while the camera moves (30 fps), and the length of each refining pass once it
@@ -675,13 +675,13 @@ fn render_loop(path: PathBuf, o: Opts) {
             }
             let now = stamps(&watched);
             if forced || now != seen {
+                let script_stamp = now[0];
                 seen = now;
                 let t0 = Instant::now();
-                let (src, loaded) = load(&path, &o);
-                if let Some(src) = &src {
-                    watched = std::iter::once(path.clone()).chain(inputs(src)).collect();
-                    seen = stamps(&watched);
-                }
+                let loaded = read_script(&path.to_string_lossy(), &[String::new(), String::new()]).and_then(|src| {
+                    (watched, seen) = watch_from(&path, &src, script_stamp);
+                    eval_script(&src, &o)
+                });
                 match loaded {
                     Ok(it) => {
                         let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -835,15 +835,31 @@ l = load("after_unclosed.png")
     }
 
     #[test]
-    fn load_returns_script_source_even_when_loaded_asset_is_missing() {
+    fn inputs_watches_long_paths_without_truncation() {
+        let long_path = format!("{}mesh.obj", "nested_dir/".repeat(42));
+        assert!(long_path.len() > 450);
+        let src = format!("a = load(\"{long_path}\")\n");
+        assert_eq!(inputs(&src), vec![PathBuf::from(long_path)]);
+    }
+
+    #[test]
+    fn watch_from_preserves_pre_read_script_stamp_and_watches_missing_assets() {
         let dir = std::env::temp_dir().join(format!("bob-view-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("missing_asset.pipe");
-        std::fs::write(&script, "m = load(\"not_there_yet.glb\")\n").unwrap();
+        let old_src = "m = load(\"not_there_yet.glb\")\n";
+        std::fs::write(&script, old_src).unwrap();
+        let before = stamps(&[script.clone()])[0];
         let o = parse_opts(&vec!["bob".to_owned(), "eval".to_owned(), script.to_string_lossy().into_owned()], 2).unwrap();
-        let (src, res) = load(&script, &o);
+        let (watched, seen) = watch_from(&script, old_src, before);
+        let res = eval_script(old_src, &o);
+        // Simulate a newer save landing while the old evaluation was running and failed.
+        std::fs::write(&script, "m = box(1)\n# longer updated script\n").unwrap();
+        let after = stamps(&watched);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(res.is_err());
-        assert_eq!(inputs(&src.expect("script source should still be returned")), vec![PathBuf::from("not_there_yet.glb")]);
+        assert_eq!(watched, vec![script, PathBuf::from("not_there_yet.glb")]);
+        assert_eq!(seen[0], before);
+        assert_ne!(after, seen);
     }
 }
