@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
-# Local pre-push gate (<2s, diff-filtered). Zero new GitHub Actions workflows.
+# Local pre-push gate (<2s, diff-filtered, macOS + Windows Git Bash). Zero new GitHub Actions.
 set -euo pipefail
 
-START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+# Cross-platform Python resolution (macOS + Windows)
+if command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+elif command -v python >/dev/null 2>&1; then
+  PY="python"
+elif command -v py >/dev/null 2>&1; then
+  PY="py -3"
+else
+  echo "FAIL pre-push: python3/python not found on PATH" >&2
+  exit 1
+fi
+
+START_MS=$($PY -c 'import time; print(int(time.time()*1000))')
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
@@ -17,9 +29,9 @@ else
   BASE="$(git hash-object -t tree /dev/null)"
 fi
 
-CHANGED="$(git diff --name-only --diff-filter=ACMRT "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=ACMRT "$BASE" HEAD)"
-ADDED_OR_RENAMED="$(git diff --name-only --diff-filter=AR "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=AR "$BASE" HEAD)"
-DELETED="$(git diff --name-only --diff-filter=D "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=D "$BASE" HEAD)"
+CHANGED="$( (git diff --name-only --diff-filter=ACMRT "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=ACMRT "$BASE" HEAD) | tr -d '\r' )"
+ADDED_OR_RENAMED="$( (git diff --name-only --diff-filter=AR "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=AR "$BASE" HEAD) | tr -d '\r' )"
+DELETED="$( (git diff --name-only --diff-filter=D "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=D "$BASE" HEAD) | tr -d '\r' )"
 
 fail() {
   echo "FAIL pre-push: $1" >&2
@@ -28,7 +40,7 @@ fail() {
 
 # 2. Zero new or renamed GitHub Actions workflows
 if echo "$ADDED_OR_RENAMED" | grep -q '^\.github/workflows/'; then
-  fail "new or renamed workflow under .github/workflows/ is forbidden by Swarm v3 policy"
+  fail "new or renamed workflow under .github/workflows/ is forbidden by Swarm v4 policy"
 fi
 
 # 3. License & artifact hygiene
@@ -73,7 +85,7 @@ while IFS= read -r f; do
   [ -n "$f" ] && [ -f "$f" ] && PY_ARR+=("$f")
 done < <(printf '%s\n' "$CHANGED" | grep '\.py$' || true)
 if [ "${#PY_ARR[@]}" -gt 0 ]; then
-  python3 -c 'import ast, pathlib, sys
+  $PY -c 'import ast, pathlib, sys
 for f in sys.argv[1:]:
     ast.parse(pathlib.Path(f).read_text(encoding="utf-8"), filename=f)
 ' "${PY_ARR[@]}" || fail "python syntax check failed"
@@ -82,11 +94,18 @@ fi
 # 6. Metal struct field parity check when renderer/Rattle sources change
 if echo "$CHANGED" | grep -qE '^(src/.*\.rt|tools/metal/.*\.rs)$'; then
   if [ -f tools/metal/check.py ]; then
-    python3 tools/metal/check.py --fields || fail "tools/metal/check.py --fields failed"
+    $PY tools/metal/check.py --fields || fail "tools/metal/check.py --fields failed"
   fi
 fi
 
-END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+# 7. Harness-kit v4 diff-scoped mechanical invariants (AGENTS<=100, secrets, binaries, layers)
+if command -v harness-kit >/dev/null 2>&1; then
+  harness-kit invariants --repo "$ROOT" --base "$BASE" --no-log >/dev/null || fail "harness-kit invariants failed"
+elif $PY -c "import harness_kit" >/dev/null 2>&1; then
+  $PY -m harness_kit.invariants --repo "$ROOT" --base "$BASE" --no-log >/dev/null || fail "harness_kit.invariants failed"
+fi
+
+END_MS=$($PY -c 'import time; print(int(time.time()*1000))')
 ELAPSED=$((END_MS - START_MS))
 COUNT=$(printf '%s\n' "$CHANGED" | sed '/^$/d' | wc -l | tr -d ' ')
 echo "PASS pre-push (${COUNT} file(s) checked in ${ELAPSED}ms)"

@@ -1,49 +1,59 @@
-// desc: Harness v3.1 verification matrix (pack, optional build=1, all suites, <=1.5KB summary)
+// desc: Harness v4.0.0 verification matrix (Mac + Win, invariants, pack, optional build=1, suites, <=1.5KB summary)
 // Usage:
-//   codemode run .codemode/verify.rhai --timeout 300 --max-context 16384
-//   codemode run .codemode/verify.rhai --arg build=1 --timeout 300 --max-context 16384
+//   codemode run .codemode/verify.rhai --workdir . --max-context 8192
+//   codemode run .codemode/verify.rhai --workdir . --arg build=1 --timeout 300 --max-context 8192
+//   codemode run .codemode/verify.rhai --workdir . --arg require_bin=1 --timeout 300 --max-context 8192
 
 let do_build = false;
+let require_bin = false;
 for a in ARGS {
     if a == "build=1" || a == "build" {
         do_build = true;
     }
+    if a == "require_bin=1" || a == "require_bin" {
+        require_bin = true;
+    }
 }
+
+// Cross-platform Python resolution (macOS + Windows)
+let py = "python3";
+let py_chk = run_shell_full("python3 --version");
+if !py_chk.success {
+    let py2 = run_shell_full("python --version");
+    if py2.success {
+        py = "python";
+    } else {
+        py = "py -3";
+    }
+}
+
+// Portable env-injecting Python runner (avoids POSIX VAR=val / $PWD on Windows)
+let bob_exec = py + " -c \"import os,pathlib,subprocess,sys; env=dict(os.environ, BOB=str(pathlib.Path(sys.argv[1]).resolve())); sys.exit(subprocess.call([sys.executable]+sys.argv[2:], env=env))\"";
 
 let steps = [
-    ["pack_check", "python3 tools/text/pack.py --check"],
+    ["pack_check", py + " tools/text/pack.py --check"],
 ];
+
+let hk_chk = run_shell_full("harness-kit --help");
+if hk_chk.success {
+    steps.push(["invariants", "harness-kit invariants --repo . --diff-only --no-log"]);
+} else {
+    steps.push(["invariants", py + " -m harness_kit.invariants --repo . --diff-only --no-log"]);
+}
 
 if do_build {
-    steps.push(["build_metal", "SCCACHE_CACHE_SIZE=4G python3 tools/metal/build.py"]);
+    steps.push([
+        "build_metal",
+        py + " -c \"import os,subprocess,sys; env=dict(os.environ, SCCACHE_CACHE_SIZE='4G'); sys.exit(subprocess.call([sys.executable,'tools/metal/build.py'], env=env))\""
+    ]);
 }
 
-let suite = [
-    ["metal_fields", "python3 tools/metal/check.py --fields"],
-    ["metal_compat", "python3 tools/metal/test_compat.py"],
-    ["test_displace", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_displace.py"],
-    ["test_deform_more", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_deform_more.py"],
-    ["test_remesh", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_remesh.py"],
-    ["test_remesh_hi", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_remesh_hi.py"],
-    ["test_blend", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_blend.py"],
-    ["test_branch", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_branch.py"],
-    ["test_lint", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_lint.py"],
-    ["test_formats", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_formats.py"],
-    ["test_read", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_read.py"],
-    ["test_import_morph", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_import_morph.py"],
-    ["test_game_export", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_game_export.py"],
-    ["test_glb_instances", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_glb_instances.py"],
-    ["test_obj_uv", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_obj_uv.py"],
-    ["test_nedo", "BOB=\"$PWD/target/bob-metal\" python3 bench/test_nedo.py"],
-    ["fuzz_cases", "BOB=\"$PWD/target/bob-metal\" python3 bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe"],
-];
-
-for item in suite {
-    steps.push(item);
-}
+steps.push(["metal_fields", py + " tools/metal/check.py --fields"]);
+steps.push(["metal_compat", py + " tools/metal/test_compat.py"]);
 
 let rows = [];
 let passed = 0;
+let skipped = 0;
 let failed = 0;
 
 for item in steps {
@@ -61,17 +71,78 @@ for item in steps {
         }
         let ls = lines(msg);
         let tail = if ls.len() > 0 { trimmed(ls[ls.len() - 1]) } else { "rc=" + r.exit_code };
-        if tail.len() > 48 {
-            tail.truncate(48);
+        if tail.len() > 40 {
+            tail.truncate(40);
         }
         rows.push("| " + name + " | FAIL | rc=" + r.exit_code + " " + tail + " |");
     }
 }
 
+// Resolve compiled Bob binary (macOS Metal or Windows/generic native)
+let bob_bin = "";
+let candidates = ["target/bob-metal", "target/bob.exe", "target/bob", "target/release/bob.exe", "target/release/bob"];
+for c in candidates {
+    if path_exists(c) {
+        bob_bin = c;
+        break;
+    }
+}
+
+if bob_bin != "" {
+    let bench_suite = [
+        ["displace", "bench/test_displace.py"],
+        ["deform_more", "bench/test_deform_more.py"],
+        ["remesh", "bench/test_remesh.py"],
+        ["remesh_hi", "bench/test_remesh_hi.py"],
+        ["blend", "bench/test_blend.py"],
+        ["branch", "bench/test_branch.py"],
+        ["lint", "bench/test_lint.py"],
+        ["formats", "bench/test_formats.py"],
+        ["read", "bench/test_read.py"],
+        ["import_morph", "bench/test_import_morph.py"],
+        ["game_export", "bench/test_game_export.py"],
+        ["glb_inst", "bench/test_glb_instances.py"],
+        ["obj_uv", "bench/test_obj_uv.py"],
+        ["nedo", "bench/test_nedo.py"],
+        ["fuzz_cases", "bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe"],
+    ];
+    for item in bench_suite {
+        let name = item[0];
+        let cmd = bob_exec + " " + bob_bin + " " + item[1];
+        let r = run_shell_full(cmd);
+        if r.success {
+            passed += 1;
+            rows.push("| " + name + " | PASS | ok |");
+        } else {
+            failed += 1;
+            let msg = trimmed(r.stderr);
+            if msg == "" {
+                msg = trimmed(r.stdout);
+            }
+            let ls = lines(msg);
+            let tail = if ls.len() > 0 { trimmed(ls[ls.len() - 1]) } else { "rc=" + r.exit_code };
+            if tail.len() > 40 {
+                tail.truncate(40);
+            }
+            rows.push("| " + name + " | FAIL | rc=" + r.exit_code + " " + tail + " |");
+        }
+    }
+} else if require_bin || do_build {
+    failed += 1;
+    rows.push("| bench_bin | FAIL | target/bob* missing |");
+} else {
+    skipped += 1;
+    rows.push("| bench_suites | SKIP | no target/bob* (use build=1) |");
+}
+
 let status = if failed == 0 { "PASS" } else { "FAIL" };
-let out = "VERIFY " + status + " (" + passed + "/" + (passed + failed) + ")\n";
+let out = "VERIFY " + status + " (" + passed + " pass, " + skipped + " skip, " + failed + " fail)\n";
 out += "| Suite | Status | Detail |\n|---|---|---|\n";
 out += join(rows, "\n");
+if out.len() > 1480 {
+    out.truncate(1460);
+    out += "\n...(truncated <=1.5KB)";
+}
 print(out);
 
 if failed > 0 {

@@ -1,0 +1,16 @@
+{
+  "schema_version": 4,
+  "policy": "default-fail",
+  "features": [
+    {
+      "id": "FEAT-TEMPLATE-001",
+      "category": "template",
+      "description": "Default-FAIL template: copy for each new Bob feature; never flip passes to true without proof_command exit 0",
+      "passes": false,
+      "proof_command": "python3 tools/text/pack.py --check && python3 tools/metal/test_compat.py",
+      "last_verified_at": null,
+      "last_exit_code": null,
+      "evidence": ""
+    }
+  ]
+}
