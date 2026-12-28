@@ -4011,3 +4011,184 @@ fn sampled(tris: &Vec<(V3, V3, V3)>, step: &[usize; 3], votes: &Vec<u8>) -> bool
     }
     true
 }
+
+#[inline(never)]
+fn finite_v3(v: V3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// Moves each vertex of `m` toward `target` (`v + weight * (t - v)`) or by `deltas`
+/// (`v + weight * d`), preserving faces and UVs.
+#[inline(never)]
+pub fn morph(m: &mut Mesh, target: Option<&Mesh>, deltas: &[V3], weight: Real) -> Result<(), Fail> {
+    if !weight.is_finite() {
+        return Err(m!("morph: weight must be finite").fail());
+    }
+    let n = m.verts.len();
+    let src = match target {
+        Some(t) => t.verts.as_slice(),
+        None => deltas,
+    };
+    let is_mesh = target.is_some();
+    if n != src.len() {
+        return Err(words!(m!("morph: vertex count mismatch: "), n, w!(" vs "), src.len()));
+    }
+    for i in 0..n {
+        calm();
+        let v = *m.verts.at(i);
+        let s = *src.at(i);
+        let d = if is_mesh { s.sub(v) } else { s };
+        let out = v.add(d.mul(weight));
+        if !(finite_v3(s) && finite_v3(out)) {
+            return Err(m!("morph: non-finite vertex or delta").fail());
+        }
+    }
+    m.hold();
+    for i in 0..n {
+        calm();
+        let v = *m.verts.at(i);
+        let s = *src.at(i);
+        let d = if is_mesh { s.sub(v) } else { s };
+        *m.verts.at_mut(i) = v.add(d.mul(weight));
+    }
+    m.drape(None);
+    Ok(())
+}
+
+/// Point on triangle `(a, b, c)` closest to `p` (Voronoi regions).
+#[inline(never)]
+fn closest_tri_point(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    let ab = b.sub(a);
+    let ac = c.sub(a);
+    let ap = p.sub(a);
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= rl(0.0) && d2 <= rl(0.0) {
+        return a;
+    }
+    let bp = p.sub(b);
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= rl(0.0) && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= rl(0.0) && d1 >= rl(0.0) && d3 <= rl(0.0) {
+        return a.add(ab.mul(d1 / (d1 - d3)));
+    }
+    let cp = p.sub(c);
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= rl(0.0) && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= rl(0.0) && d2 >= rl(0.0) && d6 <= rl(0.0) {
+        return a.add(ac.mul(d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= rl(0.0) && (d4 - d3) >= rl(0.0) && (d5 - d6) >= rl(0.0) {
+        return b.add(c.sub(b).mul((d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let denom = rl(1.0) / (va + vb + vc);
+    a.add(ab.mul(vb * denom)).add(ac.mul(vc * denom))
+}
+
+/// Closest point and outward unit normal on `host` to `at` (O(T) with per-triangle bbox skip).
+#[inline(never)]
+fn closest_surface(host: &Mesh, at: V3) -> Result<(V3, V3), Fail> {
+    let (mut vs, mut ts) = host.tri_mesh();
+    let mut best_d2 = rl(f64::INFINITY);
+    let mut best_q = V3::zero();
+    let mut best_n = AXES[2];
+    let mut tie_n = V3::zero();
+    let mut found = false;
+    for t in &ts {
+        calm();
+        let a = *vs.at(t[0] as usize);
+        let b = *vs.at(t[1] as usize);
+        let c = *vs.at(t[2] as usize);
+        let n_raw = tri_normal(a, b, c);
+        if n_raw.len2() <= rl(1e-24) {
+            continue;
+        }
+        let tmin = a.min(b).min(c);
+        let tmax = a.max(b).max(c);
+        let dx = fmax(rl(0.0), fmax(tmin.x - at.x, at.x - tmax.x));
+        let dy = fmax(rl(0.0), fmax(tmin.y - at.y, at.y - tmax.y));
+        let dz = fmax(rl(0.0), fmax(tmin.z - at.z, at.z - tmax.z));
+        if found && dx * dx + dy * dy + dz * dz > best_d2 + 1e-12 {
+            continue;
+        }
+        let q = closest_tri_point(at, a, b, c);
+        let d2 = q.sub(at).len2();
+        let n_u = n_raw.norm();
+        if !found || d2 < best_d2 - 1e-12 {
+            best_d2 = d2;
+            best_q = q;
+            best_n = n_u;
+            tie_n = n_u;
+            found = true;
+        } else if d2 <= best_d2 + 1e-12 {
+            tie_n = tie_n.add(n_u);
+        }
+    }
+    free!(vs, ts);
+    if !found {
+        return Err(m!("attach: host mesh has no valid triangles").fail());
+    }
+    let n = if tie_n.len2() > rl(1e-12) { tie_n.norm() } else { best_n };
+    Ok((best_q, n))
+}
+
+/// Snaps `m` onto `host`'s closest surface point (or rig/pose frame `qn`), aligning `+Z` to normal
+/// when `align_normal` is set, applying local `rot`, and placing `anchor` at `q + n * offset`.
+#[inline(never)]
+pub fn attach(m: &mut Mesh, host: Option<&Mesh>, at: Option<V3>, qn: (V3, V3), anchor: usize, align_normal: bool, offset: Real, rot: V3) -> Result<(), Fail> {
+    let (q, n) = match host {
+        Some(h) => {
+            if h.faces.is_empty() {
+                return Err(m!("attach: host mesh is empty").fail());
+            }
+            let target = match at {
+                Some(p) => p,
+                None => {
+                    let (lo, hi) = h.bbox();
+                    v3((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, hi.z)
+                }
+            };
+            closest_surface(h, target)?
+        }
+        None => (qn.0, qn.1.norm()),
+    };
+    let a = if m.verts.is_empty() || anchor == 3 {
+        V3::zero()
+    } else {
+        let (lo, hi) = m.bbox();
+        let (cx, cy) = ((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5);
+        match anchor {
+            0 => v3(cx, cy, lo.z),
+            1 => v3(cx, cy, (lo.z + hi.z) * 0.5),
+            2 => v3(cx, cy, hi.z),
+            _ => V3::zero(),
+        }
+    };
+    let basis = if align_normal {
+        let ez = n.norm();
+        let ey = perp(ez);
+        let ex = ey.cross(ez);
+        Mat {
+            m: [
+                ex.x, ey.x, ez.x, rl(0.0),
+                ex.y, ey.y, ez.y, rl(0.0),
+                ex.z, ey.z, ez.z, rl(0.0),
+            ],
+        }
+    } else {
+        Mat::ident()
+    };
+    let dest = q.add(n.mul(offset));
+    let xf = Mat::translate(dest).mul(&basis).mul(&Mat::euler_deg(rot)).mul(&Mat::translate(a.neg()));
+    m.turn(&xf);
+    Ok(())
+}
