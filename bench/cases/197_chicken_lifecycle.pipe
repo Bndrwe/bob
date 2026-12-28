@@ -1,0 +1,60 @@
+# Agnostic Wave 5+6 Proof: Chicken Lifecycle (age=0.0 -> 0.5 -> 1.0); 0 species code in src/
+# check: all *
+
+def _eye(r,x,y,z,rz,sd)=sphere(r,segs=12,rings=8,at=(x,y,z))|pbr_tex("iris",256,8,sd,"#e8941e","#1a0902",0.02,0.1)|rot(rx=70,rz=rz,origin=(x,y,z))
+
+def _leg(sx,s,lh)=join(
+ tube([(sx,0.008*s,0.007*s),(sx,0.032*s,lh*0.56),(sx,0.004*s,lh+0.034*s)],[0.0075*s,0.0088*s,0.015*s],segs=8),
+ tube([(sx,0.008*s,0.005*s),(sx,-0.070*s,0.004*s)],[0.006*s,0.0032*s],segs=8),
+ tube([(sx,0.008*s,0.005*s),(sx+0.034*s,-0.054*s,0.004*s)],[0.0052*s,0.0028*s],segs=8),
+ tube([(sx,0.008*s,0.005*s),(sx-0.026*s,-0.056*s,0.004*s)],[0.0052*s,0.0028*s],segs=8),
+ tube([(sx,0.010*s,0.005*s),(sx,0.054*s,0.004*s)],[0.0055*s,0.003*s],segs=8))|mirror(x)
+
+def _fp(w,h,sd,c1,c2,rgh)=revolve([(0,0),(w*0.88,h*0.26),(w*0.76,h*0.68),(0,h)],segs=4)|scale(0.86,0.22,1)|smooth(50)|pbr_tex("fibers",256,12,sd,c1,c2,rgh,0.45)
+
+def _body(a,s,bz,hy,hz,hr,ox)=(icosphere(0.062*s,2)|scale(0.90,1.18,0.94)|move(0,-0.014*s,bz))|smooth_add(join(
+ icosphere(0.056*s,2)|scale(0.92,1.16,0.88)|move(0,0.038*s,bz+0.008*s),
+ icosphere(0.046*s,2)|scale(0.38,1.30,0.72)|rot(10,0,-6)|move(0.054*s,0.016*s,bz+0.006*s)|mirror(x),
+ tube([(0,0.060*s,bz+0.016*s),(0,(0.088+0.070*a)*s,bz+(0.034+0.095*a)*s)],[0.028*s,(0.012+0.016*a)*s],segs=10)|scale(0.38,1,1),
+ tube([(0,0.064*s,bz+0.010*s),(0,(0.094+0.072*a)*s,bz+(0.022+0.062*a)*s)],[0.024*s,(0.010+0.012*a)*s],segs=8)|scale(0.42,1,1)),0.016*s,0.0052*s)|smooth_add(join(
+ tube([(0,-0.042*s,bz+0.014*s),(0,(-0.062-0.012*a)*s,bz+(0.044+0.034*a)*s),(0,hy,hz-hr*0.24)],[0.035*s,(0.030-0.005*a)*s,(0.024-0.003*a)*s],segs=10),
+ icosphere(hr,2)|scale(0.92,1.08,0.96)|move(0,hy,hz)),0.014*s,0.0052*s)|smooth_add(
+ tube([(0,hy-hr*0.62,hz-hr*0.08),(0,hy-hr*1.46-0.010*a*s,hz-hr*0.22)],[(0.012-0.001*a)*s,0.0024*s],segs=8),0.0042*s,0.0046*s)|retopo(target_tris=800,smooth_iters=3)|move(ox,0,0)
+
+def _lobe(r,h,y,z)=icosphere(r,1)|scale(0.36,0.74,h)|move(0,y,z)
+
+def _comb(a,k,s,hy,hz,hr,ox)=join(
+ _lobe(0.011*a*s,1.45,hy-hr*0.50,hz+hr*0.90),_lobe(0.013*a*s,1.75,hy-hr*0.18,hz+hr*1.08),
+ _lobe(0.015*a*s,1.90,hy+hr*0.16,hz+hr*1.12),_lobe(0.014*a*s,1.72,hy+hr*0.50,hz+hr*1.00),
+ _lobe(0.012*a*s,1.40,hy+hr*0.80,hz+hr*0.80),
+ icosphere(0.011*a*s,1)|scale(0.50,0.68,1.48)|move(0.010*s,hy-hr*0.62,hz-hr*0.76)|mirror(x))|retopo(target_tris=320,voxel=0.005*a*s,smooth_iters=1)|move(ox,0,0)|smooth(45)|pbr_tex("pores",256,10,40+k,"#d81f18","#700b09",0.34,0.45)|phys_bind("soft",0.45,0.22,0.12,"head")
+
+def _mk(a,k,ox,s,lh,bz,hy,hz,hr,b,c1,c2,fc1,fc2)=[
+ b|smooth(55)|pbr_tex("fibers",256,12,1+k,c1,c2,0.72-0.22*a,0.42),
+ _leg(0.022+0.024*a,s,lh)|align_z0(0)|move(ox,0,0)|smooth(45)|pbr_tex("scales",256,12,20+k,"#f2aa28","#8c4e0e",0.38,0.55),
+ join(_eye(hr*(0.26-0.05*a),ox+hr*0.70,hy-hr*0.48,hz+hr*0.16,-110,30+k),_eye(hr*(0.26-0.05*a),ox-hr*0.70,hy-hr*0.48,hz+hr*0.16,-124,31+k))|smooth(60),
+ tube([(ox,hy-hr*0.70,hz-hr*0.06),(ox,hy-hr*1.64-0.014*a*s,hz-hr*0.24)],[(0.0125-0.001*a)*s,0.0016*s],segs=8)|smooth(40)|pbr_tex("gradient",128,4,50+k,"#f6a822","#c4660a",0.24,0.14),
+ b|coat(_fp((0.0078+0.0088*a)*s,(0.015+0.036*a)*s,60+k,fc1,fc2,0.72-0.24*a),count=(85 if a<0.25 else (105 if a<0.75 else 115)),flow=(0,1,-0.35),tilt=0.56+0.30*a,taper=0.24,jitter=0.14,layers=2,seed=70+k,zmin=bz-0.052*s,zmax=(hz+hr*0.55 if a<0.25 else bz+(0.056+0.044*a)*s))|phys_bind("feather",0.65,0.20,0.08,"spine"),
+ _comb(a,k,s,hy,hz,hr,ox) if a>0.05 else box(0.01,0.01,0.01)]
+
+def _p2(a,ox,s,lh,bz,hy,hz,hr)=_mk(a,int(a*10),ox,s,lh,bz,hy,hz,hr,_body(a,s,bz,hy,hz,hr,ox),
+ "#f7d64e" if a<0.25 else ("#d8a466" if a<0.75 else "#9e3a1a"),"#dca218" if a<0.25 else ("#8c5220" if a<0.75 else "#471608"),
+ "#ffe25c" if a<0.25 else ("#e8b878" if a<0.75 else "#b8441e"),"#dda216" if a<0.25 else ("#965420" if a<0.75 else "#4e1808"))
+
+def _p(a,ox,s,lh)=_p2(a,ox,s,lh,lh+0.058*s,(-0.062-0.020*a)*s,lh+(0.136+0.064*a)*s,(0.045-0.011*a)*s)
+def chicken(age,ox)=_p(age,ox,0.45+0.55*age,0.028+0.092*age)
+
+_c0=chicken(0.0,-0.26)
+chick_body=_c0[0]; chick_feet=_c0[1]; chick_eyes=_c0[2]; chick_beak=_c0[3]; chick_plumage=_c0[4]
+_c1=chicken(0.5,0.0)
+pullet_body=_c1[0]; pullet_feet=_c1[1]; pullet_eyes=_c1[2]; pullet_beak=_c1[3]; pullet_plumage=_c1[4]; pullet_comb=_c1[5]
+_c2=chicken(1.0,0.29)
+hen_body=_c2[0]; hen_feet=_c2[1]; hen_eyes=_c2[2]; hen_beak=_c2[3]; hen_plumage=_c2[4]; hen_comb=_c2[5]
+
+light("area",at=(-1.0,-1.4,1.7),look=(0.01,0,0.16),power=240,size=1.4)
+light("area",at=(1.2,-0.9,1.2),look=(0.01,0,0.16),power=110,size=1.0)
+light("area",at=(0.1,1.3,1.1),look=(0.01,0,0.16),power=85,size=1.1)
+world(top=(0.82,0.85,0.90),horizon=(0.93,0.92,0.90),bottom=(0.86,0.84,0.81))
+ground(color=(0.88,0.86,0.82),roughness=0.68)
+camera((-0.34,-0.98,0.27),(0.01,0,0.16),fov=33)
+render(size=(1024,768),spp=64)
