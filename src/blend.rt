@@ -38,36 +38,34 @@ struct Field {
     ts: Vec<(V3, V3, V3)>,
 }
 
-impl Field {
-    /// How far p is from the triangle nearest to sample i, which is at s: below 0 as at s, unless its
-    /// plane is between the two.
-    #[inline(never)]
-    fn seen(&self, i: usize, s: V3, p: V3) -> Real {
-        let mut d = *self.dist.at(i);
-        if let Some(t) = self.ts.get(*self.near.at(i) as usize) {
-            let n = t.1.sub(t.0).cross(t.2.sub(t.0));
-            let over = n.dot(p.sub(t.0)) * n.dot(s.sub(t.0)) < rl(0.0);
-            let below = d < rl(0.0);
-            d = point_tri_dist(p, t.0, t.1, t.2);
-            if below != over {
-                d = -d;
-            }
-        }
-        d
+/// How far p is from triangle `tri`, with sign matching `d` at `s` unless the triangle plane lies between them.
+#[inline(never)]
+fn seen_tri(mut d: Real, tri: Option<&(V3, V3, V3)>, s: V3, p: V3) -> Real {
+    if let Some(t) = tri {
+        let n = t.1.sub(t.0).cross(t.2.sub(t.0));
+        let over = n.dot(p.sub(t.0)) * n.dot(s.sub(t.0)) < rl(0.0);
+        let below = d < rl(0.0);
+        d = point_tri_dist(p, t.0, t.1, t.2);
+        if below != over { d = -d; }
     }
+    d
+}
 
-    /// The way in which it grows at sample i, which is at s.
-    #[inline(never)]
-    fn slope(&self, i: usize, s: V3) -> V3 {
-        let mut g = V3::zero();
-        let mut j = 0;
-        while j < 3 {
-            let e = *AXES.at(j);
-            g = g.add(e.mul_far((self.seen(i, s, s.add(e.mul_far(rl(1e-4)))) - *self.dist.at(i)) * 1e4));
-            j = j.up();
-        }
-        g
+/// Finite-difference gradient at `s` against nearest triangle `tri`.
+#[inline(never)]
+fn slope_tri(d: Real, tri: Option<&(V3, V3, V3)>, s: V3) -> V3 {
+    if tri.is_none() { return V3::zero(); }
+    let mut g = V3::zero();
+    for j in 0..3 {
+        let e = *AXES.at(j);
+        g = g.add(e.mul_far((seen_tri(d, tri, s, s.add(e.mul_far(rl(1e-4)))) - d) * 1e4));
     }
+    g
+}
+
+impl Field {
+    #[inline(never)]
+    fn slope(&self, i: usize, s: V3) -> V3 { slope_tri(*self.dist.at(i), self.ts.get(*self.near.at(i) as usize), s) }
 }
 
 /// The field of m, at each sample no further than `dist` has it. Samples are `o` + (x, y, z) h.
@@ -158,6 +156,238 @@ fn way_out(op: u8, k: Real, x: Real, y: Real, s: &[V3; 3], t: V3) -> V3 {
     g.mul(-d / fmax(g.len2(), rl(0.01)))
 }
 
+#[derive(Clone, Copy)]
+struct BvhNode { lo: [f32; 3], hi: [f32; 3], a: u32, count: u32 }
+
+#[derive(Drop)]
+struct TriBvh { ts: Vec<(V3, V3, V3)>, nodes: Vec<BvhNode> }
+
+#[inline(always)]
+fn box_dist2(p: V3, lo: [f32; 3], hi: [f32; 3]) -> Real {
+    let dx = fmax(rl(0.0), fmax(rl(f64::from(lo[0])) - p.x, p.x - rl(f64::from(hi[0]))));
+    let dy = fmax(rl(0.0), fmax(rl(f64::from(lo[1])) - p.y, p.y - rl(f64::from(hi[1]))));
+    let dz = fmax(rl(0.0), fmax(rl(f64::from(lo[2])) - p.z, p.z - rl(f64::from(hi[2]))));
+    dx * dx + dy * dy + dz * dz
+}
+
+impl TriBvh {
+    #[inline(never)]
+    fn new(mut ts: Vec<(V3, V3, V3)>) -> TriBvh {
+        if ts.is_empty() { return TriBvh { ts, nodes: Vec::new() }; }
+        let empty = BvhNode { lo: [0.0; 3], hi: [0.0; 3], a: 0, count: 0 };
+        let (mut nodes, mut stack): (Vec<BvhNode>, Vec<(usize, usize, usize, usize)>) = (vec![empty], vec![(0, 0, ts.len(), 0)]);
+        while let Some((ni, start, end, depth)) = stack.pop() {
+            let (mut lo, mut hi) = (V3::splat(rl(f64::INFINITY)), V3::splat(rl(-f64::INFINITY)));
+            let (mut clo, mut chi) = (lo, hi);
+            for i in start..end {
+                let t = *ts.at(i);
+                lo = lo.min(t.0.min(t.1).min(t.2));
+                hi = hi.max(t.0.max(t.1).max(t.2));
+                let c = t.0.add(t.1).add(t.2);
+                clo = clo.min(c); chi = chi.max(c);
+            }
+            let (blo, bhi) = (lo.sub(V3::splat(rl(1e-3))), hi.add(V3::splat(rl(1e-3))));
+            let (nlo, nhi) = ([blo.x.to_f32(), blo.y.to_f32(), blo.z.to_f32()], [bhi.x.to_f32(), bhi.y.to_f32(), bhi.z.to_f32()]);
+            if end.minus(start) <= 4 || depth >= 48 {
+                *nodes.at_mut(ni) = BvhNode { lo: nlo, hi: nhi, a: start.u32_in(), count: end.minus(start).u32_in() };
+                continue;
+            }
+            let ex = chi.sub(clo);
+            let ax = if ex.x >= ex.y && ex.x >= ex.z { 0usize } else if ex.y >= ex.z { 1 } else { 2 };
+            let mut mid = start;
+            if depth < 24 && ex.axis(ax) > rl(1e-9) {
+                let pivot = (clo.axis(ax) + chi.axis(ax)) * 0.5;
+                for i in start..end {
+                    let t = *ts.at(i);
+                    if t.0.axis(ax) + t.1.axis(ax) + t.2.axis(ax) < pivot { ts.swap(i, mid); mid = mid.up(); }
+                }
+            }
+            if mid == start || mid == end { mid = start.plus(end) / 2; }
+            let left = nodes.len();
+            nodes.put(empty); nodes.put(empty);
+            *nodes.at_mut(ni) = BvhNode { lo: nlo, hi: nhi, a: left.u32_in(), count: 0 };
+            stack.put((left.plus(1), mid, end, depth.up()));
+            stack.put((left, start, mid, depth.up()));
+        }
+        free!(stack);
+        TriBvh { ts, nodes }
+    }
+
+    #[inline(never)]
+    fn nearest(&self, p: V3, cap: Real, seed: usize) -> (Real, usize) {
+        if self.nodes.is_empty() { return (cap, usize::MAX); }
+        let (mut best, mut best_tri) = (cap, usize::MAX);
+        if seed < self.ts.len() {
+            let t = self.ts.at(seed);
+            let d = point_tri_dist(p, t.0, t.1, t.2);
+            if d < best { best = d; best_tri = seed; }
+        }
+        let mut best2 = best * best;
+        let rd2 = box_dist2(p, self.nodes.at(0).lo, self.nodes.at(0).hi);
+        if rd2 >= best2 { return (best, best_tri); }
+        let (mut st, mut sp) = ([(0u32, rd2); 64], 1usize);
+        while sp > 0 {
+            sp = sp.minus(1);
+            let (ni, d2) = st[sp];
+            if d2 >= best2 { continue; }
+            let nd = *self.nodes.at(ni as usize);
+            if nd.count > 0 {
+                for i in (nd.a as usize)..(nd.a as usize).plus(nd.count as usize) {
+                    let t = self.ts.at(i);
+                    let d = point_tri_dist(p, t.0, t.1, t.2);
+                    if d < best { best = d; best2 = d * d; best_tri = i; }
+                }
+            } else {
+                let (l, r) = (nd.a as usize, (nd.a as usize).plus(1));
+                let (dl, dr) = (box_dist2(p, self.nodes.at(l).lo, self.nodes.at(l).hi), box_dist2(p, self.nodes.at(r).lo, self.nodes.at(r).hi));
+                let (n1, d1, n2, d2) = if dl < dr { (r, dr, l, dl) } else { (l, dl, r, dr) };
+                if d1 < best2 && sp < 64 { st[sp] = (n1.u32_in(), d1); sp = sp.up(); }
+                if d2 < best2 && sp < 64 { st[sp] = (n2.u32_in(), d2); sp = sp.up(); }
+            }
+        }
+        (best, best_tri)
+    }
+}
+
+#[inline(never)]
+fn scaled_tris(m: &Mesh, o: V3, h: Real) -> Vec<(V3, V3, V3)> {
+    let (inv, mut ts) = (rl(1.0) / h, tri_list(m));
+    for t in ts.iter_mut() { calm(); *t = (t.0.sub(o).mul(inv), t.1.sub(o).mul(inv), t.2.sub(o).mul(inv)); }
+    ts
+}
+
+#[inline]
+fn signed_at(bvh: &TriBvh, g: &SparseGrid, x: usize, y: usize, z: usize, cap: Real, seed: &mut usize) -> (Real, usize) {
+    let (d, ti) = bvh.nearest(grid_point(x, y, z), cap, *seed);
+    if ti != usize::MAX { *seed = ti; }
+    (if g.vote_at(x, y, z) > 1 { -d } else { d }, ti)
+}
+
+#[inline]
+fn eval_blend(op: u8, k: Real, m: Real, ba: &TriBvh, ga: &SparseGrid, bb: &TriBvh, gb: &SparseGrid, x: usize, y: usize, z: usize, sa: &mut usize, sb: &mut usize) -> Real {
+    let cap = m + k + 0.5;
+    let (da, _) = signed_at(ba, ga, x, y, z, cap, sa);
+    let pa = if op == 0 { da } else { -da };
+    if pa <= -cap { return if op == 0 { pa } else { -pa }; }
+    let (db, _) = signed_at(bb, gb, x, y, z, if pa >= cap { m + 0.5 } else { cap }, sb);
+    blended(op, k, da, db).0
+}
+
+#[inline]
+fn box_center_r(x0: usize, x1: usize, y0: usize, y1: usize, z0: usize, z1: usize) -> (usize, usize, usize, Real) {
+    let (cx, cy, cz) = (x0.plus(x1.minus(1).minus(x0) >> 1), y0.plus(y1.minus(1).minus(y0) >> 1), z0.plus(z1.minus(1).minus(z0) >> 1));
+    let (rx, ry, rz) = ((x1.minus(1).minus(cx)).max(cx.minus(x0)), (y1.minus(1).minus(cy)).max(cy.minus(y0)), (z1.minus(1).minus(cz)).max(cz.minus(z0)));
+    (cx, cy, cz, rl((rx.times(rx).plus(ry.times(ry)).plus(rz.times(rz))).u32_in().f64()).sqrt())
+}
+
+/// Sparse 8x8x8 tiled SDF blend for fine resolutions (`max(dims) > 135`, up to `1/512`).
+#[inline(never)]
+fn blend_sparse(a: &Mesh, b: &Mesh, op: u8, k: Real, o: V3, h: Real, dims: [usize; 3]) -> Result<BoxMesh, Fail> {
+    let err = || m!("smooth: nothing is left, or too thin for this voxel_size").fail();
+    let (tsa, tsb) = (scaled_tris(a, o, h), scaled_tris(b, o, h));
+    let (mut ga, mut gb) = (SparseGrid::new(dims), SparseGrid::new(dims));
+    for ax in 0..3 {
+        sparse_voxel_sweep(&tsa, ax, &mut ga).map_err(|_| err())?;
+        sparse_voxel_sweep(&tsb, ax, &mut gb).map_err(|_| err())?;
+    }
+    renew(&mut ga.dist, Vec::new()); renew(&mut gb.dist, Vec::new());
+    let (ba, bb, mut out_grid) = (TriBvh::new(tsa), TriBvh::new(tsb), SparseGrid::new(dims));
+    let (mut sa, mut sb) = (usize::MAX, usize::MAX);
+    for bz in 0..out_grid.bdims[2] {
+        calm();
+        let (z0, z1) = (bz << 3, (bz << 3).plus(8).min(dims[2]));
+        for by in 0..out_grid.bdims[1] {
+            let (y0, y1) = (by << 3, (by << 3).plus(8).min(dims[1]));
+            let row_bi = bz.times(out_grid.bstep[2]).plus(by.times(out_grid.bstep[1]));
+            for bx in 0..out_grid.bdims[0] {
+                let (x0, x1) = (bx << 3, (bx << 3).plus(8).min(dims[0]));
+                let (cx, cy, cz, r8) = box_center_r(x0, x1, y0, y1, z0, z1);
+                let (m8, bi) = (r8 + 2.5, row_bi.plus(bx));
+                let d8 = eval_blend(op, k, m8, &ba, &ga, &bb, &gb, cx, cy, cz, &mut sa, &mut sb);
+                if d8.abs() > m8 {
+                    if d8 < rl(0.0) { *out_grid.bulk_votes.at_mut(bi) = 3; }
+                    continue;
+                }
+                let (mut sub, mut any_act, mut has_in, mut has_out) = ([0u8; 8], false, false, false);
+                for s in 0..8usize {
+                    let (sx0, sy0, sz0) = (x0.plus((s & 1) << 2), y0.plus(((s >> 1) & 1) << 2), z0.plus(((s >> 2) & 1) << 2));
+                    if sx0 < x1 && sy0 < y1 && sz0 < z1 {
+                        let (scx, scy, scz, r4) = box_center_r(sx0, sx0.plus(4).min(x1), sy0, sy0.plus(4).min(y1), sz0, sz0.plus(4).min(z1));
+                        let m4 = r4 + 2.5;
+                        let d4 = eval_blend(op, k, m4, &ba, &ga, &bb, &gb, scx, scy, scz, &mut sa, &mut sb);
+                        if d4.abs() > m4 {
+                            if d4 < rl(0.0) { sub[s] = 2; has_in = true; } else { sub[s] = 1; has_out = true; }
+                        } else { sub[s] = 3; any_act = true; }
+                    }
+                }
+                if !any_act && !(has_in && has_out) { if has_in { *out_grid.bulk_votes.at_mut(bi) = 3; } continue; }
+                let blk = out_grid.ensure_block(bi).map_err(|_| err())?;
+                for s in 0..8usize {
+                    if sub[s] < 2 { continue; }
+                    let (sx0, sy0, sz0) = (x0.plus((s & 1) << 2), y0.plus(((s >> 1) & 1) << 2), z0.plus(((s >> 2) & 1) << 2));
+                    for z in sz0..sz0.plus(4).min(z1) {
+                        let lz = (z.minus(z0)) << 6;
+                        for y in sy0..sy0.plus(4).min(y1) {
+                            let lyz = lz | ((y.minus(y0)) << 3);
+                            for x in sx0..sx0.plus(4).min(x1) {
+                                let loc = lyz | (x.minus(x0));
+                                if sub[s] == 2 { out_grid.votes.at_mut(blk)[loc] = 3; } else {
+                                    let d = eval_blend(op, k, rl(2.0), &ba, &ga, &bb, &gb, x, y, z, &mut sa, &mut sb);
+                                    out_grid.votes.at_mut(blk)[loc] = if d < rl(0.0) { 3 } else { 0 };
+                                    out_grid.dist.at_mut(blk)[loc] = pack_dist_u16(d.abs() * 0.5).max(1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    sparse_reconcile(&mut out_grid).map_err(|_| err())?;
+    let ok = sparse_separate_cells(&mut out_grid).map_err(|_| err())?;
+    let mut out = sparse_surface_net(&out_grid, rl(0.01));
+    let_go(out_grid);
+    if !ok || out.faces.is_empty() { let_go(ga); let_go(gb); let_go(ba); let_go(bb); let_go(out); return Err(err()); }
+    let mut cache: Vec<(u64, Real, Real, [V3; 3])> = filled(8192, (u64::MAX, rl(0.0), rl(0.0), [V3::zero(); 3]));
+    for v in out.verts.iter_mut() {
+        calm();
+        let (cx, cy, cz) = (v.x.to_usize(), v.y.to_usize(), v.z.to_usize());
+        let from = grid_point(cx, cy, cz);
+        let mut cs = [(rl(0.0), rl(0.0), [V3::zero(); 3], from, rl(1.0)); 8];
+        for j in 0..8usize {
+            let (dx, dy, dz) = (j & 1, (j >> 1) & 1, (j >> 2) & 1);
+            let (ix, iy, iz) = (cx.plus(dx), cy.plus(dy), cz.plus(dz));
+            let s = from.add(grid_point(dx, dy, dz));
+            let key = (ix as u64) | ((iy as u64) << 20) | ((iz as u64) << 40);
+            let slot = (ix & 63) | ((iy & 63) << 6) | ((iz & 1) << 12);
+            let hit = *cache.at(slot);
+            let (x, y, sl) = if hit.0 == key { (hit.1, hit.2, hit.3) } else {
+                let cap_a = k + 2.0;
+                let (x, ta) = signed_at(&ba, &ga, ix, iy, iz, cap_a, &mut sa);
+                let (y, tb) = signed_at(&bb, &gb, ix, iy, iz, if ta != usize::MAX { cap_a } else { rl(2.0) }, &mut sb);
+                let mut sl = [slope_tri(x, ba.ts.get(ta), s), slope_tri(y, bb.ts.get(tb), s), V3::zero()];
+                sl[2] = sl[2].add(way_out(op, k, x, y, &sl, sl[2]));
+                sl[2] = sl[2].add(way_out(op, k, x, y, &sl, sl[2]));
+                *cache.at_mut(slot) = (key, x, y, sl);
+                (x, y, sl)
+            };
+            *cs.at_mut(j) = (x, y, sl, s, 1.0 + 4.0 * v.sub(s).sub(sl[2]).len2());
+        }
+        let (mut p, mut pull) = (*v, rl(0.8));
+        for j in 0..96 {
+            let (x, y, sl, s, w) = *cs.at(j & 7);
+            p = p.add(way_out(op, k, x, y, &sl, p.sub(s)).mul(pull / w));
+            pull = pull * 0.98;
+        }
+        *v = o.add(p.max(from.add(V3::splat(rl(0.01)))).min(from.add(V3::splat(rl(0.99)))).mul(h));
+    }
+    free!(cache);
+    let_go(ga); let_go(gb); let_go(ba); let_go(bb);
+    if !quad_watertight(&out) { let_go(out); return Err(err()); }
+    out.look_of(a);
+    Ok(out)
+}
+
 /// a joined with b (`op` 0), without b (1) or where both are (2), rounded where they meet by about
 /// `r`, from samples `size` apart (0: by itself). Warns of a size too fine.
 #[inline(never)]
@@ -174,7 +404,7 @@ pub fn blend(a: &Mesh, b: &Mesh, op: u8, r: Real, size: Real, warn: &mut Vec<Str
     // The round reaches r / 2 beyond the parts, and what of b counts 2 r beyond a.
     let far = r * if op == 0 { 0.5 } else { 2.0 };
     let long = hi.sub(lo).max_comp() + far * 2.0;
-    let h = if size > rl(0.0) { voxel(size, long, warn) } else { clamp(r * 0.4, long / 60.0, long / 25.0) };
+    let h = if size > rl(0.0) { voxel_hi(size, long, warn) } else { clamp(r * 0.4, long / 60.0, long / 25.0) };
     let k = r * 2.0 / h;
     let pad = V3::splat(far + h * 2.0);
     let (lo, hi) = (lo.sub(pad), hi.add(pad));
@@ -197,9 +427,12 @@ pub fn blend(a: &Mesh, b: &Mesh, op: u8, r: Real, size: Real, warn: &mut Vec<Str
     let count = |d: Real| (d / h).ceil().to_usize().plus(3);
     let s = hi.sub(lo);
     let dims = [count(s.x), count(s.y), count(s.z)];
-    let step = [1usize, dims[0], dims[0].times(dims[1])];
     // Off the places where parts often have corners.
     let o = lo.sub(vf(0.713, 0.727, 0.739).mul(h));
+    if dims[0].max(dims[1]).max(dims[2]) > 135 {
+        return blend_sparse(a, b, op, k, o, h, dims);
+    }
+    let step = [1usize, dims[0], dims[0].times(dims[1])];
     let n = step[2].times(dims[2]);
     let fa = field(a, o, h, dims, step, filled(n, k + 2.0));
     // Far from a only the place of b itself counts.
