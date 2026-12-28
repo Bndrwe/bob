@@ -1,0 +1,7 @@
+# game-ready export case: beveled cutout, smooth sphere, and unwrapped torus for box UVs, MikkTSpace tangents, and LOD0/1/2
+# check: all *
+body = box(2, 1.4, 0.3) | bevel(vertical, 0.2, segs=6) | cut(cyl(0.35, 0.6, segs=48)) | mat("aluminum", roughness=0.35)
+orb = sphere(0.55, segs=48, rings=24, at=(0, 0, 0.72)) | mat("copper", roughness=0.25, metallic=0.85)
+ring = torus(0.45, 0.14, segs=48, rings=24, at=(1.55, 0, 0.45)) | unwrap() | mat("steel", roughness=0.3)
+camera((2.6, -3.4, 2.2), (0.5, 0, 0.45), fov=36)
+light("area", at=(-2, -2, 3.5), look=(0.5, 0, 0.45), size=2, power=160)
