@@ -1,8 +1,8 @@
 # Bob AAA Organic Stdlib (MIT) — pure `def` macros, zero top-level emitted parts.
 # Usage: include("stdlib/organic_aaa.pipe")
 
-# Procedural ridged boulder: sphere -> ridged displace -> retopo -> crisp stone shading at z=0 (WT=ok).
-def organic_rock(seed=1, r=0.6, amp=0.14) = sphere(r, segs=36, rings=18)
+# Procedural ridged boulder: icosphere (pole-free) -> ridged displace -> retopo -> crisp stone shading at z=0 (WT=ok).
+def organic_rock(seed=1, r=0.6, amp=0.14) = icosphere(r, 3)
   | displace("ridged", amp=amp, scale=2.6, seed=seed, octaves=5)
   | retopo(target_tris=1000, smooth_iters=1)
   | align_z0(0)
