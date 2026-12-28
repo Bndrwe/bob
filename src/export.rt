@@ -280,8 +280,14 @@ pub fn box_uvs(sh: &mut Shaded) {
     let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
     for c in 0..nc {
         let p = sh.at(c);
-        lo = lo.min(p);
-        hi = hi.max(p);
+        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    if lo.x > hi.x {
+        lo = V3::zero();
+        hi = V3::zero();
     }
     let ext = hi.sub(lo);
     let max_ext = fmax(ext.x, fmax(ext.y, ext.z));
@@ -309,9 +315,21 @@ pub fn box_uvs(sh: &mut Shaded) {
             } else {
                 (if pos_side { q.x } else { rl(1.0) - q.x }, q.y)
             };
-            sh.uv.put(v3(clamp(u, rl(0.0), rl(1.0)), clamp(v, rl(0.0), rl(1.0)), rl(1.0)));
+            let cu = if u.is_finite() { clamp(u, rl(0.0), rl(1.0)) } else { rl(0.0) };
+            let cv = if v.is_finite() { clamp(v, rl(0.0), rl(1.0)) } else { rl(0.0) };
+            sh.uv.put(v3(cu, cv, rl(1.0)));
             k = k.up();
         }
+    }
+}
+
+/// Clamps UVs to finite `[0, 1]` after QEM LOD decimation so extrapolated UVs stay in range.
+#[inline(never)]
+fn sanitize_uvs(uv: &mut Vec<V3>) {
+    for t in uv.iter_mut() {
+        let u = if t.x.is_finite() { clamp(t.x, rl(0.0), rl(1.0)) } else { rl(0.0) };
+        let v = if t.y.is_finite() { clamp(t.y, rl(0.0), rl(1.0)) } else { rl(0.0) };
+        *t = v3(u, v, t.z);
     }
 }
 
@@ -894,8 +912,10 @@ fn sheets(mt: &Material, on: bool, pics: &mut Vec<u32>, mat: &mut String) {
 /// Adds (u, v)s as glTF has them, v down.
 fn push_uvs(bin: &mut Vec<u8>, uv: &Vec<V3>) {
     for t in uv {
-        push_f32(bin, t.x);
-        push_f32(bin, 1.0 - t.y);
+        let u = if t.x.is_finite() { t.x } else { rl(0.0) };
+        let v = if t.y.is_finite() { t.y } else { rl(0.0) };
+        push_f32(bin, u);
+        push_f32(bin, 1.0 - v);
     }
 }
 
@@ -1123,6 +1143,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         if as_one.is_none() {
             if (flags & 3) != 0 && sh.uv.is_empty() {
                 box_uvs(&mut sh);
+            }
+            if (flags & 4) != 0 && !sh.uv.is_empty() {
+                sanitize_uvs(&mut sh.uv);
             }
             if (flags & 2) != 0 {
                 mikktspace(&mut sh, true);

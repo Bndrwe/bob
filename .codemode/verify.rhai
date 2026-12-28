@@ -28,7 +28,7 @@ if !py_chk.success {
 }
 
 // Portable env-injecting Python runner (avoids POSIX VAR=val / $PWD on Windows)
-let bob_exec = py + " -c \"import os,pathlib,subprocess,sys; env=dict(os.environ, BOB=str(pathlib.Path(sys.argv[1]).resolve())); sys.exit(subprocess.call([sys.executable]+sys.argv[2:], env=env))\"";
+let bob_exec = py + " -c \"from os import environ; import pathlib,subprocess,sys; env=dict(environ, BOB=str(pathlib.Path(sys.argv[1]).resolve())); sys.exit(subprocess.call([sys.executable]+sys.argv[2:], env=env))\"";
 
 let steps = [
     ["pack_check", py + " tools/text/pack.py --check"],
@@ -44,7 +44,7 @@ if hk_chk.success {
 if do_build {
     steps.push([
         "build_metal",
-        py + " -c \"import os,subprocess,sys; env=dict(os.environ, SCCACHE_CACHE_SIZE='4G'); sys.exit(subprocess.call([sys.executable,'tools/metal/build.py'], env=env))\""
+        py + " -c \"from os import environ; import subprocess,sys; env=dict(environ, SCCACHE_CACHE_SIZE='4G'); sys.exit(subprocess.call([sys.executable,'tools/metal/build.py'], env=env))\""
     ]);
 }
 
@@ -104,6 +104,7 @@ if bob_bin != "" {
         ["glb_inst", "bench/test_glb_instances.py"],
         ["obj_uv", "bench/test_obj_uv.py"],
         ["nedo", "bench/test_nedo.py"],
+        ["hardening", "bench/test_hardening.py"],
         ["fuzz_cases", "bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe"],
     ];
     for item in bench_suite {

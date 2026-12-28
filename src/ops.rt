@@ -3879,8 +3879,9 @@ fn remesh_sparse(
         while iter < 4 && budget > rl(1e-7) {
             let (volume, area) = quad_vol_area(&out);
             thin = thin || iter == 0 && volume > target * 2.0;
+            if !(area > rl(1e-12) && area.is_finite() && volume.is_finite() && target.is_finite()) { break; }
             let delta = clamp((target - volume) / area, -budget, budget);
-            if delta.abs() < rl(1e-7) { break; }
+            if !delta.is_finite() || delta.abs() < rl(1e-7) { break; }
             for i in 0..out.verts.len() {
                 let n = *normals.far(i);
                 let nv = vf(f64::from(n[0]), f64::from(n[1]), f64::from(n[2])).norm();
@@ -3971,11 +3972,13 @@ pub fn remesh(m: &Mesh, size: Real, warn: &mut Vec<String>) -> Result<BoxMesh, F
         while iter < 4 && budget > rl(1e-7) {
             let (mut vs, mut ts) = out.tri_mesh();
             let volume = tri_volume(&vs, &ts);
+            let area = tri_area(&vs, &ts);
+            free!(vs, ts);
             // Swelled to the width of a voxel.
             thin = thin || iter == 0 && volume > target * 2.0;
-            let delta = clamp((target - volume) / tri_area(&vs, &ts), -budget, budget);
-            free!(vs, ts);
-            if delta.abs() < rl(1e-7) { break; }
+            if !(area > rl(1e-12) && area.is_finite() && volume.is_finite() && target.is_finite()) { break; }
+            let delta = clamp((target - volume) / area, -budget, budget);
+            if !delta.is_finite() || delta.abs() < rl(1e-7) { break; }
             for i in 0..out.verts.len() {
                 *out.verts.at_mut(i) = out.verts.far(i).add(normals.far(i).norm().mul(delta));
             }

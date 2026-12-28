@@ -246,7 +246,20 @@ impl Model {
     }
 }
 
-/// Exact closest point on triangle `(a, b, c)` to point `p` (Ericson Voronoi regions).
+#[inline(never)]
+fn point_seg_closest(p: V3, a: V3, b: V3) -> V3 {
+    let ab = b.sub(a);
+    let l2 = ab.len2();
+    if l2 > rl(1e-12) && l2.is_finite() {
+        let t = clamp(p.sub(a).dot(ab) / l2, rl(0.0), rl(1.0));
+        a.add(ab.mul(t))
+    } else {
+        a
+    }
+}
+
+/// Exact closest point on triangle `(a, b, c)` to point `p` (Ericson Voronoi regions),
+/// guarded against collinear and zero-area degenerate triangles.
 #[inline(never)]
 pub fn point_tri_closest(p: V3, a: V3, b: V3, c: V3) -> V3 {
     let ab = b.sub(a);
@@ -265,7 +278,8 @@ pub fn point_tri_closest(p: V3, a: V3, b: V3, c: V3) -> V3 {
     }
     let vc = d1 * d4 - d3 * d2;
     if vc <= rl(0.0) && d1 >= rl(0.0) && d3 <= rl(0.0) {
-        let v = d1 / (d1 - d3);
+        let den = d1 - d3;
+        let v = if den > rl(1e-12) && den.is_finite() { clamp(d1 / den, rl(0.0), rl(1.0)) } else { rl(0.0) };
         return a.add(ab.mul(v));
     }
     let cp = p.sub(c);
@@ -276,18 +290,29 @@ pub fn point_tri_closest(p: V3, a: V3, b: V3, c: V3) -> V3 {
     }
     let vb = d5 * d2 - d1 * d6;
     if vb <= rl(0.0) && d2 >= rl(0.0) && d6 <= rl(0.0) {
-        let w = d2 / (d2 - d6);
+        let den = d2 - d6;
+        let w = if den > rl(1e-12) && den.is_finite() { clamp(d2 / den, rl(0.0), rl(1.0)) } else { rl(0.0) };
         return a.add(ac.mul(w));
     }
     let va = d3 * d6 - d5 * d4;
     if va <= rl(0.0) && (d4 - d3) >= rl(0.0) && (d5 - d6) >= rl(0.0) {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let num = d4 - d3;
+        let den = num + (d5 - d6);
+        let w = if den > rl(1e-12) && den.is_finite() { clamp(num / den, rl(0.0), rl(1.0)) } else { rl(0.0) };
         return b.add(c.sub(b).mul(w));
     }
-    let denom = rl(1.0) / (va + vb + vc);
-    let v = vb * denom;
-    let w = vc * denom;
-    a.add(ab.mul(v)).add(ac.mul(w))
+    let sum = va + vb + vc;
+    if sum > rl(1e-12) && sum.is_finite() {
+        let denom = rl(1.0) / sum;
+        let v = vb * denom;
+        let w = vc * denom;
+        return a.add(ab.mul(v)).add(ac.mul(w));
+    }
+    let q1 = point_seg_closest(p, a, b);
+    let q2 = point_seg_closest(p, a, c);
+    let q3 = point_seg_closest(p, b, c);
+    let (d12, d22, d32) = (p.sub(q1).len2(), p.sub(q2).len2(), p.sub(q3).len2());
+    if d12 <= d22 && d12 <= d32 { q1 } else if d22 <= d32 { q2 } else { q3 }
 }
 
 #[inline(always)]
@@ -394,7 +419,7 @@ impl Collider {
             }
         }
         let dist = best_d2.sqrt();
-        let avg_n = if n_sum.len2() > rl(1e-18) { n_sum.norm_in() } else { best_n };
+        let avg_n = if n_sum.len2() > rl(1e-18) { n_sum.norm_in() } else if best_n.len2() > rl(1e-18) { best_n } else { vf(0.0, 0.0, 1.0) };
         let out_n = if dist > rl(1e-8) {
             let d = if inside { best_q.sub(p) } else { p.sub(best_q) };
             let dn = d.mul(rl(1.0) / dist);
