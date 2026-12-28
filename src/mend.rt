@@ -9,7 +9,7 @@ use crate::lang::rand;
 use crate::math::*;
 use crate::mesh::*;
 use crate::ops::{longest_edge, add_face, deform_grid, face_sides, runs};
-use crate::render::fbm;
+use crate::render::{fbm, value_noise, voronoi};
 
 /// Of each face, 1 if it has an open edge, + 2 one that it shares with one other face, + 4 one with
 /// more, and the faces that share an edge with it alone: twice their number, + 1 if they run along
@@ -141,10 +141,30 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
     }
 }
 
-/// Moves each point of m along its normal by up to `by`, as fractal noise with features of about
-/// 1 / `scale` has it. With `n`, edges are first cut to no more than an n-th of the size.
+/// 3D ridged multifractal in [0, 1] over `value_noise`.
 #[inline(never)]
-pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n: usize) -> BoxMesh {
+fn ridged(p: V3, oct: usize) -> Real {
+    let mut s = rl(0.0);
+    let mut a = rl(0.5);
+    let mut w = rl(1.0);
+    let mut q = p;
+    for _ in 0..oct.max(1) {
+        let n = value_noise(q).0;
+        let r = 1.0 - (2.0 * n - 1.0).abs();
+        let r = r * r * w;
+        w = clamp(r * 2.0, rl(0.0), rl(1.0));
+        s += a * r;
+        q = q.mul(rl(2.03)).add(vf(1.7, 9.2, 3.1));
+        a *= 0.5;
+    }
+    s / (1.0 - 2.0 * a)
+}
+
+/// Moves each point of m along its normal by up to `amp`, using 3D noise (0), voronoi (1) or
+/// ridged multifractal (2) with features of about 1 / `scale`. With `n`, edges are first cut to no
+/// more than an n-th of the size.
+#[inline(never)]
+pub fn displace(m: BoxMesh, mode: usize, amp: Real, scale: Real, seed: Real, octaves: usize, n: usize) -> BoxMesh {
     let mut t = m.tri_mesh();
     let (lo, hi) = m.bbox();
     let mut o = m;
@@ -163,13 +183,27 @@ pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n:
             *c = c.add_far(&d);
         }
     }
+    let off = vf(17.17, 31.31, 7.77).mul(seed);
     o.hold();
     for (p, d) in o.verts.iter_mut().zip(&normals) {
-        *p = p.add_far(&d.norm().mul_far(by * (noise(p.mul_far(scale), seed, octaves) * 2.0 - 1.0)));
+        let q = p.mul_far(scale).add(off);
+        let val = match mode {
+            1 => voronoi(q),
+            2 => ridged(q, octaves),
+            _ => fbm(q, octaves),
+        };
+        *p = p.add_far(&d.norm().mul_far(amp * (val * 2.0 - 1.0)));
     }
     free!(normals);
     o.drape(None);
     o
+}
+
+/// Moves each point of m along its normal by up to `by`, as fractal noise with features of about
+/// 1 / `scale` has it. With `n`, edges are first cut to no more than an n-th of the size.
+#[inline(never)]
+pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n: usize) -> BoxMesh {
+    displace(m, 0, by, scale, seed, octaves, n)
 }
 
 /// Smooth noise from 0 to 1 at p.

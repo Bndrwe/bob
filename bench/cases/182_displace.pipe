@@ -1,0 +1,13 @@
+# handmade case: 3D displace(noise|voronoi|ridged) on closed meshes preserves watertightness and recomputes normals
+# check: all *
+rock_noise = sphere(0.8, segs=48, rings=24, at=(-2.1, 0, 0.9))
+  | displace(noise, amp=0.12, scale=2.5, seed=1, octaves=4)
+  | mat("clay", color=(0.76, 0.54, 0.38))
+
+cell_voronoi = sphere(0.8, segs=48, rings=24, at=(0, 0, 0.9))
+  | displace("voronoi", amp=0.12, scale=2.5, seed=2)
+  | mat("ceramic", color=(0.35, 0.62, 0.72))
+
+crag_ridged = box(1.2, 1.2, 1.2, at=(2.1, 0, 0.9))
+  | displace(ridged, amp=0.1, scale=2.0, seed=3, octaves=5, subdivs=16)
+  | mat("marble", color=(0.72, 0.74, 0.78))

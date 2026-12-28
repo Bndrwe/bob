@@ -3842,7 +3842,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4123,6 +4123,24 @@ impl Interp {
                     Some(o) => o,
                     None => return Err(m!("bisect: could not close the cut").fail()),
                 }
+            }
+            /* displace */ 44 => {
+                let md = match a.get(1, w!("mode")) {
+                    None => 0,
+                    Some(Value::Str(s)) | Some(Value::Sym(s)) => which(s, "noise voronoi ridged"),
+                    Some(_) => usize::MAX,
+                };
+                if md == usize::MAX {
+                    return Err(m!("displace: mode must be noise, voronoi or ridged").fail());
+                }
+                let (amp, scale, seed) = (a.num(2, w!("amp"), rl(0.1)), a.num(3, w!("scale"), rl(1.0)), a.num(4, w!("seed"), rl(0.0)));
+                let (oct, n) = (whole(a, 5, w!("octaves"), 4, 1, 12), whole(a, 6, w!("subdivs"), 0, 0, 256));
+                if !(amp.is_finite() && scale.is_finite() && seed.is_finite()) || m.faces.is_empty() {
+                    a.fail(m!("displace: needs a part and finite numbers").fail(), ());
+                } else {
+                    m = displace(m, md, amp, scale, seed, oct, n);
+                }
+                m
             }
             _ => m,
         }))
@@ -5497,7 +5515,7 @@ fn count_of(a: &Args, i: usize, name: Word, dflt: Real, lo: f64, hi: f64) -> Res
 #[inline(never)]
 fn whole(a: &Args, i: usize, name: Word, dflt: u32, lo: u32, hi: u32) -> usize {
     let s = a.num(i, name, rl(dflt.f64()));
-    if s == s.floor() && s >= rl(lo.f64()) {
+    if s.is_finite() && s == s.floor() && s >= rl(lo.f64()) {
         return fmin(s, rl(hi.f64())).to_usize();
     }
     a.fail(words!(a.fname, w!(": "), name, m!(" must be a whole number of at least "), lo), lo as usize)
