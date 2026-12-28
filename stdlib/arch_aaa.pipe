@@ -38,15 +38,24 @@ def recessed_window(w=1.1, h=1.4, depth=0.28, frame=0.075, mullion=0.045, sill_o
 ])
 
 # Half-timbered / post-and-beam structural facade frame with sill, plate, rail, posts and optional knee braces.
-def timber_frame(w=4.6, h=3.0, depth=0.18, post=0.18, brace=true, bev=0.012) = join([
-  box(w, depth, post, z0=0) | bevel(all, bev),
+# When door_w > 0, sill and rail split around the central doorway opening and jamb posts flank door_w.
+def timber_frame(w=4.6, h=3.0, depth=0.18, post=0.18, brace=true, bev=0.012, door_w=0, rail_z=0, rz=rail_z if rail_z > 0 else h * 0.48, bay_w=(w - door_w) * 0.5 - post, bay_x=(w + door_w) * 0.25, jx=door_w * 0.5 + post * 0.5, bl=min(h * 0.16, (w * 0.5 - post) * 0.35), bt=post * 0.65, bp=(bl + bt) * 0.3536, bx=w * 0.5 - post * 0.5 - bp, bz=h - post * 0.5 - bp) = join([
   box(w, depth, post, z0=h - post) | bevel(all, bev),
-  box(w - post, depth * 0.9, post * 0.85, z0=h * 0.48) | bevel(all, bev),
   box(post, depth, h - post * 0.5, z0=post * 0.25, at=(-w * 0.5 + post * 0.5, 0, 0)) | bevel(all, bev),
-  box(post, depth, h - post * 0.5, z0=post * 0.25, at=(w * 0.5 - post * 0.5, 0, 0)) | bevel(all, bev),
+  box(post, depth, h - post * 0.5, z0=post * 0.25, at=(w * 0.5 - post * 0.5, 0, 0)) | bevel(all, bev)
+] + ([
+  box(bay_w + post, depth, post, z0=0, at=(-bay_x, 0, 0)) | bevel(all, bev),
+  box(bay_w + post, depth, post, z0=0, at=(bay_x, 0, 0)) | bevel(all, bev),
+  box(bay_w, depth * 0.9, post * 0.8, z0=rz, at=(-bay_x, 0, 0)) | bevel(all, bev),
+  box(bay_w, depth * 0.9, post * 0.8, z0=rz, at=(bay_x, 0, 0)) | bevel(all, bev),
+  box(post * 0.92, depth * 0.94, h - post * 0.5, z0=post * 0.25, at=(-jx, 0, 0)) | bevel(all, bev),
+  box(post * 0.92, depth * 0.94, h - post * 0.5, z0=post * 0.25, at=(jx, 0, 0)) | bevel(all, bev)
+] if door_w > 0 else [
+  box(w, depth, post, z0=0) | bevel(all, bev),
+  box(w - post, depth * 0.9, post * 0.85, z0=rz) | bevel(all, bev),
   box(post * 0.9, depth * 0.92, h - post * 0.5, z0=post * 0.25, at=(-w * 0.18, 0, 0)) | bevel(all, bev),
   box(post * 0.9, depth * 0.92, h - post * 0.5, z0=post * 0.25, at=(w * 0.18, 0, 0)) | bevel(all, bev)
-] + ([
-  box(post * 0.75, depth * 0.85, h * 0.28) | bevel(all, bev) | rot(0, 45, 0) | move(-w * 0.5 + post * 1.8, 0, h - post * 2.0),
-  box(post * 0.75, depth * 0.85, h * 0.28) | bevel(all, bev) | rot(0, -45, 0) | move(w * 0.5 - post * 1.8, 0, h - post * 2.0)
+]) + ([
+  box(bt, depth * 0.85, bl) | bevel(all, bev) | rot(0, 45, 0) | move(-bx, 0, bz),
+  box(bt, depth * 0.85, bl) | bevel(all, bev) | rot(0, -45, 0) | move(bx, 0, bz)
 ] if brace else []))

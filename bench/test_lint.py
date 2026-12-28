@@ -167,6 +167,25 @@ class LintTests(unittest.TestCase):
             self.assertNotEqual(r_deep.returncode, 0)
             self.assertIn("include depth exceeds 4", r_deep.stdout + r_deep.stderr)
 
+    def test_include_path_traversal_blocked(self):
+        # Absolute paths, parent traversal, backslashes, drive letters and non-.pipe files must fail without reading.
+        bad_paths = [
+            "/etc/hosts",
+            "../../etc/hosts",
+            "foo.txt",
+            "../stdlib/arch_aaa.pipe",
+            "stdlib\\arch_aaa.pipe",
+            "C:/Windows/win.pipe",
+        ]
+        for bad in bad_paths:
+            with self.subTest(path=bad):
+                r = run_bob(["eval", "--json", "-"], script=f'include("{bad}")\na = box(1,1,1,z0=0)\n')
+                self.assertNotEqual(r.returncode, 0, f"should reject {bad}")
+                combined = r.stdout + r.stderr
+                self.assertIn("unsafe include path", combined)
+                self.assertNotIn("localhost", combined)
+                self.assertNotIn("127.0.0.1", combined)
+
     def test_aaa_fixture_clean_and_deterministic(self):
         r1 = run_bob(["eval", "--json", "--lint", "--domain", "arch", str(AAA_FIXTURE)])
         r2 = run_bob(["eval", "--json", "--lint", "--domain", "arch", str(AAA_FIXTURE)])

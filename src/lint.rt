@@ -106,7 +106,7 @@ fn add_issue(issues: &mut Vec<Issue>, code: &'static str, severity: &'static str
 fn check_sharp(name: &str, m: &Mesh, r: &Report, lo: V3, hi: V3, issues: &mut Vec<Issue>) {
     let diag = hi.sub(lo).len();
     let nf = m.faces.len();
-    if nf == 0 || diag <= rl(1e-9) || m.verts.len() >= (1 << 21) || nf >= (1 << 22) {
+    if nf == 0 || !(diag > rl(1e-9)) || m.verts.len() >= (1 << 21) || nf >= (1 << 22) {
         return;
     }
     let mut fnorm: Vec<V3> = room(nf);
@@ -204,12 +204,12 @@ fn check_silhouette(name: &str, m: &Mesh, r: &Report, lo: V3, hi: V3, m_scale: R
         return;
     }
     let sz_m = hi.sub(lo).mul(m_scale);
-    if sz_m.max_comp() <= rl(0.1) {
+    if !(sz_m.max_comp() > rl(0.1)) {
         return;
     }
     let d = hi.sub(lo);
     let bbox_vol = d.x * d.y * d.z;
-    if bbox_vol <= rl(1e-18) || r.volume <= bbox_vol * 0.92 {
+    if !(bbox_vol > rl(1e-18)) || !(r.volume > bbox_vol * 0.92) {
         return;
     }
     let mut cardinal = true;

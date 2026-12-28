@@ -27,8 +27,8 @@ windows = join([
   recessed_window(w=1.08, h=1.36, depth=0.28, frame=0.07, mullion=0.042, sill_out=0.09, bev=0.01) | move(1.65, -2.06, 1.26)
 ]) | mat("walnut", color="#4e3829", roughness=0.55) | unwrap()
 
-# Half-timbered structural frame across the front facade.
-timber = timber_frame(w=4.5, h=2.95, depth=0.18, post=0.16, brace=true, bev=0.012) | move(0, -2.08, 0.35) | mat("wood", color="#5a3f2b", roughness=0.65) | unwrap()
+# Half-timbered structural frame across the front facade, split around doorway and clear of windows.
+timber = timber_frame(w=4.74, h=2.95, depth=0.18, post=0.16, brace=true, bev=0.012, door_w=1.28, rail_z=0.72) | move(0, -2.08, 0.35) | mat("wood", color="#5a3f2b", roughness=0.65) | unwrap()
 
 # Beveled gable roof core resting solidly on top of walls.
 roof_core = extrude2d([(-2.35, 0), (2.35, 0), (0, 1.32)], -2.85, 2.85) | bevel(all, 0.03) | rot(90, 0, 90) | move(0, 0, 3.32) | mat("wood", color="#4f3a2a", roughness=0.7) | unwrap()

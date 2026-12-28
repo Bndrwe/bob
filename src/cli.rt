@@ -346,12 +346,18 @@ fn parse_include(line: &str) -> Option<&str> {
 }
 
 /// Resolves `inc` searching `base_dir`, `cwd`, and ancestors up to 6 levels.
+/// Rejects absolute paths, drive letters, backslashes, `..` traversal, and non-`.pipe` files.
 #[unconfined]
 #[inline(never)]
 fn resolve_include(inc: &str, base_dir: &str) -> Result<(String, Vec<u8>), Fail> {
-    if starts(inc, "/") {
-        let data = read_bytes("reading include ", inc)?;
-        return Ok((st(inc), data));
+    if inc.is_empty()
+        || starts(inc, "/")
+        || has(inc, "\\")
+        || has(inc, ":")
+        || has(inc, "..")
+        || !ends(inc, ".pipe")
+    {
+        return Err(words!(m!("unsafe include path (must be relative .pipe without ..): "), inc));
     }
     // 1. Search base_dir and its ancestors.
     let mut dir = st(base_dir);
