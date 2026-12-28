@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+
+class GitError(RuntimeError):
+    pass
 
 
 def git_changed_files(repo: Path, base: str | None, staged_only: bool) -> list[str]:
@@ -34,7 +39,8 @@ def git_changed_files(repo: Path, base: str | None, staged_only: bool) -> list[s
     for cmd in cmds:
         proc = subprocess.run(cmd, cwd=repo, text=True, capture_output=True)
         if proc.returncode != 0:
-            continue
+            detail = (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
+            raise GitError(f"{' '.join(cmd)} failed: {detail}")
         for line in proc.stdout.splitlines():
             line = line.strip()
             if line:
@@ -55,6 +61,8 @@ def matches_any(path: str, patterns: list[str]) -> bool:
                 return True
         if p.endswith("/") and path.startswith(p):
             return True
+        if p.startswith("**/") and fnmatch.fnmatch(path, p[3:]):
+            return True
         if fnmatch.fnmatch(path, p) or path == p:
             return True
     return False
@@ -66,7 +74,7 @@ def load_patterns_file(path: Path) -> list[str]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        pats.append(line.lstrip("-* ").strip("`"))
+        pats.append(re.sub(r"^[-*]\s+", "", line).strip("`"))
     return pats
 
 
@@ -87,7 +95,11 @@ def main() -> int:
         print("FAIL guard_scope: at least one --allow or --allow-file is required", file=sys.stderr)
         return 2
 
-    changed = git_changed_files(args.repo, args.base, args.staged)
+    try:
+        changed = git_changed_files(args.repo, args.base, args.staged)
+    except GitError as exc:
+        print(f"FAIL guard_scope: {exc}", file=sys.stderr)
+        return 2
     violations: list[str] = []
     for path in changed:
         if args.forbid and matches_any(path, args.forbid):

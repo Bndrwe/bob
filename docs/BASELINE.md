@@ -70,7 +70,7 @@ All runs executed in `/tmp/bob-runs/<run-id>` (auto-cleaned via `trap EXIT`), me
 
 ## 5. Wave 1 Target Map (Input for Phase A)
 
-> **Critical Rattle constraint (`m!` packed messages):** Any new or edited error/warning string using `m!("...")` (`src/main.rt:67-71`) indexes into `src/packed.rt`. After editing any `m!(...)` string, run `python3 tools/text/pack.py` or compilation will fail.
+> **Critical Rattle constraint (`m!` packed messages):** Any new or edited error/warning string using `m!("...")` (`src/main.rt:73-78`) indexes into `src/packed.rt`. After editing any `m!(...)` string, run `python3 tools/text/pack.py` or compilation will fail.
 
 ### a) `.pipe` Parser, AST, and Command Executor
 - **Lexer / AST / Parser:** `src/lang.rt`

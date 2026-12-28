@@ -16,8 +16,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_DIR = Path.home() / ".cache" / "bob-harness"
-DEFAULT_STATE = DEFAULT_DIR / "loop_guard.json"
 DEFAULT_EVENTS = DEFAULT_DIR / "events.jsonl"
+
+
+def default_state_path(task: str) -> Path:
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", task).strip("_")[:40] or "task"
+    digest = hashlib.sha256(task.encode("utf-8")).hexdigest()[:8]
+    return DEFAULT_DIR / f"loop_guard.{slug}-{digest}.json"
 
 
 def normalize_error(text: str) -> str:
@@ -53,16 +58,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Abort after repeated identical errors.")
     ap.add_argument("--error", help="Error text (if omitted, reads stdin)")
     ap.add_argument("--max-repeats", type=int, default=2, help="Abort threshold (default: 2)")
-    ap.add_argument("--state", type=Path, default=DEFAULT_STATE, help="State JSON path")
+    ap.add_argument("--state", type=Path, default=None, help="State JSON path (default: partitioned by --task)")
     ap.add_argument("--events", type=Path, default=DEFAULT_EVENTS, help="Events JSONL path")
     ap.add_argument("--task", default="bob", help="Task identifier")
     ap.add_argument("--reset", action="store_true", help="Reset loop guard state")
     args = ap.parse_args()
 
-    args.state.parent.mkdir(parents=True, exist_ok=True)
+    state_path = args.state if args.state is not None else default_state_path(args.task)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
     if args.reset:
-        if args.state.exists():
-            args.state.unlink()
+        if state_path.exists():
+            state_path.unlink()
         print("PASS loop_guard: state reset")
         return 0
 
@@ -72,7 +78,7 @@ def main() -> int:
         return 1
 
     sig = signature(raw)
-    state = load_state(args.state)
+    state = load_state(state_path)
     streak = state["streak"] + 1 if state.get("last_sig") == sig else 1
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -82,7 +88,7 @@ def main() -> int:
     history = state.get("history", [])
     history.append({"ts": now, "task": args.task, "sig": sig, "streak": streak})
     state["history"] = history[-20:]
-    args.state.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
     aborted = streak >= args.max_repeats
     append_event(args.events, {

@@ -18,7 +18,7 @@ else
 fi
 
 CHANGED="$(git diff --name-only --diff-filter=ACMRT "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=ACMRT "$BASE" HEAD)"
-ADDED="$(git diff --name-only --diff-filter=A "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=A "$BASE" HEAD)"
+ADDED_OR_RENAMED="$(git diff --name-only --diff-filter=AR "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=AR "$BASE" HEAD)"
 DELETED="$(git diff --name-only --diff-filter=D "$BASE"...HEAD 2>/dev/null || git diff --name-only --diff-filter=D "$BASE" HEAD)"
 
 fail() {
@@ -26,47 +26,57 @@ fail() {
   exit 1
 }
 
-# 2. Zero new GitHub Actions workflows
-if echo "$ADDED" | grep -q '^\.github/workflows/'; then
-  fail "new workflow under .github/workflows/ is forbidden by Swarm v3 policy"
+# 2. Zero new or renamed GitHub Actions workflows
+if echo "$ADDED_OR_RENAMED" | grep -q '^\.github/workflows/'; then
+  fail "new or renamed workflow under .github/workflows/ is forbidden by Swarm v3 policy"
 fi
 
 # 3. License & artifact hygiene
 if echo "$DELETED" | grep -qx 'LICENSE'; then
   fail "LICENSE file cannot be deleted"
 fi
-if echo "$CHANGED" | grep -qE '(^graphify-out/|^target/|\.cbm\.db$|^/tmp/bob-runs)'; then
+if echo "$CHANGED" | grep -qE '(^graphify-out/|^target/|\.cbm\.db$)'; then
   fail "cache/temp artifact detected in push diff"
 fi
 
-# 4. Reject large binaries >5MB in changed files
+# 4. Reject large binaries >5MB in changed blobs (HEAD blob with working-tree fallback)
 MAX_BYTES=$((5 * 1024 * 1024))
 while IFS= read -r f; do
   [ -z "$f" ] && continue
-  [ -f "$f" ] || continue
-  sz=$(wc -c < "$f" | tr -d ' ')
+  if sz=$(git cat-file -s "HEAD:$f" 2>/dev/null); then
+    :
+  elif [ -f "$f" ]; then
+    sz=$(wc -c < "$f" | tr -d ' ')
+  else
+    continue
+  fi
   if [ "$sz" -gt "$MAX_BYTES" ]; then
     fail "file exceeds 5MB limit: $f (${sz} bytes)"
   fi
 done <<< "$CHANGED"
 
 # 5. Diff-filtered formatting / syntax checks
-RS_FILES="$(echo "$CHANGED" | grep '\.rs$' || true)"
-if [ -n "$RS_FILES" ]; then
+RS_ARR=()
+while IFS= read -r f; do
+  [ -n "$f" ] && [ -f "$f" ] && RS_ARR+=("$f")
+done < <(printf '%s\n' "$CHANGED" | grep '\.rs$' || true)
+if [ "${#RS_ARR[@]}" -gt 0 ]; then
   if [ -f Cargo.toml ] && command -v cargo >/dev/null 2>&1; then
     cargo fmt --check || fail "cargo fmt --check failed"
   elif command -v rustfmt >/dev/null 2>&1; then
-    # shellcheck disable=SC2086
-    rustfmt --edition 2021 --check $RS_FILES || fail "rustfmt --check failed"
+    rustfmt --edition 2021 --check "${RS_ARR[@]}" || fail "rustfmt --check failed"
   fi
 fi
 
-PY_FILES="$(echo "$CHANGED" | grep '\.py$' || true)"
-if [ -n "$PY_FILES" ]; then
+PY_ARR=()
+while IFS= read -r f; do
+  [ -n "$f" ] && [ -f "$f" ] && PY_ARR+=("$f")
+done < <(printf '%s\n' "$CHANGED" | grep '\.py$' || true)
+if [ "${#PY_ARR[@]}" -gt 0 ]; then
   python3 -c 'import ast, pathlib, sys
 for f in sys.argv[1:]:
     ast.parse(pathlib.Path(f).read_text(encoding="utf-8"), filename=f)
-' $PY_FILES || fail "python syntax check failed"
+' "${PY_ARR[@]}" || fail "python syntax check failed"
 fi
 
 # 6. Metal struct field parity check when renderer/Rattle sources change
