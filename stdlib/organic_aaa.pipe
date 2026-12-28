@@ -1,0 +1,89 @@
+# Bob AAA Organic Stdlib (MIT) — pure `def` macros, zero top-level emitted parts.
+# Usage: include("stdlib/organic_aaa.pipe")
+
+# Procedural ridged boulder: sphere -> ridged displace -> retopo -> crisp stone shading at z=0 (WT=ok).
+def organic_rock(seed=1, r=0.6, amp=0.14) = sphere(r, segs=36, rings=18)
+  | displace("ridged", amp=amp, scale=2.6, seed=seed, octaves=5)
+  | retopo(target_tris=1000, smooth_iters=1)
+  | align_z0(0)
+  | smooth(28)
+  | unwrap()
+
+# Grounded branching trunk + seamless flared bark root-collar anchored flush on z=0 (no floating stilts).
+def organic_trunk(seed=1, h=2.4, roots=5, bh=h * 0.33, tr=h * 0.048, _br=branch(seed=seed, depth=4, h=bh, r=tr, spread=0.50, taper=0.68, twist=0.25, forks=2, segs=6, roots=roots), zmin=bbox(_br)[0][2], ch=max(-zmin + bh * 0.62, tr * 5.0)) = join([
+  _br,
+  cone(tr * 1.90, tr * 0.68, ch, segs=14, z0=zmin)
+    | displace("ridged", amp=tr * 0.14, scale=5.0, seed=seed + 5, octaves=3)
+    | smooth_mesh(iters=2, lambda=0.5, mu=-0.53)
+])
+  | align_z0(0)
+  | smooth(42)
+  | unwrap()
+
+# Multi-lobe sculpted organic foliage crown enveloping upper branches of organic_trunk(seed, h).
+def organic_canopy(seed=1, h=2.4, cr=h * 0.21, cz=h * 0.78) = sphere(cr * 1.06, segs=22, rings=12, at=(0, 0, cz + cr * 0.14))
+  | smooth_add(sphere(cr * 0.90, segs=18, rings=12, at=(cr * 0.92, cr * 0.18, cz - cr * 0.06)), cr * 0.30, voxel_size=cr * 0.15)
+  | smooth_add(sphere(cr * 0.92, segs=18, rings=12, at=(-cr * 0.95, -cr * 0.16, cz + cr * 0.14)), cr * 0.30, voxel_size=cr * 0.15)
+  | smooth_add(sphere(cr * 0.82, segs=18, rings=12, at=(cr * 0.12, -cr * 0.78, cz + cr * 0.08)), cr * 0.28, voxel_size=cr * 0.15)
+  | smooth_add(sphere(cr * 0.80, segs=18, rings=12, at=(-cr * 0.18, cr * 0.72, cz + cr * 0.20)), cr * 0.28, voxel_size=cr * 0.15)
+  | displace("noise", amp=cr * 0.22, scale=4.2, seed=seed + 17, octaves=4)
+  | retopo(target_tris=1150, smooth_iters=2)
+  | smooth(42)
+  | unwrap()
+
+# Combined procedural tree: grounded trunk + organic foliage crown at z=0 (WT=ok).
+def organic_tree(seed=1, h=2.4, roots=5) = join([
+  organic_trunk(seed=seed, h=h, roots=roots),
+  organic_canopy(seed=seed, h=h)
+])
+  | align_z0(0)
+  | smooth(45)
+  | unwrap()
+
+# Sparse 1/256-ready quadruped base via smooth_add -> Taubin smooth_mesh -> retopo(3200) -> z=0.
+def organic_creature_base(scale=1.0, voxel=0.012) = (sphere(0.20 * scale, segs=22, rings=14) | scale(0.85, 1.45, 0.92) | move(0, 0, 0.42 * scale))
+  | smooth_add(join([
+      sphere(0.11 * scale, segs=18, rings=12, at=(0, -0.27 * scale, 0.54 * scale)),
+      sphere(0.115 * scale, segs=20, rings=12, at=(0, -0.37 * scale, 0.62 * scale)) | scale(0.88, 1.15, 0.88)
+    ]), 0.08 * scale, voxel_size=voxel)
+  | smooth_add(join([
+      cyl(0.055 * scale, 0.42 * scale, segs=14, at=(-0.11 * scale, -0.17 * scale, 0.21 * scale)),
+      cyl(0.055 * scale, 0.42 * scale, segs=14, at=(0.11 * scale, -0.17 * scale, 0.21 * scale)),
+      cyl(0.055 * scale, 0.42 * scale, segs=14, at=(-0.11 * scale, 0.18 * scale, 0.21 * scale)),
+      cyl(0.055 * scale, 0.42 * scale, segs=14, at=(0.11 * scale, 0.18 * scale, 0.21 * scale)),
+      cyl(0.032 * scale, 0.28 * scale, segs=12) | rot(-55, 0, 0) | move(0, 0.34 * scale, 0.44 * scale)
+    ]), 0.065 * scale, voxel_size=voxel)
+  | smooth_mesh(iters=6, lambda=0.5, mu=-0.53)
+  | retopo(target_tris=3200, smooth_iters=4)
+  | align_z0(0)
+  | smooth(55)
+  | unwrap()
+
+# Organic topographic terrain patch grounded solidly at z=0 (WT=ok).
+def organic_terrain_patch(w=3.2, d=3.2, h=0.65, seed=1) = terrain(w, d, h, res=32, seed=seed, octaves=5, ridged=0.25, falloff=0.18)
+  | smooth_mesh(iters=2, lambda=0.5, mu=-0.53)
+  | align_z0(0)
+  | smooth(45)
+  | unwrap()
+
+# Contoured 9x9 shoulder-and-back cloak sheet derived from collider bbox (drapes shoulders, head stays clear).
+def hero_cloak_sheet(b, cx=(b[0][0] + b[1][0]) * 0.5, cy=(b[0][1] + b[1][1]) * 0.5, w=max(b[1][0] - b[0][0], 0.34), d=max(b[1][1] - b[0][1], 0.34), h=max(b[1][2] - b[0][2], 0.5), z_sh=b[0][2] + h * 0.72, z_hem=b[0][2] + h * 0.22) = sheet(
+  rows=[[
+    (
+      cx + ((u - 4.0) / 4.0) * (w * (0.48 + 0.20 * (v / 8.0))),
+      cy + d * (-0.02 + 0.22 * (v / 8.0) + 0.20 * (v / 8.0) * (v / 8.0) - 0.12 * ((u - 4.0) / 4.0) * ((u - 4.0) / 4.0) * (1.0 - v / 8.0) + 0.04 * sin(pi * (u - 4.0) * 0.75) * (v / 8.0)),
+      z_sh - (z_sh - z_hem) * (v / 8.0) - 0.04 * h * ((u - 4.0) / 4.0) * ((u - 4.0) / 4.0) * (1.0 - 0.5 * (v / 8.0))
+    )
+    for u in range(9)
+  ] for v in range(9)],
+  t=0.009
+)
+
+# Combined collider + 2-layer shoulder-draped NeDO cloak (both visible without --scene, WT=ok, 0 clipping).
+def draped_hero(collider, weights="") = join([
+  collider,
+  hero_cloak_sheet(bbox(collider))
+    | drape(collider, weights=weights, steps=6, gravity=9.8, stiffness=0.8, margin=0.004, layers=2)
+    | smooth(45)
+])
+  | unwrap()
