@@ -1626,6 +1626,23 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     finish(m, rl(1.0), why);
 }
 
+/// Resolves a validated relative mesh path against the script's folder, falling back to CWD.
+#[unconfined]
+#[inline(never)]
+fn resolve_mesh_path(script: &str, path: &str) -> String {
+    if !script.is_empty() && !is(script, "-") {
+        let dir_len = script.len().minus(base(script).len());
+        if dir_len > 0 {
+            let mut cand = cat!(script.span(0, dir_len), path);
+            if std::path::Path::new(&cand).is_file() {
+                return cand;
+            }
+            free!(cand);
+        }
+    }
+    st(path)
+}
+
 /// Evaluates the script, reading mesh files it asks for into `it.assets` and rerunning until
 /// every requested mesh is loaded.
 #[unconfined]
@@ -1636,9 +1653,19 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
     while !it.missing_assets.is_empty() && rounds < 1000 {
         let wanted = std::mem::take(&mut it.missing_assets);
         let mut added = false;
-        for (path, line) in &wanted {
+        for (path, line, safe) in &wanted {
             if !it.assets.iter().any(|f| is(&f.path, path)) {
-                it.assets.put(load_file(st(path)).map_err(|e| words!(w!("line "), line, w!(": "), e))?);
+                let disk = if *safe {
+                    safe_mesh_path(path).map_err(|e| words!(w!("line "), line, w!(": "), e))?;
+                    resolve_mesh_path(&o.script, path)
+                } else {
+                    st(path)
+                };
+                let mut loaded = load_file(disk).map_err(|e| words!(w!("line "), line, w!(": "), e))?;
+                if *safe {
+                    loaded.path = st(path);
+                }
+                it.assets.put(loaded);
                 added = true;
             }
         }

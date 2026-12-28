@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform morph attach import_mesh inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -127,6 +127,7 @@ gear(teeth,module=1,h=1,pressure_angle=20,bore=0): involute spur gear centred on
 thread(r_minor,r_major=1.15*r_minor,pitch=0.3*r_minor,turns=4,segs=28): screw thread from z=0 to pitch*turns; on a bolt: align_z0(z) it a little into the head, then add(); a nut or lid that fits: cut(rod_and_thread | offset(0.3)), in mm
 text3d("TEXT",size=0.5,depth=0.1,lang=en): block letters A-Z 0-9 -._:&!?',/+() and Turkish ones, centred in x and y, on z=0; lang=tr draws i with its dot
 load("file.stl|.obj|.glb|.gltf|.3mf|.ply|.off",yup=,part="name"): import a mesh (alias import; yup turns Y-up into Z-up, which GLB does itself), all of the file or one part of it; as a statement, load(f,parts=true) adds every part under its name
+import_mesh("rel.stl|.obj|.glb",part="",yup=false,repair=false): safe relative mesh import beside the script (fallback CWD; blocks /, .., \, :, NUL); repair=true runs repair()
 resample(pts,segs=24,cubic=true,smooth=0): an open path as segs+1 points, evenly spaced by point index; smooth (0 to 1) relaxes corners first
 bezier(pts,segs=24) spline(pts,n=8,closed=false): smooth 2D/3D curves for paths and profiles
 nurbs(pts,degree=3,segs=32,weights=[...]) (alias bspline; degree 1 to 5): a curve from the first point to the last, pulled toward the others, harder by a larger weight
@@ -143,6 +144,8 @@ join(part,[parts],...): one part of meshes as they are, no boolean: fast for man
 tube(...,segs=12,cap=,scales=) arc_tube(...,segs=24): ring segments; sphere and torus take rings=
 deform(bend|twist|taper,axis=z,angle=45) (taper: factor=0.5) deform(curve,path=[(x,y,z),...],axis=z) deform(lattice,corners=[8 absolute pts in (x,y,z) bit order]); subdivs= refines (not lattice)
 deform(shear,axis=z,dir=x|-x|...,angle=|factor=0.5) deform(noise,amount=0.2,scale=1,seed=0,octaves=4,subdivs=0); noise(x,y,z,seed=0) is a number from 0 to 1
+morph(target,weight=1.0,clamp=false): blendshape to a same-vertex-count mesh or list of (dx,dy,dz) deltas, preserving faces and UVs
+attach(host,at=,anchor="bottom"|"center"|"top"|"origin",align_normal=true,offset=0,rot=(0,0,0),socket=""): snap onto host's closest surface point (default top-center) or onto a rig/pose bone socket
 scatter(part,count,seed=0,faces=all|top|...): places on its surface, for at=; repair(weld_tol=0,fill_holes=true,fix_winding=true) closes and tidies a loaded mesh
 solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0|deg|true (20)); bevel(vertical) rounds a prism's inner corners too
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...

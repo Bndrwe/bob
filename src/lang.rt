@@ -1235,8 +1235,8 @@ pub struct Interp {
     err_at: Option<Pos>,
     /// Mesh files read by the CLI, keyed by their path.
     pub assets: Vec<Loaded>,
-    /// Mesh paths the script asked for that are not loaded yet, with their line.
-    pub missing_assets: Vec<(String, usize)>,
+    /// Mesh paths the script asked for that are not loaded yet, with their line and safe flag.
+    pub missing_assets: Vec<(String, usize, bool)>,
     /// Whether a self-crossing outline is an error (`--strict`, the default) or a warning.
     pub strict: bool,
     /// The frame being evaluated, the number of frames and frames a second.
@@ -3842,7 +3842,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent morph attach");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4123,6 +4123,94 @@ impl Interp {
                     Some(o) => o,
                     None => return Err(m!("bisect: could not close the cut").fail()),
                 }
+            }
+            /* morph */ 44 => {
+                let w = a.num(2, w!("weight"), rl(1.0));
+                let cl = a.boolean(3, w!("clamp"), false);
+                if !w.is_finite() {
+                    return Err(m!("morph: weight must be finite").fail());
+                }
+                let w = if cl { clamp(w, rl(0.0), rl(1.0)) } else { w };
+                match a.get(1, w!("target")) {
+                    Some(Value::Mesh(t)) => ops::morph(&mut m, Some(t), &[], w)?,
+                    Some(Value::List(xs)) => {
+                        let mut ds = Vec::new();
+                        for x in xs.iter() {
+                            calm();
+                            match x {
+                                Value::List(c) if c.len() == 3 => match to_v3(x) {
+                                    Some(d) => ds.put(d),
+                                    None => {
+                                        free!(ds);
+                                        return Err(m!("morph: deltas must be [(dx, dy, dz), ...]").fail());
+                                    }
+                                },
+                                _ => {
+                                    free!(ds);
+                                    return Err(m!("morph: deltas must be [(dx, dy, dz), ...]").fail());
+                                }
+                            }
+                        }
+                        let r = ops::morph(&mut m, None, &ds, w);
+                        free!(ds);
+                        r?;
+                    }
+                    None => return Err(missing("morph", "target")),
+                    _ => return Err(bad_arg("morph", "target", m!("a mesh or [(dx, dy, dz), ...]"), "")),
+                }
+                m
+            }
+            /* attach */ 45 => {
+                let anchor = a.choice(3, w!("anchor"), 0, "bottom center top origin");
+                let align_n = a.boolean(4, w!("align_normal"), true);
+                let offset = a.num(5, w!("offset"), rl(0.0));
+                let rot = a.vec3(6, w!("rot"), V3::zero());
+                let socket = a.word(7, w!("socket"), "");
+                if !(offset.is_finite() && rot.x.is_finite() && rot.y.is_finite() && rot.z.is_finite()) {
+                    return Err(m!("attach: offset and rot must be finite").fail());
+                }
+                let at_val = a.get(2, w!("at"));
+                match a.get(1, w!("host")) {
+                    Some(Value::Rig(r)) => {
+                        if socket.is_empty() {
+                            return Err(m!("attach: skeleton or pose host requires socket=\"bone\"").fail());
+                        }
+                        let bi = bone_at(r, "attach", &socket)?;
+                        let head = r.posed(bi, rl(0.0));
+                        let tail = r.posed(bi, rl(1.0));
+                        let q = match at_val {
+                            None => head,
+                            Some(Value::Num(u)) if u.is_finite() => r.posed(bi, *u),
+                            Some(v) => match to_v3(v) {
+                                Some(p) if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() => head.add(p),
+                                _ => return Err(bad_arg("attach", "at", m!("(x, y, z) or along"), "")),
+                            },
+                        };
+                        let n = tail.sub(head).norm();
+                        ops::attach(&mut m, None, None, (q, n), anchor, align_n, offset, rot)?;
+                    }
+                    Some(v) => {
+                        if !socket.is_empty() {
+                            return Err(m!("attach: socket= requires a skeleton or pose as host").fail());
+                        }
+                        let host = match to_mesh(v) {
+                            Some(h) => h,
+                            None => return Err(bad_arg("attach", "host", m!("a mesh or pose"), "")),
+                        };
+                        let at = match at_val {
+                            None => None,
+                            Some(v) => match to_v3(v) {
+                                Some(p) if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() => Some(p),
+                                _ => return Err(bad_arg("attach", "at", m!("(x, y, z)"), "")),
+                            },
+                        };
+                        let r = ops::attach(&mut m, Some(&host), at, (V3::zero(), AXES[2]), anchor, align_n, offset, rot);
+                        let_go(host);
+                        r?;
+                    }
+                    None => return Err(missing("attach", "host")),
+                }
+                m
             }
             _ => m,
         }))
@@ -5557,8 +5645,8 @@ fn extruded(a: &Args, z0: Real, z1: Real, strict: bool, warn: &mut Vec<String>, 
     ok.map(|_| m)
 }
 
-fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
-    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import");
+fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(String, usize, bool)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
+    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import import_mesh");
     let mut m = match k {
         /* box cube */ 0 | 1 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
@@ -5749,6 +5837,37 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(
                 None => Mesh::new(),
             }
         }
+        /* import_mesh */ 31 => {
+            let part = a.word(1, w!("part"), "");
+            let up = a.boolean(2, w!("yup"), false);
+            let fix = a.boolean(3, w!("repair"), false);
+            match loaded_safe(a, assets, missing, line)? {
+                Some(f) => {
+                    let mut m = f.mesh(&part);
+                    if !part.is_empty() && m.faces.is_empty() {
+                        let mut e = words!(m!("import_mesh: the file has no part '"), part, m!("', only"));
+                        for p in f.parts.iter().take(30) {
+                            put!(*e, ' ', p.0);
+                        }
+                        return Err(e);
+                    }
+                    if up {
+                        m.hold();
+                        for v in m.verts.iter_mut() {
+                            calm();
+                            let p = *v;
+                            *v = v3(p.x, -p.z, p.y);
+                        }
+                        m.drape(None);
+                    }
+                    if fix {
+                        repair(&mut m, rl(0.0), true, true);
+                    }
+                    m
+                }
+                None => Mesh::new(),
+            }
+        }
         _ => return Ok(None),
     };
     // Those that stand along an axis.
@@ -5758,9 +5877,47 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Loaded>, missing: &mut Vec<(
     Ok(Some(m))
 }
 
+/// Validates a relative mesh path for import_mesh(): blocks empty, leading '/', '..', '\', ':',
+/// NUL, and requires a .stl, .obj or .glb extension.
+#[inline(never)]
+pub fn safe_mesh_path(path: &str) -> Result<(), Fail> {
+    if path.is_empty() || starts(path, "/") || has(path, "..") || has(path, "\\") || has(path, ":") || path.as_bytes().iter().any(|&b| b == 0) {
+        return Err(words!(m!("import_mesh: unsafe path '"), path, '\''));
+    }
+    let b = path.as_bytes();
+    let mut i = b.len();
+    while i > 0 && *b.at(i.minus(1)) != b'.' && *b.at(i.minus(1)) != b'/' {
+        i = i.minus(1);
+    }
+    if i == 0 || *b.at(i.minus(1)) != b'.' || which(&lower(path.span(i, b.len())), "stl obj glb") > 2 {
+        return Err(words!(m!("import_mesh: unsupported extension '"), path, m!("' (expected .stl, .obj or .glb)")));
+    }
+    Ok(())
+}
+
+/// The file that import_mesh() names, validated by safe_mesh_path().
+#[inline(never)]
+fn loaded_safe<'a>(a: &Args, assets: &'a Vec<Loaded>, missing: &mut Vec<(String, usize, bool)>, line: usize) -> Result<Option<&'a Loaded>, Fail> {
+    let pv = match a.get(0, w!("path")) {
+        Some(v) => Some(v),
+        None => a.kw(w!("file")),
+    };
+    let path = match pv {
+        Some(Value::Str(s)) => st(s),
+        Some(Value::Sym(s)) => st(s),
+        _ => return Err(m!("import_mesh: missing path string").fail()),
+    };
+    safe_mesh_path(&path)?;
+    let f = assets.iter().find(|f| f.path == path);
+    if f.is_none() {
+        missing.push((path, line, true));
+    }
+    Ok(f)
+}
+
 /// The file that load() names, or None if it is still to be read, which `missing` then says.
 #[inline(never)]
-fn loaded<'a>(a: &Args, assets: &'a Vec<Loaded>, missing: &mut Vec<(String, usize)>, line: usize) -> Result<Option<&'a Loaded>, Fail> {
+fn loaded<'a>(a: &Args, assets: &'a Vec<Loaded>, missing: &mut Vec<(String, usize, bool)>, line: usize) -> Result<Option<&'a Loaded>, Fail> {
     let pv = match a.kw(w!("path")) {
         Some(v) => Some(v),
         None => match a.kw(w!("file")) {
@@ -5775,7 +5932,7 @@ fn loaded<'a>(a: &Args, assets: &'a Vec<Loaded>, missing: &mut Vec<(String, usiz
     };
     let f = assets.iter().find(|f| f.path == path);
     if f.is_none() {
-        missing.push((path, line));
+        missing.push((path, line, false));
     }
     Ok(f)
 }
