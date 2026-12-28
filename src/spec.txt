@@ -147,8 +147,9 @@ scatter(part,count,seed=0,faces=all|top|...): places on its surface, for at=; re
 solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0|deg|true (20)); bevel(vertical) rounds a prism's inner corners too
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...
 @cli
-bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
+bob eval [--json|--full] [--lint] [--domain arch|prop|furniture] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
 bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant "a=1;b=2"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg
+ --lint [--domain prop|arch|furniture]: Anti-AI-Slop 3D linter (ground_contact, sharp_edge_slop, human_scale_check, silhouette_depth, game_budget); top-level include("path.pipe") expands reusable macro libraries (depth<=4)
  --json: {"ok","elapsed_ms","parts":{name:{faces,watertight,volume,bbox_min,bbox_max}}} to 4 digits; a part adds components if not 1, genus if not 0,
   material if set, boundary_edges, non_manifold_edges, open_at if leaky; then lights, warnings, log, written, render if any. Error: {"ok":false,"error":"line L col C: ..."}
  inspect reads what load() does; --json returns exact diagnostics of each part; on error it returns {"ok":false,"error":...} and exits 1.

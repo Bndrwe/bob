@@ -1,0 +1,52 @@
+# Bob AAA Architectural Stdlib (MIT) — pure `def` macros, zero top-level emitted parts.
+# Usage: include("stdlib/arch_aaa.pipe")
+
+# Radial masonry arch voussoirs spanning [-span/2..span/2] in X, depth in Y, rising from z=0.
+def arch_voussoirs(span=1.2, depth=0.34, rise=0.6, count=9, thick=0.22, bev=0.015, rx=span * 0.5 + thick * 0.45, rz=rise + thick * 0.45) = join([
+  box((pi * rx / count) * 0.92, depth * (1.14 if i == count // 2 else 1.0), thick * (1.18 if i == count // 2 else 1.0))
+    | bevel(all, bev)
+    | rot(0, 90 - 180 * (1 - (i + 0.5) / count), 0)
+    | move(rx * cos(radians(180 * (1 - (i + 0.5) / count))), 0, rz * sin(radians(180 * (1 - (i + 0.5) / count))))
+  for i in range(count)
+])
+
+# Alternating long/short corner masonry quoins anchored at corner (0, 0), stacking from z=0 to height.
+def quoins(height=3.2, width=0.44, short=0.28, course=0.38, gap=0.014, bev=0.014, n=max(int(height / course), 2)) = join([
+  box(width if i % 2 == 0 else short, short if i % 2 == 0 else width, course - gap, z0=i * course, at=((width if i % 2 == 0 else short) * 0.5, (short if i % 2 == 0 else width) * 0.5, 0))
+    | bevel(all, bev)
+  for i in range(n)
+])
+
+# Pitched overlapping clay/slate roof tiles rising from eave (y=0, z=0) up along +Y/+Z at pitch degrees.
+def roof_tiles(span=6.0, slope=2.4, pitch=28, cols=10, rows=5, tile_t=0.045, bev=0.008, tw=(span / cols) * 0.95, tl=(slope / rows) * 1.12, cs=cos(radians(pitch)), sn=sin(radians(pitch))) = join([
+  box(tw, tl, tile_t)
+    | bevel(all, bev)
+    | rot(pitch, 0, 0)
+    | move(-span * 0.5 + (c + 0.5) * (span / cols), ((r + 0.5) * (slope / rows)) * cs, ((r + 0.5) * (slope / rows)) * sn + r * 0.012)
+  for r in range(rows) for c in range(cols)
+])
+
+# Recessed architectural window assembly with projecting sill, jambs, head lintel, mullions and recessed pane.
+def recessed_window(w=1.1, h=1.4, depth=0.28, frame=0.075, mullion=0.045, sill_out=0.09, bev=0.01) = join([
+  box(w + frame * 1.6, depth + sill_out, frame * 1.1, z0=0, at=(0, -sill_out * 0.45, 0)) | bevel(all, bev),
+  box(w + frame * 1.2, depth + sill_out * 0.4, frame * 1.15, z0=h - frame * 1.1, at=(0, -sill_out * 0.15, 0)) | bevel(all, bev),
+  box(frame, depth, h - frame * 1.9, z0=frame * 0.95, at=(-w * 0.5 + frame * 0.5, 0, 0)) | bevel(all, bev),
+  box(frame, depth, h - frame * 1.9, z0=frame * 0.95, at=(w * 0.5 - frame * 0.5, 0, 0)) | bevel(all, bev),
+  box(mullion, depth * 0.35, h - frame * 1.9, z0=frame * 0.95, at=(0, depth * 0.15, 0)) | bevel(all, bev * 0.7),
+  box(w - frame * 1.8, depth * 0.35, mullion, z0=h * 0.52, at=(0, depth * 0.15, 0)) | bevel(all, bev * 0.7),
+  box(w - frame * 1.8, depth * 0.16, h - frame * 2.0, z0=frame, at=(0, depth * 0.28, 0)) | bevel(all, bev * 0.5)
+])
+
+# Half-timbered / post-and-beam structural facade frame with sill, plate, rail, posts and optional knee braces.
+def timber_frame(w=4.6, h=3.0, depth=0.18, post=0.18, brace=true, bev=0.012) = join([
+  box(w, depth, post, z0=0) | bevel(all, bev),
+  box(w, depth, post, z0=h - post) | bevel(all, bev),
+  box(w - post, depth * 0.9, post * 0.85, z0=h * 0.48) | bevel(all, bev),
+  box(post, depth, h - post * 0.5, z0=post * 0.25, at=(-w * 0.5 + post * 0.5, 0, 0)) | bevel(all, bev),
+  box(post, depth, h - post * 0.5, z0=post * 0.25, at=(w * 0.5 - post * 0.5, 0, 0)) | bevel(all, bev),
+  box(post * 0.9, depth * 0.92, h - post * 0.5, z0=post * 0.25, at=(-w * 0.18, 0, 0)) | bevel(all, bev),
+  box(post * 0.9, depth * 0.92, h - post * 0.5, z0=post * 0.25, at=(w * 0.18, 0, 0)) | bevel(all, bev)
+] + ([
+  box(post * 0.75, depth * 0.85, h * 0.28) | bevel(all, bev) | rot(0, 45, 0) | move(-w * 0.5 + post * 1.8, 0, h - post * 2.0),
+  box(post * 0.75, depth * 0.85, h * 0.28) | bevel(all, bev) | rot(0, -45, 0) | move(w * 0.5 - post * 1.8, 0, h - post * 2.0)
+] if brace else []))

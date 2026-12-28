@@ -9,10 +9,36 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::num::parse_f64;
 use crate::uv::{self, byte, decode_png, shrink};
-use crate::text::{fail, Fail, Words, find, has, is, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
-use crate::{coat, export, files, read, render};
+use crate::text::{fail, Fail, Words, find, has, is, parse_i64, parse_usize, st, after, ends, nth, starts, trim, word, Fixed, Piece, Quoted, Sep, lower, which};
+use crate::{coat, export, files, lint, read, render};
 use crate::conv::{Strict, ToF64, ToUsize};
 use crate::at::cold::{At, AtMut, StrSpan};
+
+/// Linter CLI flags (`--lint` in bit 0, `--domain` in bits 1..3), kept out of `Opts` for build-patch compatibility.
+static LINT_MODE: AtomicUsize = AtomicUsize::new(0);
+static LINT_OUT: Mutex<Option<lint::LintReport>> = Mutex::new(None);
+
+fn lint_on() -> bool {
+    (LINT_MODE.load(Ordering::Relaxed) & 1) != 0
+}
+
+fn lint_domain() -> u8 {
+    ((LINT_MODE.load(Ordering::Relaxed) >> 1) & 3) as u8
+}
+
+#[unconfined]
+#[inline(never)]
+fn stash_lint(r: Option<lint::LintReport>) {
+    if let Ok(mut g) = LINT_OUT.lock() {
+        *g = r;
+    }
+}
+
+#[unconfined]
+#[inline(never)]
+fn take_lint() -> Option<lint::LintReport> {
+    LINT_OUT.lock().ok().and_then(|mut g| g.take())
+}
 
 const VERSION: &str = "1.3.2";
 const PROJECT_URL: &str = "https://github.com/Bndrwe/bob";
@@ -232,11 +258,23 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
                 o.size = (w, if at < v.len() { n(v.as_str().span(at.up(), v.len()))? } else { w });
             }
             _ => {
-                if starts(a, "--") {
+                if w!("--lint").is(a) {
+                    LINT_MODE.fetch_or(1, Ordering::Relaxed);
+                } else if w!("--domain").is(a) {
+                    i = i.up();
+                    let d = args.get(i).ok_or_else(|| words!(a, " needs a value"))?.as_str();
+                    let dk = which(d, "prop arch furniture");
+                    if dk > 2 {
+                        return Err(words!(m!("--domain expects arch, prop or furniture, not '"), d, w!("'")));
+                    }
+                    let cur = LINT_MODE.load(Ordering::Relaxed) & 1;
+                    LINT_MODE.store(cur | (dk << 1), Ordering::Relaxed);
+                } else if starts(a, "--") {
                     return Err(words!("unknown option ", a));
+                } else {
+                    renew(&mut o.script, st(a));
+                    o.scripts.put(st(a));
                 }
-                renew(&mut o.script, st(a));
-                o.scripts.put(st(a));
             }
         }
         i = i.up();
@@ -248,6 +286,150 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
 #[inline(never)]
 fn utf8(path: &str, b: Vec<u8>) -> Result<String, Fail> {
     String::from_utf8(b).map_err(|_| words!("reading ", path, m!(": stream did not contain valid UTF-8")))
+}
+
+/// Directory part of a path (without trailing slash), or `""`.
+#[inline(never)]
+fn dir_of(path: &str) -> &str {
+    let b = path.as_bytes();
+    let mut i = b.len();
+    while i > 0 && *b.at(i.minus(1)) != b'/' && *b.at(i.minus(1)) != b'\\' {
+        i = i.minus(1);
+    }
+    if i == 0 { "" } else if i == 1 { path.get(0..1).unwrap_or("") } else { path.get(0..i.minus(1)).unwrap_or("") }
+}
+
+/// Joins directory `dir` and relative path `rel`.
+#[inline(never)]
+fn join_dir(dir: &str, rel: &str) -> String {
+    if dir.is_empty() {
+        st(rel)
+    } else if ends(dir, "/") || ends(dir, "\\") {
+        cat!(dir, rel)
+    } else {
+        cat!(dir, '/', rel)
+    }
+}
+
+/// Parses a top-level `include("path.pipe")` line and returns the quoted path, if any.
+#[inline(never)]
+fn parse_include(line: &str) -> Option<&str> {
+    let t = trim(line);
+    if !starts(t, "include(") {
+        return None;
+    }
+    let rest = trim(t.get(8..).unwrap_or(""));
+    let b = rest.as_bytes();
+    if b.len() < 3 {
+        return None;
+    }
+    let q = *b.at(0);
+    if q != b'"' && q != b'\'' {
+        return None;
+    }
+    let mut i = 1;
+    while i < b.len() && *b.at(i) != q {
+        i = i.up();
+    }
+    if i >= b.len() {
+        return None;
+    }
+    let after_q = trim(rest.get(i.up()..).unwrap_or(""));
+    if !starts(after_q, ")") {
+        return None;
+    }
+    let tail = trim(after_q.get(1..).unwrap_or(""));
+    if !tail.is_empty() && !starts(tail, "#") {
+        return None;
+    }
+    rest.get(1..i)
+}
+
+/// Resolves `inc` searching `base_dir`, `cwd`, and ancestors up to 6 levels.
+#[unconfined]
+#[inline(never)]
+fn resolve_include(inc: &str, base_dir: &str) -> Result<(String, Vec<u8>), Fail> {
+    if starts(inc, "/") {
+        let data = read_bytes("reading include ", inc)?;
+        return Ok((st(inc), data));
+    }
+    // 1. Search base_dir and its ancestors.
+    let mut dir = st(base_dir);
+    let mut step = 0usize;
+    while !dir.is_empty() && step < 8 {
+        calm();
+        let mut cand = join_dir(&dir, inc);
+        if let Ok(data) = read_bytes("reading include ", &cand) {
+            free!(dir);
+            return Ok((cand, data));
+        }
+        free!(cand);
+        let mut parent = st(dir_of(&dir));
+        if is(&parent, &dir) {
+            free!(parent);
+            break;
+        }
+        renew(&mut dir, parent);
+        step = step.up();
+    }
+    free!(dir);
+    // 2. Search cwd and its parent directories.
+    let mut up = String::new();
+    let mut k = 0usize;
+    while k < 6 {
+        calm();
+        let mut cand = cat!(&up, inc);
+        if let Ok(data) = read_bytes("reading include ", &cand) {
+            free!(up);
+            return Ok((cand, data));
+        }
+        free!(cand);
+        put!(up, w!("../"));
+        k = k.up();
+    }
+    free!(up);
+    Err(words!(m!("include not found: "), inc))
+}
+
+/// Expands top-level `include("path.pipe")` directives up to `depth <= 4`.
+#[unconfined]
+#[inline(never)]
+fn expand_includes(mut src: String, base_dir: &str, depth: usize) -> Result<String, Fail> {
+    if !has(&src, "include(") {
+        return Ok(src);
+    }
+    let mut out = String::new();
+    let mut i = 0usize;
+    let n = src.len();
+    while i < n {
+        calm();
+        let end = find(&src, "\n", i).unwrap_or(n);
+        let line = src.get(i..end).unwrap_or("");
+        if let Some(inc) = parse_include(line) {
+            if depth >= 4 {
+                let err = words!(m!("include depth exceeds 4: "), inc);
+                free!(out, src);
+                return Err(err);
+            }
+            let (mut found_path, bytes) = resolve_include(inc, base_dir)?;
+            let text = utf8(&found_path, bytes)?;
+            let mut sub_dir = st(dir_of(&found_path));
+            let mut expanded = expand_includes(text, &sub_dir, depth.up())?;
+            put!(out, &expanded);
+            if !ends(&expanded, "\n") {
+                put!(out, '\n');
+            }
+            free!(expanded, sub_dir, found_path);
+        } else {
+            put!(out, line);
+            if end < n {
+                put!(out, '\n');
+            }
+        }
+        i = if end < n { end.up() } else { n };
+    }
+    free!(src);
+    Ok(out)
 }
 
 /// The script at `path`. One for a mesh file adds its parts.
@@ -266,9 +448,10 @@ fn read_script(path: &str, units: &[String; 2]) -> Result<String, Fail> {
     } else if w!("-").is(path) {
         let mut b = Vec::new();
         std::io::stdin().read_to_end(&mut b).map_err(|e| words!("reading stdin: ", e))?;
-        utf8("stdin", b)
+        expand_includes(utf8("stdin", b)?, "", 0)
     } else {
-        utf8(path, read_bytes("reading ", path)?)
+        let text = utf8(path, read_bytes("reading ", path)?)?;
+        expand_includes(text, dir_of(path), 0)
     }
 }
 
@@ -1263,11 +1446,13 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     }
     let mut pj = String::new();
     let mut lines: Vec<Line> = Vec::new();
+    let do_lint = lint_on();
     // The checks of each part; what a copy of it elsewhere shows of them is the same.
     let (mut known, mut reports): (Vec<&Mesh>, Vec<Report>) = (Vec::new(), Vec::new());
+    let mut ridx: Vec<usize> = Vec::new();
     for (n, m) in &sc.parts {
         calm();
-        if o.quiet {
+        if o.quiet && !do_lint {
             // Only what went wrong while building and writing.
             continue;
         }
@@ -1279,13 +1464,22 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
                 known.len().minus(1)
             }
         };
-        let r = reports.at(i);
-        if o.json {
-            put!(pj, Sep, part_json(n, m, r, o.full, false).0);
-        } else {
-            lines.put(line_of(n, m, r));
+        if do_lint {
+            ridx.put(i);
+        }
+        if !o.quiet {
+            let r = reports.at(i);
+            if o.json {
+                put!(pj, Sep, part_json(n, m, r, o.full, false).0);
+            } else {
+                lines.put(line_of(n, m, r));
+            }
         }
     }
+    if do_lint {
+        stash_lint(Some(lint::check(sc, &reports, &ridx, lint_domain())));
+    }
+    free!(ridx);
     let t1 = std::time::Instant::now();
     if n > 1 && !o.renders.is_empty() {
         // The box round all the film shows, from a few of its frames.
@@ -1330,9 +1524,16 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
 #[unconfined]
 #[inline(never)]
 fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log, written]: [&Vec<String>; 3], pj: &str, lines: &Vec<Line>, mut stats: String) {
+    let lr = if lint_on() { take_lint() } else { None };
     if o.quiet {
         for w in warns {
             complain_as("warning: ", w);
+        }
+        if let Some(lr) = lr {
+            let mut ls = String::new();
+            lint::put_text(&lr, &mut ls);
+            say(&ls);
+            free!(ls);
         }
         return;
     }
@@ -1379,6 +1580,9 @@ fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log,
         if o.full || !stats.is_empty() {
             put!(j, w!(",\"render\":"), Quoted(&stats, true));
         }
+        if let Some(lr) = lr {
+            lint::put_json(&lr, &mut j);
+        }
         put!(j, w!("}\n"));
         say_s(j);
     } else {
@@ -1395,6 +1599,12 @@ fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log,
         }
         for w in written {
             say_s(words!(w!("wrote "), w, '\n'));
+        }
+        if let Some(lr) = lr {
+            let mut ls = String::new();
+            lint::put_text(&lr, &mut ls);
+            say(&ls);
+            free!(ls);
         }
     }
     free!(stats);
@@ -1772,6 +1982,7 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
                 }
                 i += 1;
             }
+            LINT_MODE.store(0, Ordering::Relaxed);
             let mut o = parse_opts(args, 2)?;
             if w!("convert").is(&args[1]) {
                 // The first file to the others.

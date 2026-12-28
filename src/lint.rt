@@ -1,0 +1,510 @@
+// Anti-AI-Slop 3D linter (`bob eval --lint`): geometry, grounding, scale, silhouette and game-budget checks.
+
+use crate::at::{At, AtMut};
+use crate::conv::Strict;
+use crate::export;
+use crate::lang::Scene;
+use crate::math::*;
+use crate::mesh::{Mesh, Report};
+use crate::text::{st, Fixed, Piece, Quoted, Sep};
+
+pub const DOM_PROP: u8 = 0;
+pub const DOM_ARCH: u8 = 1;
+pub const DOM_FURNITURE: u8 = 2;
+
+#[inline(never)]
+pub fn domain_name(d: u8) -> &'static str {
+    if d == DOM_ARCH {
+        "arch"
+    } else if d == DOM_FURNITURE {
+        "furniture"
+    } else {
+        "prop"
+    }
+}
+
+#[derive(Drop)]
+pub struct Issue {
+    pub code: &'static str,
+    pub severity: &'static str,
+    pub part: String,
+    pub metric: String,
+    pub fix: &'static str,
+}
+
+#[derive(Drop)]
+pub struct LintReport {
+    pub domain: u8,
+    pub issues: Vec<Issue>,
+}
+
+#[inline(never)]
+fn cmp_str(a: &str, b: &str) -> i32 {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let n = ab.len().min(bb.len());
+    let mut i = 0;
+    while i < n {
+        let (x, y) = (*ab.at(i), *bb.at(i));
+        if x != y {
+            return if x < y { -1 } else { 1 };
+        }
+        i = i.up();
+    }
+    if ab.len() < bb.len() { -1 } else if ab.len() > bb.len() { 1 } else { 0 }
+}
+
+#[inline(never)]
+fn issue_gt(a: &Issue, b: &Issue) -> bool {
+    let c = cmp_str(&a.part, &b.part);
+    if c != 0 {
+        return c > 0;
+    }
+    let c = cmp_str(a.code, b.code);
+    if c != 0 {
+        return c > 0;
+    }
+    cmp_str(&a.metric, &b.metric) > 0
+}
+
+#[inline(never)]
+fn sort_issues(issues: &mut Vec<Issue>) {
+    let n = issues.len();
+    let mut i = 1;
+    while i < n {
+        calm();
+        let mut j = i;
+        while j > 0 && issue_gt(issues.at(j.minus(1)), issues.at(j)) {
+            issues.swap(j.minus(1), j);
+            j = j.minus(1);
+        }
+        i = i.up();
+    }
+}
+
+#[inline(never)]
+fn aabb_touch(alo: V3, ahi: V3, blo: V3, bhi: V3, tol: Real) -> bool {
+    alo.x - tol <= bhi.x
+        && blo.x - tol <= ahi.x
+        && alo.y - tol <= bhi.y
+        && blo.y - tol <= ahi.y
+        && alo.z - tol <= bhi.z
+        && blo.z - tol <= ahi.z
+}
+
+#[inline(never)]
+fn xy_touch(alo: V3, ahi: V3, blo: V3, bhi: V3, tol: Real) -> bool {
+    alo.x - tol <= bhi.x && blo.x - tol <= ahi.x && alo.y - tol <= bhi.y && blo.y - tol <= ahi.y
+}
+
+#[inline(never)]
+fn add_issue(issues: &mut Vec<Issue>, code: &'static str, severity: &'static str, part: &str, metric: String, fix: &'static str) {
+    issues.push(Issue { code, severity, part: st(part), metric, fix });
+}
+
+/// Check 2: pair face edges via `sort_keys`, measure dihedral angles, and flag raw 90deg slop with 0 chamfers.
+#[inline(never)]
+fn check_sharp(name: &str, m: &Mesh, r: &Report, lo: V3, hi: V3, issues: &mut Vec<Issue>) {
+    let diag = hi.sub(lo).len();
+    let nf = m.faces.len();
+    if nf == 0 || diag <= rl(1e-9) || m.verts.len() >= (1 << 21) || nf >= (1 << 22) {
+        return;
+    }
+    let mut fnorm: Vec<V3> = room(nf);
+    let mut farea: Vec<Real> = room(nf);
+    let mut sum_area = rl(0.0);
+    let mut edges: Vec<u64> = Vec::new();
+    let mut fi = 0;
+    while fi < nf {
+        calm();
+        let f = m.faces.at(fi);
+        let n = f.len();
+        if n >= 3 {
+            let n2 = ring_normal(n, |k| *m.verts.at(*f.at(k) as usize));
+            let l = n2.len();
+            let a = l * 0.5;
+            sum_area += a;
+            farea.put(a);
+            fnorm.put(if l > rl(1e-30) { n2.mul(1.0 / l) } else { V3::zero() });
+            let mut k = 0;
+            while k < n {
+                let v0 = *f.at(k);
+                let v1 = *f.at(if k.up() < n { k.up() } else { 0 });
+                if v0 != v1 {
+                    let (a, b) = if v0 < v1 { (v0 as u64, v1 as u64) } else { (v1 as u64, v0 as u64) };
+                    edges.put((a << 43) | (b << 22) | (fi as u64));
+                }
+                k = k.up();
+            }
+        } else {
+            farea.put(rl(0.0));
+            fnorm.put(V3::zero());
+        }
+        fi = fi.up();
+    }
+    let total_area = fmax(r.area, sum_area);
+    if total_area > rl(1e-12) && !edges.is_empty() {
+        sort_keys(&mut edges);
+        let mut sharp = 0usize;
+        let mut chamfer = 0usize;
+        let mut i = 0;
+        let en = edges.len();
+        while i < en {
+            calm();
+            let k0 = *edges.at(i);
+            let eid = k0 >> 22;
+            let mut j = i.up();
+            while j < en && (*edges.at(j) >> 22) == eid {
+                j = j.up();
+            }
+            if j.minus(i) == 2 {
+                let k1 = *edges.at(i.up());
+                let fi0 = (k0 & 0x3f_ffff) as usize;
+                let fi1 = (k1 & 0x3f_ffff) as usize;
+                if fi0 != fi1 {
+                    let n0 = *fnorm.at(fi0);
+                    let n1 = *fnorm.at(fi1);
+                    if n0.len2() > rl(0.5) && n1.len2() > rl(0.5) {
+                        let deg = clamp(n0.dot(n1), rl(-1.0), rl(1.0)).acos() * (180.0 / 3.141592653589793);
+                        if deg >= rl(15.0) && deg <= rl(75.0) {
+                            chamfer = chamfer.up();
+                        } else if deg >= rl(85.0) && deg <= rl(95.0) {
+                            let va = (k0 >> 43) as usize;
+                            let vb = ((k0 >> 22) & 0x1f_ffff) as usize;
+                            let elen = m.verts.at(va).to(*m.verts.at(vb));
+                            if elen > diag * 0.15
+                                && *farea.at(fi0) > total_area * 0.05
+                                && *farea.at(fi1) > total_area * 0.05
+                            {
+                                sharp = sharp.up();
+                            }
+                        }
+                    }
+                }
+            }
+            i = j;
+        }
+        if sharp >= 4 && chamfer == 0 {
+            add_issue(
+                issues,
+                "sharp_edge_slop",
+                "warn",
+                name,
+                cat!(sharp, t!(" sharp edges, 0 chamfers")),
+                "bevel()/fillet()",
+            );
+        }
+    }
+    free!(edges, farea, fnorm);
+}
+
+/// Check 4: plain cardinal-normal box (>0.1m, <=12 faces, fill >0.92).
+#[inline(never)]
+fn check_silhouette(name: &str, m: &Mesh, r: &Report, lo: V3, hi: V3, m_scale: Real, issues: &mut Vec<Issue>) {
+    if m.faces.is_empty() || r.faces > 12 {
+        return;
+    }
+    let sz_m = hi.sub(lo).mul(m_scale);
+    if sz_m.max_comp() <= rl(0.1) {
+        return;
+    }
+    let d = hi.sub(lo);
+    let bbox_vol = d.x * d.y * d.z;
+    if bbox_vol <= rl(1e-18) || r.volume <= bbox_vol * 0.92 {
+        return;
+    }
+    let mut cardinal = true;
+    for f in &m.faces {
+        calm();
+        if f.len() >= 3 {
+            let n2 = ring_normal(f.len(), |k| *m.verts.at(*f.at(k) as usize));
+            let l = n2.len();
+            if l > rl(1e-18) {
+                let n = n2.mul(1.0 / l);
+                if fmax(n.x.abs(), fmax(n.y.abs(), n.z.abs())) < rl(0.999) {
+                    cardinal = false;
+                    break;
+                }
+            }
+        }
+    }
+    if cardinal {
+        add_issue(
+            issues,
+            "silhouette_depth",
+            "warn",
+            name,
+            cat!(w!("faces="), r.faces, w!(" fill="), Fixed(r.volume / bbox_vol, 2)),
+            "add inset(), trim, recessed_window() or quoins()",
+        );
+    }
+}
+
+/// Runs all 5 Anti-AI-Slop checks on shown parts of `sc`, reusing `reports` via `ridx`.
+#[inline(never)]
+pub fn check(sc: &Scene, reports: &[Report], ridx: &[usize], domain: u8) -> LintReport {
+    let mut issues: Vec<Issue> = Vec::new();
+    let mm = export::unit_mm(&sc.units);
+    let m_scale = mm * 0.001;
+    let tol = rl(2.0);
+
+    // Collect shown parts and their AABBs in script units and mm.
+    let mut shown: Vec<usize> = Vec::new();
+    let mut los: Vec<V3> = Vec::new();
+    let mut his: Vec<V3> = Vec::new();
+    let mut lo_mm: Vec<V3> = Vec::new();
+    let mut hi_mm: Vec<V3> = Vec::new();
+    let mut empty_f: Vec<bool> = Vec::new();
+    let mut s_lo = V3::splat(rl(1e300));
+    let mut s_hi = V3::splat(rl(-1e300));
+    let mut any_nonempty = false;
+
+    for (k, (name, m)) in sc.parts.iter().enumerate() {
+        calm();
+        if !sc.shown(name) {
+            continue;
+        }
+        shown.put(k);
+        let emp = m.faces.is_empty();
+        empty_f.put(emp);
+        if emp {
+            los.put(V3::zero());
+            his.put(V3::zero());
+            lo_mm.put(V3::zero());
+            hi_mm.put(V3::zero());
+        } else {
+            let (lo, hi) = m.bbox();
+            los.put(lo);
+            his.put(hi);
+            lo_mm.put(lo.mul(mm));
+            hi_mm.put(hi.mul(mm));
+            s_lo = s_lo.min(lo);
+            s_hi = s_hi.max(hi);
+            any_nonempty = true;
+        }
+    }
+
+    let p = shown.len();
+    // Check 1: ground_contact (transitive AABB contact BFS within 2mm from z<=2mm).
+    let mut supported: Vec<bool> = filled(p, false);
+    let mut q: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < p {
+        if !*empty_f.at(i) && lo_mm.at(i).z <= tol {
+            *supported.at_mut(i) = true;
+            q.put(i);
+        }
+        i = i.up();
+    }
+    let mut head = 0usize;
+    while head < q.len() {
+        calm();
+        let u = *q.at(head);
+        head = head.up();
+        let (ulo, uhi) = (*lo_mm.at(u), *hi_mm.at(u));
+        let mut v = 0;
+        while v < p {
+            if !*empty_f.at(v) && !*supported.at(v) && aabb_touch(ulo, uhi, *lo_mm.at(v), *hi_mm.at(v), tol) {
+                *supported.at_mut(v) = true;
+                q.put(v);
+            }
+            v = v.up();
+        }
+    }
+
+    let mut bound_tris = 0usize;
+    let mut unbound_tris = 0usize;
+    let mut has_bound = false;
+
+    let mut si = 0;
+    while si < p {
+        calm();
+        let pk = *shown.at(si);
+        let (name, m) = sc.parts.at(pk);
+        let r = &reports[*ridx.at(pk)];
+        let emp = *empty_f.at(si);
+
+        // Check 1 report.
+        if !emp && !*supported.at(si) {
+            add_issue(
+                &mut issues,
+                "ground_contact",
+                "error",
+                name,
+                cat!(w!("z0="), Fixed(lo_mm.at(si).z, 1), w!("mm (>2mm)")),
+                "on(base) or z0=0",
+            );
+        }
+
+        // Check 2 & Check 4.
+        if !emp {
+            check_sharp(name, m, r, *los.at(si), *his.at(si), &mut issues);
+            check_silhouette(name, m, r, *los.at(si), *his.at(si), m_scale, &mut issues);
+        }
+
+        // Check 3b: XY unsupported cantilever >50% of span over supporters.
+        if !emp && *supported.at(si) && lo_mm.at(si).z > tol {
+            let (ilo, ihi) = (*lo_mm.at(si), *hi_mm.at(si));
+            let (mut sx0, mut sx1) = (rl(1e300), rl(-1e300));
+            let (mut sy0, mut sy1) = (rl(1e300), rl(-1e300));
+            let mut found = false;
+            let mut sj = 0;
+            while sj < p {
+                if sj != si && !*empty_f.at(sj) && *supported.at(sj) {
+                    let (jlo, jhi) = (*lo_mm.at(sj), *hi_mm.at(sj));
+                    if (jlo.z < ilo.z - rl(0.5) || jlo.z <= tol)
+                        && jhi.z >= ilo.z - tol
+                        && xy_touch(ilo, ihi, jlo, jhi, tol)
+                    {
+                        sx0 = fmin(sx0, jlo.x);
+                        sx1 = fmax(sx1, jhi.x);
+                        sy0 = fmin(sy0, jlo.y);
+                        sy1 = fmax(sy1, jhi.y);
+                        found = true;
+                    }
+                }
+                sj = sj.up();
+            }
+            if found {
+                let span_x = ihi.x - ilo.x;
+                let span_y = ihi.y - ilo.y;
+                let ox = fmax(fmax(rl(0.0), sx0 - ilo.x), fmax(rl(0.0), ihi.x - sx1));
+                let oy = fmax(fmax(rl(0.0), sy0 - ilo.y), fmax(rl(0.0), ihi.y - sy1));
+                let rx = if span_x > rl(1.0) { ox / span_x } else { rl(0.0) };
+                let ry = if span_y > rl(1.0) { oy / span_y } else { rl(0.0) };
+                let ov = fmax(rx, ry);
+                if ov > rl(0.5) {
+                    add_issue(
+                        &mut issues,
+                        "human_scale_check",
+                        "warn",
+                        name,
+                        cat!(w!("cantilever="), Fixed(ov * 100.0, 0), w!("% (>50%)")),
+                        "check units()/add support",
+                    );
+                }
+            }
+        }
+
+        // Check 5a: per-part watertightness, UV and fur export safety.
+        if !r.watertight || r.boundary_edges > 0 || r.nonmanifold_edges > 0 {
+            add_issue(
+                &mut issues,
+                "game_budget",
+                "error",
+                name,
+                cat!(w!("WT="), if r.watertight { "ok" } else { "NO" }, w!(" B="), r.boundary_edges, w!(" NM="), r.nonmanifold_edges),
+                "repair()/decimate()/unwrap()",
+            );
+        }
+        if !emp && m.mat.uv().is_empty() {
+            add_issue(
+                &mut issues,
+                "game_budget",
+                "warn",
+                name,
+                st("empty UVs"),
+                "repair()/decimate()/unwrap()",
+            );
+        }
+        if m.mat.fur().map_or(false, |f| f.num[7] <= rl(0.0)) {
+            add_issue(
+                &mut issues,
+                "game_budget",
+                "warn",
+                name,
+                st("fur export=false"),
+                "repair()/decimate()/unwrap()",
+            );
+        }
+        if m.mat.bind().is_some() {
+            has_bound = true;
+            bound_tris = bound_tris.plus(r.tris);
+        } else {
+            unbound_tris = unbound_tris.plus(r.tris);
+        }
+        si = si.up();
+    }
+
+    // Check 3a: scene bbox scale in metres against domain.
+    if any_nonempty {
+        let d = s_hi.sub(s_lo).mul(m_scale);
+        let span = d.max_comp();
+        let ok = if domain == DOM_ARCH {
+            span >= rl(1.5) && span <= rl(120.0) && d.z >= rl(1.8)
+        } else if domain == DOM_FURNITURE {
+            span >= rl(0.2) && span <= rl(3.5) && d.z <= rl(2.8)
+        } else {
+            span >= rl(0.01) && span <= rl(4.0)
+        };
+        if !ok {
+            add_issue(
+                &mut issues,
+                "human_scale_check",
+                "warn",
+                "scene",
+                cat!(w!("bbox="), Fixed(d.x, 2), 'x', Fixed(d.y, 2), 'x', Fixed(d.z, 2), w!("m ("), domain_name(domain), ')'),
+                "check units()/add support",
+            );
+        }
+    }
+
+    // Check 5b: triangle budgets.
+    let limit = if domain == DOM_ARCH { 80_000usize } else if domain == DOM_FURNITURE { 25_000 } else { 15_000 };
+    if has_bound && bound_tris > 60_000 {
+        add_issue(
+            &mut issues,
+            "game_budget",
+            "error",
+            "scene",
+            cat!(w!("bound_tris="), bound_tris, w!(" (>60000)")),
+            "repair()/decimate()/unwrap()",
+        );
+    }
+    if unbound_tris > limit {
+        add_issue(
+            &mut issues,
+            "game_budget",
+            "error",
+            "scene",
+            cat!(w!("tris="), unbound_tris, w!(" (>"), limit, ')'),
+            "repair()/decimate()/unwrap()",
+        );
+    }
+
+    free!(q, supported, empty_f, hi_mm, lo_mm, his, los, shown);
+    sort_issues(&mut issues);
+    LintReport { domain, issues }
+}
+
+/// Formats `lr` as plain text lines.
+#[inline(never)]
+pub fn put_text(lr: &LintReport, out: &mut String) {
+    for it in &lr.issues {
+        put!(*out, w!("LINT ["), it.severity, w!("] "), it.code, ' ', &it.part, w!(": "), &it.metric, w!(" | fix: "), it.fix, '\n');
+    }
+    put!(*out, w!("LINT summary: "), lr.issues.len(), t!(" issue(s) (domain="), domain_name(lr.domain), w!(")\n"));
+}
+
+/// Appends `"lint":{...}` field to a JSON object string.
+#[inline(never)]
+pub fn put_json(lr: &LintReport, out: &mut String) {
+    put!(*out, t!(",\"lint\":{\"domain\":"), Quoted(domain_name(lr.domain), true), w!(",\"ok\":"), lr.issues.is_empty(), w!(",\"issues\":["));
+    for it in &lr.issues {
+        put!(
+            *out,
+            Sep,
+            w!("{\"code\":"),
+            Quoted(it.code, true),
+            w!(",\"severity\":"),
+            Quoted(it.severity, true),
+            w!(",\"part\":"),
+            Quoted(&it.part, true),
+            w!(",\"metric\":"),
+            Quoted(&it.metric, true),
+            w!(",\"fix\":"),
+            Quoted(it.fix, true),
+            '}'
+        );
+    }
+    put!(*out, w!("]}"));
+}
