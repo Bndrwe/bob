@@ -1,10 +1,16 @@
 #!/usr/bin/env sh
-# harness-kit-managed: cross-platform <2s diff-scoped pre-push gate (macOS + Windows Git Bash)
-# Invokes native Rust harness-kit v4.1.1 directly; blocks new .github/workflows/*, .nedo, and >5MB blobs.
+# harness-kit-managed: cross-platform <100ms parallel pre-push gate (macOS + Windows Git Bash)
+# Single parallel `harness-kit pre-push` call (v0.3.0+) + concurrent POSIX guards for new workflows, .nedo, and >5MB blobs.
 set -eu
+
+HK_PID=""
 
 fail() {
   echo "FAIL pre-push: $1" >&2
+  if [ -n "$HK_PID" ]; then
+    kill "$HK_PID" 2>/dev/null || true
+    wait "$HK_PID" 2>/dev/null || true
+  fi
   exit 1
 }
 
@@ -31,37 +37,38 @@ resolve_bin() {
 }
 
 if ! BIN=$(resolve_bin); then
-  fail "harness-kit binary not found on PATH (install harness-kit v4.1.1+ or set HARNESS_KIT_BIN)"
+  fail "harness-kit binary not found on PATH (install harness-kit v0.3.0+ or set HARNESS_KIT_BIN)"
 fi
 
+CR=$(printf '\r')
 if [ -e .git ]; then
   ROOT=$PWD
 else
   ROOT=$(git rev-parse --show-toplevel)
+  ROOT=${ROOT%"$CR"}
   cd "$ROOT"
 fi
 
+# Launch single parallel native Rust harness-kit pre-push gate concurrently with POSIX diff guards
+"$BIN" pre-push --root "$ROOT" --diff-only &
+HK_PID=$!
+
 EMPTY_TREE="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-HAS_BASE=1
-if BASE=$(git rev-parse --verify '@{u}' 2>/dev/null); then
+if DIFF_OUT=$(git diff --name-status 'origin/main...HEAD' 2>/dev/null); then
   :
-elif BASE=$(git merge-base HEAD origin/main 2>/dev/null); then
+elif DIFF_OUT=$(git diff --name-status '@{u}...HEAD' 2>/dev/null); then
   :
-elif BASE=$(git rev-parse --verify HEAD~1 2>/dev/null); then
+elif DIFF_OUT=$(git diff --name-status HEAD~1 HEAD 2>/dev/null); then
   :
 else
-  BASE="$EMPTY_TREE"
-  HAS_BASE=0
+  DIFF_OUT=$(git diff --name-status "$EMPTY_TREE" HEAD)
 fi
 
-# Single diff pass: block new/renamed workflows, LICENSE deletion, .nedo weights, cache artifacts
-DIFF_OUT=$(git diff --name-status "$BASE...HEAD" 2>/dev/null || git diff --name-status "$BASE" HEAD)
 TAB='	'
 MAX_BYTES=5242880
 
 set --
 if [ -n "$DIFF_OUT" ]; then
-  CR=$(printf '\r')
   OLD_IFS=$IFS
   set -f
   IFS='
@@ -81,7 +88,7 @@ if [ -n "$DIFF_OUT" ]; then
     esac
 
     case "$status" in
-      A*|R*)
+      A*|R*|C*)
         case "$path" in
           .github/workflows/*)
             fail "new or renamed workflow under .github/workflows/ is forbidden: $path"
@@ -137,9 +144,6 @@ if [ "$#" -gt 0 ]; then
   set +f
 fi
 
-# Invoke native Rust harness-kit invariants (diff-scoped, honors .harness-kit.toml)
-if [ "$HAS_BASE" -eq 1 ]; then
-  exec "$BIN" invariants --repo "$ROOT" --base "$BASE" --no-log
-else
-  exec "$BIN" invariants --repo "$ROOT" --diff-only --no-log
-fi
+HK_RC=0
+wait "$HK_PID" || HK_RC=$?
+exit "$HK_RC"

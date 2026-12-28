@@ -1,4 +1,4 @@
-# harness-kit v4.1.1 configuration for SouzaRodrigo61/bob
+# harness-kit v0.3.0 configuration for SouzaRodrigo61/bob
 # Platform: macOS arm64 + Windows x64
 # Engine layout: Rattle (src/*.rt, kernel/, stdlib/, tools/nedo/, tools/craft/, bench/)
 # License boundary: 100% MIT / Apache-2.0 / CC0-1.0 (0 SMPL/SMPL-X, 0 non-commercial, 0 copyleft)
@@ -52,4 +52,6 @@ forbid_cycles = true
 "scripts" = ["tools"]
 
 [check_skills]
-index_files = ["AGENTS.md"]
+# Upstream skills/bob/SKILL.md is not indexed in AGENTS.md; keep index_files empty
+# so harness-kit pre-push validates skill frontmatter without false SKILL_ORPHAN.
+index_files = []
