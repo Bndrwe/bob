@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease unwrap smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease unwrap pbr_tex smooth_add smooth_cut drape soft_body terrain volume bbox section clearance print assert
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -142,6 +142,7 @@ bisect(normal=(0,0,1),offset=0,clear_inner=false) keeps the side opposite the no
 remesh(voxel_size=0) rebuilds a quad surface (0: bbox diagonal / 28; voxel_size at least 1/512 of the longest side)
 smooth_add(b,r,voxel_size=0,at=) smooth_cut smooth_intersect (sadd scut sintersect): a round of about r where they meet, as one fine mesh; what is thinner than a voxel is lost; voxel_size here is at least 1/512 of the longest side
 unwrap(angle=45,margin=0.01): UVs for texture=: cut where it turns more than angle, laid flat and packed into the unit square, margin apart; in the GLB. Last, after cuts and bevels. vcolor, tangents and decal_anchor are left out with a warning
+pbr_tex(kind="scales"|"fibers"|"pores"|"iris"|"gradient",res=256,scale=8,seed=0,c1=,c2=,roughness=0.5,bump=0.4): bakes procedural PBR albedo, roughness and OpenGL normal maps (auto-UVs if missing; iris default roughness=0.02) for CPU/Metal RT, GLB and USDZ
 decimate(ratio|faces=N): fewer triangles (without either up to half, as far as the shape stays), bind() weights stay
 join(part,[parts],...): one part of meshes as they are, no boolean: fast for many overlapping pieces (branches)
 tube(...,segs=12,cap=,scales=) arc_tube(...,segs=24): ring segments; sphere and torus take rings=

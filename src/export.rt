@@ -702,6 +702,51 @@ pub fn solid(kind: &str, name: &str, m: &Mesh, why: &mut String) {
 }
 
 
+/// Appends one file entry to zip output and central directory buffers.
+#[inline(never)]
+fn zip_entry(out: &mut Vec<u8>, dir: &mut Vec<u8>, table: &Vec<u32>, name: &str, data: &[u8], small: bool) {
+    // Data that is not packed starts at a multiple of 64 bytes, as USDZ wants it.
+    let pad = if small { 0 } else { 98usize.minus(out.len().plus(name.len()) & 63) & 63 | 64 };
+    let mut packed = if small { deflate(data) } else { Vec::new() };
+    let z: &[u8] = if small { &packed } else { data };
+    let (at, from) = (out.len().u32(), dir.len());
+    add(dir, b"PK\x01\x02\x14\0\x14\0\0\0");
+    dir.put(if small { 8 } else { 0 });
+    add(dir, b"\0\0\0\x21\0");
+    for v in [crc(table, data), z.len().u32(), data.len().u32(), name.len().plus(pad.times(65536)).u32()] {
+        push_u32(dir, v);
+    }
+    // The local header is the central one without its signature and first version.
+    add(out, b"PK\x03\x04");
+    add(out, dir.span(from.plus(6), dir.len()));
+    add(dir, &[0; 10]);
+    push_u32(dir, at);
+    add(dir, name.as_bytes());
+    add(out, name.as_bytes());
+    if pad > 0 {
+        let mut gap = filled(pad, 0u8);
+        // Its kind and size.
+        (*gap.far_mut(0), *gap.far_mut(1), *gap.far_mut(2)) = (0x86, 0x19, (pad.minus(4) & 255) as u8);
+        add(out, &gap);
+        add(dir, &gap);
+        discard(gap);
+    }
+    add(out, z);
+    free!(packed);
+}
+
+#[inline(never)]
+fn zip_end(out: &mut Vec<u8>, mut dir: Vec<u8>, n: u32) {
+    let at = out.len().u32();
+    add(out, &dir);
+    add(out, b"PK\x05\x06\0\0\0\0");
+    push_u32(out, n.times(65537));
+    push_u32(out, dir.len().u32());
+    free!(dir);
+    push_u32(out, at);
+    add(out, &[0; 2]);
+}
+
 /// A zip archive of files, deflated if `small`, dated 1980-01-01 so equal models give equal bytes. `files`
 /// has the name and the text of each, all with a `\u{1}` between them.
 #[inline(never)]
@@ -715,44 +760,26 @@ pub fn zip(files: &str, small: bool) -> Vec<u8> {
         let (name, data) = (files.span(i, a), files.span(a.up(), b).as_bytes());
         n = n.up();
         i = b.up();
-        // Data that is not packed starts at a multiple of 64 bytes, as USDZ wants it.
-        let pad = if small { 0 } else { 98usize.minus(out.len().plus(name.len()) & 63) & 63 | 64 };
-        let mut packed = if small { deflate(data) } else { Vec::new() };
-        let z: &[u8] = if small { &packed } else { data };
-        let (at, from) = (out.len().u32(), dir.len());
-        add(&mut dir, b"PK\x01\x02\x14\0\x14\0\0\0");
-        dir.put(if small { 8 } else { 0 });
-        add(&mut dir, b"\0\0\0\x21\0");
-        for v in [crc(&table, data), z.len().u32(), data.len().u32(), name.len().plus(pad.times(65536)).u32()] {
-            push_u32(&mut dir, v);
-        }
-        // The local header is the central one without its signature and first version.
-        add(&mut out, b"PK\x03\x04");
-        add(&mut out, dir.span(from.plus(6), dir.len()));
-        add(&mut dir, &[0; 10]);
-        push_u32(&mut dir, at);
-        add(&mut dir, name.as_bytes());
-        add(&mut out, name.as_bytes());
-        if pad > 0 {
-            let mut gap = filled(pad, 0u8);
-            // Its kind and size.
-            (*gap.far_mut(0), *gap.far_mut(1), *gap.far_mut(2)) = (0x86, 0x19, (pad.minus(4) & 255) as u8);
-            add(&mut out, &gap);
-            add(&mut dir, &gap);
-            discard(gap);
-        }
-        add(&mut out, z);
-        free!(packed);
+        zip_entry(&mut out, &mut dir, &table, name, data, small);
     }
     free!(table);
-    let at = out.len().u32();
-    add(&mut out, &dir);
-    add(&mut out, b"PK\x05\x06\0\0\0\0");
-    push_u32(&mut out, n.times(65537));
-    push_u32(&mut out, dir.len().u32());
-    free!(dir);
-    push_u32(&mut out, at);
-    add(&mut out, &[0; 2]);
+    zip_end(&mut out, dir, n);
+    out
+}
+
+/// A zip archive of arbitrary `(name, bytes)` entries (64-byte aligned when `!small`, for USDZ).
+#[inline(never)]
+pub fn zip_bytes(entries: &Vec<(String, Vec<u8>)>, small: bool) -> Vec<u8> {
+    let (mut out, mut dir) = (Vec::new(), Vec::new());
+    let mut table = crc_table();
+    let mut n = 0u32;
+    for (name, data) in entries {
+        calm();
+        n = n.up();
+        zip_entry(&mut out, &mut dir, &table, name, data, small);
+    }
+    free!(table);
+    zip_end(&mut out, dir, n);
     out
 }
 
@@ -956,10 +983,10 @@ fn level(x: Real, light: bool) -> u8 {
     (if light { crate::render::srgb(x) } else { x } * 255.0 + 0.5).to_usize().min(255) as u8
 }
 
-/// Adds the PNG of a picture for a glTF material, as map `k` of `Material::ti`: sRGB colour, or
+/// Adds the PNG of a picture for a glTF/USDZ material, as map `k` of `Material::ti`: sRGB colour, or
 /// roughness in green (metallicFactor counts for blue at its full), or as it is.
 #[inline(never)]
-fn picture(im: &Img, k: u32, bin: &mut Vec<u8>) {
+pub fn picture(im: &Img, k: u32, bin: &mut Vec<u8>) {
     let mut px: Vec<u8> = Vec::new();
     for i in 0..im.w.times(im.h).times(3) {
         let c = im.at(i / 3);
