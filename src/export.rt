@@ -1011,13 +1011,19 @@ fn level(x: Real, light: bool) -> u8 {
 /// roughness in green (metallicFactor counts for blue at its full), or as it is.
 #[inline(never)]
 pub fn picture(im: &Img, k: u32, bin: &mut Vec<u8>) {
+    let ch = if k == 0 && im.has_alpha { 4 } else { 3 };
     let mut px: Vec<u8> = Vec::new();
-    for i in 0..im.w.times(im.h).times(3) {
-        let c = im.at(i / 3);
-        let x = if k != 1 { c.axis(i % 3) } else if i % 3 == 1 { c.lum() } else { rl(1.0) };
-        px.put(level(x, k == 0));
+    for i in 0..im.w.times(im.h) {
+        let c = im.at(i);
+        for j in 0..3 {
+            let x = if k != 1 { c.axis(j) } else if j == 1 { c.lum() } else { rl(1.0) };
+            px.put(level(x, k == 0));
+        }
+        if ch == 4 {
+            px.put(level(im.alpha_at(i), false));
+        }
     }
-    add(bin, &png(im.w, im.h, 3, &px));
+    add(bin, &png(im.w, im.h, ch, &px));
     free!(px);
 }
 
@@ -1052,8 +1058,15 @@ fn material(mt: &Material, scene: Option<&Scene>, pics: &mut Vec<u32>, ext_used:
     put!(mat, t!("\"baseColorFactor\":["),
         Jfs(&[normalized_factor(base.x), normalized_factor(base.y), normalized_factor(base.z), alpha]),
         "],\"metallicFactor\":", Jf(normalized_factor(mt.metallic)), ",\"roughnessFactor\":", Jf(if sheet && mt.ti[1] > 0 { rl(1.0) } else { normalized_factor(mt.roughness) }),
-        "},\"emissiveFactor\":", &mt.emissive.max(V3::zero()).min(V3::splat(rl(1.0))),
-        if alpha < rl(1.0) { ",\"alphaMode\":\"BLEND\"" } else { "" });
+        "},\"emissiveFactor\":", &mt.emissive.max(V3::zero()).min(V3::splat(rl(1.0))));
+    if mt.alpha_cutoff > rl(0.0) {
+        put!(mat, ",\"alphaMode\":\"MASK\",\"alphaCutoff\":", Jf(normalized_factor(mt.alpha_cutoff)));
+    } else if alpha < rl(1.0) {
+        put!(mat, ",\"alphaMode\":\"BLEND\"");
+    }
+    if mt.double_sided {
+        put!(mat, ",\"doubleSided\":true");
+    }
     if !ext.is_empty() {
         put!(mat, ",\"extensions\":{", ext, '}');
     }

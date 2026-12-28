@@ -22,13 +22,16 @@ pub struct Img {
     /// each value of the first three is, in a file without the fourth.
     pub px: Vec<[f32; 3]>,
     pub tones: usize,
+    /// True when the image carries an alpha channel (byte 3 of `raw` for base + `alpha_mip` for mips).
+    pub has_alpha: bool,
+    pub alpha_mip: Vec<f32>,
     /// Its path, after a 1 or 0 for whether it has those and one for whether it is a colour.
     pub of: String,
 }
 
 impl Img {
     pub fn new(of: String) -> Img {
-        Img { w: 0, h: 0, raw: Vec::new(), px: Vec::new(), tones: 0, of }
+        Img { w: 0, h: 0, raw: Vec::new(), px: Vec::new(), tones: 0, has_alpha: false, alpha_mip: Vec::new(), of }
     }
 
     /// Pixel `i` in linear light. The smaller copies count on from the picture.
@@ -70,6 +73,40 @@ impl Img {
     #[inline(never)]
     pub fn add(&mut self, c: V3) {
         self.px.push([c.x.to_f32(), c.y.to_f32(), c.z.to_f32()]);
+    }
+
+    /// Alpha of pixel `i` in [0, 1] (byte 3 of `raw` when `tones > 0`, mip levels in `alpha_mip`).
+    #[inline(never)]
+    pub fn alpha_at(&self, i: usize) -> Real {
+        if !self.has_alpha {
+            return rl(1.0);
+        }
+        let i = i.min(self.len().minus(1));
+        if let Some(c) = self.raw.get(i) {
+            return if self.tones > 0 { rl(f64::from(*c >> 24) * (1.0 / 255.0)) } else { rl(1.0) };
+        }
+        self.alpha_mip.get(i.minus(self.raw.len())).map_or(rl(1.0), |x| rl(f64::from(*x)))
+    }
+
+    /// Bilinear alpha lookup at `(x, y)` of the copy starting at `at`, repeating.
+    #[inline(never)]
+    pub fn blend_alpha(&self, at: (usize, usize, usize), x: Real, y: Real) -> Real {
+        if !self.has_alpha {
+            return rl(1.0);
+        }
+        let (s, i, j) = (x - x.floor(), x.to_usize(), y.to_usize());
+        let a00 = self.alpha_px(&at, i, j);
+        let a10 = self.alpha_px(&at, i.plus(1), j);
+        let a01 = self.alpha_px(&at, i, j.plus(1));
+        let a11 = self.alpha_px(&at, i.plus(1), j.plus(1));
+        let t0 = a00 + (a10 - a00) * s;
+        let t1 = a01 + (a11 - a01) * s;
+        t0 + (t1 - t0) * (y - y.floor())
+    }
+
+    #[inline(never)]
+    fn alpha_px(&self, at: &(usize, usize, usize), x: usize, y: usize) -> Real {
+        self.alpha_at(at.0.plus(y.modulo(at.2).times(at.1)).plus(x.modulo(at.1)))
     }
 
     /// How many pixels there are, those of the smaller copies too.
@@ -139,6 +176,10 @@ pub struct Material {
     pub sss: Real,
     pub sss_radius: V3,
     pub sss_color: V3,
+    /// Alpha cutout threshold in (0, 1]; 0 disables cutout (standard alpha blend).
+    pub alpha_cutoff: Real,
+    /// Render and export both sides of thin cards / foliage.
+    pub double_sided: bool,
     /// What few parts have. Kept here, a mesh is no larger for it.
     pub more: Option<Arc<More>>,
 }
@@ -235,6 +276,8 @@ impl Clone for Material {
             sss: self.sss,
             sss_radius: self.sss_radius,
             sss_color: self.sss_color,
+            alpha_cutoff: self.alpha_cutoff,
+            double_sided: self.double_sided,
             more: self.more.clone(),
         }
     }
@@ -475,6 +518,8 @@ impl Material {
             sss: rl(0.0),
             sss_radius: vf(0.003, 0.0015, 0.001),
             sss_color: V3::zero(),
+            alpha_cutoff: rl(0.0),
+            double_sided: false,
             more: None,
         }
     }

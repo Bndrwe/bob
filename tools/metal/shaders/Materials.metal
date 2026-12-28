@@ -206,7 +206,7 @@ inline float mat_windows(const device RawMat &m, float3 p, float3 n, float3 d, f
 
 // Bob repeats each photo tile but clamps bilinear taps at that tile's border.
 // ImageInfo.offset is a pixel offset, so a photo and the HDRI can share a buffer.
-inline float3 mat_texel(ImageInfo im, float2 uv, const device float4 *pixels) {
+inline float4 mat_texel4(ImageInfo im, float2 uv, const device float4 *pixels) {
     uint2 size(im.width, im.height);
     uv.y *= float(im.width) / float(im.height);
     float2 xy = float2(fract(uv.x), 1.0f - fract(uv.y)) * float2(size);
@@ -214,53 +214,62 @@ inline float3 mat_texel(ImageInfo im, float2 uv, const device float4 *pixels) {
     uint2 a = min(uint2(pos), size - 1u), b = min(a + 1u, size - 1u);
     float2 t = fract(pos);
     uint row0 = im.offset + a.y * im.width, row1 = im.offset + b.y * im.width;
-    return mix(mix(pixels[row0 + a.x].xyz, pixels[row0 + b.x].xyz, t.x),
-               mix(pixels[row1 + a.x].xyz, pixels[row1 + b.x].xyz, t.x), t.y);
+    return mix(mix(pixels[row0 + a.x], pixels[row0 + b.x], t.x),
+               mix(pixels[row1 + a.x], pixels[row1 + b.x], t.x), t.y);
+}
+
+inline float4 mat_photo4(ImageInfo im, const device float4 *pixels, float3 p,
+                         float3 offset, float3 n, float scale) {
+    if (!im.width || !im.height) return float4(0.0f, 0.0f, 0.0f, 1.0f);
+    p = p / scale + offset / float(im.width);
+    float3 weight = n*n;
+    weight *= weight;
+    float4 c = 0.0f;
+    if (weight.x > 1e-3f) c += weight.x * mat_texel4(im, p.yz, pixels);
+    if (weight.y > 1e-3f) c += weight.y * mat_texel4(im, p.xz, pixels);
+    if (weight.z > 1e-3f) c += weight.z * mat_texel4(im, p.xy, pixels);
+    return c / max(weight.x + weight.y + weight.z, 1e-12f);
 }
 
 inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p,
                         float3 offset, float3 n, float scale) {
-    if (!im.width || !im.height) return float3(0.0f);
-    p = p / scale + offset / float(im.width);
-    float3 weight = n*n;
-    weight *= weight;
-    float3 c = 0.0f;
-    if (weight.x > 1e-3f) c += weight.x * mat_texel(im, p.yz, pixels);
-    if (weight.y > 1e-3f) c += weight.y * mat_texel(im, p.xz, pixels);
-    if (weight.z > 1e-3f) c += weight.z * mat_texel(im, p.xy, pixels);
-    return c / max(weight.x + weight.y + weight.z, 1e-12f);
+    return mat_photo4(im, pixels, p, offset, n, scale).xyz;
 }
 
 // Where a picture lies on a surface by its UVs, as Ctx::uv in render.rt: at.xy the place, at.z how much
 // of the picture a pixel covers (0 = this surface has none), and the ways u and v run.
 struct Sheet { float3 at, u, v; };
 
-inline float3 mat_pixel(ImageInfo im, const device float4 *pixels, uint3 copy, float x, float y) {
+inline float4 mat_pixel4(ImageInfo im, const device float4 *pixels, uint3 copy, float x, float y) {
     uint i = copy.x + (uint(y) % copy.z) * copy.y + uint(x) % copy.y;
     // Past the smallest copy is the smallest.
-    return pixels[im.offset + min(i, max(im.length, 1u) - 1u)].xyz;
+    return pixels[im.offset + min(i, max(im.length, 1u) - 1u)];
 }
 
-// Bilinear lookup of a repeating picture. A copy is where it starts, its width and height.
-inline float3 mat_around(ImageInfo im, const device float4 *pixels, uint3 copy, float2 uv) {
+// Bilinear lookup of a repeating picture (RGBA). A copy is where it starts, its width and height.
+inline float4 mat_around4(ImageInfo im, const device float4 *pixels, uint3 copy, float2 uv) {
     float x = fract(uv.x) * float(copy.y) + float(copy.y) - 0.5f;
     float y = (1.0f - fract(uv.y)) * float(copy.z) + float(copy.z) - 0.5f;
-    return mix(mix(mat_pixel(im, pixels, copy, x, y), mat_pixel(im, pixels, copy, x + 1.0f, y), fract(x)),
-               mix(mat_pixel(im, pixels, copy, x, y + 1.0f), mat_pixel(im, pixels, copy, x + 1.0f, y + 1.0f), fract(x)), fract(y));
+    return mix(mix(mat_pixel4(im, pixels, copy, x, y), mat_pixel4(im, pixels, copy, x + 1.0f, y), fract(x)),
+               mix(mat_pixel4(im, pixels, copy, x, y + 1.0f), mat_pixel4(im, pixels, copy, x + 1.0f, y + 1.0f), fract(x)), fract(y));
 }
 
 inline uint3 mat_smaller(uint3 copy) { return uint3(copy.x + copy.y*copy.z, max(copy.y/2u, 1u), max(copy.z/2u, 1u)); }
 
-// sheet() in uv.rt: between the two copies whose texels are about as big as what the ray covers.
-inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
-    if (!im.width || !im.height || !im.length) return float3(0.0f);
+// sheet() in uv.rt: between the two copies whose texels are about as big as what the ray covers (RGBA).
+inline float4 mat_sheet4(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
+    if (!im.width || !im.height || !im.length) return float4(0.0f, 0.0f, 0.0f, 1.0f);
     float2 uv = sheet.at.xy + float2(dot(offset, sheet.u) / float(im.width), dot(offset, sheet.v) / float(im.height));
-    if (!isfinite(uv.x) || !isfinite(uv.y)) return float3(0.0f);
+    if (!isfinite(uv.x) || !isfinite(uv.y)) return float4(0.0f, 0.0f, 0.0f, 1.0f);
     float n = sheet.at.z * float(max(im.width, im.height));
     uint3 copy = uint3(0u, im.width, im.height);
     for (; n >= 2.0f && copy.x < im.length; n *= 0.5f) copy = mat_smaller(copy);
-    float3 c = mat_around(im, pixels, copy, uv);
-    return n > 1.0f ? mix(c, mat_around(im, pixels, mat_smaller(copy), uv), saturate(n - 1.0f)) : c;
+    float4 c = mat_around4(im, pixels, copy, uv);
+    return n > 1.0f ? mix(c, mat_around4(im, pixels, mat_smaller(copy), uv), saturate(n - 1.0f)) : c;
+}
+
+inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
+    return mat_sheet4(im, pixels, sheet, offset).xyz;
 }
 
 // Match turn() in render.rt. The transpose maps noise gradients back to the part.
@@ -430,10 +439,13 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     bool laid = sheet.at.z > 0.0f;
 #define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sheet, offset) : mat_photo(info[(i)-1u], pixels, pw, offset, n, tile))
     uint more = as_type<uint>(m.sssColor.w), coat = more & 0xffffu, tilt = more >> 16;
+    float tex_alpha = 1.0f;
     if (m.images.x > 0) {
-        float3 c = LOOK(m.images.x, float3(0.0f));
-        out.base = c * m.color.xyz;
-        out.emit *= c;
+        float4 c4 = laid ? mat_sheet4(info[m.images.x - 1u], pixels, sheet, float3(0.0f))
+                         : mat_photo4(info[m.images.x - 1u], pixels, pw, float3(0.0f), n, tile);
+        out.base = c4.xyz * m.color.xyz;
+        out.emit *= c4.xyz;
+        tex_alpha = saturate(c4.w);
     }
     if (m.images.y > 0) {
         out.rough = lum(LOOK(m.images.y, float3(0.0f)));
@@ -459,13 +471,15 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     float r = (max(m.pbr.w, 1.0f) - 1.0f) / (max(m.pbr.w, 1.0f) + 1.0f);
     out.f0 = max(min(1.186f * r * r, 0.04f), r * r) + gloss*0.6f*lum(m.secondary.xyz);
     out.sheen = saturate(m.finish.y);
-    out.alpha = saturate(m.color.w);
+    uint cutoff_u8 = (m.images.w >> 8u) & 255u;
+    out.alpha = saturate(m.color.w) * ((cutoff_u8 > 0u || m.color.w < 1.0f) ? tex_alpha : 1.0f);
     out.cc_a = 0.0025f;
     out.edge = m.edge.xyz;
     out.asp = sqrt(1.0f - 0.9f*saturate(m.finish.z));
     // Spun grooves are circular, sunburst grooves radial. Roughness runs across them.
-    out.bt = m.images.w == 1u ? float3(local.x, local.y, 0.0f) :
-             m.images.w == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f);
+    uint brush = m.images.w & 3u;
+    out.bt = brush == 1u ? float3(local.x, local.y, 0.0f) :
+             brush == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f);
     out.lam = false;
     return out;
 }
