@@ -225,7 +225,10 @@ pub fn eval_plumage_3d(m: &Material, local: V3, n_in: V3, half_h_in: Real, fp: R
 
     let mut col = m.color.lerp(m.color2, clamp(rl(0.20) + rl(0.55) * fc.height + rl(0.25) * fc.edge_rim, rl(0.0), rl(1.0)));
     let mut face_mask = rl(0.0);
-    let (pap_g, pap_v) = pl_noise3(local.mul(rl(420.0)));
+    let (p0g, p0v) = pl_noise3(local.mul(rl(460.0)));
+    let (p1g, p1v) = pl_noise3(local.mul(rl(1080.0)).add(vf(5.3, 2.1, 8.7)));
+    let pap_h = sstep(rl(0.18), rl(0.84), rl(0.56) * p0v + rl(0.44) * p1v);
+    let pap_g = p0g.mul(rl(0.55)).add(p1g.mul(rl(0.85)));
     if tract_mode > rl(0.5) && tract_mode < rl(1.5) {
         let mut c_breast = vf(0.012, 0.015, 0.020).lerp(vf(0.036, 0.042, 0.050), fc.height);
         c_breast = c_breast.lerp(vf(0.16, 0.062, 0.018), fc.edge_rim * rl(0.58));
@@ -239,7 +242,7 @@ pub fn eval_plumage_3d(m: &Material, local: V3, n_in: V3, half_h_in: Real, fp: R
         col = c_breast.lerp(c_back, pl_height_blend(fc.height, fc.height * rl(0.95) + rl(0.08), m_back, rl(0.22)));
         col = col.lerp(c_hackle, pl_height_blend(fc.height, fc.height + rl(0.12), m_hackle, rl(0.20)));
         col = col.lerp(c_crown, pl_height_blend(fc.height, fc.height + rl(0.06), m_crown, rl(0.18)));
-        col = col.lerp(vf(0.20, 0.016, 0.014).lerp(vf(0.34, 0.032, 0.024), pap_v), face_mask);
+        col = col.lerp(vf(0.058, 0.0020, 0.0024).lerp(vf(0.28, 0.0055, 0.0068), pap_h), face_mask);
     } else if tract_mode >= rl(1.5) {
         let c_torso = vf(0.048, 0.014, 0.005).lerp(vf(0.175, 0.058, 0.016), clamp(fc.height * rl(0.85) + rl(0.20) * fc.edge_rim, rl(0.0), rl(1.0)));
         let c_neck = vf(0.062, 0.018, 0.005).lerp(vf(0.24, 0.085, 0.022), clamp(rl(0.25) + rl(0.52) * fc.barbs + rl(0.20) * fc.rachis, rl(0.0), rl(1.0)));
@@ -249,24 +252,22 @@ pub fn eval_plumage_3d(m: &Material, local: V3, n_in: V3, half_h_in: Real, fp: R
         face_mask = sstep(rl(0.76), rl(0.85), hz) * sstep(rl(-0.18), rl(-0.35), hy) * rl(0.88);
         col = c_torso.lerp(c_neck, pl_height_blend(fc.height, fc.height + rl(0.10), m_neck, rl(0.22)));
         col = col.lerp(c_belly, pl_height_blend(fc.height, fc.height + rl(0.06), m_belly, rl(0.24)));
-        col = col.lerp(vf(0.20, 0.022, 0.018).lerp(vf(0.36, 0.042, 0.030), pap_v), face_mask);
+        col = col.lerp(vf(0.060, 0.0024, 0.0028).lerp(vf(0.27, 0.0062, 0.0074), pap_h), face_mask);
     }
 
     let ao_f = rl(0.64) + rl(0.40) * clamp(fc.height * rl(0.85) + rl(0.15) * fine_n, rl(0.0), rl(1.0));
-    let root_ao = ao_f + ((rl(0.90) + rl(0.14) * pap_v) - ao_f) * face_mask;
+    let root_ao = ao_f + ((rl(0.72) + rl(0.30) * pap_h) - ao_f) * face_mask;
     let cv_f = rl(0.88) + rl(0.24) * fc.cell_id;
     let cell_var = cv_f + (rl(1.0) - cv_f) * face_mask;
     let base = col.mul(root_ao * cell_var);
     let r_f = clamp(m.roughness + (rl(0.5) - fc.barbs) * rl(0.16) - fc.rachis * rl(0.12), rl(0.24), rl(0.92));
-    let rough = r_f + ((rl(0.44) + rl(0.08) * pap_v) - r_f) * face_mask;
+    let rough = r_f + ((rl(0.36) - rl(0.12) * pap_h) - r_f) * face_mask;
     let sheen = -fmax(m.sheen, rl(0.14)) * (rl(1.0) - face_mask);
     let asp = rl(0.62) + (rl(1.0) - rl(0.62)) * face_mask;
     if bump > rl(0.0) {
         let aa = clamp(rl(1.0) - fp * scale * rl(0.30), rl(0.0), rl(1.0));
-        let dpx = pap_g.dot(b_side) * rl(0.16);
-        let dpy = pap_g.dot(t_flow) * rl(0.16);
-        let dhx = fc.dh_x + (dpx - fc.dh_x) * face_mask;
-        let dhy = fc.dh_y + (dpy - fc.dh_y) * face_mask;
+        let (dpx, dpy) = (pap_g.dot(b_side) * rl(0.62), pap_g.dot(t_flow) * rl(0.62));
+        let (dhx, dhy) = (fc.dh_x + (dpx - fc.dh_x) * face_mask, fc.dh_y + (dpy - fc.dh_y) * face_mask);
         n = pl_rnm_perturb(n, b_side, t_flow, dhx, dhy, bump * rl(0.55) * aa);
     }
     PlumageOut { base, rough, sheen, asp, bt: t_flow, n }
