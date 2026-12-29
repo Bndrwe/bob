@@ -139,6 +139,35 @@ pub struct CoatCfg {
     pub seed: Real,
     pub zmin: Real,
     pub zmax: Real,
+    pub normal_transfer: Real,
+    pub root_ao: Real,
+    pub exclude: Vec<(V3, Real)>,
+}
+
+#[inline(always)]
+fn in_exclude(p: V3, ex: &[(V3, Real)]) -> bool {
+    for &(c, r) in ex {
+        if p.sub(c).len2() < r * r { return true; }
+    }
+    false
+}
+
+#[inline(never)]
+fn proto_normals(pvs: &[V3], pts: &[[u32; 3]]) -> Vec<V3> {
+    let mut ns = filled(pvs.len(), V3::zero());
+    for t in pts {
+        calm();
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        let rn = tri_normal(*pvs.at(a), *pvs.at(b), *pvs.at(c));
+        *ns.at_mut(a) = ns.at(a).add(rn);
+        *ns.at_mut(b) = ns.at(b).add(rn);
+        *ns.at_mut(c) = ns.at(c).add(rn);
+    }
+    for n in ns.iter_mut() {
+        let l2 = n.len2();
+        *n = if l2 > rl(1e-24) && l2.is_finite() { n.mul(rl(1.0) / l2.sqrt()) } else { AXES[2] };
+    }
+    ns
 }
 
 #[inline(never)]
@@ -263,8 +292,8 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
         calm();
         let t = *hts.at(hi);
         let (a, b, c) = (*hvs.at(t[0] as usize), *hvs.at(t[1] as usize), *hvs.at(t[2] as usize));
-        let cz = (a.z + b.z + c.z) * (1.0 / 3.0);
-        if cz >= cfg.zmin && cz <= cfg.zmax {
+        let ctr = a.add(b).add(c).mul(rl(1.0 / 3.0));
+        if ctr.z >= cfg.zmin && ctr.z <= cfg.zmax && !in_exclude(ctr, &cfg.exclude) {
             let rn = tri_normal(a, b, c);
             let l2 = rn.len2();
             if l2 > rl(1e-24) && l2.is_finite() {
@@ -290,9 +319,21 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
     let capped = req_inst > max_inst;
     let total_inst = if capped { max_inst } else { req_inst };
 
+    let do_attr = cfg.normal_transfer > rl(0.0) || cfg.root_ao > rl(0.0);
+    let mut pns = if do_attr { proto_normals(&pvs, &pts) } else { Vec::new() };
+    let mut paos: Vec<u8> = if do_attr { room(pvs.len()) } else { Vec::new() };
+    if do_attr {
+        for q in &pvs {
+            let ht = clamp(q.z / proto_h, rl(0.0), rl(1.0));
+            let ao = rl(1.0) + (rl(0.25) + rl(0.75) * ht - rl(1.0)) * cfg.root_ao;
+            paos.put(crate::texgen::to_u8(ao) as u8);
+        }
+    }
     let mut out = Mesh::new();
     out.look_of(proto);
     let mut out_uv = if has_uv { room(total_inst.times(proto_tris).times(6)) } else { Vec::new() };
+    let mut out_nrm: Vec<V3> = if do_attr { room(total_inst.times(pvs.len())) } else { Vec::new() };
+    let mut out_vcol: Vec<[u8; 4]> = if do_attr { room(total_inst.times(pvs.len())) } else { Vec::new() };
     let mut insts: Vec<CoatInst> = room(total_inst);
     let span = d_max - d_min;
 
@@ -361,6 +402,13 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
                     cfg.tilt
                 };
                 let (bx, by, bz) = build_frame(best_n, cfg.flow, l_tilt, jy * cfg.jitter * 0.35, jp * cfg.jitter * 0.35, sc);
+                if !cfg.exclude.is_empty() && (in_exclude(dest, &cfg.exclude)
+                    || in_exclude(dest.add(bz.mul(proto_h * 0.5)), &cfg.exclude)
+                    || in_exclude(dest.add(bz.mul(proto_h)), &cfg.exclude))
+                {
+                    i = i.up();
+                    continue;
+                }
                 insts.put(CoatInst { pos: dest, bx, by, bz });
 
                 let vstart = out.verts.len();
@@ -369,6 +417,14 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
                 while vj < pvs.len() {
                     let q = *pvs.at(vj);
                     out.verts.put(dest.add(bx.mul(q.x)).add(by.mul(q.y)).add(bz.mul(q.z)));
+                    if do_attr {
+                        let pn0 = *pns.at(vj);
+                        let pn = bx.mul(pn0.x).add(by.mul(pn0.y)).add(bz.mul(pn0.z)).norm();
+                        let mx = pn.lerp(best_n, cfg.normal_transfer);
+                        let l2 = mx.len2();
+                        out_nrm.put(if l2 > rl(1e-24) && l2.is_finite() { mx.mul(rl(1.0) / l2.sqrt()) } else { best_n });
+                        out_vcol.put([255, 255, 255, *paos.at(vj)]);
+                    }
                     vj = vj.up();
                 }
                 let mut ti = 0;
@@ -397,6 +453,11 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
     } else {
         free!(out_uv);
     }
+    if do_attr {
+        out.mat.set_attr(Some(out_vcol), Some(out_nrm));
+    } else {
+        free!(out_nrm, out_vcol);
+    }
     if insts.len() >= 2 {
         let mut pm = Mesh::new();
         pm.look_of(proto);
@@ -415,11 +476,16 @@ pub fn coat(host: &Mesh, proto: &Mesh, cfg: &CoatCfg) -> Result<(BoxMesh, bool),
             }
         }
         if has_uv { pm.mat.set(None, puv); } else { free!(puv); }
+        if do_attr {
+            let mut pvcol: Vec<[u8; 4]> = room(paos.len());
+            for a in &paos { pvcol.put([255, 255, 255, *a]); }
+            pm.mat.set_attr(Some(pvcol), Some(pns.clone()));
+        }
         pm.mat.set_inst(None);
         out.mat.set_inst(Some(Arc::new(vec![CoatGroup { proto: Arc::new(*pm), insts }])));
     } else {
         free!(insts);
     }
-    free!(pvs, pts, psoup, tris, cdf);
+    free!(pvs, pts, psoup, tris, cdf, pns, paos);
     Ok((out, capped))
 }

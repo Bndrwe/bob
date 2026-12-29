@@ -353,7 +353,7 @@ def avian_torso_neck(age=1.0, sex="hen", a=_av_a(age), r=_av_r(_av_a(age), sex),
   | smooth_add(_bd_head_loft(a, r), 0.007 + 0.010 * a, voxel_size=vx)
   | smooth_add(join([_th_loft(a, 1, r), _th_loft(a, -1, r)]), 0.006 + 0.013 * a, voxel_size=vx)
   | smooth_mesh(iters=8, lambda=0.5, mu=-0.53)
-  | decimate(faces=3000)
+  | decimate(faces=(1200 if a < 0.30 else 2200))
   | smooth(68)
   | unwrap(55)
   | phys_bind("soft", 0.72, 0.22, 0.35 + 1.45 * a + 0.45 * r, "spine")
@@ -410,29 +410,26 @@ def avian_tail_fan(age=1.0, sex="hen", a=_av_a(age), r=_av_r(_av_a(age), sex)) =
   _tl_pygostyle(a, r) if a > 0.25 else _tl_chick_stub(a)
 ) | smooth(54) | unwrap(55) | phys_bind("feather", 0.52, 0.22, 0.02 + 0.10 * a, "tail")
 
-# ---- 5. Clean Warm-Russet / Dark Charcoal-Bronze (Rooster) / Golden-Down Under-Plumage Materials ----
-def _mat_avian_plumage(m, a, r=0.0, seed=1, dark=false, wing=false, res=64) = m | pbr_graph(
-  "r0=fbm(32,120,4);r1=ridged(44,160,3);r2=fbm(96,192,3);r3=mix(r0,r1,0.38);r3=mix(r3,r2,0.34);"
-  + "r4=remap(r3,0.14,0.86,0.0,1.0);r5=remap(r3,0.12,0.88,0.95,0.74);r6=remap(r3,0.12,0.86,0.58,1.0);"
-  + ("c0=ramp(r4,#111214,#241c18,#422616);" if r > 0.5 else
-     ("c0=ramp(r4,#cfa144,#f0cf78,#fce8ad);" if a < 0.30 else
-      ("c0=ramp(r4,#693818,#b0743b,#d9a968);" if a < 0.70 else
-       ("c0=ramp(r4,#18100c,#3a1d10,#6e3418);" if dark else
-        ("c0=ramp(r4,#321306,#6e2d10,#a45020);" if wing else "c0=ramp(r4,#3f1909,#803914,#b6602a);")))))
-  + "h=r4;ao=r6;rough=r5;rgb=c0",
-  res=res, seed=seed, rough=0.88, bump=0.52, pom=0.0
+# ---- 5. Zone-Matched Directional Micro-Feather Body Base (256px torso/neck + 64px hidden wing/tail core, ZERO flat grey mannequin!) ----
+def _mat_avian_body(m, a, r=0.0, seed=101, kind=0) = (
+  m | mat_avian_body_base(a, r, res=(64 if a < 0.30 else (256 if kind == 0 else 64)), seed=seed,
+    zone=("chick_down" if a < 0.30 else
+          (("rooster_wing" if kind == 1 else ("rooster_tail" if kind == 2 else "rooster_breast")) if r > 0.5 else
+           ("hen_wing" if kind == 1 else ("hen_tail" if kind == 2 else "hen_body")))),
+    pom=0.012)
 )
 
 # ---- 6. Complete Agnostic Avian Base Anatomy + Layered Alpha-Cutout Plumage Composition ----
 def avian_base(age=1.0, sex="hen", seed=1, a=_av_a(age), r=_av_r(_av_a(age), sex),
+  _bd=avian_torso_neck(age=_av_a(age), sex=sex),
   _ll=avian_leg(age=age, side=-1, sex=sex, seed=seed, styled=false),
   _lr=avian_leg(age=age, side=1, sex=sex, seed=seed + 37, styled=false),
   _hd=avian_head_features(age=age, sex=sex, seed=seed),
-  _pl=avian_plumage(age=age, sex=sex, seed=seed)) = [
-  avian_torso_neck(age=a, sex=sex) | _mat_avian_plumage(a, r, seed=seed + 101, dark=false, wing=false),
-  avian_folded_wings(age=a, sex=sex) | _mat_avian_plumage(a, r, seed=seed + 101, dark=false, wing=false),
-  avian_tail_fan(age=a, sex=sex) | _mat_avian_plumage(a, r, seed=seed + 101, dark=false, wing=false),
-  join([_ll[0], _lr[0]]) | mat_avian_reticulate(res=128, seed=seed + 301, pom=0.008, bump=0.60) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
+  _pl=avian_plumage(age=age, sex=sex, seed=seed, host_body=avian_torso_neck(age=_av_a(age), sex=sex))) = [
+  _bd | _mat_avian_body(a, r, seed=seed + 101, kind=0),
+  avian_folded_wings(age=a, sex=sex) | _mat_avian_body(a, r, seed=(seed + 102 if r > 0.5 else seed + 101), kind=(1 if r > 0.5 else 0)),
+  avian_tail_fan(age=a, sex=sex) | _mat_avian_body(a, r, seed=(seed + 103 if r > 0.5 else seed + 101), kind=(2 if r > 0.5 else 0)),
+  join([_ll[0], _lr[0]]) | mat_avian_reticulate(res=64, seed=seed + 301, pom=0.008, bump=0.60) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
   join([_ll[1], _lr[1]]) | mat_avian_scute(res=64, seed=seed + 302, pom=0.014, bump=0.68) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
   join([_ll[2], _lr[2]]) | mat("leg_lip", color=(0.76, 0.67, 0.50), roughness=0.56) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),
   join([_ll[3], _lr[3]]) | mat("leg_crease", color=(0.18, 0.12, 0.07), roughness=0.92) | phys_bind("rigid", 1.0, 0.05, 0.25, "legs"),

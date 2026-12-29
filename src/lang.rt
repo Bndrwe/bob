@@ -1695,8 +1695,30 @@ fn gather(v: &mut Value, r: &mut BoxMesh) {
             if r.verts.is_empty() {
                 std::mem::swap(r, &mut m);
             } else {
+                let (n0, n1) = (r.verts.len(), m.verts.len());
+                let rv_ok = r.mat.vcol().len() == n0 && n0 > 0;
+                let mv_ok = m.mat.vcol().len() == n1 && n1 > 0;
+                let rn_ok = r.mat.nrm().len() == n0 && n0 > 0;
+                let mn_ok = m.mat.nrm().len() == n1 && n1 > 0;
+                let merged_v = if rv_ok || mv_ok {
+                    let mut v: Vec<[u8; 4]> = room(n0.plus(n1));
+                    if rv_ok { for c in r.mat.vcol() { v.put(*c); } } else { for _ in 0..n0 { v.put([255, 255, 255, 255]); } }
+                    if mv_ok { for c in m.mat.vcol() { v.put(*c); } } else { for _ in 0..n1 { v.put([255, 255, 255, 255]); } }
+                    Some(v)
+                } else { None };
+                let merged_n = if rn_ok && mn_ok {
+                    let mut ns: Vec<V3> = room(n0.plus(n1));
+                    for n in r.mat.nrm() { ns.put(*n); }
+                    for n in m.mat.nrm() { ns.put(*n); }
+                    Some(ns)
+                } else if rn_ok || mn_ok {
+                    Some(Vec::new())
+                } else { None };
                 r.uv_with(&m);
                 r.take(&mut m);
+                if merged_v.is_some() || merged_n.is_some() {
+                    r.mat.set_attr(merged_v, merged_n);
+                }
             }
         }
         Value::List(mut xs) => {
@@ -2796,7 +2818,7 @@ impl Interp {
                 }
                 // A part that is only measured is still shown and written;
                 // hosts/targets/colliders of attach/morph/drape/soft_body remain visible without --scene.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print coat canopy_cards") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print coat canopy_cards shell_fur") || among(name, CHECKS)) {
                     self.unuse(mark);
                 } else if self.scene.used.len() > mark_ref && among(name, "attach morph drape soft_body") {
                     self.unuse(mark_ref);
@@ -3870,7 +3892,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex coat phys_bind canopy_normals wind_weights canopy_cards pbr_graph");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent displace morph attach drape soft_body smooth_mesh retopo inflate crease pbr_tex coat phys_bind canopy_normals wind_weights canopy_cards pbr_graph shell_fur");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4433,6 +4455,53 @@ impl Interp {
                 self.timed = true;
                 m
             }
+            /* shell_fur */ 60 => {
+                let sh_f = a.num(1, w!("shells"), rl(8.0));
+                let height = a.num(2, w!("height"), rl(0.025));
+                let droop = a.num(3, w!("droop"), rl(0.012));
+                let density = a.num(4, w!("density"), rl(140.0));
+                let seed = a.num(5, w!("seed"), rl(0.0));
+                let mut exclude: Vec<(V3, Real)> = Vec::new();
+                if let Some(Value::List(xs)) = a.get(6, w!("exclude")) {
+                    for x in xs.iter() {
+                        if let Value::List(t) = x {
+                            if t.len() == 4 {
+                                if let (Value::Num(cx), Value::Num(cy), Value::Num(cz), Value::Num(cr)) = (&t[0], &t[1], &t[2], &t[3]) {
+                                    if cx.is_finite() && cy.is_finite() && cz.is_finite() && cr.is_finite() && *cr > rl(0.0) {
+                                        exclude.put((v3(*cx, *cy, *cz), *cr));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !sh_f.is_finite() || sh_f != sh_f.floor() || sh_f < rl(1.0) || sh_f > rl(32.0)
+                    || !height.is_finite() || height <= rl(0.0)
+                    || !droop.is_finite() || droop < rl(0.0)
+                    || !density.is_finite() || density < rl(1.0) || density > rl(2000.0)
+                    || !seed.is_finite()
+                {
+                    return Err(m!("shell_fur: shells 1..=32, height > 0, droop >= 0, density 1..=2000, finite args").fail());
+                }
+                if self.scene.tex.len().plus(1) > 255 {
+                    return Err(m!("shell_fur: at most 255 textures per scene").fail());
+                }
+                let (mut out, alb, capped) = crate::shell_fur::shell_fur(&m, sh_f.to_usize(), height, droop, density, seed, &exclude)?;
+                while self.scene.images.len() < self.scene.tex.len() {
+                    self.scene.images.put(Img::new(String::new()));
+                }
+                let base = self.scene.tex.len();
+                self.scene.tex.put(cat!(w!("@fur_"), base, w!("_c")));
+                self.scene.images.put(alb);
+                out.mat.ti[0] = base.plus(1) as u8;
+                out.mat.ti[1] = 0;
+                out.mat.ti[4] = 0;
+                if capped {
+                    self.note(words!(m!("shell_fur clamped shells to stay within 120000 tris")));
+                }
+                self.timed = true;
+                out
+            }
             /* coat */ 54 => {
                 let proto = a.mesh(1, w!("proto"))?;
                 let cnt = a.num(2, w!("count"), rl(120.0));
@@ -4445,6 +4514,22 @@ impl Interp {
                 let seed = a.num(9, w!("seed"), rl(0.0));
                 let zmin = a.num(10, w!("zmin"), rl(-1e9));
                 let zmax = a.num(11, w!("zmax"), rl(1e9));
+                let normal_transfer = a.num(12, w!("normal_transfer"), rl(0.0));
+                let root_ao = a.num(13, w!("root_ao"), rl(0.0));
+                let mut exclude: Vec<(V3, Real)> = Vec::new();
+                if let Some(Value::List(xs)) = a.get(14, w!("exclude")) {
+                    for x in xs.iter() {
+                        if let Value::List(t) = x {
+                            if t.len() == 4 {
+                                if let (Value::Num(cx), Value::Num(cy), Value::Num(cz), Value::Num(cr)) = (&t[0], &t[1], &t[2], &t[3]) {
+                                    if cx.is_finite() && cy.is_finite() && cz.is_finite() && cr.is_finite() && *cr > rl(0.0) {
+                                        exclude.put((v3(*cx, *cy, *cz), *cr));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let valid = cnt.is_finite() && cnt == cnt.floor() && cnt >= rl(1.0) && cnt <= rl(20000.0)
                     && flow.x.is_finite() && flow.y.is_finite() && flow.z.is_finite()
                     && tilt.is_finite() && tilt >= rl(-1.0) && tilt <= rl(1.0)
@@ -4452,10 +4537,12 @@ impl Interp {
                     && taper.is_finite() && taper >= rl(0.0) && taper <= rl(1.0)
                     && jitter.is_finite() && jitter >= rl(0.0) && jitter <= rl(1.0)
                     && lay.is_finite() && lay == lay.floor() && lay >= rl(1.0) && lay <= rl(8.0)
-                    && seed.is_finite() && zmin.is_finite() && zmax.is_finite() && zmin <= zmax;
+                    && seed.is_finite() && zmin.is_finite() && zmax.is_finite() && zmin <= zmax
+                    && normal_transfer.is_finite() && normal_transfer >= rl(0.0) && normal_transfer <= rl(1.0)
+                    && root_ao.is_finite() && root_ao >= rl(0.0) && root_ao <= rl(1.0);
                 if !valid {
                     let_go(proto);
-                    return Err(m!("coat: count 1..20000, scale > 0, tilt -1..1, taper/jitter 0..1, layers 1..8, zmin <= zmax, finite args").fail());
+                    return Err(m!("coat: count 1..20000, scale > 0, tilt -1..1, taper/jitter/normal_transfer/root_ao 0..1, layers 1..8, zmin <= zmax, finite args").fail());
                 }
                 let cfg = crate::coat::CoatCfg {
                     count: cnt.to_usize(),
@@ -4468,6 +4555,9 @@ impl Interp {
                     seed,
                     zmin,
                     zmax,
+                    normal_transfer,
+                    root_ao,
+                    exclude,
                 };
                 let r = crate::coat::coat(&m, &proto, &cfg);
                 let_go(proto);
@@ -4639,6 +4729,53 @@ impl Interp {
                 }
                 self.timed = true;
                 m
+            }
+            /* shell_fur */ 60 => {
+                let sh_f = a.num(1, w!("shells"), rl(8.0));
+                let height = a.num(2, w!("height"), rl(0.025));
+                let droop = a.num(3, w!("droop"), rl(0.012));
+                let density = a.num(4, w!("density"), rl(140.0));
+                let seed = a.num(5, w!("seed"), rl(0.0));
+                let mut exclude: Vec<(V3, Real)> = Vec::new();
+                if let Some(Value::List(xs)) = a.get(6, w!("exclude")) {
+                    for x in xs.iter() {
+                        if let Value::List(t) = x {
+                            if t.len() == 4 {
+                                if let (Value::Num(cx), Value::Num(cy), Value::Num(cz), Value::Num(cr)) = (&t[0], &t[1], &t[2], &t[3]) {
+                                    if cx.is_finite() && cy.is_finite() && cz.is_finite() && cr.is_finite() && *cr > rl(0.0) {
+                                        exclude.put((v3(*cx, *cy, *cz), *cr));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !sh_f.is_finite() || sh_f != sh_f.floor() || sh_f < rl(1.0) || sh_f > rl(32.0)
+                    || !height.is_finite() || height <= rl(0.0)
+                    || !droop.is_finite() || droop < rl(0.0)
+                    || !density.is_finite() || density < rl(1.0) || density > rl(2000.0)
+                    || !seed.is_finite()
+                {
+                    return Err(m!("shell_fur: shells 1..=32, height > 0, droop >= 0, density 1..=2000, finite args").fail());
+                }
+                if self.scene.tex.len().plus(1) > 255 {
+                    return Err(m!("shell_fur: at most 255 textures per scene").fail());
+                }
+                let (mut out, alb, capped) = crate::shell_fur::shell_fur(&m, sh_f.to_usize(), height, droop, density, seed, &exclude)?;
+                while self.scene.images.len() < self.scene.tex.len() {
+                    self.scene.images.put(Img::new(String::new()));
+                }
+                let base = self.scene.tex.len();
+                self.scene.tex.put(cat!(w!("@fur_"), base, w!("_c")));
+                self.scene.images.put(alb);
+                out.mat.ti[0] = base.plus(1) as u8;
+                out.mat.ti[1] = 0;
+                out.mat.ti[4] = 0;
+                if capped {
+                    self.note(words!(m!("shell_fur clamped shells to stay within 120000 tris")));
+                }
+                self.timed = true;
+                out
             }
             _ => m,
         }))

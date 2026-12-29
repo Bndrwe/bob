@@ -13,6 +13,15 @@ def _pl_hz0(a, r=0.0) = 0.312 * _pl_leg_s(a, r)
 def _pl_hy(a, r=0.0) = (-0.024 - 0.082 * a) * (1.0 + 0.10 * r) + 0.010 * r - (0.004 + 0.009 * a) * (1.0 + 0.08 * r)
 def _pl_hz(a, r=0.0) = _pl_hz0(a, r) + (0.024 + 0.068 * a) + 0.024 * r + (0.026 + 0.106 * a) * (1.0 + 0.24 * r) + (0.007 + 0.004 * a) * (1.0 + 0.08 * r)
 def _pl_hr(a, r=0.0) = (0.021 + 0.002 * a) * (1.0 + 0.10 * r)
+def _pl_eye_x(a, side, r=0.0) = side * (0.0140 + 0.0006 * a) * (1.0 + 0.09 * r)
+def _pl_eye_y(a, r=0.0) = _pl_hy(a, r) - _pl_hr(a, r) * (0.44 + 0.08 * a)
+def _pl_eye_z(a, r=0.0) = _pl_hz(a, r) + _pl_hr(a, r) * (0.04 + 0.11 * a)
+def _pl_eye_r(a, r=0.0) = (0.0046 + 0.0005 * a) * (1.0 + 0.06 * r)
+def _pl_eye_excl(a, r=0.0, er=_pl_eye_r(a, r)) = [
+  [_pl_eye_x(a, 1, r), _pl_eye_y(a, r), _pl_eye_z(a, r), er * 1.75],
+  [_pl_eye_x(a, -1, r), _pl_eye_y(a, r), _pl_eye_z(a, r), er * 1.75],
+  [0.0, _pl_hy(a, r) - _pl_hr(a, r) * (0.86 + 0.14 * a) - 0.003, _pl_hz(a, r) - _pl_hr(a, r) * 0.14, 0.011 + 0.007 * a],
+]
 def _pl_stance_x(a, r=0.0) = (0.0135 + 0.0255 * a) * (1.0 + 0.14 * r)
 def _pl_stance_y(a, side, r=0.0) = 0.006 + side * (0.003 + 0.011 * a) * (1.0 + 0.12 * r)
 def _pl_hock_x(a, side, r=0.0, s=_pl_leg_s(a, r), ang=radians(-side * 7.0)) = (
@@ -79,25 +88,25 @@ def _pl_sickle_card(w, len, bend_deg=-135) = (
 def _pl_torso_emit(a, r=0.0) = loft(
   [[
     (
-      _pl_brx(a, k / 18.0, r) * (1.044 + 0.036 * max(0.0, (k / 18.0) - 0.38))
+      _pl_brx(a, k / 18.0, r) * (1.022 + 0.024 * max(0.0, (k / 18.0) - 0.38))
         * (1.0 - 0.12 * max(0.0, -sin(radians(360.0 * j / 24))) * ((k / 18.0) ** 0.7)) * cos(radians(360.0 * j / 24)),
-      _pl_by(a, k / 18.0, r) - (0.005 + 0.011 * a) * max(0.0, (k / 18.0) - 0.40),
+      _pl_by(a, k / 18.0, r) - (0.004 + 0.008 * a) * max(0.0, (k / 18.0) - 0.40),
       _pl_bz(a, k / 18.0, r)
         + (_pl_brzt(a, k / 18.0, r) if sin(radians(360.0 * j / 24)) >= 0.0 else _pl_brzb(a, k / 18.0, r))
-          * (1.042 + 0.032 * max(0.0, (k / 18.0) - 0.38)) * sin(radians(360.0 * j / 24))
+          * (1.022 + 0.022 * max(0.0, (k / 18.0) - 0.38)) * sin(radians(360.0 * j / 24))
     ) for j in range(24)
   ] for k in range(19)],
   closed=false
 )
 
-# Dedicated upper-back / shoulder / saddle / rump emitter shell (u in [0.06..0.90], snug upper dorsal arc) for sleek back coverage.
+# Dedicated upper-back / shoulder / saddle / rump emitter shell (u in [0.06..0.94], hugging neck-to-back smooth_add fillet).
 def _pl_saddle_emit(a, r=0.0) = loft(
   [[
     (
-      _pl_brx(a, 0.06 + 0.84 * (k / 14.0), r) * 1.050 * cos(radians(-12.0 + 204.0 * (j / 14.0))),
-      _pl_by(a, 0.06 + 0.84 * (k / 14.0), r),
-      _pl_bz(a, 0.06 + 0.84 * (k / 14.0), r)
-        + _pl_brzt(a, 0.06 + 0.84 * (k / 14.0), r) * 1.050 * sin(radians(-12.0 + 204.0 * (j / 14.0)))
+      (_pl_brx(a, 0.06 + 0.88 * (k / 14.0), r) * 1.032 + 0.008 * a * max(0.0, (k / 14.0) - 0.60)) * cos(radians(-12.0 + 204.0 * (j / 14.0))),
+      _pl_by(a, 0.06 + 0.88 * (k / 14.0), r),
+      _pl_bz(a, 0.06 + 0.88 * (k / 14.0), r)
+        + (_pl_brzt(a, 0.06 + 0.88 * (k / 14.0), r) * 1.035 + 0.010 * a * max(0.0, (k / 14.0) - 0.60)) * sin(radians(-12.0 + 204.0 * (j / 14.0)))
     ) for j in range(15)
   ] for k in range(15)],
   closed=false
@@ -107,10 +116,10 @@ def _pl_saddle_emit(a, r=0.0) = loft(
 def _pl_saddle_drape_side(a, side, r=0.0) = loft(
   [[
     (
-      side * _pl_brx(a, 0.06 + 0.58 * (k / 10.0), r) * 1.050 * cos(radians(-14.0 + 72.0 * (j / 8.0))),
+      side * _pl_brx(a, 0.06 + 0.58 * (k / 10.0), r) * 1.030 * cos(radians(-14.0 + 72.0 * (j / 8.0))),
       _pl_by(a, 0.06 + 0.58 * (k / 10.0), r),
       _pl_bz(a, 0.06 + 0.58 * (k / 10.0), r)
-        + _pl_brzt(a, 0.06 + 0.58 * (k / 10.0), r) * 1.050 * sin(radians(-14.0 + 72.0 * (j / 8.0)))
+        + _pl_brzt(a, 0.06 + 0.58 * (k / 10.0), r) * 1.030 * sin(radians(-14.0 + 72.0 * (j / 8.0)))
     ) for j in range(9)
   ] for k in range(11)],
   closed=false
@@ -120,44 +129,47 @@ def _pl_saddle_drape_side(a, side, r=0.0) = loft(
 def _pl_crop_emit(a, r=0.0, z0=_pl_hz0(a, r)) = loft(
   [[
     (
-      ((0.026 + 0.041 * a) * ((1.0 - k / 12.0) ** 0.70) + (0.013 + 0.018 * a) * ((k / 12.0) ** 0.85))
-        * (1.0 + 0.09 * r) * cos(radians(360.0 * j / 22)),
-      (((-0.015 - 0.032 * a) * (1.0 - k / 12.0) + (-0.022 - 0.068 * a) * (k / 12.0)) * (1.0 + 0.10 * r) + 0.005 * r * (k / 12.0))
-        + (((0.014 + 0.030 * a) * (1.0 - k / 12.0) + (0.011 + 0.017 * a) * (k / 12.0))
+      (((0.029 + 0.045 * a) * ((1.0 - k / 12.0) ** 0.70) + (0.016 + 0.022 * a) * ((k / 12.0) ** 0.85))
+        * (1.0 + 0.09 * r) + 0.005 * a) * cos(radians(360.0 * j / 22)),
+      (((-0.020 - 0.039 * a) * (1.0 - k / 12.0) + (-0.025 - 0.072 * a) * (k / 12.0)) * (1.0 + 0.10 * r) + 0.005 * r * (k / 12.0))
+        + ((((0.015 + 0.032 * a) * (1.0 - k / 12.0) + (0.013 + 0.020 * a) * (k / 12.0))
            if sin(radians(360.0 * j / 22)) >= 0.0 else
-           ((0.018 + 0.035 * a) * (1.0 - k / 12.0) + (0.014 + 0.022 * a) * (k / 12.0)
+           ((0.020 + 0.038 * a) * (1.0 - k / 12.0) + (0.016 + 0.025 * a) * (k / 12.0)
             + (0.002 + 0.006 * a) * sin((k / 12.0) * pi)))
-          * (1.0 + 0.09 * r) * sin(radians(360.0 * j / 22)),
+          * (1.0 + 0.09 * r) + 0.005 * a) * sin(radians(360.0 * j / 22)),
       z0 + 0.018 * r + (0.014 + 0.052 * a) * (1.0 - k / 12.0) + ((0.030 + 0.118 * a) * (1.0 + 0.18 * r)) * (k / 12.0)
     ) for j in range(22)
   ] for k in range(13)],
   closed=false
 )
 
+# Smoothly contoured neck emitter: gently flares into lower shoulder/crop, tapers smoothly into skull at nape (ZERO collar rim!).
 def _pl_neck_emit(a, r=0.0) = loft(
   [[
     (
-      _pl_nkrx(a, min(k / 14.0, 1.0), r) * (1.14 + 0.16 * max(0.0, k / 14.0 - 0.35)) * cos(radians(360.0 * j / 20)),
-      _pl_nky(a, min(k / 14.0, 1.0), r) + (0.008 * max(0.0, k / 14.0 - 0.55)) + _pl_nkry(a, min(k / 14.0, 1.0), r) * (1.14 + 0.16 * max(0.0, k / 14.0 - 0.35)) * sin(radians(360.0 * j / 20)),
-      _pl_nkz(a, min(k / 14.0, 1.0), r) + (0.028 * (0.4 + 0.6 * a) * max(0.0, k / 14.0 - 0.72))
+      (_pl_nkrx(a, min(k / 16.0, 1.0), r) * (1.03 - 0.12 * max(0.0, (k / 16.0 - 0.72) / 0.28))
+       + 0.007 * a * ((1.0 - min(k / 5.5, 1.0)) ** 1.6)) * cos(radians(360.0 * j / 20)),
+      _pl_nky(a, min(k / 16.0, 1.0), r)
+        + (_pl_nkry(a, min(k / 16.0, 1.0), r) * (1.03 - 0.10 * max(0.0, (k / 16.0 - 0.72) / 0.28))
+           + 0.007 * a * ((1.0 - min(k / 5.5, 1.0)) ** 1.6)) * sin(radians(360.0 * j / 20)),
+      _pl_nkz(a, min(k / 16.0, 1.0), r) + 0.010 * a * max(0.0, (k / 16.0 - 0.72) / 0.28)
     ) for j in range(20)
-  ] for k in range(18)],
+  ] for k in range(19)],
   closed=false
 )
 
-# Full occiput/crown/nape cranial cap sitting cleanly OUTSIDE head-base + neck smooth_add fillet behind the eye plane (0 bare grey skull).
-def _pl_head_back_emit(a, r=0.0, hy=_pl_hy(a, r), hz=_pl_hz(a, r), hr=_pl_hr(a, r) * 1.25) = loft(
+# Snug full occiput/crown/nape/cheek cranial cap hugging head-base + neck fillet (eye/beak cleared via exclude).
+def _pl_head_back_emit(a, r=0.0, hy=_pl_hy(a, r), hz=_pl_hz(a, r), hr=_pl_hr(a, r) * 1.05) = loft(
   [[
     (
-      hr * (1.00 - 0.08 * a) * (sin(pi * clamp(0.02 + 0.64 * (k / 12.0), 0.02, 0.94)) ** 0.44)
-        * (1.06 - 0.16 * (0.02 + 0.64 * (k / 12.0))) * cos(radians(360.0 * j / 20)),
-      hy + hr * (1.10 + 0.16 * a) * (1.0 - 2.0 * (0.02 + 0.64 * (k / 12.0)))
-        + (0.007 * max(0.0, (k / 12.0) - 0.55) if sin(radians(360.0 * j / 20)) < 0.05 else 0.0),
-      hz - hr * (0.14 * (0.02 + 0.64 * (k / 12.0)) + 0.26 * (1.0 - (k / 12.0)))
-        + hr * (1.04 - 0.03 * a) * (sin(pi * clamp(0.02 + 0.64 * (k / 12.0), 0.02, 0.94)) ** 0.44)
-        * (1.06 - 0.12 * (0.02 + 0.64 * (k / 12.0))) * sin(radians(360.0 * j / 20))
-    ) for j in range(20)
-  ] for k in range(13)],
+      hr * (1.00 - 0.05 * a) * (sin(pi * clamp(0.02 + 0.84 * (k / 14.0), 0.02, 0.96)) ** 0.48)
+        * (1.05 - 0.12 * (0.02 + 0.84 * (k / 14.0))) * cos(radians(360.0 * j / 22)),
+      hy + hr * (1.12 + 0.16 * a) * (1.0 - 2.0 * (0.02 + 0.84 * (k / 14.0))),
+      hz - hr * (0.14 * (0.02 + 0.84 * (k / 14.0)) + 0.12 * (1.0 - (k / 14.0)))
+        + hr * (1.04 - 0.02 * a) * (sin(pi * clamp(0.02 + 0.84 * (k / 14.0), 0.02, 0.96)) ** 0.48)
+        * (1.05 - 0.10 * (0.02 + 0.84 * (k / 14.0))) * sin(radians(360.0 * j / 22))
+    ) for j in range(22)
+  ] for k in range(15)],
   closed=false
 )
 
@@ -197,60 +209,77 @@ def _pl_chick_tail_emit(a, z0=_pl_hz0(a, 0.0)) = loft(
   closed=false
 )
 
-# ---- 4. Adult & Pullet Layered Continuous Alpha-Cutout Plumage (a > 0.25, sex="hen"|"rooster") ----
-# 4a. 100% Continuous Sleek Body Contour Feathers + Upper-Breast/Crop + Hen Back + Belly/Thigh Fluff
-def _pl_adult_body(a, r, seed, sc=(0.52 + 0.48 * a) * (1.0 + 0.10 * r), z0=_pl_hz0(a, r),
-  c_cnt=_pl_coat_card(0.024 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.042 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=-6, bend_y=2)
-    | mat_avian_plumage_card(a, res=128, seed=seed + 51, tone=("rooster_breast" if r > 0.5 else "contour")),
-  c_crop=_pl_coat_card(0.020 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.032 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=-6, bend_y=2)
-    | mat_avian_plumage_card(a, res=128, seed=seed + 51, tone=("rooster_breast" if r > 0.5 else "contour")),
-  c_flf=_pl_coat_card(0.024 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.034 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=-6, bend_y=3)
-    | mat_avian_plumage_card(a, res=128, seed=seed + 51, tone=("rooster_breast" if r > 0.5 else "contour"))) = join([
-  _pl_torso_emit(a, r)
-    | coat(c_cnt, count=760, flow=(0, 0.88, -0.47), tilt=0.998, taper=0.10, jitter=0.02, layers=1,
-           seed=seed + 101, zmin=z0 + 0.010 + 0.036 * a, zmax=z0 + 0.115 + 0.195 * a + 0.04 * r),
+# ---- 4. Adult & Pullet Layered Continuous Cluster-Card Plumage Directly on True Body Mesh (ZERO fillet gaps!) ----
+# 4a. 100% Continuous Body Cluster Cards + Upper-Breast/Crop + Hen Back + Belly/Thigh Fluff
+def _pl_adult_body(a, r, seed, hb, sc=(0.52 + 0.48 * a) * (1.0 + 0.10 * r), z0=_pl_hz0(a, r),
+  c_cnt=_pl_coat_card(0.036 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.044 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=5, bend_y=2)
+    | mat_feather_cluster(a, res=128, seed=seed + 51, tone=("rooster_breast" if r > 0.5 else "contour")),
+  c_crop=_pl_coat_card(0.028 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.034 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=5, bend_y=2)
+    | mat_feather_cluster(a, res=128, seed=seed + 51, tone=("rooster_breast" if r > 0.5 else "contour")),
+  c_flf=_pl_coat_card(0.034 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.036 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=5, bend_y=3)
+    | mat_feather_cluster(a, res=128, seed=seed + 51, tone=("rooster_breast" if r > 0.5 else "contour"))) = join([
+  hb
+    | coat(c_cnt, count=(680 if r > 0.5 else 540), flow=(0, 0.88, -0.47), tilt=0.996, taper=0.10, jitter=0.02, layers=1,
+           seed=seed + 101, zmin=z0 + 0.010 + 0.036 * a, zmax=_pl_nkz(a, 0.20, r),
+           normal_transfer=0.92, root_ao=0.80),
   _pl_saddle_emit(a, r)
-    | coat(c_cnt, count=(180 if r > 0.5 else 340), flow=(0, 0.86, -0.51), tilt=0.998, taper=0.12, jitter=0.02, layers=1,
-           seed=seed + 107, zmin=z0 + 0.028 + 0.062 * a, zmax=z0 + 0.14 + 0.22 * a + 0.05 * r),
-  _pl_crop_emit(a, r)
-    | coat(c_crop, count=520, flow=(0, 0.46, -0.89), tilt=0.998, taper=0.14, jitter=0.02, layers=1,
-           seed=seed + 106, zmin=z0 + 0.012 + 0.048 * a, zmax=z0 + 0.042 + 0.145 * a + 0.04 * r),
-  join([_pl_thigh_emit(a, 1, r), _pl_thigh_emit(a, -1, r)])
-    | coat(c_flf | scale(0.90, 0.90, 0.92), count=280, flow=(0, 0.30, -0.95), tilt=0.995, taper=0.16, jitter=0.04, layers=1,
-           seed=seed + 102, zmin=z0 - 0.002, zmax=z0 + 0.036 + 0.082 * a + 0.02 * r),
-  _pl_torso_emit(a, r)
-    | coat(c_flf, count=260, flow=(0, 0.70, -0.71), tilt=0.995, taper=0.14, jitter=0.04, layers=1,
-           seed=seed + 103, zmin=z0 - 0.002, zmax=z0 + 0.028 + 0.064 * a + 0.02 * r),
+    | coat(c_cnt, count=(160 if r > 0.5 else 300), flow=(0, 0.86, -0.51), tilt=0.996, taper=0.12, jitter=0.02, layers=1,
+           seed=seed + 107, zmin=z0 + 0.028 + 0.062 * a, zmax=z0 + 0.14 + 0.22 * a + 0.05 * r,
+           normal_transfer=0.92, root_ao=0.80),
+  hb
+    | coat(c_crop, count=520, flow=(0, 0.46, -0.89), tilt=0.996, taper=0.14, jitter=0.02, layers=1,
+           seed=seed + 106, zmin=z0 + 0.014 + 0.048 * a, zmax=_pl_nkz(a, 0.26, r),
+           normal_transfer=0.92, root_ao=0.80),
+  hb
+    | coat(c_flf | scale(0.90, 0.90, 0.92), count=280, flow=(0, 0.30, -0.95), tilt=0.994, taper=0.16, jitter=0.03, layers=1,
+           seed=seed + 102, zmin=z0 - 0.002, zmax=z0 + 0.036 + 0.082 * a + 0.02 * r,
+           normal_transfer=0.92, root_ao=0.80),
+  hb
+    | coat(c_flf, count=240, flow=(0, 0.70, -0.71), tilt=0.994, taper=0.14, jitter=0.03, layers=1,
+           seed=seed + 103, zmin=z0 - 0.002, zmax=z0 + 0.028 + 0.064 * a + 0.02 * r,
+           normal_transfer=0.92, root_ao=0.80),
   join([_pl_wing_emit(a, 1, r), _pl_wing_emit(a, -1, r)])
-    | coat(c_crop, count=180, flow=(0, 0.86, -0.50), tilt=0.998, taper=0.12, jitter=0.02, layers=1,
-           seed=seed + 109, zmin=z0 + 0.015, zmax=z0 + 0.14 + 0.22 * a + 0.05 * r),
+    | coat(c_crop, count=180, flow=(0, 0.86, -0.50), tilt=0.996, taper=0.12, jitter=0.02, layers=1,
+           seed=seed + 109, zmin=z0 + 0.015, zmax=z0 + 0.14 + 0.22 * a + 0.05 * r,
+           normal_transfer=0.92, root_ao=0.80),
 ]) | phys_bind("feather", 0.56, 0.24, 0.05 + 0.12 * a, "spine")
 
-# 4b. Fine Lanceolate Neck Hackles + Sleek Downward-Draping Rooster Saddle Plumes + Full Crown/Occiput/Nape Coverage
-def _pl_adult_neck_head(a, r, seed, sc=(0.52 + 0.48 * a) * (1.0 + 0.10 * r), z0=_pl_hz0(a, r),
-  c_hkl=_pl_coat_card((0.0108 if r > 0.5 else 0.0115) * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), (0.048 if r > 0.5 else 0.035) * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=-4, bend_y=2)
-    | mat_avian_plumage_card(a, res=128, seed=seed + 54, tone=("rooster_hackle" if r > 0.5 else "hackle")),
-  c_crn=_pl_coat_card(0.0092 * (0.52 + 0.48 * a) * (1.0 + 0.08 * r), 0.015 * (0.52 + 0.48 * a) * (1.0 + 0.08 * r), bend_x=-4, bend_y=1)
-    | mat_avian_plumage_card(a, res=128, seed=seed + 57, tone=("rooster_crown" if r > 0.5 else "hackle")),
-  c_sdt=_pl_coat_card(0.014 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.036 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=-4, bend_y=2)
-    | mat_avian_plumage_card(a, res=128, seed=seed + 57, tone="rooster_crown"),
-  c_sdl=_pl_coat_card(0.0115 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.050 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=-5, bend_y=2)
-    | mat_avian_plumage_card(a, res=128, seed=seed + 54, tone="rooster_hackle")) = join(
+# 4b. Seamless 3-Tier Crown -> Nape -> Cascading Neck Hackles Directly on True Body Mesh + Strict Ocular Exclusion
+def _pl_adult_neck_head(a, r, seed, hb, sc=(0.52 + 0.48 * a) * (1.0 + 0.10 * r), z0=_pl_hz0(a, r), ex=_pl_eye_excl(a, r),
+  c_hkl=_pl_coat_card((0.016 if r > 0.5 else 0.018) * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), (0.056 if r > 0.5 else 0.038) * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=4, bend_y=1)
+    | mat_feather_cluster(a, res=128, seed=seed + 54, tone=("rooster_hackle" if r > 0.5 else "hackle")),
+  c_mid=_pl_coat_card(0.015 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.028 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=4, bend_y=1)
+    | mat_feather_cluster(a, res=128, seed=seed + 54, tone=("rooster_hackle" if r > 0.5 else "hackle")),
+  c_crn=_pl_coat_card(0.013 * (0.52 + 0.48 * a) * (1.0 + 0.08 * r), 0.018 * (0.52 + 0.48 * a) * (1.0 + 0.08 * r), bend_x=4, bend_y=1)
+    | mat_feather_cluster(a, res=128, seed=seed + (57 if r > 0.5 else 54), tone=("rooster_crown" if r > 0.5 else "hackle")),
+  c_sdt=_pl_coat_card(0.022 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.038 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=4, bend_y=2)
+    | mat_feather_cluster(a, res=128, seed=seed + 57, tone="rooster_crown"),
+  c_sdl=_pl_coat_card(0.018 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.052 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), bend_x=4, bend_y=2)
+    | mat_feather_cluster(a, res=128, seed=seed + 54, tone="rooster_hackle")) = join(
   [
-    _pl_neck_emit(a, r)
-      | coat(c_hkl, count=(740 if r > 0.5 else 520), flow=(0, (0.22 if r > 0.5 else 0.20), (-0.975 if r > 0.5 else -0.98)),
-             tilt=0.998, taper=0.22, jitter=0.02, layers=1,
-             seed=seed + 104, zmin=z0 + 0.010 + 0.056 * a + 0.012 * r, zmax=_pl_nkz(a, 0.99, r)),
-    _pl_head_back_emit(a, r)
-      | coat(c_crn, count=560, flow=(0, 0.34, -0.94), tilt=0.999, taper=0.10, jitter=0.015, layers=1,
-             seed=seed + 105, zmin=_pl_hz(a, r) - 0.048 * (0.5 + 0.5 * a) * (1.0 + 0.12 * r), zmax=_pl_hz(a, r) + 0.040 * (0.5 + 0.5 * a) * (1.0 + 0.12 * r)),
+    hb
+      | coat(c_hkl, count=(720 if r > 0.5 else 480), flow=(0, 0.22, -0.975),
+             tilt=0.996, taper=0.25, jitter=0.02, layers=1,
+             seed=seed + 104, zmin=_pl_nkz(a, 0.02, r), zmax=_pl_nkz(a, 0.72, r),
+             normal_transfer=0.92, root_ao=0.80, exclude=ex),
+    hb
+      | coat(c_mid, count=(520 if r > 0.5 else 380), flow=(0, 0.24, -0.97),
+             tilt=0.996, taper=0.14, jitter=0.015, layers=1,
+             seed=seed + 111, zmin=_pl_nkz(a, 0.48, r), zmax=_pl_hz(a, r) + 0.004,
+             normal_transfer=0.92, root_ao=0.80, exclude=ex),
+    hb
+      | coat(c_crn, count=600, flow=(0, 0.34, -0.94), tilt=0.996, taper=0.10, jitter=0.015, layers=1,
+             seed=seed + 105, zmin=_pl_hz(a, r) - 0.018, zmax=_pl_hz(a, r) + 0.050,
+             normal_transfer=0.92, root_ao=0.75, exclude=ex),
   ] + ([
     _pl_saddle_emit(a, r)
-      | coat(c_sdt, count=300, flow=(0, 0.84, -0.54), tilt=0.999, taper=0.14, jitter=0.015, layers=1,
-             seed=seed + 110, zmin=z0 + 0.030 + 0.070 * a, zmax=z0 + 0.14 + 0.22 * a + 0.05 * r),
+      | coat(c_sdt, count=300, flow=(0, 0.84, -0.54), tilt=0.996, taper=0.14, jitter=0.02, layers=1,
+             seed=seed + 110, zmin=z0 + 0.026 + 0.064 * a, zmax=z0 + 0.14 + 0.22 * a + 0.05 * r,
+             normal_transfer=0.92, root_ao=0.80),
     join([_pl_saddle_drape_side(a, 1, r), _pl_saddle_drape_side(a, -1, r)])
-      | coat(c_sdl, count=380, flow=(0, 0.34, -0.94), tilt=0.999, taper=0.14, jitter=0.02, layers=1,
-             seed=seed + 108, zmin=z0 + 0.026 + 0.060 * a, zmax=z0 + 0.14 + 0.22 * a + 0.05 * r),
+      | coat(c_sdl, count=360, flow=(0, 0.34, -0.94), tilt=0.996, taper=0.14, jitter=0.02, layers=1,
+             seed=seed + 108, zmin=z0 + 0.024 + 0.058 * a, zmax=z0 + 0.14 + 0.22 * a + 0.05 * r,
+             normal_transfer=0.92, root_ao=0.80),
   ] if r > 0.5 else [])
 ) | phys_bind("feather", 0.60, 0.22, 0.03 + 0.08 * a, "head")
 
@@ -285,11 +314,11 @@ def _pl_wing_side(a, side, r, sc, c_cov, c_bar, c_pri) = join(
 
 def _pl_adult_wings(a, r, seed, sc=(0.52 + 0.48 * a) * (1.0 + 0.10 * r),
   c_cov=_pl_placed_card(0.022 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.044 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r))
-    | mat_avian_plumage_card(a, res=128, seed=seed + (55 if r > 0.5 else 51), tone=("rooster_wing" if r > 0.5 else "contour")),
+    | mat_feather_cluster(a, res=128, seed=seed + (55 if r > 0.5 else 51), tone=("rooster_wing" if r > 0.5 else "contour")),
   c_bar=_pl_placed_card(0.023 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.054 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r))
-    | mat_avian_plumage_card(a, res=128, seed=seed + (55 if r > 0.5 else 51), tone=("rooster_wing" if r > 0.5 else "contour")),
+    | mat_feather_cluster(a, res=128, seed=seed + (55 if r > 0.5 else 51), tone=("rooster_wing" if r > 0.5 else "contour")),
   c_pri=_pl_placed_card(0.023 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r), 0.070 * (0.52 + 0.48 * a) * (1.0 + 0.10 * r))
-    | mat_avian_plumage_card(a, res=128, seed=seed + (55 if r > 0.5 else 51), tone=("rooster_wing" if r > 0.5 else "contour"))) = (
+    | mat_feather_cluster(a, res=128, seed=seed + (55 if r > 0.5 else 51), tone=("rooster_wing" if r > 0.5 else "contour"))) = (
   join([
     _pl_wing_side(a, 1, r, sc, c_cov, c_bar, c_pri),
     _pl_wing_side(a, -1, r, sc, c_cov, c_bar, c_pri),
@@ -324,7 +353,7 @@ def _pl_hen_tail(a, seed, sc=0.52 + 0.48 * a,
   c_rect=_pl_placed_card(0.044 * (0.52 + 0.48 * a), 1.0)
     | mat_avian_plumage_card(a, res=128, seed=seed + 59, tone="tail"),
   c_tcov=_pl_placed_card(0.038 * (0.52 + 0.48 * a), 1.0)
-    | mat_avian_plumage_card(a, res=128, seed=seed + 51, tone="contour")) = (
+    | mat_feather_cluster(a, res=128, seed=seed + 51, tone="contour")) = (
   join(
     [_pl_tail_rectrix(a, 0.0, 1, k, 7, (0.048 + 0.108 * a) * (0.82 + 0.22 * (k / 6.0)), c_rect) for k in range(7)]
     + [_pl_tail_rectrix(a, 0.0, -1, k, 7, (0.048 + 0.108 * a) * (0.82 + 0.22 * (k / 6.0)), c_rect) for k in range(7)]
@@ -335,11 +364,11 @@ def _pl_hen_tail(a, seed, sc=0.52 + 0.48 * a,
 
 def _pl_rooster_tail(a, r, seed, sc=(0.52 + 0.48 * a) * (1.0 + 0.10 * r),
   c_rect=_pl_placed_card(0.046 * sc, 1.0)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 58, tone="rooster_sickle"),
+    | mat_avian_plumage_card(a, res=128, seed=seed + 58, tone="rooster_sickle"),
   c_mskl=_pl_sickle_card(0.044 * sc, 0.29 * sc, bend_deg=-152)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 58, tone="rooster_sickle"),
+    | mat_avian_plumage_card(a, res=128, seed=seed + 58, tone="rooster_sickle"),
   c_lskl=_pl_sickle_card(0.038 * sc, 0.21 * sc, bend_deg=-118)
-    | mat_avian_plumage_card(a, res=256, seed=seed + 58, tone="rooster_sickle")) = (
+    | mat_avian_plumage_card(a, res=128, seed=seed + 58, tone="rooster_sickle")) = (
   join(
     [_pl_tail_rectrix(a, r, 1, k, 7, (0.062 + 0.112 * a) * (0.82 + 0.20 * (k / 6.0)), c_rect) for k in range(7)]
     + [_pl_tail_rectrix(a, r, -1, k, 7, (0.062 + 0.112 * a) * (0.82 + 0.20 * (k / 6.0)), c_rect) for k in range(7)]
@@ -352,48 +381,78 @@ def _pl_rooster_tail(a, r, seed, sc=(0.52 + 0.48 * a) * (1.0 + 0.10 * r),
 
 def _pl_adult_tail(a, r, seed) = (_pl_rooster_tail(a, r, seed) if r > 0.5 else _pl_hen_tail(a, seed))
 
-# ---- 5. Chick Golden-Yellow Wispy Downy Fuzz Halo (a <= 0.25, matching ref_chick_downy.jpg) ----
-def _pl_chick_body(a, seed, c_dwn, z0=_pl_hz0(a, 0.0)) = join([
-  _pl_torso_emit(a, 0.0)
-    | coat(c_dwn, count=420, flow=(0, 0.78, -0.62), tilt=0.84, taper=0.12, jitter=0.22, layers=2,
-           seed=seed + 201, zmin=z0 - 0.002, zmax=z0 + 0.092),
-  join([_pl_thigh_emit(a, 1, 0.0), _pl_thigh_emit(a, -1, 0.0)])
-    | coat(c_dwn | scale(0.76, 0.76, 0.76), count=95, flow=(0, 0.30, -0.95), tilt=0.86, taper=0.14, jitter=0.20, layers=1,
-           seed=seed + 202, zmin=z0 - 0.003, zmax=z0 + 0.042),
-]) | phys_bind("feather", 0.44, 0.28, 0.02, "spine")
+# ---- 5. Chick 20-Shell Ultra-Fine Silky Golden Fuzz (`shell_fur` on body + face/cheeks with eye/beak exclusion) ----
+def _pl_chick_body_shell(a, z0=_pl_hz0(a, 0.0)) = join([
+  loft([[
+    (
+      _pl_brx(a, k / 5.0, 0.0) * 1.02 * cos(radians(360.0 * j / 8)),
+      _pl_by(a, k / 5.0, 0.0) - 0.002 * (k / 5.0),
+      _pl_bz(a, k / 5.0, 0.0) + (_pl_brzt(a, k / 5.0, 0.0) if sin(radians(360.0 * j / 8)) >= 0.0 else _pl_brzb(a, k / 5.0, 0.0)) * 1.02 * sin(radians(360.0 * j / 8))
+    ) for j in range(8)
+  ] for k in range(6)], closed=false),
+  loft([[
+    (
+      _pl_nkrx(a, k / 3.0, 0.0) * 1.16 * cos(radians(360.0 * j / 6)),
+      _pl_nky(a, k / 3.0, 0.0) - 0.002 + _pl_nkry(a, k / 3.0, 0.0) * 1.16 * sin(radians(360.0 * j / 6)),
+      _pl_nkz(a, k / 3.0, 0.0)
+    ) for j in range(6)
+  ] for k in range(4)], closed=false),
+])
 
-def _pl_chick_head(a, seed, c_dwn, z0=_pl_hz0(a, 0.0)) = join([
-  _pl_neck_emit(a, 0.0)
-    | coat(c_dwn | scale(0.80, 0.80, 0.80), count=140, flow=(0, 0.50, -0.86), tilt=0.84, taper=0.14, jitter=0.20, layers=2,
-           seed=seed + 203, zmin=z0 + 0.018, zmax=_pl_hz(a, 0.0) + 0.010),
-  _pl_head_back_emit(a, 0.0)
-    | coat(c_dwn | scale(0.72, 0.72, 0.74), count=180, flow=(0, 0.66, -0.75), tilt=0.82, taper=0.12, jitter=0.22, layers=2,
-           seed=seed + 204, zmin=_pl_hz(a, 0.0) - 0.024, zmax=_pl_hz(a, 0.0) + 0.026),
+def _pl_chick_head_shell(a, hy=_pl_hy(a, 0.0), hz=_pl_hz(a, 0.0), hr=_pl_hr(a, 0.0)) = loft([[
+  (
+    hr * 1.01 * (sin(pi * clamp(0.03 + 0.92 * (k / 5.0), 0.03, 0.96)) ** 0.52) * cos(radians(360.0 * j / 8)),
+    hy + hr * 1.05 * (1.0 - 2.0 * (0.03 + 0.92 * (k / 5.0))),
+    hz + hr * 1.01 * (sin(pi * clamp(0.03 + 0.92 * (k / 5.0), 0.03, 0.96)) ** 0.52) * sin(radians(360.0 * j / 8))
+  ) for j in range(8)
+] for k in range(6)], closed=false)
+
+def _pl_chick_body(a, seed, c_dwn, hb, z0=_pl_hz0(a, 0.0), ex=_pl_eye_excl(a, 0.0)) = (
+  hb | decimate(faces=300)
+    | shell_fur(shells=20, height=0.0090, droop=0.0020, density=560, seed=seed + 201, exclude=ex)
+    | mat(color=(0.98, 0.80, 0.36), roughness=0.88, subsurface=0.45, sss_color=(1.0, 0.88, 0.48))
+) | phys_bind("feather", 0.44, 0.28, 0.02, "spine")
+
+def _pl_chick_head(a, seed, c_dwn, hb, z0=_pl_hz0(a, 0.0), ex=_pl_eye_excl(a, 0.0)) = join([
+  hb
+    | coat(c_dwn | scale(0.80, 0.80, 0.80), count=460, flow=(0, 0.78, -0.62), tilt=0.95, taper=0.12, jitter=0.12, layers=2,
+           seed=seed + 202, zmin=z0 - 0.002, zmax=z0 + 0.092, normal_transfer=0.95, root_ao=0.55, exclude=ex),
+  hb
+    | coat(c_dwn | scale(0.70, 0.70, 0.70), count=140, flow=(0, 0.50, -0.86), tilt=0.95, taper=0.14, jitter=0.10, layers=2,
+           seed=seed + 203, zmin=z0 + 0.018, zmax=_pl_hz(a, 0.0) + 0.006, normal_transfer=0.95, root_ao=0.55, exclude=ex),
+  hb
+    | coat(c_dwn | scale(0.62, 0.62, 0.64), count=190, flow=(0, 0.66, -0.75), tilt=0.95, taper=0.12, jitter=0.12, layers=2,
+           seed=seed + 204, zmin=_pl_hz(a, 0.0) - 0.022, zmax=_pl_hz(a, 0.0) + 0.032, normal_transfer=0.95, root_ao=0.55, exclude=ex),
 ]) | phys_bind("feather", 0.42, 0.28, 0.015, "head")
 
-def _pl_chick_wings(a, seed, c_dwn) = (
-  join([_pl_wing_emit(a, 1, 0.0), _pl_wing_emit(a, -1, 0.0)])
-    | coat(c_dwn | scale(0.84, 0.84, 0.86), count=130, flow=(0, 0.88, -0.46), tilt=0.88, taper=0.14, jitter=0.18, layers=2,
-           seed=seed + 205, zmin=0.0, zmax=0.20)
-) | phys_bind("feather", 0.46, 0.26, 0.015, "wing")
+def _pl_chick_wings(a, seed, c_dwn) = join([
+  _pl_wing_emit(a, 1, 0.0)
+    | coat(c_dwn | scale(0.76, 0.76, 0.78), count=85, flow=(0, 0.88, -0.46), tilt=0.95, taper=0.14, jitter=0.10, layers=2,
+           seed=seed + 205, zmin=0.0, zmax=0.20, normal_transfer=0.95, root_ao=0.55),
+  _pl_wing_emit(a, -1, 0.0)
+    | coat(c_dwn | scale(0.76, 0.76, 0.78), count=85, flow=(0, 0.88, -0.46), tilt=0.95, taper=0.14, jitter=0.10, layers=2,
+           seed=seed + 207, zmin=0.0, zmax=0.20, normal_transfer=0.95, root_ao=0.55),
+]) | phys_bind("feather", 0.46, 0.26, 0.015, "wing")
 
 def _pl_chick_tail(a, seed, c_dwn) = (
   _pl_chick_tail_emit(a)
-    | coat(c_dwn | scale(0.78, 0.78, 0.78), count=65, flow=(0, 0.90, 0.42), tilt=0.80, taper=0.14, jitter=0.22, layers=1,
-           seed=seed + 206, zmin=0.0, zmax=0.20)
+    | coat(c_dwn | scale(0.70, 0.70, 0.70), count=65, flow=(0, 0.90, 0.42), tilt=0.94, taper=0.14, jitter=0.12, layers=1,
+           seed=seed + 206, zmin=0.0, zmax=0.20, normal_transfer=0.95, root_ao=0.55)
 ) | phys_bind("feather", 0.44, 0.26, 0.01, "tail")
 
 # ---- 6. Public Entry Point: avian_plumage(age=1.0, sex="hen", seed=1) -> 4 alpha-cutout layers with phys_bind("feather") ----
 def avian_plumage(age=1.0, sex="hen", seed=1, a=_pl_a(age), r=_pl_r(_pl_a(age), sex),
-  _cdwn=(_pl_coat_card(0.010, 0.016, bend_x=-10, bend_y=8) | mat_chick_down_tuft(res=256, seed=seed + 61))) = (
+  host_body=_pl_torso_emit(_pl_a(age), _pl_r(_pl_a(age), sex)),
+  _hb=(host_body | inflate(0.0018)),
+  _cdwn=(_pl_coat_card(0.0055, 0.0095, bend_x=4, bend_y=2) | mat_chick_down_tuft(res=128, seed=seed + 61))) = (
   [
-    _pl_adult_body(a, r, seed),
-    _pl_adult_neck_head(a, r, seed),
+    _pl_adult_body(a, r, seed, _hb),
+    _pl_adult_neck_head(a, r, seed, _hb),
     _pl_adult_wings(a, r, seed),
     _pl_adult_tail(a, r, seed),
   ] if a > 0.25 else [
-    _pl_chick_body(a, seed, _cdwn),
-    _pl_chick_head(a, seed, _cdwn),
+    _pl_chick_body(a, seed, _cdwn, _hb),
+    _pl_chick_head(a, seed, _cdwn, _hb),
     _pl_chick_wings(a, seed, _cdwn),
     _pl_chick_tail(a, seed, _cdwn),
   ]

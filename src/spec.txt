@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease coat canopy_cards canopy_normals wind_weights grass_patch unwrap pbr_tex pbr_graph smooth_add smooth_cut drape soft_body phys_bind terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform displace morph attach import_mesh heightfield from_silhouette inst group pivot join inset bisect remesh decimate subdivide smooth_mesh retopo inflate crease coat shell_fur canopy_cards canopy_normals wind_weights grass_patch unwrap pbr_tex pbr_graph smooth_add smooth_cut drape soft_body phys_bind terrain volume bbox section clearance print assert
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -160,7 +160,8 @@ smooth_mesh(iters=5,lambda=0.5,mu=-0.53): Taubin 1-ring surface smoothing (locks
 retopo(target_tris=0,ratio=0.5,voxel=0,smooth_iters=4,quads=false): optional voxel remesh, Taubin smooth, QEM decimate (+ rebind), optional quad merge and watertight repair
 inflate(amount=0.05,iters=1): pushes vertices along area-weighted normals with safe clamp and 1 light Taubin pass, preserving UVs
 crease(amp=0.04,scale=3,sharpness=2,seed=0,subdivs=0): deterministic 3D ridge groove with bounded tangential pinch, preserving UVs
-coat(proto,count=120,flow=(0,-1,-0.3),tilt=0.35,scale=1,taper=0.25,jitter=0.15,layers=1,seed=0,zmin=-1e9,zmax=1e9): flow-oriented surface coverage of proto instances over host (<=120000 tris, preserves UVs; host stays visible without --scene)
+coat(proto,count=120,flow=(0,-1,-0.3),tilt=0.35,scale=1,taper=0.25,jitter=0.15,layers=1,seed=0,zmin=-1e9,zmax=1e9,normal_transfer=0,root_ao=0,exclude=[]): flow-oriented surface coverage of proto instances over host with optional host-normal transfer (0..1), root-to-tip AO (0..1), and (x,y,z,r) exclusion spheres (<=120000 tris, preserves UVs; host stays visible without --scene)
+shell_fur(shells=8,height=0.025,droop=0.012,density=140,seed=0,exclude=[]): concentric extruded shells along smooth host vertex normals with quadratic gravity droop, warm inner AO in COLOR_0.A, optional (x,y,z,r) exclusion spheres, and tapered alpha-cutout down/fur atlas (<=120000 tris; host stays visible without --scene)
 canopy_cards(cards=3,size=0.85,spread=0.55,curve=0.18,droop=0.15,min_level=auto,seed=0): rooted 3D curved/V-folded 2x2-quad leaf cluster cards at host branch() tips with per-card [0,1]^2 UVs (<=120000 tris; host stays visible without --scene)
 canopy_normals(center=auto|(x,y,z),blend=0.85): blends vertex normals toward (v-c).norm() and writes inner AO (0.2+0.8*d/r_max) into vertex color alpha
 wind_weights(trunk_h=0,sway=1,flutter=1,seed=0): writes RGBA8 vertex colors (R=trunk sway, G=radial sway, B=leaf phase, A=AO) exported as GLB COLOR_0
