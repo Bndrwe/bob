@@ -323,7 +323,10 @@ pub const SH_ALPINE: u8 = 10;
 pub const SH_WINDOWS: u8 = 11;
 pub const SH_RIPPLE: u8 = 12;
 pub const SH_PROC_GRANITE: u8 = 13;
-pub const SH_OTHER: u8 = 14;
+pub const SH_PROC_SOIL_GRAVEL: u8 = 14;
+pub const SH_PROC_GRANITE_MOSS: u8 = 15;
+pub const SH_PROC_MEADOW_TURF: u8 = 16;
+pub const SH_OTHER: u8 = 17;
 
 /// The name of shader kind `k` (SH_CHECKER..=SH_RIPPLE): the one copy of each name.
 #[inline(never)]
@@ -342,6 +345,9 @@ pub fn shader_name(k: u8) -> &'static str {
         SH_WINDOWS => "windows",
         SH_RIPPLE => "ripple",
         SH_PROC_GRANITE => "granite",
+        SH_PROC_SOIL_GRAVEL => "soil_gravel",
+        SH_PROC_GRANITE_MOSS => "granite_moss",
+        SH_PROC_MEADOW_TURF => "meadow_turf",
         _ => "",
     }
 }

@@ -39,10 +39,14 @@ public float3 finish_agx(float3 c) {
     float3 v2 = v * v, v4 = v2 * v2;
     float3 q = 15.5f * v4 * v2 - 40.14f * v4 * v + 31.96f * v4 - 6.868f * v2 * v
              + 0.4298f * v2 + 0.1191f * v - 0.00232f;
-    float3 o = float3(dot(q, float3( 1.1969f, -0.0980f, -0.0990f)),
-                      dot(q, float3(-0.0529f,  1.1519f, -0.0990f)),
-                      dot(q, float3(-0.0530f, -0.0980f,  1.1511f)));
-    return pow(max(o, float3(0.0f)), float3(2.2f));
+    float3 o = saturate(float3(dot(q, float3( 1.1969f, -0.0980f, -0.0990f)),
+                               dot(q, float3(-0.0529f,  1.1519f, -0.0990f)),
+                               dot(q, float3(-0.0530f, -0.0980f,  1.1511f))));
+    // Clean filmic AgX look: rich shadow contrast + natural highlight desaturation (no chalky rock / neon green).
+    o = pow(o, float3(1.18f));
+    float luma = dot(o, float3(0.2126f, 0.7152f, 0.0722f));
+    o = saturate(float3(luma) + (o - float3(luma)) * 1.14f);
+    return pow(o, float3(2.2f));
 }
 
 public float3 finish_tone(float3 c, uint tone) {

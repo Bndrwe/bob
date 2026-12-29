@@ -5087,10 +5087,10 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
             Value::Sym(x) => x.as_str(),
             _ => "",
         };
-        if !is("granite", name) {
-            return Err(m!("mat: proc3d must be \"granite\"").fail());
+        if !is("granite", name) && !is("soil_gravel", name) && !is("granite_moss", name) && !is("meadow_turf", name) {
+            return Err(m!("mat: proc3d must be \"granite\", \"soil_gravel\", \"granite_moss\" or \"meadow_turf\"").fail());
         }
-        m.set_shader("granite");
+        m.set_shader(name);
         if a.kw(w!("color")).is_none() {
             m.color = V3::splat(rl(1.0));
         }

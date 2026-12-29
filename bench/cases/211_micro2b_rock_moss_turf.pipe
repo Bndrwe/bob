@@ -1,0 +1,65 @@
+# Micro-Avanco 2B: Infinite-Res 3D Granite + Soil/Gravel + Volumetric Shell Moss/Turf + AgX
+# Combines stdlib/geo/rock_strata.pipe + sky_physical.slang + proc3d="granite_moss"/"meadow_turf"/"soil_gravel" + AgX.
+# Views:
+#   --set view=0  Hero view: stratified granite outcrop, moss on horizontal ledges, talus, soil & meadow turf
+#   --set view=1  Macro close-up: crystalline granite + volumetric moss on ledges + ZERO vertical moss
+#   --set view=2  Low ground close-up: 3D angular gravel/soil + raymarched Shell meadow turf (Root AO + Backlit SSS)
+# check: hero_outcrop flank_outcrop meadow_ground
+include("stdlib/geo/rock_strata.pipe")
+
+view = 0
+
+# Gentle organic undulating highland terrain extending to the horizon (zero straight seams, zero flat planes)
+def _gnd_z(x, y) = (
+  0.036
+  + 0.042 * sin(x * 0.72 + 0.4) * cos(y * 0.68 - 0.3)
+  + 0.018 * sin(x * 1.9 - y * 1.7 + 1.1)
+  + 0.008 * cos(x * 3.8 + y * 3.2)
+  + (0.28 * max(0.0, (y - 2.4) / 10.0) * max(0.0, (y - 2.4) / 10.0))
+)
+
+meadow_ground = sheet(
+  [
+    [
+      (-12.0 + ui * 0.75, -8.0 + vj * 0.75, _gnd_z(-12.0 + ui * 0.75, -8.0 + vj * 0.75))
+      for ui in range(33)
+    ]
+    for vj in range(33)
+  ],
+  t=0.05
+) | smooth(32) | align_z0(-0.05) | mat("meadow_turf_mat", proc3d="meadow_turf", scale=1.0, strength=0.90, seed=23)
+
+# Primary hero stratified granite outcrop with volumetric dry moss ONLY on horizontal ledges & crevices
+hero_outcrop = rock_outcrop(seed=47, strata=4, scale=1.12, talus=16)
+  | move(0.0, 0.06, -0.012)
+  | mat("granite_moss_hero", proc3d="granite_moss", scale=1.18, strength=0.90, seed=17)
+
+# Secondary flanking outcrop for natural depth & silhouette rhythm
+flank_outcrop = rock_outcrop(seed=11, strata=3, scale=0.76, talus=8)
+  | rot(0, 0, 28)
+  | move(1.22, 0.48, -0.015)
+  | mat("granite_moss_flank", proc3d="granite_moss", scale=1.15, strength=0.88, seed=41)
+
+# Physical sky (sky_physical.slang): low raking warm sun + cool azure hemisphere sky fill
+ground(color="#3d382b", color2="#29251d", roughness=0.96, shader="noise", scale=14, bump=0.55)
+world(physical=2.1, sun=(-0.82, -0.44, 0.28), strength=0.58, fog=0.018, fog_color=(0.72, 0.76, 0.82), fog_height=14)
+light("area", at=(-3.4, -2.1, 1.35), look=(0.0, 0.0, 0.22), size=(0.70, 0.70), power=260, color="#ffe7c4")
+light("area", at=(2.8, -1.9, 2.30), look=(0.0, 0.0, 0.22), size=(2.4, 2.0), power=62, color="#bcd4ff")
+
+# Camera presets:
+#   view=0: Hero 3/4 view matching ref_r02_rock_closeup_aaa composition
+#   view=1: Macro close-up on stepped granite ledges + volumetric moss (zero vertical moss)
+#   view=2: Low ground close-up on dry 3D soil/gravel + raymarched shell meadow turf
+_cam_at = (
+  (-0.34, -0.82, 0.52) if view == 1 else
+  (-0.24, -1.16, 0.21) if view == 2 else
+  (-0.74, -1.56, 0.48)
+)
+_cam_look = (
+  (-0.04, -0.02, 0.30) if view == 1 else
+  (0.06, -0.46, 0.04) if view == 2 else
+  (0.06, 0.06, 0.21)
+)
+_fov = 30 if view == 1 else (32 if view == 2 else 35)
+camera(_cam_at, _cam_look, fov=_fov)
+render(size=(960, 540), spp=32, denoise=true, tonemap="agx", round=0)
