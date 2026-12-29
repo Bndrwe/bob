@@ -1,0 +1,352 @@
+# Bob AAA Avian Native Animations Stdlib (MIT, 0B in src/) — pure `def` macros, zero top-level emitted parts.
+# Usage: include("stdlib/fauna_anim_aaa.pipe")
+# 6 complete named glTF/USDZ animation clips over the 23-bone avian rig (stdlib/fauna_rig_aaa.pipe):
+#   walk (1.0s, loop), scratch (1.5s, loop), eat (1.0s, loop),
+#   run (0.5s, loop), jump_flap (1.0s, once), attack (1.0s, once)
+# Public API:
+#   avian_pose_at(sex="rooster", clip="walk", t=0.0, age=1.0, move=(0,0,0), yaw=0.0) -> posed Rig
+#   avian_frame(sex="rooster", clip="walk", t=0.0, age=1.0, seed=17, move=(0,0,0), yaw=0.0) -> 28 skinned parts
+#   avian_animated(sex="rooster", age=1.0, seed=17, move=(0,0,0), yaw=0.0) -> 28 skinned parts with all 6 clips
+include("stdlib/fauna_aaa.pipe")
+
+# 23-bone avian skeleton (exact match to stdlib/fauna_rig_aaa.pipe; avoids >4 include depth).
+def _avian_anim_rig(sex="rooster", age=1.0,
+  a=_av_a(age), r=_av_r(_av_a(age), sex), s=_av_leg_s(_av_a(age), _av_r(_av_a(age), sex)),
+  z0=_av_hock_z(_av_a(age), _av_r(_av_a(age), sex)),
+  hx=_av_hock_x(_av_a(age), 1, _av_r(_av_a(age), sex)),
+  hy=_av_hock_y(_av_a(age), 1, _av_r(_av_a(age), sex)),
+  sx=_av_stance_x(_av_a(age), _av_r(_av_a(age), sex)),
+  sy=_av_stance_y(_av_a(age), 1, _av_r(_av_a(age), sex)),
+  hip_x=(0.014 + 0.030 * _av_a(age)) * (1.0 + 0.08 * _av_r(_av_a(age), sex)),
+  hip_y=_av_hock_y(_av_a(age), 1, _av_r(_av_a(age), sex)) - 0.004 - 0.016 * _av_a(age),
+  hip_z=(_av_hock_z(_av_a(age), _av_r(_av_a(age), sex)) - 0.018 * _av_leg_s(_av_a(age), _av_r(_av_a(age), sex))) + (0.024 + 0.080 * _av_a(age)) * (1.0 + 0.12 * _av_r(_av_a(age), sex)),
+  u0=_wg_u(_av_a(age), 0.8), u1=_wg_u(_av_a(age), 6.0), u2=_wg_u(_av_a(age), 10.8), u3=_wg_u(_av_a(age), 16.0)) = skeleton([
+  ("pelvis", (0.0, _bd_y(a, 0.22, r), _bd_z(a, 0.22, r)), (0.0, _bd_y(a, 0.50, r), _bd_z(a, 0.50, r))),
+  ("spine",  "-", (0.0, _bd_y(a, 0.74, r), _bd_z(a, 0.74, r)), "pelvis"),
+  ("chest",  "-", (0.0, _nk_y(a, 0.14, r), _nk_z(a, 0.14, r)), "spine"),
+  ("neck_1", "-", (0.0, _nk_y(a, 0.56, r), _nk_z(a, 0.56, r)), "chest"),
+  ("neck_2", "-", (0.0, _hd_hy(a, r), _hd_hz(a, r)), "neck_1"),
+  ("head",   "-", (0.0, _hd_hy(a, r) - _hd_hr(a, r) * 1.25, _hd_hz(a, r)), "neck_2"),
+  ("jaw",    (0.0, _bk_y0(a, r) + 0.002, _bk_z0(a, r) - 0.001),
+             (0.0, _bk_y0(a, r) - _bk_len(a, r) * 0.80, _bk_z0(a, r) - 0.004), "head"),
+  ("tail_1", (0.0, _bd_y(a, 0.12, r), _bd_z(a, 0.12, r)),
+             (0.0, (0.036 + 0.080 * a) * (1.0 + 0.10 * r), z0 + 0.028 + 0.092 * a + 0.016 * r), "pelvis"),
+  ("tail_2", "-",
+             (0.0, (0.068 + 0.150 * a) * (1.0 + 0.12 * r), z0 + 0.056 + 0.158 * a + 0.045 * r), "tail_1"),
+  ("wing_shoulder_l",
+   (_bd_rx(a, u0, r) * 0.86, _bd_y(a, u0, r), _wg_zc(a, u0, 0.05, r) + _wg_h(a, 0.05, r) * 0.30),
+   (_bd_rx(a, u1, r) * 1.02 + _wg_thick(a, 0.375, r) * 0.55, _bd_y(a, u1, r), _wg_zc(a, u1, 0.375, r)), "chest"),
+  ("wing_elbow_l", "-",
+   (_bd_rx(a, u2, r) * 1.00 + _wg_thick(a, 0.675, r) * 0.55, _bd_y(a, u2, r), _wg_zc(a, u2, 0.675, r) - _wg_h(a, 0.675, r) * 0.14), "wing_shoulder_l"),
+  ("wing_wrist_l", "-",
+   (_bd_rx(a, u3, r) * 0.90 + _wg_thick(a, 1.00, r) * 0.50, _bd_y(a, u3, r) + 0.036 * (0.5 + 0.5 * a) * (1.0 + 0.10 * r), _wg_zc(a, u3, 1.00, r) - _wg_h(a, 1.00, r) * 0.34), "wing_elbow_l"),
+  ("thigh_l", (hip_x, hip_y, hip_z),
+              (0.5 * (hip_x + hx), 0.5 * (hip_y + hy) - 0.012 * a, z0 + (0.014 + 0.046 * a) * (1.0 + 0.12 * r)), "pelvis"),
+  ("drumstick_l", "-", (hx, hy, z0), "thigh_l"),
+  ("tarsus_l",    "-", (sx, sy - 0.006 * s, 0.018 * s), "drumstick_l"),
+  ("toes_l",      "-", (sx, sy - 0.180 * s, 0.012 * s), "tarsus_l"),
+])
+
+# Compact pose helper offsetting world root position + yaw on top of clip-local motion.
+def _ap(r, mv, yaw, dx=0.0, dy=0.0, dz=0.0,
+  pel=(0.0, 0.0, 0.0), sp=(0.0, 0.0, 0.0), ch=(0.0, 0.0, 0.0),
+  n1=(0.0, 0.0, 0.0), n2=(0.0, 0.0, 0.0), hd=(0.0, 0.0, 0.0), jw=0.0,
+  t1=(0.0, 0.0, 0.0), t2=(0.0, 0.0, 0.0),
+  wsl=(0.0, 0.0, 0.0), wel=(0.0, 0.0, 0.0), wwl=(0.0, 0.0, 0.0),
+  wsr=(0.0, 0.0, 0.0), wer=(0.0, 0.0, 0.0), wwr=(0.0, 0.0, 0.0),
+  thl=(0.0, 0.0, 0.0), drl=0.0, tal=0.0, tol=0.0,
+  thr=(0.0, 0.0, 0.0), drr=0.0, tar=0.0, tor=0.0) = pose(
+  r,
+  move=(mv[0] + dx, mv[1] + dy, mv[2] + dz),
+  pelvis=(pel[0], pel[1], pel[2] + yaw), spine=sp, chest=ch,
+  neck_1=n1, neck_2=n2, head=hd, jaw=(jw, 0.0, 0.0),
+  tail_1=t1, tail_2=t2,
+  wing_shoulder_l=wsl, wing_elbow_l=wel, wing_wrist_l=wwl,
+  wing_shoulder_r=wsr, wing_elbow_r=wer, wing_wrist_r=wwr,
+  thigh_l=thl, drumstick_l=(drl, 0.0, 0.0), tarsus_l=(tal, 0.0, 0.0), toes_l=(tol, 0.0, 0.0),
+  thigh_r=thr, drumstick_r=(drr, 0.0, 0.0), tarsus_r=(tar, 0.0, 0.0), toes_r=(tor, 0.0, 0.0),
+)
+
+# ---- 1. WALK (0.96s, looping): avian head-bob synced 2x/cycle, alternating stride, tail balance ----
+def _clip_walk(r, tm, mv, yaw,
+  k0=_ap(r, mv, yaw, dz=0.002, pel=(5.0, -3.0, 2.0), sp=(2.0, 0.0, 0.0), ch=(2.0, 0.0, -2.0),
+         n1=(10.0, 0.0, 0.0), n2=(-8.0, 0.0, 0.0), hd=(-4.0, 0.0, 0.0),
+         t1=(6.0, 0.0, -3.0), t2=(4.0, 0.0, -2.0),
+         wsl=(3.0, -2.0, -5.0), wsr=(2.0, 2.0, 4.0),
+         thl=(-24.0, 0.0, 2.0), drl=10.0, tal=-8.0, tol=4.0,
+         thr=(22.0, 0.0, -2.0), drr=-8.0, tar=16.0, tor=14.0),
+  k1=_ap(r, mv, yaw, dz=0.014, pel=(2.0, 3.5, -1.5), sp=(1.0, 0.0, 0.0), ch=(1.0, 0.0, 1.5),
+         n1=(-6.0, 0.0, 0.0), n2=(6.0, 0.0, 0.0), hd=(4.0, 0.0, 0.0),
+         t1=(-4.0, 0.0, 3.0), t2=(-3.0, 0.0, 2.0),
+         wsl=(2.0, -1.0, -4.0), wsr=(3.0, 2.0, 6.0),
+         thl=(-4.0, 0.0, 0.0), drl=4.0, tal=-2.0, tol=0.0,
+         thr=(-14.0, 0.0, -2.0), drr=34.0, tar=-22.0, tor=18.0),
+  k2=_ap(r, mv, yaw, dz=0.002, pel=(5.0, 3.0, -2.0), sp=(2.0, 0.0, 0.0), ch=(2.0, 0.0, 2.0),
+         n1=(10.0, 0.0, 0.0), n2=(-8.0, 0.0, 0.0), hd=(-4.0, 0.0, 0.0),
+         t1=(6.0, 0.0, 3.0), t2=(4.0, 0.0, 2.0),
+         wsl=(2.0, -2.0, -4.0), wsr=(3.0, 2.0, 5.0),
+         thl=(22.0, 0.0, 2.0), drl=-8.0, tal=16.0, tol=14.0,
+         thr=(-24.0, 0.0, -2.0), drr=10.0, tar=-8.0, tor=4.0),
+  k3=_ap(r, mv, yaw, dz=0.014, pel=(2.0, -3.5, 1.5), sp=(1.0, 0.0, 0.0), ch=(1.0, 0.0, -1.5),
+         n1=(-6.0, 0.0, 0.0), n2=(6.0, 0.0, 0.0), hd=(4.0, 0.0, 0.0),
+         t1=(-4.0, 0.0, -3.0), t2=(-3.0, 0.0, -2.0),
+         wsl=(3.0, -2.0, -6.0), wsr=(2.0, 1.0, 4.0),
+         thl=(-14.0, 0.0, 2.0), drl=34.0, tal=-22.0, tor=0.0,
+         thr=(-4.0, 0.0, 0.0), drr=4.0, tar=-2.0, tol=18.0)) = keys(
+  tm, [(0.00, k0), (0.25, k1), (0.50, k2), (0.75, k3), (1.00, k0)], ease="smooth"
+)
+
+# ---- 2. SCRATCH (1.44s, looping): 2 rapid backward ground scrapes + step back + inspect dirt ----
+def _clip_scratch(r, tm, mv, yaw,
+  k0=_ap(r, mv, yaw, dz=0.006, pel=(14.0, 0.0, 0.0), sp=(6.0, 0.0, 0.0), ch=(5.0, 0.0, 0.0),
+         n1=(18.0, 0.0, 0.0), n2=(14.0, 0.0, 0.0), hd=(10.0, 0.0, 0.0),
+         t1=(10.0, 0.0, 0.0), t2=(6.0, 0.0, 0.0),
+         wsl=(4.0, -3.0, -10.0), wsr=(4.0, 3.0, 10.0),
+         thl=(-10.0, 0.0, 2.0), drl=4.0, tal=-4.0, tol=0.0,
+         thr=(-12.0, 0.0, -2.0), drr=4.0, tar=-4.0, tor=0.0),
+  k1=_ap(r, mv, yaw, dx=-0.012, dz=0.018, pel=(18.0, 5.0, -4.0), sp=(8.0, 0.0, 0.0), ch=(6.0, 0.0, 0.0),
+         n1=(22.0, 0.0, 0.0), n2=(16.0, 0.0, 0.0), hd=(14.0, 0.0, 0.0),
+         t1=(14.0, 0.0, 4.0), t2=(8.0, 0.0, 2.0),
+         wsl=(7.0, -5.0, -18.0), wel=(3.0, 0.0, -4.0), wsr=(7.0, 5.0, 18.0), wer=(3.0, 0.0, 4.0),
+         thl=(-28.0, 0.0, 5.0), drl=32.0, tal=-18.0, tol=16.0,
+         thr=(-18.0, 0.0, 0.0), drr=-4.0, tar=4.0, tor=0.0),
+  k2=_ap(r, mv, yaw, dx=-0.010, dz=0.022, pel=(23.0, 6.0, 4.0), sp=(10.0, 0.0, 0.0), ch=(8.0, 0.0, 0.0),
+         n1=(24.0, 0.0, 0.0), n2=(18.0, 0.0, 0.0), hd=(14.0, 0.0, 0.0),
+         t1=(18.0, 0.0, -4.0), t2=(10.0, 0.0, -2.0),
+         wsl=(9.0, -6.0, -22.0), wel=(4.0, 0.0, -5.0), wsr=(9.0, 6.0, 22.0), wer=(4.0, 0.0, 5.0),
+         thl=(30.0, 0.0, 6.0), drl=-12.0, tal=24.0, tol=22.0,
+         thr=(-24.0, 0.0, 0.0), drr=-4.0, tar=4.0, tor=0.0),
+  k3=_ap(r, mv, yaw, dx=-0.012, dz=0.016, pel=(19.0, 5.0, -3.0), sp=(8.0, 0.0, 0.0), ch=(6.0, 0.0, 0.0),
+         n1=(22.0, 0.0, 0.0), n2=(16.0, 0.0, 0.0), hd=(14.0, 0.0, 0.0),
+         t1=(14.0, 0.0, 3.0), t2=(8.0, 0.0, 2.0),
+         wsl=(8.0, -5.0, -18.0), wsr=(8.0, 5.0, 18.0),
+         thl=(-24.0, 0.0, 5.0), drl=28.0, tal=-14.0, tol=14.0,
+         thr=(-20.0, 0.0, 0.0), drr=-4.0, tar=4.0, tor=0.0),
+  k4=_ap(r, mv, yaw, dx=-0.010, dz=0.024, pel=(25.0, 6.0, 5.0), sp=(11.0, 0.0, 0.0), ch=(9.0, 0.0, 0.0),
+         n1=(26.0, 0.0, 0.0), n2=(20.0, 0.0, 0.0), hd=(16.0, 0.0, 0.0),
+         t1=(20.0, 0.0, -5.0), t2=(12.0, 0.0, -3.0),
+         wsl=(10.0, -7.0, -24.0), wel=(4.0, 0.0, -6.0), wsr=(10.0, 7.0, 24.0), wer=(4.0, 0.0, 6.0),
+         thl=(34.0, 0.0, 6.0), drl=-14.0, tal=26.0, tol=24.0,
+         thr=(-25.0, 0.0, 0.0), drr=-4.0, tar=4.0, tor=0.0),
+  k5=_ap(r, mv, yaw, dy=0.042, dz=0.010, pel=(20.0, 0.0, 0.0), sp=(9.0, 0.0, 0.0), ch=(8.0, 0.0, 0.0),
+         n1=(28.0, 0.0, 0.0), n2=(22.0, 0.0, 0.0), hd=(18.0, 0.0, 0.0), jw=10.0,
+         t1=(14.0, 0.0, 0.0), t2=(8.0, 0.0, 0.0),
+         wsl=(5.0, -3.0, -12.0), wsr=(5.0, 3.0, 12.0),
+         thl=(-16.0, 0.0, 2.0), drl=6.0, tal=-4.0, tol=0.0,
+         thr=(-18.0, 0.0, -2.0), drr=6.0, tar=-4.0, tor=0.0)) = keys(
+  tm, [(0.00, k0), (0.24, k1), (0.45, k2, "out"), (0.66, k3), (0.87, k4, "out"), (1.18, k5), (1.50, k0)], ease="smooth"
+)
+
+# ---- 3. EAT (1.20s, looping): neck plunge -> ground peck with jaw open/close -> alert lift ----
+def _clip_eat(r, tm, mv, yaw,
+  k0=_ap(r, mv, yaw, dz=0.002, pel=(6.0, 0.0, 0.0), sp=(3.0, 0.0, 0.0), ch=(2.0, 0.0, 0.0),
+         n1=(8.0, 0.0, 0.0), n2=(6.0, 0.0, 0.0), hd=(4.0, 0.0, 0.0), jw=0.0,
+         t1=(6.0, 0.0, 0.0), t2=(4.0, 0.0, 0.0),
+         thl=(-6.0, 0.0, 0.0), thr=(-6.0, 0.0, 0.0)),
+  k1=_ap(r, mv, yaw, dy=-0.014, dz=-0.014, pel=(26.0, 0.0, 0.0), sp=(12.0, 0.0, 0.0), ch=(10.0, 0.0, 0.0),
+         n1=(28.0, 0.0, 0.0), n2=(22.0, 0.0, 0.0), hd=(16.0, 0.0, 0.0), jw=26.0,
+         t1=(18.0, 0.0, 0.0), t2=(10.0, 0.0, 0.0),
+         wsl=(5.0, -3.0, -10.0), wsr=(5.0, 3.0, 10.0),
+         thl=(-24.0, 0.0, 0.0), drl=-4.0, tal=4.0, thr=(-22.0, 0.0, 0.0), drr=-4.0, tar=4.0),
+  k2=_ap(r, mv, yaw, dy=-0.022, dz=-0.024, pel=(32.0, 0.0, 0.0), sp=(14.0, 0.0, 0.0), ch=(12.0, 0.0, 0.0),
+         n1=(32.0, 0.0, 0.0), n2=(26.0, 0.0, 0.0), hd=(18.0, 0.0, 0.0), jw=4.0,
+         t1=(22.0, 0.0, 0.0), t2=(12.0, 0.0, 0.0),
+         wsl=(6.0, -4.0, -12.0), wsr=(6.0, 4.0, 12.0),
+         thl=(-28.0, 0.0, 0.0), drl=-6.0, tal=6.0, thr=(-26.0, 0.0, 0.0), drr=-6.0, tar=6.0),
+  k3=_ap(r, mv, yaw, dy=-0.016, dz=-0.018, pel=(28.0, 0.0, 0.0), sp=(12.0, 0.0, 0.0), ch=(10.0, 0.0, 0.0),
+         n1=(30.0, 0.0, 0.0), n2=(24.0, 0.0, 0.0), hd=(16.0, 0.0, 0.0), jw=24.0,
+         t1=(18.0, 0.0, 0.0), t2=(10.0, 0.0, 0.0),
+         wsl=(5.0, -3.0, -10.0), wsr=(5.0, 3.0, 10.0),
+         thl=(-25.0, 0.0, 0.0), drl=-4.0, tal=4.0, thr=(-23.0, 0.0, 0.0), drr=-4.0, tar=4.0),
+  k4=_ap(r, mv, yaw, dy=0.008, dz=0.008, pel=(-6.0, 0.0, 0.0), sp=(-3.0, 0.0, 0.0), ch=(-2.0, 0.0, 0.0),
+         n1=(-8.0, 0.0, 0.0), n2=(-6.0, 0.0, 0.0), hd=(-6.0, 0.0, 0.0), jw=6.0,
+         t1=(-6.0, 0.0, 0.0), t2=(-4.0, 0.0, 0.0),
+         thl=(4.0, 0.0, 0.0), thr=(4.0, 0.0, 0.0))) = keys(
+  tm, [(0.00, k0), (0.20, k1, "in"), (0.40, k2, "out"), (0.56, k3), (0.78, k4, "out"), (1.00, k0)], ease="smooth"
+)
+
+# ---- 4. RUN (0.64s, looping): forward sprint, wide alternating stride, half-open wings, flight phase ----
+def _clip_run(r, tm, mv, yaw,
+  k0=_ap(r, mv, yaw, dz=0.024, pel=(18.0, -4.0, 3.0), sp=(8.0, 0.0, 0.0), ch=(6.0, 0.0, -3.0),
+         n1=(14.0, 0.0, 0.0), n2=(-16.0, 0.0, 0.0), hd=(-24.0, 0.0, 0.0), jw=10.0,
+         t1=(-16.0, 0.0, -4.0), t2=(-10.0, 0.0, -2.0),
+         wsl=(14.0, -10.0, -48.0), wel=(6.0, -4.0, -10.0), wwl=(4.0, -2.0, -8.0),
+         wsr=(14.0, 10.0, 48.0), wer=(6.0, 4.0, 10.0), wwr=(4.0, 2.0, 8.0),
+         thl=(-44.0, 0.0, 4.0), drl=18.0, tal=-12.0, tol=16.0,
+         thr=(28.0, 0.0, -4.0), drr=-14.0, tar=22.0, tor=22.0),
+  k1=_ap(r, mv, yaw, dz=0.052, pel=(22.0, 2.0, 0.0), sp=(9.0, 0.0, 0.0), ch=(7.0, 0.0, 0.0),
+         n1=(16.0, 0.0, 0.0), n2=(-18.0, 0.0, 0.0), hd=(-26.0, 0.0, 0.0), jw=12.0,
+         t1=(-20.0, 0.0, 2.0), t2=(-12.0, 0.0, 2.0),
+         wsl=(18.0, -14.0, -56.0), wel=(8.0, -5.0, -12.0), wwl=(5.0, -3.0, -10.0),
+         wsr=(18.0, 14.0, 56.0), wer=(8.0, 5.0, 12.0), wwr=(5.0, 3.0, 10.0),
+         thl=(-10.0, 0.0, 2.0), drl=36.0, tal=-22.0, tol=20.0,
+         thr=(-16.0, 0.0, -2.0), drr=28.0, tar=-16.0, tor=18.0),
+  k2=_ap(r, mv, yaw, dz=0.024, pel=(18.0, 4.0, -3.0), sp=(8.0, 0.0, 0.0), ch=(6.0, 0.0, 3.0),
+         n1=(14.0, 0.0, 0.0), n2=(-16.0, 0.0, 0.0), hd=(-24.0, 0.0, 0.0), jw=10.0,
+         t1=(-16.0, 0.0, 4.0), t2=(-10.0, 0.0, 2.0),
+         wsl=(14.0, -10.0, -48.0), wel=(6.0, -4.0, -10.0), wwl=(4.0, -2.0, -8.0),
+         wsr=(14.0, 10.0, 48.0), wer=(6.0, 4.0, 10.0), wwr=(4.0, 2.0, 8.0),
+         thl=(28.0, 0.0, 4.0), drl=-14.0, tal=22.0, tol=22.0,
+         thr=(-44.0, 0.0, -4.0), drr=18.0, tar=-12.0, tor=16.0),
+  k3=_ap(r, mv, yaw, dz=0.052, pel=(22.0, -2.0, 0.0), sp=(9.0, 0.0, 0.0), ch=(7.0, 0.0, 0.0),
+         n1=(16.0, 0.0, 0.0), n2=(-18.0, 0.0, 0.0), hd=(-26.0, 0.0, 0.0), jw=12.0,
+         t1=(-20.0, 0.0, -2.0), t2=(-12.0, 0.0, -2.0),
+         wsl=(18.0, -14.0, -56.0), wel=(8.0, -5.0, -12.0), wwl=(5.0, -3.0, -10.0),
+         wsr=(18.0, 14.0, 56.0), wer=(8.0, 5.0, 12.0), wwr=(5.0, 3.0, 10.0),
+         thl=(-16.0, 0.0, 2.0), drl=28.0, tal=-16.0, tol=18.0,
+         thr=(-10.0, 0.0, -2.0), drr=36.0, tar=-22.0, tor=20.0)) = keys(
+  tm, [(0.00, k0), (0.125, k1), (0.25, k2), (0.375, k3), (0.50, k0)], ease="smooth"
+)
+
+# ---- 5. JUMP_FLAP (1.20s, once): crouch -> launch -> 100% open upstroke -> powerful downstroke -> land ----
+def _clip_jump_flap(r, tm, mv, yaw,
+  k0=_ap(r, mv, yaw),
+  k1=_ap(r, mv, yaw, dz=-0.036, pel=(16.0, 0.0, 0.0), sp=(6.0, 0.0, 0.0), ch=(4.0, 0.0, 0.0),
+         n1=(10.0, 0.0, 0.0), n2=(-8.0, 0.0, 0.0), hd=(-8.0, 0.0, 0.0), jw=6.0,
+         t1=(-8.0, 0.0, 0.0), t2=(-6.0, 0.0, 0.0),
+         wsl=(8.0, -6.0, -24.0), wel=(4.0, -2.0, -6.0), wsr=(8.0, 6.0, 24.0), wer=(4.0, 2.0, 6.0),
+         thl=(-36.0, 0.0, 4.0), drl=44.0, tal=-28.0, tol=12.0,
+         thr=(-36.0, 0.0, -4.0), drr=44.0, tar=-28.0, tor=12.0),
+  k2=_ap(r, mv, yaw, dz=0.078, pel=(-14.0, 0.0, 0.0), sp=(-5.0, 0.0, 0.0), ch=(-4.0, 0.0, 0.0),
+         n1=(10.0, 0.0, 0.0), n2=(8.0, 0.0, 0.0), hd=(4.0, 0.0, 0.0), jw=14.0,
+         t1=(14.0, 0.0, 0.0), t2=(10.0, 0.0, 0.0),
+         wsl=(22.0, -14.0, -68.0), wel=(8.0, -6.0, -12.0), wwl=(5.0, -4.0, -10.0),
+         wsr=(22.0, 14.0, 68.0), wer=(8.0, 6.0, 12.0), wwr=(5.0, 4.0, 10.0),
+         thl=(16.0, 0.0, 4.0), drl=-8.0, tal=14.0, tol=18.0,
+         thr=(16.0, 0.0, -4.0), drr=-8.0, tar=14.0, tor=18.0),
+  k3=_ap(r, mv, yaw, dz=0.148, pel=(-20.0, 0.0, 0.0), sp=(-6.0, 0.0, 0.0), ch=(-4.0, 0.0, 0.0),
+         n1=(12.0, 0.0, 0.0), n2=(10.0, 0.0, 0.0), hd=(6.0, 0.0, 0.0), jw=18.0,
+         t1=(20.0, 0.0, 0.0), t2=(16.0, 0.0, 0.0),
+         wsl=(30.0, -22.0, -86.0), wel=(12.0, -10.0, -16.0), wwl=(8.0, -6.0, -14.0),
+         wsr=(30.0, 22.0, 86.0), wer=(12.0, 10.0, 16.0), wwr=(8.0, 6.0, 14.0),
+         thl=(-24.0, 0.0, 6.0), drl=38.0, tal=-24.0, tol=24.0,
+         thr=(-14.0, 0.0, -6.0), drr=28.0, tar=-18.0, tor=20.0),
+  k4=_ap(r, mv, yaw, dz=0.108, pel=(-12.0, 0.0, 0.0), sp=(-4.0, 0.0, 0.0), ch=(-2.0, 0.0, 0.0),
+         n1=(10.0, 0.0, 0.0), n2=(6.0, 0.0, 0.0), hd=(4.0, 0.0, 0.0), jw=12.0,
+         t1=(14.0, 0.0, 0.0), t2=(10.0, 0.0, 0.0),
+         wsl=(-22.0, 18.0, -64.0), wel=(-10.0, 8.0, -12.0), wwl=(-8.0, 6.0, -10.0),
+         wsr=(-22.0, -18.0, 64.0), wer=(-10.0, -8.0, 12.0), wwr=(-8.0, -6.0, 10.0),
+         thl=(-18.0, 0.0, 4.0), drl=22.0, tal=-14.0, tol=14.0,
+         thr=(-20.0, 0.0, -4.0), drr=24.0, tar=-14.0, tor=14.0),
+  k5=_ap(r, mv, yaw, dz=-0.024, pel=(12.0, 0.0, 0.0), sp=(5.0, 0.0, 0.0), ch=(4.0, 0.0, 0.0),
+         n1=(8.0, 0.0, 0.0), n2=(-6.0, 0.0, 0.0), hd=(-6.0, 0.0, 0.0), jw=4.0,
+         t1=(-6.0, 0.0, 0.0), t2=(-4.0, 0.0, 0.0),
+         wsl=(10.0, -8.0, -34.0), wel=(4.0, -3.0, -8.0), wsr=(10.0, 8.0, 34.0), wer=(4.0, 3.0, 8.0),
+         thl=(-28.0, 0.0, 3.0), drl=34.0, tal=-22.0, tol=8.0,
+         thr=(-28.0, 0.0, -3.0), drr=34.0, tar=-22.0, tor=8.0)) = keys(
+  tm, [(0.00, k0), (0.15, k1, "in"), (0.32, k2, "out"), (0.48, k3), (0.68, k4, "in"), (0.85, k5, "out"), (1.00, k0)], ease="smooth"
+)
+
+# ---- 6. ATTACK (1.12s, once): chest rear + open jaw -> combat leap wings wide + spurs thrust forward -> recoil ----
+def _clip_attack(r, tm, mv, yaw,
+  k0=_ap(r, mv, yaw),
+  k1=_ap(r, mv, yaw, dy=0.022, dz=-0.018, pel=(-16.0, 0.0, 0.0), sp=(-6.0, 0.0, 0.0), ch=(-5.0, 0.0, 0.0),
+         n1=(16.0, 0.0, 0.0), n2=(10.0, 0.0, 0.0), hd=(6.0, 0.0, 0.0), jw=18.0,
+         t1=(10.0, 0.0, 0.0), t2=(6.0, 0.0, 0.0),
+         wsl=(14.0, -10.0, -40.0), wel=(5.0, -4.0, -8.0), wsr=(14.0, 10.0, 40.0), wer=(5.0, 4.0, 8.0),
+         thl=(-22.0, 0.0, 4.0), drl=28.0, tal=-18.0, tol=8.0,
+         thr=(-20.0, 0.0, -4.0), drr=26.0, tar=-16.0, tor=8.0),
+  k2=_ap(r, mv, yaw, dy=-0.042, dz=0.135, pel=(-26.0, 0.0, 0.0), sp=(-9.0, 0.0, 0.0), ch=(-6.0, 0.0, 0.0),
+         n1=(24.0, 0.0, 0.0), n2=(16.0, 0.0, 0.0), hd=(10.0, 0.0, 0.0), jw=34.0,
+         t1=(16.0, 0.0, 0.0), t2=(12.0, 0.0, 0.0),
+         wsl=(34.0, -22.0, -86.0), wel=(12.0, -10.0, -16.0), wwl=(8.0, -6.0, -14.0),
+         wsr=(34.0, 22.0, 86.0), wer=(12.0, 10.0, 16.0), wwr=(8.0, 6.0, 14.0),
+         thl=(-36.0, 0.0, 8.0), drl=14.0, tal=-10.0, tol=18.0,
+         thr=(-44.0, 0.0, -8.0), drr=18.0, tar=-14.0, tor=20.0),
+  k3=_ap(r, mv, yaw, dy=-0.084, dz=0.105, pel=(-22.0, 0.0, 0.0), sp=(-7.0, 0.0, 0.0), ch=(-5.0, 0.0, 0.0),
+         n1=(26.0, 0.0, 0.0), n2=(18.0, 0.0, 0.0), hd=(12.0, 0.0, 0.0), jw=30.0,
+         t1=(14.0, 0.0, 0.0), t2=(10.0, 0.0, 0.0),
+         wsl=(-18.0, 14.0, -68.0), wel=(-8.0, 6.0, -12.0), wwl=(-6.0, 4.0, -10.0),
+         wsr=(-18.0, -14.0, 68.0), wer=(-8.0, -6.0, 12.0), wwr=(-6.0, -4.0, 10.0),
+         thl=(-46.0, 0.0, 9.0), drl=10.0, tal=-14.0, tol=22.0,
+         thr=(-40.0, 0.0, -9.0), drr=12.0, tar=-12.0, tor=20.0),
+  k4=_ap(r, mv, yaw, dy=0.028, dz=-0.016, pel=(8.0, 0.0, 0.0), sp=(4.0, 0.0, 0.0), ch=(3.0, 0.0, 0.0),
+         n1=(6.0, 0.0, 0.0), n2=(-4.0, 0.0, 0.0), hd=(-4.0, 0.0, 0.0), jw=10.0,
+         t1=(-4.0, 0.0, 0.0), t2=(-3.0, 0.0, 0.0),
+         wsl=(12.0, -8.0, -32.0), wel=(4.0, -3.0, -6.0), wsr=(12.0, 8.0, 32.0), wer=(4.0, 3.0, 6.0),
+         thl=(-22.0, 0.0, 3.0), drl=26.0, tal=-16.0, tol=6.0,
+         thr=(-24.0, 0.0, -3.0), drr=28.0, tar=-18.0, tor=6.0)) = keys(
+  tm, [(0.00, k0), (0.18, k1, "in"), (0.42, k2, "out"), (0.60, k3, "in"), (0.80, k4, "out"), (1.00, k0)], ease="smooth"
+)
+
+# ---- 7. Public Helpers: avian_clips, avian_anim_rig, avian_pose_at, avian_lookdev_meshes, avian_bind_meshes, avian_frame, avian_animated ----
+def avian_clips() = clips(walk=1.0, scratch=1.5, eat=1.0, run=0.5, jump_flap=1.0, attack=1.0, once=["jump_flap", "attack"])
+def avian_anim_rig(sex="rooster", age=1.0) = _avian_anim_rig(sex=sex, age=age)
+
+def avian_pose_at(sex="rooster", clip="walk", t=0.0, age=1.0, move=(0.0, 0.0, 0.0), yaw=0.0,
+  rig=_avian_anim_rig(sex=sex, age=age)) = (
+  _clip_walk(rig, t, move, yaw) if clip == "walk" else
+  _clip_scratch(rig, t, move, yaw) if clip == "scratch" else
+  _clip_eat(rig, t, move, yaw) if clip == "eat" else
+  _clip_run(rig, t, move, yaw) if clip == "run" else
+  _clip_jump_flap(rig, t, move, yaw) if clip == "jump_flap" else
+  _clip_attack(rig, t, move, yaw)
+)
+
+# Pre-builds all 28 lookdev-styled meshes ONCE (zero t/clip dependency -> cached by Bob across all animation frames!).
+def avian_lookdev_meshes(sex="rooster", age=1.0, seed=17,
+  a=_av_a(age), r=_av_r(_av_a(age), sex),
+  _bd=avian_torso_neck(age=_av_a(age), sex=sex),
+  _ll=avian_leg(age=age, side=1, sex=sex, seed=seed + 37, styled=false),
+  _lr=avian_leg(age=age, side=-1, sex=sex, seed=seed, styled=false),
+  _ey=avian_eyes(age=age, sex=sex, seed=seed),
+  _wg=avian_plumage_wing_segments_pair(age=age, sex=sex, seed=seed),
+  _wc_col=((0.20, 0.05, 0.02) if _av_r(_av_a(age), sex) > 0.5 else (0.30, 0.14, 0.06)),
+  _wc_col2=((0.05, 0.025, 0.015) if _av_r(_av_a(age), sex) > 0.5 else (0.14, 0.06, 0.03))) = [
+  _bd | _mat_avian_body(a, r, seed=seed + 101, kind=0),
+  avian_wing_core_side(age=a, sex=sex, side=1) | mat(shader="plumage", color=_wc_col, color2=_wc_col2, scale=48.0, bump=0.76, roughness=0.68, sheen=0.18),
+  avian_wing_core_side(age=a, sex=sex, side=-1) | mat(shader="plumage", color=_wc_col, color2=_wc_col2, scale=48.0, bump=0.76, roughness=0.68, sheen=0.18),
+  avian_tail_fan(age=a, sex=sex) | mat("tail_core", color=(0.02, 0.035, 0.03), roughness=0.72),
+  _ll[0] | mat_avian_reticulate(res=128, seed=seed + 301, pom=0.008, bump=0.68),
+  _ll[1] | mat_avian_scute(res=128, seed=seed + 302, pom=0.015, bump=0.74),
+  _ll[2] | mat("leg_lip", color=(0.70, 0.60, 0.44), roughness=0.60),
+  _ll[3] | mat("leg_crease", color=(0.09, 0.055, 0.025), roughness=0.94),
+  _ll[4] | mat("leg_claw", color=(0.32, 0.25, 0.19), color2=(0.16, 0.11, 0.08), shader="noise", scale=52, roughness=0.66, bump=0.64),
+  _lr[0] | mat_avian_reticulate(res=128, seed=seed + 301, pom=0.008, bump=0.68),
+  _lr[1] | mat_avian_scute(res=128, seed=seed + 302, pom=0.015, bump=0.74),
+  _lr[2] | mat("leg_lip", color=(0.70, 0.60, 0.44), roughness=0.60),
+  _lr[3] | mat("leg_crease", color=(0.09, 0.055, 0.025), roughness=0.94),
+  _lr[4] | mat("leg_claw", color=(0.32, 0.25, 0.19), color2=(0.16, 0.11, 0.08), shader="noise", scale=52, roughness=0.66, bump=0.64),
+  _ey[0],
+  _ey[1],
+  avian_beak_upper(age=a, sex=sex, seed=seed),
+  avian_beak_lower(age=a, sex=sex, seed=seed),
+  avian_comb_wattles(age=a, sex=sex, seed=seed),
+  avian_plumage_torso_rig(age=age, sex=sex, seed=seed, host_body=_bd),
+  avian_plumage_neck_head_rig(age=age, sex=sex, seed=seed, host_body=_bd),
+  _wg[0], _wg[1], _wg[2], _wg[3], _wg[4], _wg[5],
+  avian_plumage_tail_rig(age=age, sex=sex, seed=seed),
+]
+
+# Fast per-frame skinning bind (bind LAST on every part, 0 L/R bleed, 0 wing-tearing).
+def avian_bind_meshes(m, p,
+  _b_torso=["pelvis", "spine", "chest", "thigh_l", "thigh_r"],
+  _b_neck=["neck_1", "neck_2", "head"],
+  _b_tail=["tail_1", "tail_2"],
+  _b_body=["pelvis", "spine", "chest", "neck_1", "neck_2", "head", "thigh_l", "drumstick_l", "thigh_r", "drumstick_r"],
+  _b_wl=["wing_shoulder_l", "wing_elbow_l", "wing_wrist_l"],
+  _b_wr=["wing_shoulder_r", "wing_elbow_r", "wing_wrist_r"],
+  _b_ll=["thigh_l", "drumstick_l", "tarsus_l", "toes_l"],
+  _b_lr=["thigh_r", "drumstick_r", "tarsus_r", "toes_r"]) = [
+  m[0] | bind(p, _b_body),
+  m[1] | bind(p, _b_wl),  m[2] | bind(p, _b_wr),  m[3] | bind(p, _b_tail),
+  m[4] | bind(p, _b_ll),  m[5] | bind(p, _b_ll),  m[6] | bind(p, _b_ll),  m[7] | bind(p, _b_ll),  m[8] | bind(p, _b_ll),
+  m[9] | bind(p, _b_lr),  m[10] | bind(p, _b_lr), m[11] | bind(p, _b_lr), m[12] | bind(p, _b_lr), m[13] | bind(p, _b_lr),
+  m[14] | bind(p, "head"), m[15] | bind(p, "head"), m[16] | bind(p, "head"), m[17] | bind(p, "jaw"), m[18] | bind(p, "head"),
+  m[19] | bind(p, _b_torso), m[20] | bind(p, _b_neck),
+  m[21] | bind(p, "wing_shoulder_l"), m[22] | bind(p, "wing_elbow_l"), m[23] | bind(p, "wing_wrist_l"),
+  m[24] | bind(p, "wing_shoulder_r"), m[25] | bind(p, "wing_elbow_r"), m[26] | bind(p, "wing_wrist_r"),
+  m[27] | bind(p, _b_tail),
+]
+
+# Render-ready single keyframe bird (for Metal/Slang RT contact sheets & closeups, does NOT register clips).
+def avian_frame(sex="rooster", clip="walk", t=0.0, age=1.0, seed=17, move=(0.0, 0.0, 0.0), yaw=0.0) = (
+  avian_bind_meshes(avian_lookdev_meshes(sex=sex, age=age, seed=seed), avian_pose_at(sex=sex, clip=clip, t=t, age=age, move=move, yaw=yaw))
+)
+
+# Full animated bird exporting all 6 named glTF/USDZ clips (walk, scratch, eat, run, jump_flap, attack).
+def avian_animated(sex="rooster", age=1.0, seed=17, move=(0.0, 0.0, 0.0), yaw=0.0,
+  meshes=avian_lookdev_meshes(sex=sex, age=age, seed=seed), rig=_avian_anim_rig(sex=sex, age=age),
+  _c=clips(walk=1.0, scratch=1.5, eat=1.0, run=0.5, jump_flap=1.0, attack=1.0, once=["jump_flap", "attack"])) = (
+  avian_bind_meshes(meshes, avian_pose_at(sex=sex, clip=clip, t=t, age=age, move=move, yaw=yaw, rig=rig))
+)

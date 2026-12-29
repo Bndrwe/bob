@@ -1,0 +1,47 @@
+# Onda C Avian Native Animations Showcase: 6 Complete Named glTF/USDZ Clips
+# Clips: walk (1.0s), scratch (1.5s), eat (1.0s), run (0.5s), jump_flap (1.0s), attack (1.0s)
+# Usage:
+#   bob eval --scene --fps 8 --out rooster_animated.glb bench/cases/209_chicken_animations_showcase.pipe
+#   bob eval --scene --fps 8 --set hen=1 --out hen_animated.glb bench/cases/209_chicken_animations_showcase.pipe
+# check: body head_beak_lower plumage_body plumage_neck_head
+include("stdlib/fauna_anim_aaa.pipe")
+
+hen = 0
+_sex = "hen" if hen > 0 else "rooster"
+_sd = 11 if hen > 0 else 17
+
+_b = avian_animated(sex=_sex, age=1.0, seed=_sd)
+body              = _b[0]
+wing_core_l       = _b[1]
+wing_core_r       = _b[2]
+tail_core         = _b[3]
+leg_l_core        = _b[4]
+leg_l_scutes      = _b[5]
+leg_l_lips        = _b[6]
+leg_l_creases     = _b[7]
+leg_l_claws       = _b[8]
+leg_r_core        = _b[9]
+leg_r_scutes      = _b[10]
+leg_r_lips        = _b[11]
+leg_r_creases     = _b[12]
+leg_r_claws       = _b[13]
+head_eyes         = _b[14]
+head_eyelids      = _b[15]
+head_beak_upper   = _b[16]
+head_beak_lower   = _b[17]
+head_comb_wattles = _b[18]
+plumage_body      = _b[19]
+plumage_neck_head = _b[20]
+plumage_wing_sh_l = _b[21]
+plumage_wing_el_l = _b[22]
+plumage_wing_wr_l = _b[23]
+plumage_wing_sh_r = _b[24]
+plumage_wing_el_r = _b[25]
+plumage_wing_wr_r = _b[26]
+plumage_tail      = _b[27]
+
+# Physical sky + natural packed-dirt ground (AgX filmic pipeline)
+ground(color=(0.30, 0.22, 0.15), color2=(0.16, 0.11, 0.07), roughness=0.95, shader="noise", scale=38, bump=0.92)
+world(physical=2.0, sun=(-0.78, -0.46, 0.42), sun_strength=4.2, strength=0.72, bottom=(0.34, 0.25, 0.17), fog=0.014, fog_height=20)
+camera((0.68, -0.92, 0.36), (0.0, 0.0, 0.26), fov=36)
+render(size=(768, 768), spp=32, denoise=true, round=0)

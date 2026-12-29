@@ -50,9 +50,9 @@ def _hd_lid_ring(a, side, r=0.0, er=_hd_eye_r(a, r),
   | move(_hd_eye_x(a, side, r), _hd_eye_y(a, r), _hd_eye_z(a, r))
 )
 
-# Shared fleshy crimson SSS material (adult) vs subtle dark-taupe chick lid rim (0 extra PNGs on chick).
+# Shared fleshy wet blood-red crimson SSS material (adult, 128px crisp papillae) vs subtle dark-taupe chick lid rim.
 def _hd_flesh_mat(m, a, seed) = (
-  (m | mat_avian_comb_sss(a, res=64, seed=seed + 43, pom=0.008, bump=0.62)) if a > 0.12
+  (m | mat_avian_comb_sss(a, res=128, seed=seed + 43, pom=0.009, bump=0.82)) if a > 0.12
   else (m | mat("chick_lid", color=(0.22, 0.17, 0.13), roughness=0.58))
 )
 
