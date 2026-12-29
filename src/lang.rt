@@ -2562,31 +2562,30 @@ impl Interp {
     /// drop("part" or [parts], ...): notes the names of what falls. `part | drop()` is the part that the statement makes.
     #[inline(never)]
     fn drop(&mut self, a: &Args) -> Result<Value, Fail> {
-        (self.timed, self.inst) = (true, true);
         let [speed, spin] = [w!("speed"), w!("spin")].map(|w| a.vec3(99, w, V3::zero()));
         let (mut one, mut two) = (v3(rl(0.2), rl(0.5), rl(9.81)), v3(rl(1000.0), rl(0.0), rl(0.0)));
         a.set("bounce friction gravity density mass floor", &mut [To::Num(&mut one.x), To::Num(&mut one.y), To::Num(&mut one.z), To::Num(&mut two.x), To::Num(&mut two.y), To::Num(&mut two.z)]);
         if !(one.x <= rl(1.0) && fmin(fmin(one.x, one.y), fmin(one.z, two.y)) >= rl(0.0) && two.x > rl(0.0)) {
             return Err(m!("drop: takes bounce= 0 to 1, friction=, gravity= and mass= from 0 and density= above 0").fail());
         }
-        let mut names = self.names(a);
-        while let Some(name) = names.pop() {
-            self.drops.put(name);
-            self.ways.put([fall::wide(&speed), fall::wide(&spin), fall::wide(&one), fall::wide(&two)]);
-        }
-        Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
+        self.loosen(a, &[speed, spin, one, two])
     }
 
-    /// The names of the parts that the first argument of `a` gives, the last one first.
+    /// Notes that the parts fall which the first argument of `a` gives, in what `way` (see `Tumble::new`), or, with a mass below 0, that they push.
     #[inline(never)]
-    fn names(&self, a: &Args) -> Vec<String> {
+    fn loosen(&mut self, a: &Args, way: &[V3; 4]) -> Result<Value, Fail> {
+        (self.timed, self.inst) = (true, true);
         let v = a.get(0, w!("parts")).unwrap_or(&Value::None);
-        let mut names = Vec::new();
         for x in if let Value::List(xs) = v { xs.as_slice() } else { std::slice::from_ref(v) } {
-            names.put(self.name_of(x));
+            let name = self.name_of(x);
+            if way[3].y < rl(0.0) {
+                self.pushes.put(name);
+            } else {
+                self.drops.put(name);
+                self.ways.put(fall::lanes(way));
+            }
         }
-        names.reverse();
-        names
+        Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
     }
 
     /// The name of the part that `v` is or names.
@@ -2603,44 +2602,34 @@ impl Interp {
     #[inline(never)]
     fn joint(&mut self, a: &Args, slides: bool) -> Result<Value, Fail> {
         self.shifts = self.shifts || self.timed;
-        (self.timed, self.inst) = (true, true);
-        let names = [(0, w!("part")), (1, w!("to"))].map(|(i, w)| a.get(i, w).map_or(String::new(), |v| self.name_of(v)));
+        let names = [w!("part"), w!("to")];
+        let names = [0, 1].map(|i| self.name_of(a.get(i, names[i]).unwrap_or(&Value::None)));
         let at = a.vec3(2, w!("at"), V3::splat(rl(if slides { 0.0 } else { 1e30 })));
-        let mut axis = a.get(3, w!("axis")).and_then(|v| to_v3(v)).unwrap_or(V3::zero());
-        let k = which(&a.word(3, w!("axis"), if axis.len() > rl(0.0) { "" } else { "z" }), "x y z -x -y -z");
-        if k < 6 {
-            axis = AXES[k % 3].mul(rl(if k < 3 { 1.0 } else { -1.0 }));
-        }
+        let k = which(&a.word(3, w!("axis"), "z"), "x y z -x -y -z");
+        let one = |i: usize| rl(if k == i { 1.0 } else if k == i.plus(3) { -1.0 } else { 0.0 });
+        let axis = a.get(3, w!("axis")).and_then(|v| to_v3(v)).unwrap_or(v3(one(0), one(1), one(2)));
         let limits = a.vec3(99, w!("limits"), v3(rl(-1e30), rl(1e30), rl(0.0)));
-        // As a negative force is that many times the weight: enough to move it well, or the friction of a good pin.
-        let (mut speed, mut to, mut force) = (rl(0.0), rl(1e30), rl(-10.0));
-        a.set("speed target force", &mut [To::Num(&mut speed), To::Num(&mut to), To::Num(&mut force)]);
-        if speed == rl(0.0) && to < rl(1e30) {
-            speed = rl(if slides { 0.5 } else { 90.0 });
-        }
-        if speed == rl(0.0) && force < rl(0.0) {
-            force = rl(-0.005);
-        }
-        if speed < rl(0.0) && !(to < rl(1e30)) {
+        let most = rl(1e30);
+        let mut to = a.num(99, w!("target"), most);
+        let speed = a.num(99, w!("speed"), rl(if !(to < most) { 0.0 } else if slides { 0.5 } else { 90.0 }));
+        if speed < rl(0.0) && !(to < most) {
             to = -to;
         }
-        if !(axis.len() > rl(0.0) && at.x < rl(1e30) && limits.x <= rl(0.0) && limits.y >= rl(0.0)) {
-            return Err(words!(a.fname, m!(": takes at=(x, y, z), a point on its pin, axis=x, -x, y, ... or (x, y, z), and limits=(least, most), as (0, 104) or (-90, 90), where 0 is as it is modelled")));
+        // As a negative force is that many times the weight: enough to move it well, or the friction of a good pin.
+        let force = a.num(99, w!("force"), rl(if speed == rl(0.0) { -0.005 } else { -10.0 }));
+        if !(axis.len() > rl(0.0) && at.x < most && limits.x <= rl(0.0) && limits.y >= rl(0.0)) {
+            return Err(m!("hinge, slider: take at=(x, y, z), a point on the pin of a hinge, axis=x, -x, y, ... or (x, y, z), and limits=(least, most), as (0, 104) or (-90, 90), where 0 is as it is modelled").fail());
         }
-        if !self.drops.iter().any(|x| named(&names[0], x)) {
-            self.drops.put(st(&names[0]));
-            self.ways.put([V3::zero(), V3::zero(), v3(rl(0.2), rl(0.5), rl(9.81)), v3(rl(1000.0), rl(0.0), rl(0.0))].map(|x| fall::wide(&x)));
-        }
-        self.joints.put(fall::Joint::new(names, slides, [at, axis, limits, v3(speed.abs(), to, force)]));
-        Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
+        let has = self.drops.iter().any(|x| named(&names[0], x));
+        let said = cat!(a.fname, ' ', &names[0], if names[1].is_empty() { "" } else { " to " }, &names[1], ':');
+        self.joints.put(fall::Joint::new(names, slides, said, &[at, axis, limits, v3(speed.abs(), to, force)]));
+        if has { Ok(a.pos.first().map_or(Value::None, |v| v.clone())) } else { self.loosen(a, &[V3::zero(), V3::zero(), v3(rl(0.2), rl(0.5), rl(9.81)), v3(rl(1000.0), rl(0.0), rl(0.0))]) }
     }
 
     /// push("part" or [parts]): notes the names of what pushes as the script moves it.
     #[inline(never)]
     fn push(&mut self, a: &Args) -> Result<Value, Fail> {
-        (self.timed, self.inst) = (true, true);
-        self.pushes.append(&mut self.names(a));
-        Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
+        self.loosen(a, &[V3::splat(rl(-1.0)); 4])
     }
 
     /// Whether the part `name` of `sc` pushes.
