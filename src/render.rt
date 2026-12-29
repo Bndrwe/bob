@@ -2090,23 +2090,35 @@ fn sky(w: &World, d: V3) -> V3 {
     let z = d.z;
     let glow = if w.glow == V3::zero() { w.glow } else { w.glow.mul((-fmax(z, rl(0.0)) / fmax(w.glow_height, rl(1e-3))).exp()) };
     if w.physical > rl(0.0) {
-        // Single scattering: Rayleigh + Henyey-Greenstein Mie phase, lit by the sun as seen
-        // through the air, fading as the sun sinks into the Earth's shadow.
+        // Physical sky (matches tools/slang/sky_physical.slang).
         let s = w.sun_dir;
-        let cg = d.dot(s);
+        let cg = clamp(d.dot(s), rl(-1.0), rl(1.0));
+        let day = smooth_step(rl(-0.12), rl(0.0), s.z);
+        let f = w.strength * day;
         let mie = 0.021 * w.physical;
-        let hg = 1.5776 - 1.52 * cg;
+        let hg = fmax(1.5776 - 1.52 * cg, rl(1e-4));
         let pm = mie * 0.0337 / (hg * hg.sqrt());
         let ray = vf(0.046, 0.108, 0.265);
         let sc = ray.mul(0.0597 * (1.0 + cg * cg)).add(V3::splat(pm));
         let bt = ray.add(V3::splat(mie * 1.1));
         let tv = sky_tr(w, z, rl(1.0));
-        // Light scattered higher up crossed less air; a second, short path stands in for
-        // multiple scattering, which keeps the sky blue as the sun sets.
-        let k = 1.0 - clamp(z, rl(0.0), rl(1.0));
+        let zp = clamp(z, rl(0.0), rl(1.0));
+        let k = 1.0 - zp;
         let ts = sky_tr(w, s.z, k * k * k * k).add(w.dusk);
-        let c = v3(sc.x / bt.x, sc.y / bt.y, sc.z / bt.z).hadamard(V3::splat(rl(1.0)).sub(tv)).hadamard(ts).mul(4.0 * w.sun_strength * w.strength * smooth_step(rl(-0.12), rl(0.0), s.z));
-        return c.lerp(w.bottom.mul(c.lum()), fmax(-z, rl(0.0)).sqrt()).add(glow);
+        let c = v3(sc.x / bt.x, sc.y / bt.y, sc.z / bt.z).hadamard(V3::splat(rl(1.0)).sub(tv)).hadamard(ts).mul(4.0 * w.sun_strength * f);
+        let st = w.dusk.hadamard(w.dusk).hadamard(w.dusk).mul(rl(125.0));
+        if z >= rl(0.0) {
+            let zen = zp.sqrt();
+            let anti = 0.55 + 0.45 * clamp(0.5 - 0.5 * cg, rl(0.0), rl(1.0));
+            let fill = vf(0.46, 0.66, 0.96).lerp(vf(0.24, 0.48, 0.96), zen).mul(f * 0.28 * anti * (0.35 + 0.65 * zen));
+            let cgp = clamp(cg, rl(0.0), rl(1.0));
+            let p = cgp * cgp; let p = p * p; let p = p * p; let p = p * p; let p = p * p;
+            let disk = (p * 0.32 + p * p * p * 0.80 + smooth_step(rl(0.99978), rl(0.99993), cgp) * 2.4) * clamp(z * 25.0, rl(0.0), rl(1.0)) * w.sun_strength * f * 0.42;
+            return c.add(fill).add(st.mul(disk)).add(glow);
+        }
+        let earth = vf(0.44, 0.31, 0.19).lerp(w.bottom, rl(0.35));
+        let wb = earth.hadamard(st.mul(w.sun_strength * 0.28).add(vf(0.08, 0.11, 0.17))).mul(f);
+        return c.lerp(w.bottom.mul(c.lum()).lerp(wb, 0.75 * day), clamp(-z, rl(0.0), rl(1.0)).sqrt()).add(glow);
     }
     let c = if z >= rl(0.0) {
         let t = z.powf(rl(0.6));
