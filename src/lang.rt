@@ -2304,8 +2304,8 @@ impl Interp {
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
     pub fn reset(&mut self) {
-        let mut old = Interp::new();
-        std::mem::swap(self, &mut old);
+        let mut old = Interp::boxed();
+        std::mem::swap(self, &mut *old);
         std::mem::swap(&mut self.assets, &mut old.assets);
         std::mem::swap(&mut self.binds, &mut old.binds);
         std::mem::swap(&mut self.swings, &mut old.swings);
@@ -4175,11 +4175,9 @@ impl Interp {
                 Ok(Value::None)
             }
             /* ground floor */ 30 | 31 => {
-                let mut gm = self.scene.render.ground_mat.clone();
-                apply_material(&mut gm, &a, 0, &mut self.scene.tex)?;
-                let r = &mut self.scene.render;
-                r.ground = true;
-                r.ground_mat = gm;
+                let sc = &mut self.scene;
+                sc.render.ground = true;
+                apply_material(&mut sc.render.ground_mat, &a, 0, &mut sc.tex)?;
                 Ok(Value::None)
             }
             _ => Err(words!(m!("unknown function '"), name, '\'', match closest(name, &spec_names(), "; did you mean '", "'?") {

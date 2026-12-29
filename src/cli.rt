@@ -596,7 +596,7 @@ fn among_all(threads: usize, all: &Share) {
                 if i >= many {
                     return false;
                 }
-                let mut it = Interp::new();
+                let mut it = Interp::boxed();
                 it.held = *held;
                 some_frames(&mut it, src, o, k.plus(i), end, many, n, fps, film);
                 let_go(it);
