@@ -824,22 +824,22 @@ impl Tumble {
     /// of `poses`.
     #[inline(never)]
     pub fn add(&mut self, name: &str, m: &Mesh, way: Option<&Four>) {
-        self.floor = low(self.floor, small(m.bbox().0.z));
+        let (lo, hi) = m.bbox();
+        self.floor = low(self.floor, small(lo.z));
         let moves = way.is_some();
         let Some(way) = way.filter(|w| falls(w)) else {
             if moves {
                 let k = self.movers.len();
                 let b = self.bodies.at_mut(self.who.len().plus(k));
-                b.out = *self.poses.at(k.minus(1));
-                (b.free, b.touch) = (b.out, self.walls.len());
-                let (lo, hi) = m.bbox();
+                (b.free, b.touch) = (*self.poses.at(k.minus(1)), self.walls.len());
                 b.size = small(lo.len() + hi.len());
             }
             let (mut vs, mut ts) = m.tri_mesh();
             for t in &ts {
-                let [a, b, c] = tri_points(&vs, t);
+                let p = tri_points(&vs, t);
+                self.walls.put(lanes(&p));
+                let [a, b, c] = p;
                 self.boxes.put(tri_box(a, b, c));
-                self.walls.put([wide(&a), wide(&b), wide(&c), all(O)]);
             }
             free!(vs, ts);
             self.owners.put(st(name));
