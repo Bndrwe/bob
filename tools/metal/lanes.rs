@@ -34,6 +34,7 @@ impl<const N: usize, T: Copy + PartialOrd> Lanes<N, T> {
     pub(crate) fn splat(x: T) -> Self { Self([x; N]) }
     pub(crate) fn from_array(xs: [T; N]) -> Self { Self(xs) }
     pub(crate) fn to_array(self) -> [T; N] { self.0 }
+    pub(crate) fn as_mut_array(&mut self) -> &mut [T; N] { &mut self.0 }
     pub(crate) fn simd_eq(self, b: Self) -> Mask<N> { Mask(from_fn(|i| self.0[i] == b.0[i])) }
     pub(crate) fn simd_ne(self, b: Self) -> Mask<N> { Mask(from_fn(|i| self.0[i] != b.0[i])) }
     pub(crate) fn simd_lt(self, b: Self) -> Mask<N> { Mask(from_fn(|i| self.0[i] < b.0[i])) }
