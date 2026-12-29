@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Bob Visual Judge — 2-layer local Apple Silicon visual quality scorer & anti-slop gate.
+"""Bob Visual Judge — 3-layer local Apple Silicon AAA visual quality scorer & anti-slop gate.
 
 Layer 1: Native Apple Vision (VNCalculateImageAestheticsScoresRequest via Swift).
-Layer 2: Apple FastVLM via MLX-VLM (Q-Align logit expected-value rubric + slop flag probs).
+Layer 2: Apple FastVLM via MLX-VLM (AAA Quixel/UE5 Q-Align rubric + slop flag probs).
+Layer 3: Deterministic image detectors (coarse_bristle_shell, synthetic_noise_contour,
+         missing_contact_ao, flat_frame) + optional --ref photo comparison via analyze_ref.py.
 
 Exit codes: 0 = PASS, 2 = FAIL (anti-slop gate), 1 = error.
 License: MIT.
@@ -16,14 +18,43 @@ import math
 import os
 import platform
 import shutil
-import struct
 import subprocess
 import sys
 import time
 import warnings
-import zlib
 from pathlib import Path
 from typing import Any
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from detectors import (  # noqa: E402
+    ANALYZE_REF_PY,
+    compute_deterministic_detectors,
+    compute_image_sanity,
+    compute_ref_metrics,
+)
+from rubric import (  # noqa: E402
+    AXIS_PROMPTS,
+    CG_SLOP_CAP,
+    CG_SLOP_FLAGS,
+    FIX_HINTS,
+    FLAG_THRESHOLD,
+    FLAG_THRESHOLDS,
+    FLAT_FRAME_EDGE_MEAN,
+    FLAT_FRAME_LUMA_STD,
+    GRADE_VALUES,
+    PASS_COMPOSITE,
+    PASS_MIN_AXIS,
+    REF_FFT_MICRO_DROP_MAX,
+    REF_FFT_MICRO_MIN_BASE,
+    REF_FFT_MICRO_RATIO_MIN,
+    REF_PALETTE_DE_LIMIT,
+    REF_PERCEPTUAL_DIST_LIMIT,
+    RELIEF_SLOP_FLAGS,
+    SLOP_PROMPTS,
+)
 
 CACHE_DIR = Path.home() / ".cache" / "bob-visual-judge"
 SWIFT_SRC = Path(__file__).resolve().parent / "apple_aesthetics.swift"
@@ -33,95 +64,33 @@ VENV_PY = VENV_DIR / "bin" / "python"
 DEFAULT_MODEL = os.environ.get("BOB_JUDGE_MODEL", "mlx-community/FastVLM-0.5B-bf16")
 PREFERRED_PY = "/opt/homebrew/bin/python3.14"
 
-PASS_COMPOSITE = 7.5
-PASS_MIN_AXIS = 6.5
-FLAG_THRESHOLD = 0.50
-FLAT_FRAME_LUMA_STD = 2.0
-FLAT_FRAME_EDGE_MEAN = 0.25
-
-RELIEF_SLOP_FLAGS: tuple[str, ...] = (
-    "flat_painted_texture",
-    "blobby_displacement",
-    "procedural_voronoi_slop",
-)
-
-FLAG_THRESHOLDS: dict[str, float] = {
-    "clay_look": FLAG_THRESHOLD,
-    "broccoli_canopy": FLAG_THRESHOLD,
-    "pinecone_feathers": FLAG_THRESHOLD,
-    "stick_limbs": FLAG_THRESHOLD,
-    "floating_parts": FLAG_THRESHOLD,
-    "bad_framing": FLAG_THRESHOLD,
-    "flat_painted_texture": 0.50,
-    "blobby_displacement": 0.50,
-    "procedural_voronoi_slop": 0.50,
-}
-
-GRADE_VALUES = {"A": 1.0, "B": 3.0, "C": 5.0, "D": 7.5, "E": 9.5}
-
-AXIS_PROMPTS: dict[str, str] = {
-    "organic_realism": (
-        "Judge the organic realism of this 3D render.\n"
-        "A) Clay, play-doh, plasticine, or crude toy\n"
-        "B) Low-poly or faceted amateur 3D model\n"
-        "C) Basic stylized indie game asset\n"
-        "D) Detailed high-resolution 3D asset\n"
-        "E) Photorealistic AAA film-grade organic asset\n"
-        "Answer with a single letter (A, B, C, D, or E):"
-    ),
-    "anatomy_silhouette": (
-        "Judge the anatomy, proportions, and silhouette of the subject.\n"
-        "A) Broken, blobby, or crude stick shapes\n"
-        "B) Stiff, blocky, or unnatural proportions\n"
-        "C) Simple stylized silhouette\n"
-        "D) Well-proportioned natural silhouette\n"
-        "E) Lifelike AAA anatomical precision\n"
-        "Answer with a single letter (A, B, C, D, or E):"
-    ),
-    "material_microdetail": (
-        "Judge fine geometric microdetail (individual leaves, soft layered feathers, bark, eyes, scales).\n"
-        "A) Smooth clay blob, solid broccoli mass, or chunky pinecone plates\n"
-        "B) Coarse faceted polygons with flat plastic shading\n"
-        "C) Simple low-detail geometry with minimal surface detail\n"
-        "D) Individual leaves, layered fine feathers, or crisp natural bark and skin\n"
-        "E) Photorealistic AAA micro-geometry and PBR surface detail\n"
-        "Answer with a single letter (A, B, C, D, or E):"
-    ),
-    "lighting_composition": (
-        "Judge lighting, contact shadows, contrast, and camera framing.\n"
-        "A) Flat harsh lighting, missing contact shadows, or broken framing\n"
-        "B) Basic grey studio lighting with weak contrast\n"
-        "C) Clean neutral render lighting and acceptable framing\n"
-        "D) Strong studio or natural lighting with crisp shadows and composition\n"
-        "E) Cinematic AAA lighting, rich contrast, and masterful composition\n"
-        "Answer with a single letter (A, B, C, D, or E):"
-    ),
-}
-
-SLOP_PROMPTS: dict[str, str] = {
-    "clay_look": "Does this 3D render look like clay, play-doh, plasticine, or a low-poly toy? Answer Yes or No:",
-    "broccoli_canopy": "Does this image show a tree canopy shaped like a solid green blob or broccoli instead of individual leaves? Answer Yes or No:",
-    "pinecone_feathers": "Does this image show bird feathers shaped like chunky pinecone scales or stiff plates? Answer Yes or No:",
-    "stick_limbs": "Do the legs, roots, or limbs look like crude sticks, tubes, or blocky pegs? Answer Yes or No:",
-    "floating_parts": "Are any parts visibly floating or disconnected from the body or ground? Answer Yes or No:",
-    "bad_framing": "Is the main subject badly cropped, off-center, or mostly cut off? Answer Yes or No:",
-    "flat_painted_texture": "Is a flat 2D pattern painted onto a smooth cylinder, cone, sphere, or flat cardboard cutout? Answer Yes or No:",
-    "blobby_displacement": "Do any surfaces look like lumpy, glossy, puffed-up blobs, corn kernels, or crumpled bumpy balls with dark pinched creases? Answer Yes or No:",
-    "procedural_voronoi_slop": "Do any spheres or objects show generic Voronoi cells, crumpled foil texture, or mottled airbrushed CGI blotches? Answer Yes or No:",
-}
-
-FIX_HINTS: dict[str, str] = {
-    "clay_look": "Eliminate clay/play-doh smoothness: add high-frequency silhouette breakup, fine surface roughness variation, and PBR micro-detail.",
-    "broccoli_canopy": "Replace solid blob/broccoli canopy with alpha-cutout or geometric individual leaf clusters, open air gaps, and visible interior twigs.",
-    "pinecone_feathers": "Replace chunky overlapping plate/pinecone feathers with sleek overlapping plumage contours, barb texture, and smooth wing-to-body transitions.",
-    "stick_limbs": "Replace crude stick/tube legs or roots with organic tapered anatomy, joint articulation, and natural ground flare.",
-    "floating_parts": "Ground and weld all disconnected or floating sub-parts with proper anatomical attachment and contact shadows.",
-    "bad_framing": "Reframe camera to center the full subject with balanced margins and clean three-quarter readability.",
-    "flat_painted_texture": "Replace flat 2D painted textures on smooth primitives with real 3D overlapping geometry, layered scales/barbs, and true silhouette relief.",
-    "blobby_displacement": "Eliminate blobby/corncob/meatball vertex displacement and dark pinched crevices: lower naive heightfield amplitude, use directional overlapping relief, and fix normals.",
-    "procedural_voronoi_slop": "Eliminate obvious Voronoi cells, crumpled aluminum-foil noise, and airbrushed CGI blotches: build multi-scale physically grounded surface detail and natural roughness.",
-    "is_utility": "Image flagged as utility/non-aesthetic by Apple Vision; improve composition, contrast, and visual polish.",
-}
+__all__ = [
+    "ANALYZE_REF_PY",
+    "AXIS_PROMPTS",
+    "CG_SLOP_CAP",
+    "CG_SLOP_FLAGS",
+    "FIX_HINTS",
+    "FLAG_THRESHOLD",
+    "FLAG_THRESHOLDS",
+    "FLAT_FRAME_EDGE_MEAN",
+    "FLAT_FRAME_LUMA_STD",
+    "GRADE_VALUES",
+    "PASS_COMPOSITE",
+    "PASS_MIN_AXIS",
+    "REF_FFT_MICRO_DROP_MAX",
+    "REF_FFT_MICRO_MIN_BASE",
+    "REF_FFT_MICRO_RATIO_MIN",
+    "REF_PALETTE_DE_LIMIT",
+    "REF_PERCEPTUAL_DIST_LIMIT",
+    "RELIEF_SLOP_FLAGS",
+    "SLOP_PROMPTS",
+    "compute_deterministic_detectors",
+    "compute_image_sanity",
+    "compute_ref_metrics",
+    "evaluate_gate",
+    "format_human",
+    "main",
+]
 
 
 def ensure_swift_binary() -> Path:
@@ -154,98 +123,6 @@ def run_apple_vision(image_path: Path) -> dict[str, Any]:
         "is_utility": bool(data["is_utility"]),
         "elapsed_ms": float(data["elapsed_ms"]),
     }
-
-
-def _sanity_from_luma_grid(width: int, height: int, luma: list[float], orig_size: tuple[int, int]) -> dict[str, Any]:
-    """Compute deterministic luminance variance and finite-difference edge energy."""
-    n = max(1, len(luma))
-    mean = sum(luma) / n
-    luma_std = math.sqrt(sum((v - mean) ** 2 for v in luma) / n)
-    edges: list[float] = []
-    for y in range(height - 1):
-        row = y * width
-        nxt = row + width
-        for x in range(width - 1):
-            c = luma[row + x]
-            edges.append(abs(luma[row + x + 1] - c) + abs(luma[nxt + x] - c))
-    edge_mean = (sum(edges) / len(edges)) if edges else 0.0
-    is_flat = luma_std < FLAT_FRAME_LUMA_STD or edge_mean < FLAT_FRAME_EDGE_MEAN
-    sanity_flags = ["flat_painted_texture"] if is_flat else []
-    return {
-        "width": orig_size[0],
-        "height": orig_size[1],
-        "luma_std": round(luma_std, 2),
-        "edge_mean": round(edge_mean, 2),
-        "is_flat_frame": is_flat,
-        "sanity_flags": sanity_flags,
-    }
-
-
-def _stdlib_png_sanity(image_path: Path) -> dict[str, Any] | None:
-    """Fast zero-dependency PNG sanity check for small 8-bit filter-0/1/2 RGB/RGBA/L PNGs."""
-    raw = image_path.read_bytes()
-    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
-        return None
-    pos, width, height, depth, ctype, interlace = 8, 0, 0, 0, 0, 0
-    idat = bytearray()
-    while pos + 8 <= len(raw):
-        length, tag = struct.unpack(">I4s", raw[pos : pos + 8])
-        chunk = raw[pos + 8 : pos + 8 + length]
-        pos += 12 + length
-        if tag == b"IHDR" and len(chunk) >= 13:
-            width, height, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", chunk[:13])
-        elif tag == b"IDAT":
-            idat.extend(chunk)
-        elif tag == b"IEND":
-            break
-    bpp = {0: 1, 2: 3, 6: 4}.get(ctype, 0)
-    if depth != 8 or bpp == 0 or interlace != 0 or width == 0 or height == 0 or width * height > 65536:
-        return None
-    data = zlib.decompress(bytes(idat))
-    stride = width * bpp
-    if len(data) < height * (stride + 1):
-        return None
-    prev = bytearray(stride)
-    luma: list[float] = []
-    for y in range(height):
-        ftype = data[y * (stride + 1)]
-        row = bytearray(data[y * (stride + 1) + 1 : (y + 1) * (stride + 1)])
-        if ftype == 1:
-            for i in range(bpp, stride):
-                row[i] = (row[i] + row[i - bpp]) & 0xFF
-        elif ftype == 2:
-            for i in range(stride):
-                row[i] = (row[i] + prev[i]) & 0xFF
-        elif ftype != 0:
-            return None
-        prev = row
-        if bpp == 1:
-            luma.extend(float(v) for v in row)
-        else:
-            for i in range(0, stride, bpp):
-                luma.append(0.299 * row[i] + 0.587 * row[i + 1] + 0.114 * row[i + 2])
-    return _sanity_from_luma_grid(width, height, luma, (width, height))
-
-
-def compute_image_sanity(image_path: Path, pil_image: Any | None = None) -> dict[str, Any] | None:
-    """Deterministic image-level sanity check (PIL fast-path or stdlib PNG fallback)."""
-    try:
-        if pil_image is None:
-            from PIL import Image  # type: ignore[import-not-found]
-            pil_image = Image.open(image_path).convert("RGB")
-        orig_size = pil_image.size
-        gray = pil_image.convert("L")
-        if max(gray.size) > 256:
-            gray.thumbnail((256, 256))
-        w, h = gray.size
-        return _sanity_from_luma_grid(w, h, [float(v) for v in gray.getdata()], orig_size)
-    except ImportError:
-        try:
-            return _stdlib_png_sanity(image_path)
-        except Exception:
-            return None
-    except Exception:
-        return None
 
 
 def ensure_mlx_venv() -> Path:
@@ -335,6 +212,7 @@ def run_fastvlm_inprocess(image_path: Path, model_id: str, subject_prompt: str |
         "slop_flags": slop_flags,
         "flag_probs": flag_probs,
         "image_sanity": compute_image_sanity(image_path, pil_image=img),
+        "deterministic_detectors": compute_deterministic_detectors(image_path, pil_image=img),
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
 
@@ -362,22 +240,27 @@ def evaluate_gate(
     vision: dict[str, Any],
     vlm: dict[str, Any] | None,
     image_sanity: dict[str, Any] | None = None,
+    deterministic_detectors: dict[str, Any] | None = None,
+    ref_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Combine Layer 1 + Layer 2 + deterministic sanity checks and apply the strict anti-slop gate."""
+    """Combine Layer 1 + Layer 2 + deterministic detectors + --ref metrics and apply strict AAA gate."""
     is_utility = bool(vision["is_utility"])
     if image_sanity is None and vlm is not None:
         image_sanity = vlm.get("image_sanity")
+    if deterministic_detectors is None and vlm is not None:
+        deterministic_detectors = vlm.get("deterministic_detectors")
+
     if vlm is not None:
         axes = vlm["axes"]
         vlm_mean = sum(axes.values()) / len(axes)
-        composite_10 = round(0.85 * vlm_mean + 0.15 * float(vision["aesthetic_10"]), 2)
+        raw_composite = 0.88 * vlm_mean + 0.12 * float(vision["aesthetic_10"])
         min_axis = round(min(axes.values()), 2)
         slop_flags = list(vlm["slop_flags"])
         mode = "apple_vision+fastvlm"
     else:
         axes = {}
-        composite_10 = round(float(vision["aesthetic_10"]), 2)
-        min_axis = composite_10
+        raw_composite = float(vision["aesthetic_10"])
+        min_axis = round(raw_composite, 2)
         slop_flags = []
         mode = "vision_only"
 
@@ -386,33 +269,77 @@ def evaluate_gate(
             if sflag not in slop_flags:
                 slop_flags.append(sflag)
 
+    if deterministic_detectors:
+        for dflag in deterministic_detectors.get("triggered_flags", []):
+            if dflag not in slop_flags:
+                slop_flags.append(dflag)
+
+    flag_penalty = min(2.0, 0.35 * len(slop_flags))
+    composite = max(0.0, raw_composite - flag_penalty)
+
+    has_cg_slop = any(f in CG_SLOP_FLAGS for f in slop_flags)
+    low_realism_axes = bool(
+        axes
+        and (
+            float(axes.get("organic_realism", 10.0)) < 6.0
+            or float(axes.get("material_microdetail", 10.0)) < 6.0
+        )
+    )
+    if has_cg_slop or low_realism_axes:
+        composite = min(composite, CG_SLOP_CAP)
+
+    ref_violations: list[str] = []
+    if ref_metrics is not None:
+        composite = max(0.0, composite - float(ref_metrics.get("total_penalty", 0.0)))
+        ref_violations = list(ref_metrics.get("violations", []))
+        if ref_metrics.get("fft_micro_deficit") or float(ref_metrics.get("perceptual_distance", 0.0)) > REF_PERCEPTUAL_DIST_LIMIT:
+            composite = min(composite, CG_SLOP_CAP)
+
+    composite_10 = round(min(10.0, max(0.0, composite)), 2)
+
     fixes: list[str] = []
     if is_utility:
         fixes.append(FIX_HINTS["is_utility"])
     for flag in slop_flags:
         fixes.append(f"[{flag}] {FIX_HINTS.get(flag, 'Fix detected visual slop defect.')}")
+    for viol in ref_violations:
+        fixes.append(f"[ref_mismatch] {viol}")
     for axis, val in axes.items():
         if val < PASS_MIN_AXIS:
             fixes.append(f"[{axis}={val:.2f} < {PASS_MIN_AXIS}] Raise {axis.replace('_', ' ')} quality.")
     if composite_10 < PASS_COMPOSITE:
         fixes.append(f"[composite={composite_10:.2f} < {PASS_COMPOSITE}] Improve overall visual fidelity.")
 
-    passed = composite_10 >= PASS_COMPOSITE and min_axis >= PASS_MIN_AXIS and not slop_flags and not is_utility
+    passed = (
+        composite_10 >= PASS_COMPOSITE
+        and min_axis >= PASS_MIN_AXIS
+        and not slop_flags
+        and not is_utility
+        and not ref_violations
+    )
     return {
         "mode": mode,
         "verdict": "PASS" if passed else "FAIL",
         "passed": passed,
+        "score": composite_10,
+        "composite": composite_10,
         "composite_10": composite_10,
         "min_axis": min_axis,
         "thresholds": {
             "composite_10": PASS_COMPOSITE,
             "min_axis": PASS_MIN_AXIS,
+            "cg_slop_cap": CG_SLOP_CAP,
             "max_slop_flags": 0,
             "flag_thresholds": dict(FLAG_THRESHOLDS),
+            "ref_palette_dE": REF_PALETTE_DE_LIMIT,
+            "ref_perceptual_distance": REF_PERCEPTUAL_DIST_LIMIT,
         },
         "vision": vision,
         "vlm": vlm,
         "image_sanity": image_sanity,
+        "deterministic_detectors": deterministic_detectors,
+        "ref_metrics": ref_metrics,
+        "flags": slop_flags,
         "slop_flags": slop_flags,
         "fixes": fixes,
     }
@@ -432,6 +359,23 @@ def format_human(report: dict[str, Any]) -> str:
     if report.get("image_sanity"):
         sn = report["image_sanity"]
         lines.append(f"  Sanity: {sn['width']}x{sn['height']} luma_std={sn['luma_std']:.1f} edge_mean={sn['edge_mean']:.2f} flat_frame={sn['is_flat_frame']}")
+    if report.get("deterministic_detectors"):
+        dd = report["deterministic_detectors"]
+        br = dd.get("coarse_bristle_shell", {})
+        ct = dd.get("synthetic_noise_contour", {})
+        ao = dd.get("missing_contact_ao", {})
+        lines.append(
+            f"  Detectors: bristle={br.get('vertical_streak_rate', 0):.4f}({br.get('triggered', False)}) "
+            f"contour={ct.get('contour_score', 0):.3f}({ct.get('triggered', False)}) "
+            f"no_ao={ao.get('no_ao_ratio', 0):.3f}({ao.get('triggered', False)})"
+        )
+    if report.get("ref_metrics"):
+        rm = report["ref_metrics"]
+        lines.append(
+            f"  Ref: dE={rm['palette_dE']:.2f} mich_d={rm['michelson_delta']:.3f} "
+            f"fft_micro={rm['fft_render']['micro_frac']:.3f}/{rm['fft_ref']['micro_frac']:.3f} "
+            f"dist={rm['perceptual_distance']:.4f} pen=-{rm['total_penalty']:.2f}"
+        )
     if report["vlm"] or report["slop_flags"]:
         lines.append(f"  Slop flags: {', '.join(report['slop_flags']) if report['slop_flags'] else 'none'}")
     if report["fixes"]:
@@ -441,11 +385,12 @@ def format_human(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Bob Apple Vision + FastVLM MLX visual quality judge.")
+    parser = argparse.ArgumentParser(description="Bob Apple Vision + FastVLM MLX AAA visual quality judge.")
     parser.add_argument("image", type=Path, help="Path to rendered PNG/JPEG image.")
+    parser.add_argument("--ref", type=Path, default=None, help="Optional real reference photo for palette/FFT/perceptual comparison.")
     parser.add_argument("--prompt", default=None, help="Optional target asset description for rubric context.")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit strict JSON output.")
-    parser.add_argument("--vision-only", action="store_true", help="Run only Layer 1 Apple Vision (<100ms, offline).")
+    parser.add_argument("--vision-only", action="store_true", help="Run only Layer 1 Apple Vision + deterministic detectors (<200ms, offline).")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"MLX VLM model ID (default: {DEFAULT_MODEL}).")
     parser.add_argument("--_vlm-worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -455,6 +400,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: image not found: {image_path}", file=sys.stderr)
         return 1
 
+    ref_path: Path | None = None
+    if args.ref is not None:
+        ref_path = args.ref.expanduser().resolve()
+        if not ref_path.is_file():
+            print(f"error: ref image not found: {ref_path}", file=sys.stderr)
+            return 1
+
     try:
         if args._vlm_worker:
             print(json.dumps(run_fastvlm_inprocess(image_path, args.model, args.prompt), sort_keys=True))
@@ -462,11 +414,19 @@ def main(argv: list[str] | None = None) -> int:
         vision = run_apple_vision(image_path)
         vlm = None if args.vision_only else run_fastvlm(image_path, args.model, args.prompt)
         sanity = vlm.get("image_sanity") if vlm is not None else compute_image_sanity(image_path)
+        detectors = vlm.get("deterministic_detectors") if vlm is not None else compute_deterministic_detectors(image_path)
+        ref_metrics = compute_ref_metrics(image_path, ref_path) if ref_path is not None else None
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    report = evaluate_gate(vision, vlm, image_sanity=sanity)
+    report = evaluate_gate(
+        vision,
+        vlm,
+        image_sanity=sanity,
+        deterministic_detectors=detectors,
+        ref_metrics=ref_metrics,
+    )
     report["image"] = str(image_path)
     if args.as_json:
         print(json.dumps(report, indent=2, sort_keys=True))
