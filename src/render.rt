@@ -1104,7 +1104,7 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
     };
     // How much of the surface is a window pane.
     let mut gloss = rl(0.0);
-    if m.sk >= SH_PROC_GRANITE && m.sk <= SH_PROC_MEADOW_TURF {
+    if m.sk >= SH_PROC_GRANITE && m.sk <= SH_PROC_ALPINE_SNOW_ROCK {
         let (alb, n_out, rgh) = eval_proc3d_layer_cpu(m.sk, pw.sub(tex.0), n, d, m.snow, m.shader_scale, m.bump, fp);
         base = v3(alb.x * m.color.x, alb.y * m.color.y, alb.z * m.color.z);
         rough = rgh;
@@ -1288,14 +1288,16 @@ fn proc_hash3(x: i32, y: i32, z: i32, seed: u32) -> [f32; 3] {
 }
 
 #[inline(never)]
+fn proc_sm(f: f32) -> (f32, f32) {
+    (f * f * f * (f * (f * 6.0 - 15.0) + 10.0), 30.0 * f * f * (f * (f - 2.0) + 1.0))
+}
+
+#[inline(never)]
 fn proc_vnoise3(p: [f32; 3], seed: u32) -> [f32; 4] {
     let (ix, iy, iz) = (p[0].floor(), p[1].floor(), p[2].floor());
     let (fx, fy, fz) = (p[0] - ix, p[1] - iy, p[2] - iz);
     let (cx, cy, cz) = (ix as i32, iy as i32, iz as i32);
-    let sm = |f: f32| (f * f * f * (f * (f * 6.0 - 15.0) + 10.0), 30.0 * f * f * (f * (f - 2.0) + 1.0));
-    let (ux, dux) = sm(fx);
-    let (uy, duy) = sm(fy);
-    let (uz, duz) = sm(fz);
+    let ((ux, dux), (uy, duy), (uz, duz)) = (proc_sm(fx), proc_sm(fy), proc_sm(fz));
     let mut v = [0.0f32; 8];
     for i in 0..8 {
         v[i] = proc_hash31(cx + (i & 1) as i32, cy + ((i >> 1) & 1) as i32, cz + ((i >> 2) & 1) as i32, seed);
@@ -1358,40 +1360,32 @@ fn proc_voronoi3(p: [f32; 3], jitter: f32, seed: u32) -> (f32, f32, f32, [f32; 3
     let (frx, fry, frz) = (p[0] - flx, p[1] - fly, p[2] - flz);
     let (bx, by, bz) = (flx as i32, fly as i32, flz as i32);
     let off = 0.5 - 0.5 * jitter;
-    let site = |idx: i32| -> [f32; 3] {
-        let (x, y, z) = ((idx % 3) - 1, ((idx / 3) % 3) - 1, (idx / 9) - 1);
+    let mut sites = [[0.0f32; 3]; 27];
+    let (mut d1, mut mr, mut best) = (8.0f32, [0.0f32; 3], 0usize);
+    for idx in 0..27usize {
+        let i = idx as i32;
+        let (x, y, z) = ((i % 3) - 1, ((i / 3) % 3) - 1, (i / 9) - 1);
         let o = proc_hash3(bx + x, by + y, bz + z, seed);
-        [x as f32 + o[0] * jitter + off - frx, y as f32 + o[1] * jitter + off - fry, z as f32 + o[2] * jitter + off - frz]
-    };
-    let (mut d1, mut mr, mut best) = (8.0f32, [0.0f32; 3], 0i32);
-    for idx in 0..27 {
-        let r = site(idx);
+        let r = [x as f32 + o[0] * jitter + off - frx, y as f32 + o[1] * jitter + off - fry, z as f32 + o[2] * jitter + off - frz];
+        sites[idx] = r;
         let d = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-        if d < d1 {
-            d1 = d;
-            mr = r;
-            best = idx;
-        }
+        if d < d1 { d1 = d; mr = r; best = idx; }
     }
     let (mut edge, mut egrad) = (8.0f32, [0.0f32; 3]);
-    for idx in 0..27 {
-        if idx == best {
-            continue;
-        }
-        let r = site(idx);
+    for idx in 0..27usize {
+        if idx == best { continue; }
+        let r = sites[idx];
         let df = [r[0] - mr[0], r[1] - mr[1], r[2] - mr[2]];
         let len2 = df[0] * df[0] + df[1] * df[1] + df[2] * df[2];
         if len2 > 1e-8 {
             let inv = 1.0 / len2.sqrt();
             let dir = [df[0] * inv, df[1] * inv, df[2] * inv];
             let dist = 0.5 * ((mr[0] + r[0]) * dir[0] + (mr[1] + r[1]) * dir[1] + (mr[2] + r[2]) * dir[2]);
-            if dist < edge {
-                edge = dist;
-                egrad = [-dir[0], -dir[1], -dir[2]];
-            }
+            if dist < edge { edge = dist; egrad = [-dir[0], -dir[1], -dir[2]]; }
         }
     }
-    let cid = proc_hash31(bx + (best % 3) - 1, by + ((best / 3) % 3) - 1, bz + (best / 9) - 1, seed.wrapping_add(577));
+    let b = best as i32;
+    let cid = proc_hash31(bx + (b % 3) - 1, by + ((b / 3) % 3) - 1, bz + (b / 9) - 1, seed.wrapping_add(577));
     (d1.max(0.0).sqrt(), edge.max(0.0), cid, egrad)
 }
 
@@ -1411,11 +1405,33 @@ fn proc_warp3(p: [f32; 3], a1: f32, f1: f32, a2: f32, f2: f32, seed: u32) -> [f3
     cur
 }
 
+#[inline(never)]
+fn proc_clp(x: f32, a: f32, b: f32) -> f32 {
+    x.max(a).min(b)
+}
+
+#[inline(never)]
+fn proc_sat(x: f32) -> f32 {
+    proc_clp(x, 0.0, 1.0)
+}
+
+#[inline(never)]
+fn proc_gadd(g: &mut [f32; 3], v: [f32; 4], k: f32) {
+    g[0] += v[1] * k; g[1] += v[2] * k; g[2] += v[3] * k;
+}
+
+#[inline(never)]
+fn proc_gadd3(g: &mut [f32; 3], v: [f32; 3], k: f32) {
+    g[0] += v[0] * k; g[1] += v[1] * k; g[2] += v[2] * k;
+}
+
+#[inline(never)]
 fn proc_ss(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    let t = proc_sat((x - a) / (b - a));
     t * t * (3.0 - 2.0 * t)
 }
 
+#[inline(never)]
 fn proc_hlerp(ha: f32, hb: f32, mask: f32, contrast: f32) -> f32 {
     let (ma, mb) = (ha + (1.0 - mask), hb + mask);
     let mx = ma.max(mb) - contrast.max(1e-3);
@@ -1434,120 +1450,186 @@ fn proc_perturb(n: V3, g: [f32; 3], strength: Real) -> V3 {
     n.sub(delta).norm()
 }
 
+fn proc_nlerp(a: V3, b: V3, t: f32) -> V3 {
+    a.lerp(b, rl(t as f64)).norm()
+}
+
+fn proc_f3(p: V3, s: f32) -> [f32; 3] {
+    [p.x.to_f32() * s, p.y.to_f32() * s, p.z.to_f32() * s]
+}
+
+const PROC_RAMPS: [[[f32; 3]; 3]; 4] = [
+    [[0.068, 0.064, 0.058], [0.145, 0.138, 0.126], [0.245, 0.234, 0.214]],
+    [[0.055, 0.043, 0.030], [0.132, 0.102, 0.068], [0.228, 0.184, 0.130]],
+    [[0.092, 0.084, 0.072], [0.185, 0.170, 0.146], [0.295, 0.274, 0.238]],
+    [[0.028, 0.032, 0.040], [0.068, 0.075, 0.088], [0.128, 0.138, 0.156]],
+];
+
+#[inline(never)]
+fn proc_ramp_i(ri: usize, t: f32) -> [f32; 3] {
+    let r = PROC_RAMPS[ri];
+    proc_ramp3(r[0], r[1], r[2], t)
+}
+
+#[inline(never)]
+fn proc_setup(p: V3, seed: Real, scale: Real, salt: u32) -> (u32, f32, [f32; 3]) {
+    let s0 = ((seed.to_f32() * 131.0).floor() as i32 as u32) ^ salt;
+    let sc = scale.to_f32().max(1e-3);
+    (s0, sc, proc_f3(p, sc))
+}
+
+#[inline(never)]
+fn proc_aa(fp: Real, sc: f32, k: f32) -> f32 {
+    proc_sat(1.25 - fp.to_f32().max(0.0) * sc * k)
+}
+
 #[inline(never)]
 fn eval_proc3d_granite_cpu(p: V3, n: V3, seed: Real, scale: Real, strength: Real, fp: Real) -> (V3, V3, Real, f32) {
-    let s0 = ((seed.to_f32() * 131.0).floor() as i32 as u32) ^ 0x51A7_E31D;
-    let sc = scale.to_f32().max(1e-3);
-    let ps = [p.x.to_f32() * sc, p.y.to_f32() * sc, p.z.to_f32() * sc];
+    let (s0, sc, ps) = proc_setup(p, seed, scale, 0x51A7_E31D);
     let pw = proc_warp3(ps, 0.16, 1.9, 0.048, 6.2, s0);
-    let micro_w = proc_vnoise3([ps[0] * 22.0, ps[1] * 22.0, ps[2] * 22.0], s0.wrapping_add(61));
+    let micro_w = proc_vnoise3s(ps, 22.0, s0.wrapping_add(61));
 
     let sd_len = (0.12f32 * 0.12 + 0.08 * 0.08 + 0.989 * 0.989).sqrt();
     let sdir = [0.12 / sd_len, -0.08 / sd_len, 0.989 / sd_len];
     let z_bed = pw[0] * sdir[0] + pw[1] * sdir[1] + pw[2] * sdir[2] + (micro_w[0] - 0.5) * 0.042;
 
-    let mfbm = proc_fbm3([pw[0] * 2.4, pw[1] * 2.4, pw[2] * 2.4], 3, 2.05, 0.52, s0.wrapping_add(19), false);
+    let mfbm = proc_fbm3s(pw, 2.4, 3, 2.05, 0.52, s0.wrapping_add(19), false);
     let strata_n = proc_fbm3([pw[0] * 1.8, pw[1] * 1.8, z_bed * 7.2], 3, 2.05, 0.55, s0.wrapping_add(43), false);
-    let ridge_m = proc_fbm3([pw[0] * 6.5, pw[1] * 6.5, pw[2] * 6.5], 4, 2.12, 0.52, s0.wrapping_add(211), true);
+    let ridge_m = proc_fbm3s(pw, 6.5, 4, 2.12, 0.52, s0.wrapping_add(211), true);
 
-    let f_warp = proc_warp3(pw, 0.12, 5.5, 0.032, 15.0, s0.wrapping_add(89));
-    let fz_bed = f_warp[0] * sdir[0] + f_warp[1] * sdir[1] + f_warp[2] * sdir[2];
-    let (_, v1_e, _, v1_g) = proc_voronoi3([f_warp[0] * 3.8, f_warp[1] * 3.8, fz_bed * 9.5], 0.92, s0.wrapping_add(71));
+    let fw1 = proc_vnoise3s(pw, 9.5, s0.wrapping_add(89));
+    let fw2 = proc_vnoise3([pw[0] * 21.0 + 7.3, pw[1] * 21.0 + 19.1, pw[2] * 21.0 + 3.7], s0.wrapping_add(137));
+    let fp_v = [
+        pw[0] + fw1[1] * 0.032 + (fw1[0] - 0.5) * 0.18,
+        pw[1] + fw1[2] * 0.032 + (fw2[0] - 0.5) * 0.18,
+        pw[2] + fw1[3] * 0.032 + ((fw1[0] + fw2[0]) * 0.5 - 0.5) * 0.18,
+    ];
+    let fz_bed = fp_v[0] * sdir[0] + fp_v[1] * sdir[1] + fp_v[2] * sdir[2];
+    let (_, v1_e, _, v1_g) = proc_voronoi3([fp_v[0] * 3.8, fp_v[1] * 3.8, fz_bed * 9.5], 0.92, s0.wrapping_add(71));
     let crack = (1.0 - proc_ss(0.0, 0.040, v1_e)) * proc_ss(0.45, 0.75, mfbm[0] * 0.65 + ridge_m[0] * 0.35);
 
     let strata_brk = (v1_e - 0.25) * 0.55 + (micro_w[0] - 0.5) * 0.45;
     let bed_ledge = proc_ss(-0.82, 0.82, ((z_bed * 6.5 + mfbm[0] * 2.6 + strata_brk) * 6.2831853).sin());
     let bed_seam = proc_ss(0.78, 0.96, (strata_n[0] * 2.0 - 1.0).abs()) * proc_ss(0.35, 0.75, mfbm[0]) * proc_ss(0.02, 0.16, v1_e);
 
-    let crevice = (crack * 0.68 + bed_seam * 0.40 + (1.0 - ridge_m[0]) * 0.25).clamp(0.0, 1.0);
+    let crevice = proc_sat(crack * 0.68 + bed_seam * 0.40 + (1.0 - ridge_m[0]) * 0.25);
     let ao = 1.0 - crevice * 0.50;
 
-    let fp_sc = fp.to_f32().max(0.0) * sc;
-    let (aa1, aa2, aa3) = ((1.25 - fp_sc * 95.0).clamp(0.0, 1.0), (1.25 - fp_sc * 260.0).clamp(0.0, 1.0), (1.25 - fp_sc * 640.0).clamp(0.0, 1.0));
-    let g1 = proc_vnoise3([ps[0] * 72.0, ps[1] * 72.0, ps[2] * 72.0], s0.wrapping_add(307));
-    let g2 = proc_vnoise3([ps[0] * 195.0, ps[1] * 195.0, ps[2] * 195.0], s0.wrapping_add(409));
-    let g3 = proc_vnoise3([ps[0] * 480.0, ps[1] * 480.0, ps[2] * 480.0], s0.wrapping_add(521));
-
-    let speck = (g1[0] - 0.5) * 0.34 * aa1 + (g2[0] - 0.5) * 0.42 * aa2 + (g3[0] - 0.5) * 0.36 * aa3;
-    let quartz = proc_ss(0.65, 0.83, g2[0] * 0.45 + g3[0] * 0.55) * aa2;
-    let biotite = proc_ss(0.67, 0.85, (1.0 - g2[0]) * 0.45 + (1.0 - g3[0]) * 0.55) * aa2;
-
-    let mt = (mfbm[0] * 0.48 + ridge_m[0] * 0.34 + bed_ledge * 0.18).clamp(0.0, 1.0);
-    let base_v = if mt < 0.5 {
-        vf(0.068, 0.064, 0.058).lerp(vf(0.145, 0.138, 0.126), rl((mt * 2.0) as f64))
-    } else {
-        vf(0.145, 0.138, 0.126).lerp(vf(0.245, 0.234, 0.214), rl(((mt - 0.5) * 2.0) as f64))
-    };
-    let spk = (1.0 + speck * 0.65) as f64;
-    let col = v3(base_v.x * ((0.95 + 0.09 * bed_ledge) as f64 * spk), base_v.y * ((0.97 + 0.03 * bed_ledge) as f64 * spk), base_v.z * ((1.02 - 0.07 * bed_ledge) as f64 * spk))
-        .lerp(vf(0.395, 0.382, 0.358), rl((quartz * 0.52) as f64))
-        .lerp(vf(0.024, 0.022, 0.020), rl((biotite * 0.58) as f64))
-        .mul(rl(ao as f64))
-        .lerp(vf(0.034, 0.032, 0.029), rl((crack * 0.46 + bed_seam * 0.24) as f64));
-    let col = v3(fmax(col.x, rl(0.006)), fmax(col.y, rl(0.006)), fmax(col.z, rl(0.006)));
-
-    let (ck, m1, m2, m3, mw) = (crack * 0.12, 72.0 * 0.0026 * aa1, 195.0 * 0.0015 * aa2, 480.0 * 0.00080 * aa3, 22.0 * 0.0022);
-    let g = [
-        strata_n[1] * 1.8 * 0.026 + micro_w[1] * mw + ridge_m[1] * (6.5 * 0.028) + v1_g[0] * 3.8 * ck + g1[1] * m1 + g2[1] * m2 + g3[1] * m3,
-        strata_n[2] * 1.8 * 0.026 + micro_w[2] * mw + ridge_m[2] * (6.5 * 0.028) + v1_g[1] * 3.8 * ck + g1[2] * m1 + g2[2] * m2 + g3[2] * m3,
-        strata_n[3] * 6.2 * 0.026 + micro_w[3] * mw + ridge_m[3] * (6.5 * 0.028) + v1_g[2] * 9.5 * ck + g1[3] * m1 + g2[3] * m2 + g3[3] * m3,
+    let ck = crack * 0.12;
+    let mut g = [strata_n[1] * 0.0468 + v1_g[0] * 3.8 * ck, strata_n[2] * 0.0468 + v1_g[1] * 3.8 * ck, strata_n[3] * 0.1612 + v1_g[2] * 9.5 * ck];
+    proc_gadd(&mut g, micro_w, 22.0 * 0.0022);
+    proc_gadd(&mut g, ridge_m, 6.5 * 0.028);
+    let mut speck = 0.0f32;
+    let mut gv = [0.0f32; 3];
+    let mut aa2 = 0.0f32;
+    const GR_P: [(f32, f32, u32, f32, f32); 3] = [
+        (72.0, 95.0, 307, 0.34, 72.0 * 0.0026),
+        (195.0, 260.0, 409, 0.42, 195.0 * 0.0015),
+        (480.0, 640.0, 521, 0.36, 480.0 * 0.00080),
     ];
-    let rough = (0.87 + 0.04 * (1.0 - quartz) + 0.05 * crevice + speck * 0.03).clamp(0.84, 0.96);
+    for i in 0..3 {
+        let (fr, ak, sd, sw, gw) = GR_P[i];
+        let aa = proc_aa(fp, sc, ak);
+        let gn = proc_vnoise3s(ps, fr, s0.wrapping_add(sd));
+        speck += (gn[0] - 0.5) * sw * aa;
+        gv[i] = gn[0];
+        if i == 1 { aa2 = aa; }
+        proc_gadd(&mut g, gn, gw * aa);
+    }
+    let quartz = proc_ss(0.65, 0.83, gv[1] * 0.45 + gv[2] * 0.55) * aa2;
+    let biotite = proc_ss(0.67, 0.85, (1.0 - gv[1]) * 0.45 + (1.0 - gv[2]) * 0.55) * aa2;
+
+    let mt = proc_sat(mfbm[0] * 0.48 + ridge_m[0] * 0.34 + bed_ledge * 0.18);
+    let b = proc_ramp_i(0, mt);
+    let spk = 1.0 + speck * 0.65;
+    let mut c = [b[0] * (0.95 + 0.09 * bed_ledge) * spk, b[1] * (0.97 + 0.03 * bed_ledge) * spk, b[2] * (1.02 - 0.07 * bed_ledge) * spk];
+    c = proc_mix3(c, [0.395, 0.382, 0.358], quartz * 0.52);
+    c = proc_mix3(c, [0.024, 0.022, 0.020], biotite * 0.58);
+    c = proc_mix3(proc_scl3(c, ao), [0.034, 0.032, 0.029], crack * 0.46 + bed_seam * 0.24);
+    let col = proc_to_v3(c, 0.006);
+    let rough = proc_clp(0.87 + 0.04 * (1.0 - quartz) + 0.05 * crevice + speck * 0.03, 0.84, 0.96);
     (col, proc_perturb(n, g, strength), rl(rough as f64), ao)
 }
 
 #[inline(never)]
+fn proc_vnoise3s(p: [f32; 3], k: f32, seed: u32) -> [f32; 4] {
+    proc_vnoise3([p[0] * k, p[1] * k, p[2] * k], seed)
+}
+
+#[inline(never)]
+fn proc_fbm3s(p: [f32; 3], k: f32, oct: u32, lac: f32, gain: f32, seed: u32, ridged: bool) -> [f32; 4] {
+    proc_fbm3([p[0] * k, p[1] * k, p[2] * k], oct, lac, gain, seed, ridged)
+}
+
+#[inline(never)]
+fn proc_mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+#[inline(never)]
+fn proc_ramp3(c0: [f32; 3], c1: [f32; 3], c2: [f32; 3], t: f32) -> [f32; 3] {
+    if t < 0.5 { proc_mix3(c0, c1, t * 2.0) } else { proc_mix3(c1, c2, (t - 0.5) * 2.0) }
+}
+
+#[inline(never)]
+fn proc_to_v3(c: [f32; 3], lo: f32) -> V3 {
+    vf(c[0].max(lo) as f64, c[1].max(lo) as f64, c[2].max(lo) as f64)
+}
+
+#[inline(never)]
+fn proc_scl3(c: [f32; 3], s: f32) -> [f32; 3] {
+    [c[0] * s, c[1] * s, c[2] * s]
+}
+
+#[inline(never)]
 fn eval_proc3d_soil_cpu(p: V3, n: V3, seed: Real, scale: Real, strength: Real, fp: Real) -> (V3, V3, Real, f32) {
-    let s0 = ((seed.to_f32() * 131.0).floor() as i32 as u32) ^ 0x3D71_C9A5;
-    let sc = scale.to_f32().max(1e-3);
-    let ps = [p.x.to_f32() * sc, p.y.to_f32() * sc, p.z.to_f32() * sc];
+    let (s0, sc, ps) = proc_setup(p, seed, scale, 0x3D71_C9A5);
     let pw = proc_warp3(ps, 0.22, 0.85, 0.06, 2.8, s0);
-    let m1 = proc_fbm3([pw[0] * 0.85, pw[1] * 0.85, pw[2] * 0.85], 3, 2.07, 0.52, s0.wrapping_add(17), false);
-    let m2 = proc_fbm3([pw[0] * 3.6, pw[1] * 3.6, pw[2] * 3.6], 3, 2.11, 0.54, s0.wrapping_add(53), false);
-    let fp_sc = fp.to_f32().max(0.0) * sc;
-    let (aa1, aa2) = ((1.25 - fp_sc * 55.0).clamp(0.0, 1.0), (1.25 - fp_sc * 220.0).clamp(0.0, 1.0));
+    let m1 = proc_fbm3s(pw, 0.85, 3, 2.07, 0.52, s0.wrapping_add(17), false);
+    let m2 = proc_fbm3s(pw, 3.6, 3, 2.11, 0.54, s0.wrapping_add(53), false);
+    let (aa1, aa2) = (proc_aa(fp, sc, 55.0), proc_aa(fp, sc, 220.0));
     let (v1_f1, v1_e, v1_id, v1_g) = proc_voronoi3([ps[0] * 22.0 + pw[0] * 0.5, ps[1] * 22.0 + pw[1] * 0.5, ps[2] * 22.0 + pw[2] * 0.5], 0.90, s0.wrapping_add(101));
     let p1_pres = proc_ss(0.46, 0.58, v1_id);
     let peb1 = proc_ss(0.05, 0.16, v1_e) * proc_ss(0.50, 0.20, v1_f1) * p1_pres;
     let (v2_f1, v2_e, v2_id, v2_g) = proc_voronoi3([ps[0] * 68.0, ps[1] * 68.0, ps[2] * 68.0], 0.92, s0.wrapping_add(173));
-    let p2_pres = proc_ss(0.38, 0.52, v2_id);
-    let peb2 = proc_ss(0.04, 0.14, v2_e) * proc_ss(0.50, 0.18, v2_f1) * p2_pres * aa1;
-    let sand = proc_vnoise3([ps[0] * 210.0, ps[1] * 210.0, ps[2] * 210.0], s0.wrapping_add(257));
+    let peb2 = proc_ss(0.04, 0.14, v2_e) * proc_ss(0.50, 0.18, v2_f1) * proc_ss(0.38, 0.52, v2_id) * aa1;
+    let sand = proc_vnoise3s(ps, 210.0, s0.wrapping_add(257));
 
-    let st = (m1[0] * 0.58 + m2[0] * 0.42).clamp(0.0, 1.0);
-    let base = if st < 0.5 {
-        vf(0.055, 0.043, 0.030).lerp(vf(0.132, 0.102, 0.068), rl((st * 2.0) as f64))
-    } else {
-        vf(0.132, 0.102, 0.068).lerp(vf(0.228, 0.184, 0.130), rl(((st - 0.5) * 2.0) as f64))
-    };
-    let p1c = vf(0.085, 0.080, 0.072).lerp(vf(0.305, 0.282, 0.248), rl((v1_id * 7.31).fract() as f64));
-    let p2c = vf(0.105, 0.098, 0.088).lerp(vf(0.325, 0.302, 0.268), rl((v2_id * 11.17).fract() as f64));
+    let st = proc_sat(m1[0] * 0.58 + m2[0] * 0.42);
+    let mut c = proc_scl3(proc_ramp_i(1, st), 1.0 + (sand[0] - 0.5) * 0.28 * aa2);
+    let p1c = proc_mix3([0.085, 0.080, 0.072], [0.305, 0.282, 0.248], (v1_id * 7.31).fract());
+    let p2c = proc_mix3([0.105, 0.098, 0.088], [0.325, 0.302, 0.268], (v2_id * 11.17).fract());
     let peb_rim = proc_ss(0.62, 0.32, v1_f1) * (1.0 - peb1) * p1_pres;
-    let ao = (1.0 - peb_rim * 0.44 - (1.0 - m2[0]) * 0.18).clamp(0.0, 1.0);
-    let col = base.mul(rl((1.0 + (sand[0] - 0.5) * 0.28 * aa2) as f64))
-        .lerp(p1c, rl((peb1 * 0.94) as f64))
-        .lerp(p2c, rl((peb2 * (1.0 - peb1 * 0.7) * 0.86) as f64))
-        .mul(rl(ao as f64));
-    let col = v3(fmax(col.x, rl(0.006)), fmax(col.y, rl(0.006)), fmax(col.z, rl(0.006)));
-    let (sa, k1, k2) = (210.0 * 0.0016 * aa2, peb1 * 0.65, peb2 * 0.38);
-    let g = [
-        m1[1] * (0.85 * 0.028) + m2[1] * (3.6 * 0.026) + v1_g[0] * k1 + v2_g[0] * k2 + sand[1] * sa,
-        m1[2] * (0.85 * 0.028) + m2[2] * (3.6 * 0.026) + v1_g[1] * k1 + v2_g[1] * k2 + sand[2] * sa,
-        m1[3] * (0.85 * 0.028) + m2[3] * (3.6 * 0.026) + v1_g[2] * k1 + v2_g[2] * k2 + sand[3] * sa,
-    ];
-    let rough = (0.94 - peb1 * 0.08 - peb2 * 0.04 + (sand[0] - 0.5) * 0.04).clamp(0.84, 0.98);
-    let out_ao = (ao * 0.65 + peb1.max(peb2 * 0.6) * 0.35).clamp(0.0, 1.0);
+    let ao = proc_sat(1.0 - peb_rim * 0.44 - (1.0 - m2[0]) * 0.18);
+    c = proc_mix3(c, p1c, peb1 * 0.94);
+    c = proc_mix3(c, p2c, peb2 * (1.0 - peb1 * 0.7) * 0.86);
+    let col = proc_to_v3(proc_scl3(c, ao), 0.006);
+    let mut g = [0.0f32; 3];
+    proc_gadd(&mut g, m1, 0.85 * 0.028);
+    proc_gadd(&mut g, m2, 3.6 * 0.026);
+    proc_gadd3(&mut g, v1_g, peb1 * 0.65);
+    proc_gadd3(&mut g, v2_g, peb2 * 0.38);
+    proc_gadd(&mut g, sand, 210.0 * 0.0016 * aa2);
+    let rough = proc_clp(0.94 - peb1 * 0.08 - peb2 * 0.04 + (sand[0] - 0.5) * 0.04, 0.84, 0.98);
+    let out_ao = proc_sat(ao * 0.65 + peb1.max(peb2 * 0.6) * 0.35);
     (col, proc_perturb(n, g, strength), rl(rough as f64), out_ao)
 }
+
+const PROC_SHELL_COLS: [[[f32; 3]; 4]; 3] = [
+    [[0.042, 0.062, 0.015], [0.125, 0.168, 0.036], [0.242, 0.262, 0.068], [0.228, 0.188, 0.062]],
+    [[0.044, 0.074, 0.016], [0.128, 0.186, 0.036], [0.248, 0.268, 0.064], [0.315, 0.228, 0.068]],
+    [[0.054, 0.070, 0.024], [0.118, 0.142, 0.046], [0.212, 0.204, 0.076], [0.265, 0.198, 0.082]],
+];
 
 #[inline(never)]
 fn eval_shell_cpu(
     p: V3, n: V3, d: V3, base_alb: V3, base_n: V3, base_r: Real,
-    cov: f32, prm: [f32; 5], cols: [V3; 4], dry_mix: f32, fp: Real, seed: u32,
+    cov: f32, prm: [f32; 4], col_i: usize, dry_mix: f32, fp: Real, seed: u32,
 ) -> (V3, V3, Real) {
     if cov <= 0.02 {
         return (base_alb, base_n, base_r);
     }
+    let cols = PROC_SHELL_COLS[col_i];
     let (shell_h, sfreq, cfreq, bend) = (prm[0], prm[1], prm[2], prm[3]);
     let dn = d.dot(n).to_f32();
     let ndv = (-dn).max(0.18);
@@ -1557,40 +1639,37 @@ fn eval_shell_cpu(
         let k = 1.85 / sl;
         sx *= k; sy *= k; sz *= k;
     }
-    let far = ((fp.to_f32() * sfreq - 0.65) * 0.9).clamp(0.0, 1.0);
-    let avg_c = cols[1].lerp(cols[3], rl((dry_mix * 0.45) as f64)).mul(rl((0.52 + 0.42 * cov) as f64));
+    let far = proc_sat((fp.to_f32() * sfreq - 0.85) * 0.85);
+    let ba = proc_f3(base_alb, 1.0);
+    let avg_c = proc_scl3(proc_mix3(cols[1], cols[3], dry_mix * 0.45), 0.52 + 0.42 * cov);
     if far >= 0.99 {
-        return (base_alb.lerp(avg_c, rl(cov as f64)), base_n.lerp(n, rl((cov * 0.6) as f64)).norm(), base_r + (rl(0.90) - base_r) * rl(cov as f64));
+        return (proc_to_v3(proc_mix3(ba, avg_c, cov), 0.005), proc_nlerp(base_n, n, cov * 0.6), base_r + (rl(0.90) - base_r) * rl(cov as f64));
     }
-    let (px, py, pz) = (p.x.to_f32(), p.y.to_f32(), p.z.to_f32());
-    let cn = proc_vnoise3([px * cfreq, py * cfreq, pz * cfreq], seed.wrapping_add(29));
+    let pv = proc_f3(p, 1.0);
+    let cn = proc_vnoise3s(pv, cfreq, seed.wrapping_add(29));
     let (bx, by) = ((cn[0] - 0.5) * bend * shell_h, (cn[1] - 0.5) * bend * shell_h);
-    let wn = proc_vnoise3([px * cfreq * 2.4, py * cfreq * 2.4, pz * cfreq * 2.4], seed.wrapping_add(41));
+    let wn = proc_vnoise3s(pv, cfreq * 2.4, seed.wrapping_add(41));
     let (wx, wy) = ((wn[0] - 0.5) * 1.45, (wn[1] - 0.5) * 1.45);
     let (mut hit, mut hh, mut hid, mut hox, mut hoy) = (false, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    let jh = (proc_hash31((px * 4096.0).floor() as i32, (py * 4096.0).floor() as i32, (pz * 4096.0).floor() as i32, seed.wrapping_add(61)) - 0.5) * (1.0 / 16.0);
+    let jh = (proc_hash31((pv[0] * 4096.0).floor() as i32, (pv[1] * 4096.0).floor() as i32, (pv[2] * 4096.0).floor() as i32, seed.wrapping_add(61)) - 0.5) * (1.0 / 16.0);
     for i in 0..16 {
-        let h = (1.0 - (i as f32 + 0.5) * (1.0 / 16.0) + jh).clamp(0.0, 1.0);
-        let ux = (px - sx * (h * shell_h) + bx * (h * h)) * sfreq + wx;
-        let uy = (py - sy * (h * shell_h) + by * (h * h)) * sfreq + wy;
+        let h = proc_sat(1.0 - (i as f32 + 0.5) * (1.0 / 16.0) + jh);
+        let ux = (pv[0] - sx * (h * shell_h) + bx * (h * h)) * sfreq + wx;
+        let uy = (pv[1] - sy * (h * shell_h) + by * (h * h)) * sfreq + wy;
         let (bfx, bfy) = ((ux - 0.5).floor() as i32, (uy - 0.5).floor() as i32);
         let (mut bd, mut bid, mut box_, mut boy_) = (10.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for oy in 0..2 {
-            for ox in 0..2 {
-                let (cx, cy) = (bfx + ox, bfy + oy);
-                let rnd = proc_hash3(cx, cy, 0, seed.wrapping_add(7));
-                let (dlx, dly) = (ux - (cx as f32 + 0.10 + 0.80 * rnd[0]), uy - (cy as f32 + 0.10 + 0.80 * rnd[1]));
-                let ang = rnd[2] * 6.2831853;
-                let (ca, sa) = (ang.cos(), ang.sin());
-                let (rx, ry) = (dlx * ca + dly * sa, (-dlx * sa + dly * ca) * 2.15);
-                let d2 = rx * rx + ry * ry;
-                if d2 < bd {
-                    bd = d2; bid = rnd[2]; box_ = dlx; boy_ = dly;
-                }
-            }
+        for o in 0..4i32 {
+            let (cx, cy) = (bfx + (o & 1), bfy + (o >> 1));
+            let rnd = proc_hash3(cx, cy, 0, seed.wrapping_add(7));
+            let (dlx, dly) = (ux - (cx as f32 + 0.10 + 0.80 * rnd[0]), uy - (cy as f32 + 0.10 + 0.80 * rnd[1]));
+            let ang = rnd[2] * 6.2831853;
+            let (ca, sa) = (ang.cos(), ang.sin());
+            let (rx, ry) = (dlx * ca + dly * sa, (-dlx * sa + dly * ca) * 2.45);
+            let d2 = rx * rx + ry * ry;
+            if d2 < bd { bd = d2; bid = rnd[2]; box_ = dlx; boy_ = dly; }
         }
-        let hmax = cov * (0.24 + 0.76 * bid);
-        let rtip = (0.30 + 0.16 * (bid * 13.7).fract()) * (1.0 - h * 0.84);
+        let hmax = cov * (0.26 + 0.74 * bid);
+        let rtip = (0.30 + 0.15 * (bid * 13.7).fract()) * (1.0 - h * 0.86);
         if h <= hmax && bd < rtip * rtip {
             let inv_r = 1.0 / rtip.max(1e-3);
             hit = true; hh = h; hid = bid; hox = box_ * inv_r; hoy = boy_ * inv_r;
@@ -1599,63 +1678,145 @@ fn eval_shell_cpu(
     }
     let _ = sz;
     if hit {
-        let rao = 0.16 + 0.84 * hh.powf(1.4);
+        let rao = 0.14 + 0.86 * hh.powf(1.45);
         let dry = proc_ss(1.0 - dry_mix, 1.0, (hid * 5.31).fract());
-        let mut fc = if hh < 0.5 { cols[0].lerp(cols[1], rl((hh * 2.0) as f64)) } else { cols[1].lerp(cols[2], rl(((hh - 0.5) * 2.0) as f64)) };
-        fc = fc.lerp(cols[3], rl((dry * (0.45 + 0.55 * hh)) as f64));
-        fc = base_alb.mul(rl(0.85)).lerp(fc, rl(proc_ss(0.0, 0.30, hh) as f64));
-        let sss = hh.powf(1.8) * (0.20 + 0.65 * (1.0 - ndv).clamp(0.0, 1.0));
-        fc = fc.mul(rl(rao as f64)).add(cols[2].mul(rl((sss * 0.28) as f64)));
-        let mut sn = n.add(vf((hox * 0.42) as f64, (hoy * 0.42) as f64, 0.0)).norm();
+        let mut fc = proc_ramp3(cols[0], cols[1], cols[2], hh);
+        fc = proc_mix3(fc, cols[3], dry * (0.45 + 0.55 * hh));
+        fc = proc_mix3(proc_scl3(ba, 0.85), fc, proc_ss(0.0, 0.30, hh));
+        let sss = hh.powf(1.8) * (0.22 + 0.68 * proc_sat(1.0 - ndv)) * 0.34;
+        fc = [fc[0] * rao + cols[2][0] * sss, fc[1] * rao + cols[2][1] * sss, fc[2] * rao + cols[2][2] * sss];
+        let mut sn = n.add(vf((hox * 0.40) as f64, (hoy * 0.40) as f64, 0.0)).norm();
         if far > 0.0 {
-            fc = fc.lerp(base_alb.lerp(avg_c, rl(cov as f64)), rl(far as f64));
-            sn = sn.lerp(n, rl(far as f64)).norm();
+            fc = proc_mix3(fc, proc_mix3(ba, avg_c, cov), far);
+            sn = proc_nlerp(sn, n, far);
         }
-        let fc = v3(fmax(fc.x, rl(0.005)), fmax(fc.y, rl(0.005)), fmax(fc.z, rl(0.005)));
-        (fc, sn, rl((0.92 - 0.14 * hh * 0.6) as f64))
+        (proc_to_v3(fc, 0.005), sn, rl((0.92 - 0.14 * hh * 0.6) as f64))
     } else {
         (base_alb.mul(rl((1.0 - 0.54 * cov) as f64)), base_n, base_r)
     }
 }
 
 #[inline(never)]
+fn eval_proc3d_rock_biome_cpu(alpine: bool, p: V3, n: V3, seed: Real, scale: Real, strength: Real, fp: Real) -> (V3, V3, Real) {
+    let (s0, sc, ps) = proc_setup(p, seed, scale, if alpine { 0x9F14_D36B } else { 0x7C2E_85B1 });
+    let pw = if alpine { proc_warp3(ps, 0.22, 2.1, 0.065, 6.8, s0) } else { proc_warp3(ps, 0.18, 1.8, 0.055, 5.8, s0) };
+    let mac = proc_fbm3s(pw, if alpine { 2.8 } else { 2.2 }, 3, 2.06, if alpine { 0.54 } else { 0.53 }, s0.wrapping_add(if alpine { 23 } else { 19 }), false);
+    let rdg = proc_fbm3s(pw, if alpine { 6.2 } else { 5.8 }, 4, if alpine { 2.14 } else { 2.12 }, if alpine { 0.54 } else { 0.52 }, s0.wrapping_add(if alpine { 79 } else { 67 }), true);
+    let vp = if alpine {
+        let fl = (0.26 * 0.26 + 0.18 * 0.18 + 0.948 * 0.948f32).sqrt();
+        [pw[0] * 3.6, pw[1] * 3.6, (pw[0] * 0.26 - pw[1] * 0.18 + pw[2] * 0.948) / fl * 9.0]
+    } else {
+        [ps[0] * 22.0 + pw[0] * 0.45, ps[1] * 22.0 + pw[1] * 0.45, ps[2] * 22.0 + pw[2] * 0.45]
+    };
+    let (vf1, ve, vid, vg) = proc_voronoi3(vp, if alpine { 0.92 } else { 0.94 }, s0.wrapping_add(if alpine { 131 } else { 163 }));
+    let gr = proc_vnoise3s(ps, if alpine { 185.0 } else { 160.0 }, s0.wrapping_add(if alpine { 241 } else { 229 }));
+    let aa = proc_aa(fp, sc, if alpine { 200.0 } else { 180.0 });
+    let nz = n.z.to_f32();
+    if !alpine {
+        let zb = pw[2] + 0.09 * pw[0] - 0.06 * pw[1];
+        let bed = proc_ss(-0.75, 0.75, ((zb * 7.2 + mac[0] * 2.4 + ve * 0.35) * 6.2831853).sin());
+        let crk = proc_ss(0.68, 0.94, 1.0 - rdg[0]) * proc_ss(0.28, 0.72, mac[0]);
+        let shd = proc_ss(0.04, 0.14, ve) * proc_ss(0.46, 0.16, vf1) * proc_ss(0.42, 0.58, vid);
+        let crv = proc_sat(crk * 0.72 + (1.0 - rdg[0]) * 0.34);
+        let rt = proc_sat(mac[0] * 0.46 + rdg[0] * 0.34 + bed * 0.20);
+        let dm = proc_sat(proc_ss(0.58, 0.90, nz) * (0.45 + 0.45 * (1.0 - rdg[0])) + crv * 0.50 * proc_ss(0.25, 0.65, nz) - 0.24);
+        let dw = proc_hlerp(proc_sat(rdg[0] * 0.75 + shd * 0.55), proc_sat(mac[0] * 0.65 + 0.25), dm, 0.20);
+        let mut c = proc_scl3(proc_ramp_i(2, rt), 1.0 - crv * 0.48);
+        c = proc_mix3(c, proc_mix3([0.12, 0.11, 0.095], [0.31, 0.285, 0.245], (vid * 7.7).fract()), shd * 0.78);
+        c = proc_mix3(c, [0.048, 0.044, 0.038], crk * 0.42);
+        c = proc_mix3(c, proc_scl3([0.235, 0.210, 0.172], 0.88 + 0.24 * gr[0]), dw * 0.82);
+        let mut g = [0.0f32; 3];
+        proc_gadd(&mut g, rdg, 0.2088);
+        proc_gadd3(&mut g, vg, shd * 0.60);
+        proc_gadd(&mut g, gr, 160.0 * 0.0014 * aa);
+        return (proc_to_v3(c, 0.005), proc_perturb(n, g, strength * rl((1.0 - 0.38 * dw) as f64)), rl(proc_clp(0.90 + 0.05 * dw + 0.03 * crv - shd * 0.03, 0.86, 0.97) as f64));
+    }
+    let frost_n = proc_vnoise3s(ps, 46.0, s0.wrapping_add(313))[0];
+    let crk = (1.0 - proc_ss(0.0, 0.042, ve)) * proc_ss(0.40, 0.78, mac[0] * 0.6 + rdg[0] * 0.4);
+    let gul = proc_ss(0.34, 0.84, 1.0 - rdg[0]);
+    let crv = proc_sat(gul * 0.76 + crk * 0.46);
+    let rt = proc_sat(mac[0] * 0.45 + rdg[0] * 0.40 + proc_ss(0.04, 0.24, ve) * 0.15);
+    let rc = proc_scl3(proc_ramp_i(3, rt), (0.88 + 0.24 * gr[0]) * (1.0 - crv * 0.52));
+    let gr_edge = (frost_n - 0.5) * 0.36 + (gr[0] - 0.5) * 0.24;
+    let s_raw = proc_sat(gul * 0.78 + crk * 0.52 + (1.0 - mac[0]) * 0.22 - 0.14) * proc_ss(0.28, 0.66, nz)
+        + proc_ss(0.62, 0.88, nz) * proc_sat(gul * 0.58 + (1.0 - rdg[0]) * 0.34 + mac[0] * 0.24 - 0.26);
+    let frost_w = proc_ss(0.24, 0.68, s_raw + gr_edge) * 0.56;
+    let pack_w = proc_ss(0.50, 0.84, s_raw + gr_edge * 0.65);
+    let sw = proc_sat(frost_w.max(pack_w)) * proc_ss(0.26, 0.44, nz);
+    let sc_col = proc_mix3([0.56, 0.64, 0.76], [0.84, 0.88, 0.93], proc_sat(0.35 + 0.40 * frost_n + 0.35 * gr[0]));
+    let kc = crk * 0.12;
+    let mut g = [vg[0] * 3.6 * kc, vg[1] * 3.6 * kc, vg[2] * 9.0 * kc];
+    proc_gadd(&mut g, rdg, 0.1984);
+    proc_gadd(&mut g, gr, 185.0 * 0.0014 * aa);
+    let nr = proc_perturb(n, g, strength);
+    let mut gs = [0.0f32; 3];
+    proc_gadd(&mut gs, gr, 185.0 * 0.0009 * aa);
+    proc_gadd(&mut gs, mac, 0.0392);
+    let ns = proc_perturb(n, gs, strength * rl(0.65));
+    let rr = proc_clp(0.90 + 0.05 * crv + (gr[0] - 0.5) * 0.04, 0.88, 0.96);
+    let rs = proc_clp(0.85 + 0.06 * gr[0], 0.84, 0.92);
+    (proc_to_v3(proc_mix3(rc, sc_col, sw), 0.005), proc_nlerp(nr, ns, sw), rl((rr + (rs - rr) * sw) as f64))
+}
+
+#[inline(never)]
 fn eval_proc3d_layer_cpu(sk: u8, p: V3, n: V3, d: V3, seed: Real, scale: Real, strength: Real, fp: Real) -> (V3, V3, Real) {
-    let sc = scale.to_f32().max(1e-3);
-    if sk == SH_PROC_SOIL_GRAVEL {
-        let (a, nn, r, _) = eval_proc3d_soil_cpu(p, n, seed, scale, strength, fp);
+    if sk == SH_PROC_DRY_CRATER || sk == SH_PROC_ALPINE_SNOW_ROCK {
+        return eval_proc3d_rock_biome_cpu(sk == SH_PROC_ALPINE_SNOW_ROCK, p, n, seed, scale, strength, fp);
+    }
+    let (mut a, mut nn, mut r, ao) = if sk == SH_PROC_SOIL_GRAVEL || sk == SH_PROC_MEADOW_TURF || sk == SH_PROC_DIRT_ROAD {
+        eval_proc3d_soil_cpu(p, n, seed, scale, strength, fp)
+    } else {
+        eval_proc3d_granite_cpu(p, n, seed, scale, strength, fp)
+    };
+    if sk <= SH_PROC_SOIL_GRAVEL {
         return (a, nn, r);
     }
-    if sk == SH_PROC_GRANITE_MOSS {
-        let (a, nn, r, ao) = eval_proc3d_granite_cpu(p, n, seed, scale, strength, fp);
-        let slope = proc_ss(0.62, 0.84, n.z.to_f32());
-        if slope <= 0.001 {
-            return (a, nn, r);
-        }
-        let s0 = ((seed.to_f32() * 131.0).floor() as i32 as u32) ^ 0x6B4A_91F3;
-        let cl = proc_fbm3([p.x.to_f32() * sc * 4.2, p.y.to_f32() * sc * 4.2, p.z.to_f32() * sc * 4.2], 3, 2.08, 0.52, s0.wrapping_add(701), false);
-        let raw = slope * (cl[0] * 1.05 + ((1.0 - ao) * 1.8).clamp(0.0, 1.0) * 0.55 - 0.05).clamp(0.0, 1.0);
-        let cov = proc_hlerp(((ao - 0.45) * 1.45).clamp(0.0, 1.0), (cl[0] * 0.95 + 0.22).clamp(0.0, 1.0), raw, 0.22) * slope;
-        let cols = [vf(0.038, 0.044, 0.020), vf(0.095, 0.110, 0.042), vf(0.175, 0.168, 0.082), vf(0.165, 0.135, 0.068)];
-        return eval_shell_cpu(p, n, d, a, nn, r, cov, [0.012, 175.0 * sc, 9.5 * sc, 0.28, 0.0], cols, 0.30, fp, s0.wrapping_add(911));
-    }
-    if sk == SH_PROC_MEADOW_TURF {
-        let (a, nn, r, ao) = eval_proc3d_soil_cpu(p, n, seed, scale, strength, fp);
-        let slope = proc_ss(0.45, 0.72, n.z.to_f32());
-        if slope <= 0.001 {
-            return (a, nn, r);
-        }
-        let s0 = ((seed.to_f32() * 131.0).floor() as i32 as u32) ^ 0x2E8F_5B1D;
-        let ps = [p.x.to_f32() * sc, p.y.to_f32() * sc, p.z.to_f32() * sc];
+    let (sb, sc, ps) = proc_setup(p, seed, scale, 0);
+    let nz = n.z.to_f32();
+    let (cov, prm, col_i, dm, sh_seed) = if sk == SH_PROC_GRANITE_MOSS {
+        let slope = proc_ss(0.62, 0.84, nz);
+        if slope <= 0.001 { return (a, nn, r); }
+        let s0 = sb ^ 0x6B4A_91F3;
+        let cl = proc_fbm3s(ps, 4.2, 3, 2.08, 0.52, s0.wrapping_add(701), false);
+        let raw = slope * proc_sat(cl[0] * 1.05 + proc_sat((1.0 - ao) * 1.8) * 0.55 - 0.05);
+        let cov = proc_hlerp(proc_sat((ao - 0.45) * 1.45), proc_sat(cl[0] * 1.05 + 0.30), raw, 0.20) * slope;
+        (cov, [0.030, 420.0 * sc, 12.0 * sc, 0.34], 0usize, 0.26, s0.wrapping_add(911))
+    } else if sk == SH_PROC_MEADOW_TURF {
+        let slope = proc_ss(0.45, 0.72, nz);
+        if slope <= 0.001 { return (a, nn, r); }
+        let s0 = sb ^ 0x2E8F_5B1D;
         let pw = proc_warp3(ps, 0.28, 1.3, 0.09, 3.8, s0.wrapping_add(801));
-        let (clf1, _, _, _) = proc_voronoi3([pw[0] * 2.6, pw[1] * 2.6, pw[2] * 2.6], 0.90, s0.wrapping_add(811));
-        let mac = proc_fbm3([pw[0] * 1.15, pw[1] * 1.15, pw[2] * 1.15], 3, 2.05, 0.54, s0.wrapping_add(853), false);
-        let tm = slope * (mac[0] * 1.15 + (1.0 - clf1) * 0.38 - 0.18).clamp(0.0, 1.0);
-        let cov = proc_hlerp((1.0 - ao + 0.25).clamp(0.0, 1.0), (mac[0] * 0.7 + 0.35).clamp(0.0, 1.0), tm, 0.24) * slope;
-        let cols = [vf(0.058, 0.078, 0.028), vf(0.122, 0.145, 0.054), vf(0.205, 0.195, 0.092), vf(0.228, 0.175, 0.080)];
-        return eval_shell_cpu(p, n, d, a, nn, r, cov, [0.032, 92.0 * sc, 4.5 * sc, 0.95, 0.0], cols, 0.38, fp, s0.wrapping_add(977));
-    }
-    let (a, nn, r, _) = eval_proc3d_granite_cpu(p, n, seed, scale, strength, fp);
-    (a, nn, r)
+        let (clf1, _, clid, _) = proc_voronoi3([pw[0] * 2.6, pw[1] * 2.6, pw[2] * 2.6], 0.90, s0.wrapping_add(811));
+        let mac = proc_fbm3s(pw, 1.15, 3, 2.05, 0.54, s0.wrapping_add(853), false);
+        let tm = slope * proc_sat(mac[0] * 1.25 + (1.0 - clf1) * 0.52 * proc_ss(0.08, 0.30, clid) + 0.14);
+        let cov = proc_clp(proc_hlerp(proc_sat(1.0 - ao + 0.10), proc_sat(mac[0] * 0.70 + 0.56), tm, 0.22), 0.22, 0.96) * slope;
+        let dm = proc_clp(0.28 + 0.40 * proc_ss(0.30, 0.76, clid), 0.24, 0.68);
+        (cov, [0.052, 260.0 * sc, 5.2 * sc, 1.10], 1usize, dm, s0.wrapping_add(977))
+    } else {
+        let s0 = sb ^ 0x4A93_C1E7;
+        let wr = proc_vnoise3([ps[0] * 0.65, ps[1] * 0.45, ps[2] * 0.65], s0.wrapping_add(11));
+        let we = proc_fbm3s(ps, 2.2, 3, 2.10, 0.54, s0.wrapping_add(37), false);
+        let xc = ps[0] + (wr[0] - 0.5) * 0.38;
+        let ax = xc.abs();
+        let dr = (ax - 0.56) / 0.21;
+        let rut = (-dr * dr).exp();
+        let crown = proc_ss(0.38, 0.14, ax);
+        let verge = proc_ss(0.84, 1.32, ax + (we[0] - 0.5) * 0.42);
+        let drag = proc_vnoise3([xc * 18.0, ps[1] * 2.6, ps[2] * 8.0], s0.wrapping_add(67));
+        let grv = proc_ss(0.58, 0.88, ao) * proc_sat(1.0 - rut * 0.78) * (1.0 - verge * 0.65);
+        let mut c = proc_f3(a, 1.0);
+        c = proc_mix3(c, proc_scl3([0.245, 0.195, 0.132], 0.88 + 0.24 * we[0]), (1.0 - verge) * (0.62 - grv * 0.35));
+        c = proc_mix3(c, proc_scl3([0.165, 0.128, 0.086], 0.90 + 0.20 * drag[0]), rut * 0.58);
+        a = proc_to_v3(c, 0.005);
+        let (sgn, kr) = (if xc >= 0.0 { 1.0 } else { -1.0 }, rut * 0.06);
+        nn = proc_perturb(nn, [sgn * (ax - 0.56) * rut * 1.45 + drag[1] * kr, drag[2] * kr, drag[3] * kr], strength);
+        r = rl(proc_clp((0.93 - 0.06 * rut) - grv * 0.02 + (we[0] - 0.5) * 0.04, 0.86, 0.96) as f64);
+        let slope = proc_ss(0.50, 0.76, nz);
+        let gm = slope * proc_sat((crown * proc_ss(0.36, 0.68, we[0]) * 0.72).max(verge));
+        let cov = proc_hlerp(proc_sat(grv * 0.8 + 0.25), proc_sat(we[0] * 0.75 + 0.30), gm, 0.22) * slope;
+        (cov, [0.036, 220.0 * sc, 5.5 * sc, 0.90], 2usize, 0.44, s0.wrapping_add(211))
+    };
+    eval_shell_cpu(p, n, d, a, nn, r, cov, prm, col_i, dm, fp, sh_seed)
 }
 
 #[inline(never)]

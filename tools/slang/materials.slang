@@ -21,6 +21,9 @@ public static const uint SH_PROC_GRANITE = 13u;
 public static const uint SH_PROC_SOIL_GRAVEL = 14u;
 public static const uint SH_PROC_GRANITE_MOSS = 15u;
 public static const uint SH_PROC_MEADOW_TURF = 16u;
+public static const uint SH_PROC_DIRT_ROAD = 17u;
+public static const uint SH_PROC_DRY_CRATER = 18u;
+public static const uint SH_PROC_ALPINE_SNOW_ROCK = 19u;
 
 public float mat_hash(int64_t x, int64_t y, int64_t z) {
     uint64_t h = (uint64_t(x) * 73856093ull) ^ (uint64_t(y) * 19349663ull) ^ (uint64_t(z) * 83492791ull);
@@ -306,7 +309,7 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     float3 local = pw - m.tex.xyz;
     float proc_alpha = 1.0f;
     bool proc_feather = (kind == SH_PLUMAGE || kind == SH_DOWN);
-    if (kind >= SH_PROC_GRANITE && kind <= SH_PROC_MEADOW_TURF) {
+    if (kind >= SH_PROC_GRANITE && kind <= SH_PROC_ALPINE_SNOW_ROCK) {
         Proc3DOut pr = eval_proc3d_layer(kind, local, n, d, m.pattern.z, m.secondary.w, m.pattern.y, fp);
         o_mat.base = pr.albedo * m.color.xyz;
         o_mat.rough = pr.roughness;

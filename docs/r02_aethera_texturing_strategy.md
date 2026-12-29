@@ -93,3 +93,49 @@ python3 /tmp/bob-runs/r02-materials/export_pbr_maps.py .
 #      toktx --t2 --encode uastc --genmipmap --zcmp 18 --normal_mode        ${m}_normal.ktx2 ${m}/normal.png
 #      toktx --t2 --encode uastc --genmipmap --zcmp 18 --assign_oetf linear ${m}_aorh.ktx2   ${m}/aorh.png
 ```
+
+---
+
+## 5. v2: Shaders Procedurais 3D em Slang (0 PNG, Resolucao Infinita)
+
+Com o Micro-Avanco 3, os **5 biomas oficiais do mapa R02** passam a existir tambem como **shaders procedurais 3D canonicos em Slang** em [`tools/slang/proc_layers.slang`](../tools/slang/proc_layers.slang), eliminando completamente a dependencia de texturas 2D (`0 PNG`, `0 MB` de VRAM de textura para terreno, resolucao infinita em close-up extremo de 20–30 cm e zero seams/tiling em 400 × 400 m).
+
+### 5.1 Os 5 Biomas R02 em Slang (`proc_layers.slang`)
+
+| `proc3d` (Bob `.pipe`) | Enum (`sk`) | Funcao Slang (`proc_layers.slang`) | Caracteristicas 3D (0 PNG) | Roughness |
+| --- | ---: | --- | --- | --- |
+| `"dirt_road"` | `17` | `eval_proc3d_dirt_road_ex` | Solo seco bege-ocre fosco, 2 sulcos longitudinais compactados, faixa central elevada com relva via `eval_shell_groundcover`, cascalho angular 3D Voronoi nas bordas/centro e transicao organica para o prado | `0.86 – 0.96` |
+| `"meadow_turf"` | `16` | `eval_proc3d_meadow_turf_ex` | Solo/cascalho 3D + clumping Voronoi misturando verde-oliva dessaturado, palha seca dourada e solo exposto + raymarched Shell Texturing fino/denso (`~2.5×` densidade, 3–6 cm) com Root AO, Ground Color Blend e Backlit SSS | `0.78 – 0.96` |
+| `"granite_moss"` | `15` | `eval_proc3d_granite_moss_ex` | Granito estratificado 3D (quartzo/feldspato/biotita + fraturas Voronoi F2-F1) + musgo seco verde-oliva/amarelado via `eval_shell_groundcover` estritamente limitado por `N.z > 0.62` + cavidade + `height_lerp` (ZERO musgo em parede vertical) | `0.80 – 0.96` |
+| `"dry_crater"` | `18` | `eval_proc3d_dry_crater_ex` | Degraus/paredes estratificadas cinza-bege com fraturas ridged + lascas angulares 3D Voronoi + poeira/cascalho bege-claro acumulado nas depressoes/planos via `height_lerp` + `slope` (100% seco, ZERO brilho molhado) | `0.86 – 0.97` |
+| `"alpine_snow_rock"` | `19` | `eval_proc3d_alpine_snow_rock_ex` | Rocha ardosia/grafite escura fria 100% fosca com clivagem/cristas afiadas + neve branca/azulada granulosa acumulada EXCLUSIVAMENTE em fendas, calhas e planos superiores (`height_lerp` + cavidade + `slope`; ZERO manchas em parede vertical) | `0.84 – 0.96` |
+
+### 5.2 Como Plugar Direto no Aethera (Vulkan SPIR-V / DX12 DXIL)
+
+Os tres modulos Slang do Bob sao **autocontidos (MIT, zero dependencias externas)** e compilam 1:1 via `slangc` para **Metal MSL** (macOS), **Vulkan SPIR-V** (`-target spirv -profile spirv_1_5`) e **DX12 DXIL** (`-target dxil -profile sm_6_5`):
+
+1. **Materiais 3D (`tools/slang/proc_layers.slang`)**:
+   - Importar `import proc_layers;` no fragment/compute shader de terreno do Aethera.
+   - Passar posicao local/world-space `p` (`float3`), normal geometrica `N` (`float3`, Z-up), raio de visao `d` (`float3`), `seed`, `scale`, `strength` e pegada de pixel `fp` (`length(fwidth(p))` no rasterizador / cone width no raytracer — ativa anti-aliasing automatico de micro-cristais e shell distance fade).
+   - Chamar `Proc3DOut pr = eval_proc3d_layer(kind, p, N, d, seed, scale, strength, fp);` (ou misturar 2 biomas com `height_lerp(h_a, h_b, splat_w, contrast)` usando o splatmap de 4 canais do chunk).
+   - Conectar `pr.albedo`, `pr.normal`, `pr.roughness` e `pr.ao` direto no G-Buffer / PBR BRDF do Aethera (`metallic = 0.0`, `dielectric F0 = 0.04`).
+2. **Ceu Fisico (`tools/slang/sky_physical.slang`)**:
+   - Importar `import sky_physical;` no pass de skybox/IBL do Aethera.
+   - Avaliar `eval_physical_sky(dir, sun_dir, sun_intensity)` (Rayleigh + Mie + disco solar + fill frio hemisferico + warm ground bounce) para iluminacao atmosferica 1:1 com os renders de referencia do Bob.
+3. **Tonemapping AgX (`tools/slang/finish_common.slang` — `finish_agx`)**:
+   - Aplicar `finish_agx(linear_hdr)` no post-process pass do Aethera antes da conversao sRGB/swapchain.
+   - Preserva dessaturacao filmica natural em altas luzes (neve alpina, sol rasante, quartzo) sem clip de canal ou contraste plastico.
+
+### 5.3 Compilacao Cross-Platform no Pipeline do Aethera
+```sh
+# Vulkan (SPIR-V 1.5 — Linux / Windows / Android)
+slangc aethera_terrain.slang -I tools/slang -target spirv -profile spirv_1_5 -entry fs_terrain -stage fragment -o terrain.spv
+
+# DirectX 12 (DXIL SM 6.5 — Windows)
+slangc aethera_terrain.slang -I tools/slang -target dxil -profile sm_6_5 -entry fs_terrain -stage fragment -o terrain.dxil
+
+# Metal (MSL — macOS / iOS)
+slangc aethera_terrain.slang -I tools/slang -target metal -entry fs_terrain -stage fragment -o terrain.metal
+```
+
+> **Custo VRAM (v2 Slang puro)**: **`0 MB`** de texturas de terreno (contra `14–20 MB` na v1 baked), mantendo paridade 1:1 CPU/GPU entre Bob e Aethera e permitindo combinar v2 puro em close-up/hero com bake opcional v1 apenas em GPUs mobile low-end.

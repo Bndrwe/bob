@@ -1,0 +1,145 @@
+# Micro-Avanco 3: All 5 Official R02 Biomes 100% in 3D Procedural Slang (0 PNG, Infinite Resolution)
+# Uses stdlib/geo/rock_strata.pipe + sky_physical.slang + filmic AgX + proc3d:
+#   dirt_road, meadow_turf, granite_moss, dry_crater, alpine_snow_rock
+# Views:
+#   --set view=0  00_hero_5biomes.png      (Overview integrating all 5 biomes with physical sky + AgX)
+#   --set view=1  01_dirt_road.png         (Close-up: 2 wheel ruts + grassy crown + 3D gravel + meadow verge)
+#   --set view=2  02_meadow_turf.png       (Close-up: fine dense shell olive grass + golden dry straw + soil)
+#   --set view=3  03_granite_moss.png      (Close-up: 3D granite + rich olive shell moss ONLY on horizontal ledges)
+#   --set view=4  04_dry_crater.png        (Close-up: stratified dry crater ledges + 3D angular shards + dust)
+#   --set view=5  05_alpine_snow_rock.png  (Close-up: dark matte alpine slate + granular snow ONLY in crevices)
+# check: meadow_ground dirt_road_strip granite_outcrop crater_basin crater_rim_a alpine_crag
+include("stdlib/geo/rock_strata.pipe")
+
+view = 0
+
+# 1. Undulating highland meadow floor (cleanly recessed under road/crater zones so ZERO Z-fighting)
+def _gnd_z(x, y) = (
+  0.032
+  + 0.036 * sin(x * 0.62 + 0.4) * cos(y * 0.58 - 0.3)
+  + 0.014 * sin(x * 1.7 - y * 1.5 + 1.1)
+  + 0.006 * cos(x * 3.4 + y * 3.0)
+  + (0.35 * max(0.0, (y - 4.2) / 11.0) * max(0.0, (y - 4.2) / 11.0))
+  - 0.032 * max(0.0, 1.0 - abs(x + 1.10) / 1.65) * max(0.0, 1.0 - max(0.0, abs(y - 1.5) - 5.2) / 1.4)
+  - 0.140 * max(0.0, 1.0 - sqrt((x - 1.85) * (x - 1.85) + (y - 1.05) * (y - 1.05)) / 1.45)
+)
+
+meadow_ground = sheet(
+  [
+    [
+      (-14.0 + ui * 0.875, -8.0 + vj * 0.75, _gnd_z(-14.0 + ui * 0.875, -8.0 + vj * 0.75))
+      for ui in range(33)
+    ]
+    for vj in range(33)
+  ],
+  t=0.06
+) | smooth(32) | mat("r02_meadow", proc3d="meadow_turf", scale=1.0, strength=0.90, seed=23)
+
+# 2. Dry dirt/gravel track with subtle physical 2-rut contour + raised central crown, zero Z-fighting
+def _road_z(u, y) = (
+  0.042
+  + 0.034 * sin((-1.10 + u) * 0.62 + 0.4) * cos(y * 0.58 - 0.3)
+  + 0.012 * sin((-1.10 + u) * 1.7 - y * 1.5 + 1.1)
+  + 0.016 * max(0.0, 1.0 - (abs(u) / 1.75) * (abs(u) / 1.75))
+  - 0.015 * max(0.0, 1.0 - ((abs(u) - 0.56) / 0.24) * ((abs(u) - 0.56) / 0.24))
+  - 0.048 * max(0.0, (abs(u) - 1.18) / 0.68)
+)
+
+dirt_road_strip = sheet(
+  [
+    [
+      (-1.10 + (-1.85 + ui * 0.148), -5.0 + vj * 0.42, _road_z(-1.85 + ui * 0.148, -5.0 + vj * 0.42))
+      for ui in range(26)
+    ]
+    for vj in range(33)
+  ],
+  t=0.05
+) | smooth(30) | mat("r02_dirt_road", proc3d="dirt_road", scale=1.0, strength=0.92, seed=31)
+
+# 3. Stratified granite outcrop with rich olive dry moss ONLY on horizontal ledges/crevices
+granite_outcrop = rock_outcrop(seed=47, strata=4, scale=1.05, talus=14)
+  | rot(0, 0, -14)
+  | move(-2.05, 1.35, -0.02)
+  | mat("r02_granite_moss", proc3d="granite_moss", scale=1.18, strength=0.90, seed=17)
+
+# 4. Organic rugged dry stratified crater basin + fractured rim outcrops + angular talus (100% dry matte)
+def _crater_z(dx, dy, _r=sqrt(dx * dx + dy * dy)) = (
+  0.036
+  + 0.022 * sin(dx * 2.1 + dy * 1.8) + 0.014 * cos(dx * 4.3 - dy * 3.9)
+  - 0.055 * max(0.0, 1.0 - (_r / 0.82) * (_r / 0.82))
+  + (0.095 + 0.032 * sin(dx * 3.4 - dy * 2.2) + 0.022 * cos(dx * 5.2 + dy * 4.1))
+    * max(0.0, 1.0 - abs(_r - 0.94) / 0.42)
+  - 0.12 * max(0.0, (_r - 1.18) / 0.34)
+)
+
+crater_basin = sheet(
+  [
+    [
+      (1.85 + (-1.45 + ui * 0.121), 1.05 + (-1.45 + vj * 0.121), _crater_z(-1.45 + ui * 0.121, -1.45 + vj * 0.121))
+      for ui in range(25)
+    ]
+    for vj in range(25)
+  ],
+  t=0.05
+) | displace("ridged", amp=0.024, scale=3.2, seed=53, octaves=3) | smooth(24) | move(0, 0, 0.035) | mat("r02_crater_floor", proc3d="dry_crater", scale=1.15, strength=0.92, seed=53)
+
+crater_rim_a = rock_outcrop(seed=63, strata=4, scale=0.86, talus=12)
+  | rot(0, 0, 22)
+  | move(2.10, 1.65, -0.02)
+  | mat("r02_crater_rim_a", proc3d="dry_crater", scale=1.15, strength=0.92, seed=53)
+
+crater_rim_b = rock_outcrop(seed=29, strata=3, scale=0.64, talus=10)
+  | rot(0, 0, -48)
+  | move(1.22, 0.56, -0.02)
+  | mat("r02_crater_rim_b", proc3d="dry_crater", scale=1.18, strength=0.90, seed=59)
+
+crater_rim_c = rock_outcrop(seed=73, strata=3, scale=0.56, talus=8)
+  | rot(0, 0, 118)
+  | move(2.58, 0.78, -0.02)
+  | mat("r02_crater_rim_c", proc3d="dry_crater", scale=1.16, strength=0.92, seed=67)
+
+# 5. Dark matte alpine slate crag with granular snow EXCLUSIVELY in crevices & upper ledges
+alpine_crag = rock_outcrop(seed=83, strata=5, scale=1.55, talus=14)
+  | scale(1.0, 0.90, 1.38)
+  | rot(0, 0, -18)
+  | move(0.45, 4.10, -0.03)
+  | mat("r02_alpine_crag", proc3d="alpine_snow_rock", scale=1.05, strength=0.92, seed=71)
+
+alpine_flank = rock_outcrop(seed=19, strata=4, scale=1.16, talus=8)
+  | scale(1.0, 0.92, 1.24)
+  | rot(0, 0, 32)
+  | move(-1.45, 4.65, -0.03)
+  | mat("r02_alpine_flank", proc3d="alpine_snow_rock", scale=1.08, strength=0.92, seed=79)
+
+# Physical sky (sky_physical.slang) + low raking warm sun + cool hemisphere fill
+ground(color="#3d382b", color2="#29251d", roughness=0.96, shader="noise", scale=14, bump=0.55)
+world(physical=2.1, sun=(-0.80, -0.46, 0.30), strength=0.60, fog=0.015, fog_color=(0.72, 0.77, 0.84), fog_height=16)
+light("area", at=(-4.8, -3.2, 2.15), look=(0.15, 1.4, 0.30), size=(0.95, 0.95), power=520, color="#ffe8c8")
+light("area", at=(4.2, -2.4, 3.10), look=(0.15, 1.4, 0.30), size=(3.0, 2.5), power=125, color="#bfd6ff")
+
+_cam_at = (
+  (-1.05, -2.25, 0.58) if view == 1 else
+  (0.95, -1.85, 0.24)  if view == 2 else
+  (-1.48, 0.12, 0.56)  if view == 3 else
+  (0.75, -0.20, 0.65)  if view == 4 else
+  (-0.15, 2.15, 0.92)  if view == 5 else
+  (-0.55, -3.45, 1.42)
+)
+_cam_look = (
+  (-1.10, -0.35, 0.05) if view == 1 else
+  (1.05, -0.90, 0.04)  if view == 2 else
+  (-2.05, 1.30, 0.30)  if view == 3 else
+  (1.88, 1.15, 0.20)   if view == 4 else
+  (0.45, 3.95, 0.62)   if view == 5 else
+  (0.15, 1.55, 0.36)
+)
+_fov = (
+  36 if view == 1 else
+  32 if view == 2 else
+  30 if view == 3 else
+  32 if view == 4 else
+  32 if view == 5 else
+  42
+)
+camera(_cam_at, _cam_look, fov=_fov)
+render(size=(960, 540), spp=32, denoise=true, tonemap="agx", round=0)
