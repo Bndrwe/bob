@@ -195,8 +195,17 @@ mesh; each level turns every face into one quad per corner (4 per face on a quad
 `icosphere(r, subdiv)` does the same for a sphere.
 
 `bob eval --json` reports `faces` (polygon count) for every part. `--full` adds `verts`, `tris`
-and `surface_area`. The text report prints `V=` (vertices) and `F=` (faces). `bob inspect` on an
-STL counts triangles, because STL stores triangles.
+and `surface_area`. The text report prints `V=` (vertices) and `F=` (faces).
+
+`bob inspect` checks the mesh as `load()` would use it, without changing the file. If joining
+nearby vertices (welding) removes faces, the text also gives the face count before welding.
+`bob inspect --json` adds `before_weld` to each part. Its `verts` and `faces` count entries
+after decoding and placing that part. Its `tolerance` is the merge distance in the same units
+as the bounds. The outer counts, volume and `watertight` describe the result after welding.
+
+A box in binary STL can have 36 vertex entries but only eight corners. Joining repeated entries
+is normal. Losing faces can mean a small feature collapsed. STL faces are triangles, as are
+GLB strips and fans after decoding. OBJ polygons count as faces, not triangles.
 
 ## Can Bob import `.blend` files? What about OBJ and STL?
 

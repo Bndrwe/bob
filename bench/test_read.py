@@ -125,6 +125,24 @@ class Read(unittest.TestCase):
             self.assertEqual(run.returncode, 1)
             self.assertIn(message, run.stderr)
 
+    def test_counts_before_welding(self):
+        doc, data = gltf([{"name": "thin", "mesh": 0, "scale": [1, 1, 1e-7]},
+                          {"name": "solid", "mesh": 0}], scene=(0, 1))
+        original = glb(doc, data)
+        parts = self.inspect("two.glb", original)
+        thin, solid = parts["thin"], parts["solid"]
+        self.assertEqual((thin["verts"], thin["faces"], solid["faces"]), (4, 4, 12))
+        for part, diagonal in [(thin, (5 + 9e-14) ** 0.5), (solid, 14 ** 0.5)]:
+            self.assertIn("before_weld", part)
+            before = part["before_weld"]
+            self.assertEqual((before["verts"], before["faces"]), (8, 12))
+            self.assertAlmostEqual(before["tolerance"], 1e-6 * diagonal, delta=1e-14)
+        path = self.dir / "two.glb"
+        lines = self.bob("inspect", path).stdout.splitlines()
+        self.assertIn("12 faces before weld", lines[0])
+        self.assertNotIn("before weld", lines[1])
+        self.assertEqual(path.read_bytes(), original)
+
     def test_glb_strips_fans_and_plain_corners(self):
         # A tetrahedron as a strip: 0 1 2 3 0 1.
         spots = [(0, 0, 0), (0, 1, 0), (1, 0, 0), (0, 0, 1)]
