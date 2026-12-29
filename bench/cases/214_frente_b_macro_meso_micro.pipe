@@ -1,0 +1,78 @@
+# Frente B: Macro -> Meso -> Micro PBR AAA (Band-Limiting by fp + Specular AA + SurfaceContext)
+# Uses stdlib/geo/rock_strata.pipe + sky_physical.slang + AgX + proc3d weathering/moisture/strata_angle
+# Views:
+#   --set view=0  01_dist_30cm_closeup.png              (30cm close-up: sharp micro-grain, pores, fractures)
+#   --set view=1  02_dist_5m_vs_40m_bandlimit.png       (5m foreground + 40m cliff: zero aliasing via fp band-limit)
+#   --set view=2  03_param_cascade_dry_weathered_wet.png (3 identical outcrops: dry | weathered | wet)
+# check: outcrop_dry outcrop_weathered outcrop_wet far_cliff_a far_cliff_b
+include("stdlib/geo/rock_strata.pipe")
+
+view = 2
+
+# 1. Grounded highland terrain extending smoothly to the horizon (zero rectangular edge)
+def _gnd_z(x, y) = (
+  0.015
+  + 0.028 * sin(x * 0.35 + 0.3) * cos(y * 0.28 - 0.2)
+  + 0.012 * sin(x * 1.1 - y * 0.9)
+  + 1.6 * max(0.0, (y - 18.0) / 36.0) * max(0.0, (y - 18.0) / 36.0)
+)
+
+terrain_floor = sheet(
+  [
+    [
+      (-55.0 + ui * 4.583, -12.0 + vj * 3.0, _gnd_z(-55.0 + ui * 4.583, -12.0 + vj * 3.0))
+      for ui in range(25)
+    ]
+    for vj in range(25)
+  ],
+  t=0.08
+) | smooth(28) | mat("floor_soil", proc3d="soil_gravel", scale=1.0, strength=0.88, seed=19, weathering=0.35, moisture=0.15)
+
+# 2. Three identical rock outcrops side-by-side demonstrating the SurfaceContext cascade
+_hero_rock = rock_outcrop(seed=42, strata=4, scale=1.05, talus=10) | rot(0, 0, -10)
+
+outcrop_dry = _hero_rock
+  | move(-1.75, 0.0, -0.02)
+  | mat("rock_dry", proc3d="granite", scale=1.25, strength=0.90, seed=42, weathering=0.10, moisture=0.00, strata_angle=8)
+
+outcrop_weathered = _hero_rock
+  | move(0.0, 0.0, -0.02)
+  | mat("rock_weathered", proc3d="granite", scale=1.25, strength=0.90, seed=42, weathering=0.80, moisture=0.20, strata_angle=8)
+
+outcrop_wet = _hero_rock
+  | move(1.75, 0.0, -0.02)
+  | mat("rock_wet", proc3d="granite", scale=1.25, strength=0.90, seed=42, weathering=0.80, moisture=0.85, strata_angle=8)
+
+# 3. Distant 40m stratified rock cliffs (tests band-limiting + Specular AA at 40m distance)
+far_cliff_a = rock_outcrop(seed=61, strata=5, scale=1.0, talus=6)
+  | scale(6.8, 4.6, 6.2)
+  | rot(0, 0, -18)
+  | move(-5.2, 35.0, 0.25)
+  | mat("cliff_a", proc3d="granite", scale=1.05, strength=0.90, seed=61, weathering=0.55, moisture=0.12, strata_angle=12)
+
+far_cliff_b = rock_outcrop(seed=73, strata=5, scale=1.0, talus=6)
+  | scale(7.4, 5.0, 7.4)
+  | rot(0, 0, 22)
+  | move(4.8, 36.5, 0.30)
+  | mat("cliff_b", proc3d="granite", scale=1.05, strength=0.90, seed=73, weathering=0.60, moisture=0.18, strata_angle=12)
+
+# Physical sky + low raking warm sun + cool hemisphere sky fill
+ground(color="#3d372b", color2="#28241d", roughness=0.96, shader="noise", scale=12, bump=0.50)
+world(physical=2.0, sun=(-0.78, -0.48, 0.36), strength=0.62, fog=0.008, fog_color=(0.74, 0.79, 0.86), fog_height=22)
+light("area", at=(-4.8, -3.5, 2.4), look=(0.0, 0.2, 0.35), size=(1.1, 1.1), power=540, color="#ffe7c4")
+light("area", at=(4.4, -2.6, 3.2), look=(0.0, 0.2, 0.35), size=(3.2, 2.6), power=135, color="#bfd6ff")
+
+_cam_at = (
+  (0.08, -0.88, 0.44) if view == 0 else
+  (0.0, -5.2, 1.85) if view == 1 else
+  (0.0, -3.55, 1.12)
+)
+_cam_look = (
+  (0.02, -0.25, 0.35) if view == 0 else
+  (0.0, 12.0, 1.55) if view == 1 else
+  (0.0, 0.05, 0.32)
+)
+_cam_fov = 38 if view == 0 else (40 if view == 1 else 42)
+
+camera(_cam_at, _cam_look, fov=_cam_fov)
+render(size=(768, 432), spp=32, bounces=6, denoise=true, tonemap="agx", exposure=0.25, ground=true, round=0)
