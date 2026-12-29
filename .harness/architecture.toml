@@ -1,0 +1,124 @@
+# Declarative architecture & folder rules for harness-kit arch-guard (v0.6.4)
+# Repo: SouzaRodrigo61/bob — Rattle (.rt/.rs), Slang (.slang), .pipe stdlib, isolated research/ PoCs
+
+allowed_top_dirs = [
+  ".agent",
+  ".codemode",
+  ".githooks",
+  ".github",
+  ".harness",
+  "bench",
+  "dist",
+  "docs",
+  "examples",
+  "heap",
+  "kernel",
+  "proofs",
+  "research",
+  "scripts",
+  "skills",
+  "src",
+  "stdlib",
+  "tools",
+]
+
+allowed_root_files = [
+  ".bazelrc",
+  ".bazelversion",
+  ".gitignore",
+  ".harness-kit.toml",
+  "AGENTS.md",
+  "ARCHITECTURE.md",
+  "BUILD.bazel",
+  "CLAUDE.md",
+  "LICENSE",
+  "MODULE.bazel",
+  "README.md",
+  "feature_list.json",
+  "progress.txt",
+]
+
+forbid_globs = [
+  "**/temp_*",
+  "**/*.bak",
+  "**/scratch/**",
+  "**/*.nedo",
+  "**/*.glb",
+  "**/*.gltf",
+  "**/*.fbx",
+  "**/*.blend",
+  "**/*.psd",
+  "**/*.cbm.db",
+]
+
+max_file_loc = 450
+
+allow_large_files = [
+  "bench/blender_bench.py",
+  "bench/fuzz.py",
+  "bench/test_anim.py",
+  "bench/test_hardening.py",
+  "bench/test_live.py",
+  "bench/test_obj_uv.py",
+  "bench/test_shader_nodes.py",
+  "bench/test_unwrap.py",
+  "research/surface-poc/arena/arena.slang",
+  "research/surface-poc/procedural_pom.slang",
+  "research/surface-poc/surface_field.slang",
+  "research/surface-poc/surface_gradient.slang",
+  "research/surface-poc/test_worker_e_morphology.py",
+  "tools/blend_to_slang.py",
+  "tools/blender/bob_import.py",
+  "tools/gpu/bridge.rs",
+  "tools/live/bob-live.py",
+  "tools/mcp/bob-mcp.py",
+  "tools/mcp/test_mcp.py",
+  "tools/metal/shaders/Materials.metal",
+  "tools/metal/shaders/Trace.metal",
+  "tools/metal/view.rs",
+  "tools/native/elementary.rs",
+  "tools/optix/bob_scene.py",
+  "tools/optix/host.cpp",
+  "tools/reel/reel.py",
+  "tools/shader_agent/analyze_ref.py",
+  "tools/slang/materials.slang",
+  "tools/slang/proc_layers.slang",
+]
+
+max_files_per_dir = 25
+
+allow_crowded_dirs = [
+  "bench",
+  "bench/cases",
+  "bench/tasks",
+  "examples",
+  "heap/specs",
+  "src",
+  "tools/optix",
+]
+
+frozen_legacy_dirs = [
+  ".github/workflows",
+]
+
+require_module_deps = true
+
+design_patterns = [
+  "Keep module boundaries acyclic and strictly layered: kernel -> src -> stdlib -> tools -> bench",
+  "Bob core is written in Rattle (src/*.rt, kernel/src/lib.rt) compiled to Rust/Metal/OptiX (.rs/.slang/.metal) using snake_case filenames",
+  "Reusable procedural and architectural libraries live in stdlib/*.pipe as pure declarative .pipe modules",
+  "Experimental PoCs stay isolated under research/ and must never be imported by kernel/, src/, stdlib/, or tools/",
+  "Zero new .github/workflows/ files (release.yml is frozen upstream); enforce gates locally via .githooks/pre-push and harness-kit",
+  "License boundary: 100% MIT / Apache-2.0 / CC0-1.0; zero SMPL/SMPL-X, non-commercial, copyleft, or heavy binary assets in git",
+  "Regenerate src/packed.rt via python3 tools/text/pack.py after any m!() string edit in src/*.rt",
+]
+
+[naming]
+rs = "snake_case"
+rt = "snake_case"
+slang = "snake_case"
+
+[dir_forbid]
+# Upstream release.yml is frozen; forbid ad-hoc workflow files beyond release.yml via frozen_legacy_dirs
+"stdlib" = ["*.rs", "*.rt", "*.py", "*.slang"]
+"kernel" = ["*.py", "*.slang"]
