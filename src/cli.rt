@@ -255,7 +255,7 @@ impl Piece for Jn {
 /// A number for JSON: exact with `.1`, else 4 significant digits written as briefly as they
 /// read back, and nearly zero as 0; a non-finite number is null.
 #[derive(Clone, Copy)]
-struct G(Real, bool);
+pub struct G(pub Real, pub bool);
 
 impl Piece for G {
     #[inline(never)]
