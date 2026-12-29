@@ -2743,19 +2743,19 @@ impl Interp {
                     }
                 }
                 if pass == 0 {
-                    w.still();
+                    w.still(0);
                 }
             }
-            w.joints = std::mem::take(&mut self.joints);
+            let mut joints = std::mem::take(&mut self.joints);
             for x in &self.drops {
                 if !sc.parts.iter().any(|p| sc.shown(&p.0) && named(&p.0, x)) || w.who.len() > 1000 {
                     return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
                 }
             }
-            w.run(end);
+            w.run(&mut joints, end);
             let_go(first);
             self.scene.log.put(cat!(if w.rest { m!("drop: at rest after ") } else { m!("drop: still moving after ") }, Fixed(w.time(), 2), w!(" s")));
-            w.report(&mut self.scene.log);
+            w.report(&mut joints, &mut self.scene.log);
             renew(&mut self.world, Some(w));
         }
         let Some(w) = &mut self.world else { return Ok(()) };
