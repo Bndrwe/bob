@@ -54,6 +54,15 @@ drop(ball, gravity=0, bounce=1, floor=-9)
         self.assertAlmostEqual(math.hypot(x, y), 0.3, delta=0.02)
         self.assertAlmostEqual(math.degrees(math.atan2(y, x)), 171, delta=5)
 
+    def test_a_ball_rolls_on_what_pushes(self):
+        # As on what stands still, and that is near 5/7 of what slides without friction: a ball that rolls is slowed a little.
+        ways = []
+        for word in ("push(table)", ""):
+            paths, _ = film(FILM + "table = box(3,3,0.02,z0=-0.02) | rot(12,0,0)\nball = sphere(0.05,at=(0,1,0.051)) | rot(12,0,0)\n" + word + "\ndrop(ball, density=7800, floor=-9)\n")
+            ways.append(math.dist(at(paths, "ball", 0), at(paths, "ball", 1)))
+        self.assertAlmostEqual(ways[0], ways[1], delta=5e-4)
+        self.assertAlmostEqual(ways[0] / (5 / 7 * G * math.sin(math.radians(12)) / 2), 0.9, delta=0.1)
+
     def test_a_scoop_that_is_hollow_holds(self):
         paths, _ = film(FILM + "cup = box(0.3,0.3,0.2) | shell(0.02) | move(0.4*t,0,0.1)\nb = sphere(0.04,at=(0,0,0.1))\npush(cup)\ndrop(b)\n")
         x, y, z = at(paths, "b", 2)
@@ -81,6 +90,9 @@ inst(box(0.1), name="b", at=[(0.11*(i%3),0.11*(i//3),0.05) for i in range(9)])
 push(p)
 drop("b")
 """
+        self.same(script)
+
+    def same(self, script):
         one = glb(script)[0]
         self.assertEqual(one, glb(script)[0])
         self.assertEqual(one, glb(script.replace("60))", "60), threads=1)"))[0])
@@ -121,6 +133,53 @@ def crossings(xs):
 
 
 class Joints(unittest.TestCase):
+    def test_same_bytes(self):
+        Push().same("""render(frames=20, fps=20, size=(80,60))
+p = cyl(0.1,0.4,axis=x) | move(-0.6+t,0,0.2)
+door = box(0.5,0.04,0.4,at=(0,0.3,0.25))
+b = sphere(0.06,at=(-0.2,0.1,0.3))
+push(p)
+hinge(door, at=(-0.25,0.3,0), limits=(0,90), target=80 if t>0.3 else 10)
+drop(b)
+""")
+
+    def test_wrong_input_is_told(self):
+        for line, want in (("hinge(b)", "hinge, slider: take at="), ("slider(b, limits=(1,2))", "limits=(least, most)"), ('slider("nobody")', "nobody"), ('slider(b, "nobody")', "nobody"),
+                           ("hinge(b, at=(0,0,0), axis=(0,0,0))", "axis must be"), ("hinge(b, at=(0,0,0), sped=2)", "speed"), ("slider()", "no part")):
+            out = json.loads(bob("b = box(1,1,1)\n" + line + "\n").stdout)
+            self.assertFalse(out["ok"], line)
+            self.assertIn(want, out["error"], line)
+
+    def test_a_flipper_strikes_when_it_is_told(self):
+        script = FILM + "f = box(0.2,0.02,0.02,at=(0.1,0,0))\nb = sphere(0.02,at=(0.15,0.09,0))\nhinge(f, at=(0,0,0), limits=(0,50), target=50 if t>=0.5 and t<1 else 0, speed=900)\ndrop(b, gravity=0, floor=-9)\n"
+        paths, out = film(script)
+        a = angles(paths, "f", 2)
+        self.assertLess(max(map(abs, a[:30])), 0.1)
+        self.assertAlmostEqual(a[45], 50, delta=0.3)
+        self.assertAlmostEqual(a[-1], 0, delta=0.3)
+        self.assertAlmostEqual(math.dist(at(paths, "b", 0), at(paths, "b", 0.5)), 0, delta=1e-4)
+        self.assertRegex(out["log"][-1], r"^hinge f: .*hits b at 21\.[0-3] degrees \(0\.5\d* s\)")
+        # Its middle, 31 degrees up, less what its radius and half the flipper take: asin(30 / 175) is 9.9 degrees. At 0.15 m from the pin
+        # 1.2 times as fast as what strikes it, if that is not slowed, and if nothing drives it on, as much less as the ball weighs there.
+        v, i, m = math.radians(900) * 0.15 * 1.2, 0.08 * 0.2**2 / 3, 4 / 3 * math.pi * 0.02**3 * 1000 * 0.15**2
+        got = math.dist(at(paths, "b", 1), at(paths, "b", 0.8)) / 0.2
+        self.assertGreater(got, v * i / (i + m))
+        self.assertLess(got, v)
+
+    def test_a_chain_hangs_together(self):
+        rows = [f"r{i} = box(0.2,0.03,0.03,at=({0.1+0.2*i},{0.04*(i%2)},2))" for i in range(6)]
+        pins = [f"hinge(r{i}{', r%d' % (i - 1) if i else ''}, at=({0.2*i},0,2), axis=y)" for i in range(6)]
+        paths, _ = film(FILM + "\n".join(rows + pins) + "\n")
+        for f in range(120):
+            ends = [[[x + y for x, y in zip(paths[f"r{i}"][0][f], turned(paths[f"r{i}"][1][f], (e, -0.04 * (i % 2), 0)))] for e in (-0.1, 0.1)] for i in range(6)]
+            self.assertLess(math.dist(ends[0][0], (0, 0, 2)), 0.002)
+            for a, b in zip(ends, ends[1:]):
+                self.assertLess(math.dist(a[1], b[0]), 0.002, f)
+
+    def test_a_still_shows_where_it_ends(self):
+        out = json.loads(bob("lid = box(0.4,0.3,0.02,at=(0,0,0.5))\nhinge(lid, at=(0,0.15,0.5), axis=x, limits=(-40,40))\nprint(1)\n").stdout)
+        self.assertRegex(" ".join(out["log"]), r"hinge lid: hits its limit at -?40 degrees .* ends at -?40 degrees")
+
     def test_a_door_hung_sideways_swings_like_a_pendulum(self):
         # A flap 0.5 m long on a pin along its upper edge, let go 10 and 80 degrees from where it hangs. Its period is that of a
         # plate, 2 pi sqrt(I / (m g d)), longer for a wide swing by 1 / agm(1, cos(a / 2)).
