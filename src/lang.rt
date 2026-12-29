@@ -2591,6 +2591,7 @@ impl Interp {
         (self.timed, self.inst) = (true, true);
         let v = a.get(0, w!("parts")).unwrap_or(&Value::None);
         for x in if let Value::List(xs) = v { xs.as_slice() } else { std::slice::from_ref(v) } {
+            calm();
             self.line(self.name_of(x), way);
         }
         Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
@@ -2616,14 +2617,14 @@ impl Interp {
     /// The last way that was noted for the part `name`, one to fall first.
     #[inline(never)]
     fn way(&self, name: &str) -> Option<&fall::Four> {
-        let mut way: Option<&fall::Four> = None;
-        for (x, w) in self.drops.iter().zip(&self.ways) {
+        let mut k = usize::MAX;
+        for i in 0..self.drops.len() {
             calm();
-            if named(name, x) && (fall::falls(w) || !way.is_some_and(|w| fall::falls(w))) {
-                way = Some(w);
+            if named(name, self.drops.at(i)) && (k > i || fall::falls(self.ways.at(i))) {
+                k = i;
             }
         }
-        way
+        self.ways.get(k)
     }
 
     /// hinge(part, to, at=, axis=, ...) and slider(part, to, axis=, ...): notes what joins them.
@@ -2665,55 +2666,53 @@ impl Interp {
         self.loosen(a, &PUSHES)
     }
 
-    /// Whether the part `name` of `sc` is there and pushes.
+    /// Whether the part `name` is there and pushes.
     #[inline(never)]
-    fn pushes(&self, sc: &Scene, name: &str) -> bool {
-        sc.shown(name) && self.way(name).is_some_and(|w| !fall::falls(w))
+    fn pushes(&self, name: &str) -> bool {
+        self.scene.shown(name) && self.way(name).is_some_and(|w| !fall::falls(w))
     }
 
-    /// Runs the script for the first frame and the `n` after it: puts in `poses` where the parts that push are in each, and what the joints are told.
-    /// Gives the scene of the first, as only there all is where it is modelled.
+    /// Runs the script for the first frame and the `n` after it: puts in `poses` where the parts that push are in each. Gives what came of the
+    /// first, as only there all is where it is modelled, with what the joints are told in each.
     #[inline(never)]
-    fn paths(&mut self, prog: &Vec<Stmt>, n: usize, fps: Real, poses: &mut Vec<fall::Four>) -> Result<Box<Scene>, Fail> {
-        let mut first = Scene::boxed();
-        let mut it = Interp::boxed();
-        std::mem::swap(&mut it.assets, &mut self.assets);
-        let mut r = Ok(());
+    fn paths(&mut self, prog: &Vec<Stmt>, n: usize, fps: Real, poses: &mut Vec<fall::Four>) -> Result<Box<Interp>, Fail> {
+        let mut first: Option<Box<Interp>> = None;
         for k in 0..n.up() {
-            it.reset();
+            let mut it = Interp::boxed();
+            std::mem::swap(&mut it.assets, &mut self.assets);
             (it.trial, it.strict, it.keep) = (true, self.strict, self.keep);
             it.pick = if self.scene.clips.is_empty() { 0 } else { self.clip.up() };
             it.time = [rl(k.f64()), rl(n.max(1).f64()), fps];
-            r = it.run(prog);
-            if k == 0 {
-                std::mem::swap(&mut *first, &mut it.scene);
-                std::mem::swap(&mut self.joints, &mut it.joints);
-            } else {
-                for (j, now) in self.joints.iter_mut().zip(it.joints.iter()) {
-                    calm();
-                    j.told.put(*now.told.at(0));
-                }
-            }
-            for (name, m) in &first.parts {
+            let mut r = it.run(prog);
+            std::mem::swap(&mut it.assets, &mut self.assets);
+            let one = first.as_deref().unwrap_or(&it);
+            for (name, m) in &one.scene.parts {
                 calm();
-                if r.is_ok() && self.pushes(&first, name) {
-                    match fall::pose(m, if k == 0 { &first } else { &it.scene }.part(name)) {
+                if r.is_ok() && one.pushes(name) {
+                    match fall::pose(m, it.scene.part(name)) {
                         Some(x) => poses.put(x),
                         None => r = Err(words!(m!("push: what pushes must keep its shape and size, but not so '"), name, '\'')),
                     }
                 }
             }
-            if r.is_err() {
-                if k > 0 && k == n {
-                    // The frame after the last may be past the end of what the script moves.
-                    r = Ok(());
+            if let Err(e) = r {
+                // The frame after the last may be past the end of what the script moves.
+                if k == 0 || k < n {
+                    return Err(e);
                 }
                 break;
             }
+            let Some(one) = &mut first else {
+                first = Some(it);
+                continue;
+            };
+            for (j, now) in one.joints.iter_mut().zip(it.joints.iter()) {
+                calm();
+                j.told.put(*now.told.at(0));
+            }
+            let_go(it);
         }
-        std::mem::swap(&mut it.assets, &mut self.assets);
-        let_go(it);
-        r.map(|_| first)
+        Ok(first.unwrap())
     }
 
     /// Lets the parts fall that drop() named: where they are at the time t, or, in a still, once they lie.
@@ -2730,24 +2729,30 @@ impl Interp {
         if !self.world.as_ref().is_some_and(|w| w.clip == self.clip) {
             let mut poses = Vec::new();
             let frames = if film && self.shifts { n.to_usize() } else { 0 };
-            let first = if self.joints.is_empty() && !self.shifts { None } else { Some(self.paths(prog, frames, fps, &mut poses)?) };
-            let sc = first.as_deref().unwrap_or(&self.scene);
+            let mut joints = Vec::new();
+            let mut first = None;
+            if self.shifts || !self.joints.is_empty() {
+                let mut it = self.paths(prog, frames, fps, &mut poses)?;
+                std::mem::swap(&mut joints, &mut it.joints);
+                first = Some(it);
+            }
+            let it = first.as_deref().unwrap_or(self);
+            let sc = &it.scene;
             let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, sc.parts.len());
             w.clip = self.clip;
             (w.poses, w.frames) = (poses, frames);
             for pass in 0..count(2) {
                 for (name, m) in &sc.parts {
-                    if sc.shown(name) && self.pushes(sc, name) == (pass > 0) {
+                    if sc.shown(name) && it.pushes(name) == (pass > 0) {
                         // The last line that names it counts.
-                        w.add(name, m, self.way(name));
+                        w.add(name, m, it.way(name));
                     }
                 }
                 if pass == 0 {
                     w.still(0);
                 }
             }
-            let mut joints = std::mem::take(&mut self.joints);
-            for x in &self.drops {
+            for x in &it.drops {
                 if !sc.parts.iter().any(|p| sc.shown(&p.0) && named(&p.0, x)) || w.who.len() > 1000 {
                     return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
                 }

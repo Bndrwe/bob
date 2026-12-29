@@ -123,6 +123,8 @@ pub struct Joint {
     pub names: [String; 2],
     who: [usize; 2],
     slides: bool,
+    /// What is far for it to go: the size of the part, or a radian.
+    far: Small,
     /// The way of the pin or rail, two ways across it and a point on it: as at first, and as the first body and the second have them now.
     ways: Four,
     now: [Four; 2],
@@ -140,8 +142,8 @@ pub struct Joint {
     /// The last push of those bounds in this step, and how far the pin has been apart.
     hit: Small,
     gone: Small,
-    /// What it has met, by its owner, and what there is to tell.
-    met: Vec<usize>,
+    /// What it has met, a bit for each owner, the same after 64 of them, and what there is to tell.
+    met: usize,
     said: String,
     /// How hard the motor pushes and the bounds, then what holds it along each of its ways and about each.
     push: [Small; 8],
@@ -484,11 +486,17 @@ impl Joint {
     #[inline(never)]
     pub fn new(names: [String; 2], slides: bool, said: String, told: &[V3; 4]) -> Joint {
         let o = [all(O); 4];
-        Joint { names, who: [0; 2], slides, ways: o, now: [o; 2], off: [o[0]; 2], told: filled(1, lanes(told)), x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: Vec::new(), said, push: [O; 8] }
+        Joint { names, who: [0; 2], slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told: filled(1, lanes(told)), x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, said, push: [O; 8] }
     }
 }
 
 impl Joint {
+    /// Whether it still goes, but for what only trembles.
+    #[inline(never)]
+    fn goes(&self) -> bool {
+        high(self.pace, -self.pace) > self.far * 0.01
+    }
+
     /// Says `x`.
     #[inline(never)]
     fn far(&mut self, x: Small) {
@@ -646,15 +654,13 @@ impl Body {
 
     /// Where the ways and the point `f` are now that were on it at first.
     #[inline(never)]
-    fn has(&self, f: &Four) -> Four {
-        let mut f = *f;
+    fn has(&self, f: &mut Four) {
         f[3] -= self.from;
-        for c in rows(&mut f) {
+        for c in rows(f) {
             calm();
             turn(&self.out, c);
         }
         f[3] += self.out[3];
-        f
     }
 
     /// Leaves it `k` of its spin.
@@ -879,6 +885,9 @@ impl Tumble {
         self.walls.put([[-1e6, -1e6, z, 1.0], [4e6, -1e6, z, 1.0], [-1e6, 4e6, z, 1.0], [0.0; 4]].map(|x| Lane::from_array(x)));
         self.owners.put((w!("the ground").text(), self.walls.len(), 0));
         self.drives = self.movers.len() > 1 || !joints.is_empty();
+        if self.drives {
+            self.bodies.at_mut(self.who.len()).size = 1e30;
+        }
         // Degrees and metres to what is used here.
         let u = small(self.unit);
         for j in joints.iter_mut() {
@@ -909,18 +918,17 @@ impl Tumble {
                 gather(&mut c, &e, &(e * all(-k)));
             }
             b.free = inverse(&c);
-            let heavy = I * 9.81 / high(b.light, light) * if j.slides { I } else { b.size };
-            let far = if j.slides { I } else { DEG };
+            // Newtons, or a times the weight of the lighter one.
+            let heavy = -I * 9.81 / high(b.light, light) / u;
+            let (far, go, push, heavy) = if j.slides { (I, I / u, I / u, heavy) } else { (DEG, DEG, I / u / u, heavy * b.size) };
+            if j.slides {
+                j.far = b.size;
+            }
             for f in j.told.iter_mut() {
                 calm();
+                let k = if parts(f[3])[2] < O { heavy } else { push };
                 f[2] *= all(far);
-                let [mut speed, to, k, _] = parts(f[3]);
-                if j.slides {
-                    speed /= u;
-                }
-                // Newtons, or enough to move the lighter one well.
-                let k = if k < O { -k * heavy / u } else if j.slides { k / u } else { k / u / u };
-                f[3] = Lane::from_array([speed * far, to * far, k, O].map(bare));
+                f[3] *= Lane::from_array([go, far, k, O].map(bare));
             }
         }
         self.keep();
@@ -933,7 +941,8 @@ impl Tumble {
     /// The number of the body that has the part `name`.
     #[inline(never)]
     fn body(&self, name: &str) -> usize {
-        self.who.iter().position(|x| is(x, name)).or(self.owners.iter().find(|x| x.2 > 0 && is(&x.0, name)).map(|x| x.2)).unwrap_or(self.who.len())
+        let n = self.who.len();
+        self.who.iter().position(|x| is(x, name)).unwrap_or_else(|| self.owners.iter().find(|x| is(&x.0, name)).map_or(n, |x| x.2.max(n)))
     }
 
     /// Which owner has the number `id` (see `Touch`), those that fall after all others.
@@ -987,14 +996,11 @@ impl Tumble {
     #[inline(always)]
     fn meet(&self, t: &mut Touch, reach: Small, got: &mut Vec<Touch>) {
         let (x, y) = (self.bodies.at(t.who[0]), self.bodies.at(t.who[1]));
-        // How exact it has to be: for a triangle the size of what it belongs to does not count.
-        let size = if t.id < self.walls.len() {
-            x.size * 0.002
-        } else if self.drives {
-            low(x.size, y.size) * 0.004
-        } else {
-            (x.size + y.size) * 0.002
-        };
+        let mut size = (x.size + y.size) * 0.002;
+        if self.drives {
+            // As the smaller one needs it.
+            size = low(x.size, y.size) * 0.004;
+        }
         let skin = x.skin + y.skin;
         let from = t.n;
         // What is more on the edge of a triangle than on it is for the next one.
@@ -1117,7 +1123,7 @@ impl Tumble {
                 if o.who[0] != a {
                     break;
                 }
-                if o.id == id && o.gap < 1e19 && o.most[0] < reach && reach < o.most[1] {
+                if o.id == id && o.most[0] < reach && reach < o.most[1] {
                     t.most = o.most;
                     got.put(*o);
                 }
@@ -1335,7 +1341,7 @@ impl Tumble {
                 }
             }
             // So far away that it does not push.
-            (t.gap, t.j) = (I * 1e20, all(O));
+            (t.gap, t.most[0], t.j) = (I * 1e20, I * 1e20, all(O));
         }
     }
 
@@ -1361,10 +1367,11 @@ impl Tumble {
     /// Notes that `j` met owner `k`, if it is for the first time.
     #[inline(never)]
     fn meets(&self, j: &mut Joint, k: usize) {
-        if j.met.len() > 5 || j.met.contains(&k) {
+        let bit = 1usize << (k % 64);
+        if j.met & bit != 0 || j.met.count_ones() > 5 {
             return;
         }
-        j.met.put(k);
+        j.met |= bit;
         let first = self.steps < 3;
         put!(j.said, if first { w!(" touches ") } else { w!(" hits ") }, self.name(k));
         if first {
@@ -1391,10 +1398,8 @@ impl Tumble {
         }
         // Without what only trembles.
         j.pace += ((j.x - j.was) / self.h - j.pace) * 0.2;
-        let [speed, to, _, _] = parts(self.order(j)[3]);
-        let b = self.bodies.at_mut(a);
-        if speed > O && high(to - j.x, j.x - to) > 1e-3 && len(&b.go[0]) + len(&b.go[1]) * b.size > b.size * 1e-3 {
-            b.driven = true;
+        if j.goes() && parts(self.order(j)[3])[0] > O {
+            self.bodies.at_mut(a).driven = true;
         }
     }
 
@@ -1402,15 +1407,14 @@ impl Tumble {
     #[inline(never)]
     pub fn report(&self, joints: &mut Vec<Joint>, log: &mut Vec<String>) {
         for j in joints {
-            let size = self.bodies.at(j.who[0]).size;
             put!(j.said, w!(" ends at "));
             j.far(j.x);
-            if high(j.pace, -j.pace) > if j.slides { size } else { I } * 0.02 {
+            if j.goes() {
                 put!(j.said, w!(", still moving "));
                 j.far(j.pace);
                 put!(j.said, t!(" a second"));
             }
-            if j.gone > size * 0.02 {
+            if j.gone > self.bodies.at(j.who[0]).size * 0.02 {
                 put!(j.said, t!(", pulled apart by "), G(rl(f64::from(bare(j.gone))), false));
             }
             log.put(std::mem::take(&mut j.said));
@@ -1423,7 +1427,12 @@ impl Tumble {
     /// Finds where the ways and the pin of `j` are and how far it has gone.
     #[inline(never)]
     fn look(&self, j: &mut Joint) {
-        j.now = j.who.map(|i| self.bodies.at(i).has(&j.ways));
+        for i in 0..count(2) {
+            calm();
+            let f = j.now.at_mut(i);
+            *f = j.ways;
+            self.bodies.at(*j.who.at(i)).has(f);
+        }
         let [own, now] = &j.now;
         j.off = [own[3] - now[3], swing(now, own)];
         if j.slides {
@@ -1466,7 +1475,7 @@ impl Tumble {
                     want = low(high((target - j.x) * 30.0, -speed), speed);
                 } else if i == 1 {
                     // What is past them comes back slowly.
-                    let most = if j.slides { self.bodies.at(a).size } else { I } * 0.03;
+                    let most = j.far * 0.03;
                     let (lo, hi) = (low(j.stops[0] - j.x, most), high(j.stops[1] - j.x, -most));
                     want = high(low(v, hi * if hi < O { right } else { I / h }), lo * if lo > O { right } else { I / h });
                 }
@@ -1520,9 +1529,9 @@ impl Tumble {
         let done = self.drive();
         // Six parts of five passes.
         let h = self.h / 6.0;
-        self.touch();
-        if self.steps == 0 && !joints.is_empty() {
-            // Now without what is joined and in another.
+        // At first twice: then without what is joined and in another.
+        for _ in 0..if self.steps == 0 && !joints.is_empty() { 2 } else { 1 } {
+            calm();
             self.touch();
         }
         let mut ts = std::mem::take(&mut self.touches);
