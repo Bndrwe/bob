@@ -348,7 +348,7 @@ def mat_feather_cluster(m, a=1.0, res=256, seed=71, tone="contour") = m | pbr_gr
         if tone == "rooster_wing" else
         ("r3=mix(r1,r2,0.48);r3=remap(r3,0.12,0.88,0.0,1.0);r5=remap(r7,0.70,0.86,0.0,0.22);"
          + ("c0=ramp(r3,#6a3816,#b47034,#dda45e);c1=ramp(r13,#884c20,#ca8e4a);c2=mix(c0,c1,r5);" if a < 0.70 else
-            "c0=ramp(r3,#481a08,#9e4819,#d47a32);c1=ramp(r13,#6c2a0e,#c66a28);c2=mix(c0,c1,r5);")
+            "c0=ramp(r3,#441908,#8c3e16,#be6028);c1=ramp(r13,#5e240c,#a85220);c2=mix(c0,c1,r5);")
          + "r6=remap(r15,0.16,0.86,0.82,0.60);"
          if tone == "hackle" else
          ("r3=mix(r1,r2,0.46);r3=remap(r3,0.14,0.86,0.0,1.0);r5=remap(r10,0.18,0.46,0.26,0.0);"
