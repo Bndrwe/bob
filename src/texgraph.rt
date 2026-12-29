@@ -19,6 +19,9 @@ const OP_FBM: u8 = 0; const OP_RIDGED: u8 = 1; const OP_VORONOI: u8 = 2; const O
 const OP_GRAD: u8 = 4; const OP_BARB: u8 = 5; const OP_WARP: u8 = 6; const OP_REMAP: u8 = 7;
 const OP_ADD: u8 = 8; const OP_MUL: u8 = 9; const OP_MIX: u8 = 10; const OP_MIN: u8 = 11;
 const OP_MAX: u8 = 12; const OP_RAMP: u8 = 13;
+const OP_SLOPE_BLUR: u8 = 14; const OP_FLOOD_FILL: u8 = 15; const OP_FF_RAND: u8 = 16;
+const OP_FF_GRAD: u8 = 17; const OP_SPLATTER: u8 = 18; const OP_HEIGHT_BLEND: u8 = 19;
+const OP_CURVATURE: u8 = 20; const OP_CAVITY: u8 = 21;
 
 #[derive(Clone, Copy)]
 struct Val { reg: u8, lit: Real }
@@ -127,7 +130,7 @@ fn compile_assign(lhs: &str, rhs: &str, idx: usize, seed: u32) -> Result<Op, Fai
     let mut args = [""; 6];
     let (op_name, arg_str) = parse_call(rhs).ok_or_else(err_syn)?;
     let argc = split_args(arg_str, &mut args).ok_or_else(err_syn)?;
-    let ok = which(op_name, "fbm ridged voronoi radial grad barb remap add mul mix min max ramp");
+    let ok = which(op_name, "fbm ridged voronoi radial grad barb remap add mul mix min max ramp slope_blur flood_fill ff_rand ff_grad splatter height_blend curvature cavity");
     let mut op = Op::blank(0, dst, hash32(seed ^ (idx as u32).wrapping_mul(0x9E37_79B1)));
     if is_col {
         if ok == 12 && (argc == 3 || argc == 4) {
@@ -195,6 +198,70 @@ fn compile_assign(lhs: &str, rhs: &str, idx: usize, seed: u32) -> Result<Op, Fai
             op.a = parse_val(args[0]).ok_or_else(err_syn)?;
             op.b = parse_val(args[1]).ok_or_else(err_syn)?;
             op.c = parse_val(args[2]).ok_or_else(err_syn)?;
+        }
+        13 if argc == 5 => {
+            let src = parse_reg(args[0], b'r', 16).ok_or_else(err_syn)?;
+            let slp = parse_reg(args[1], b'r', 16).ok_or_else(err_syn)?;
+            let smp = parse_int(args[2], 1, 16).ok_or_else(err_syn)?;
+            let amp = parse_real(args[3]).ok_or_else(err_syn)?;
+            if amp < rl(0.0005) || amp > rl(0.25) { return Err(err_syn()); }
+            let md = which(args[4], "min max avg");
+            let mval = if md < 3 { md as i64 } else { parse_int(args[4], 0, 2).ok_or_else(err_syn)? };
+            op.kind = OP_SLOPE_BLUR;
+            op.flags = mval as u8;
+            (op.a, op.b, op.c, op.d) = (Val::r(src), Val::r(slp), Val::num(rl(smp as f64)), Val::num(amp));
+        }
+        14 if argc == 1 || argc == 2 => {
+            let src = parse_reg(args[0], b'r', 16).ok_or_else(err_syn)?;
+            let th = if argc == 2 { parse_real(args[1]).ok_or_else(err_syn)? } else { rl(0.5) };
+            if th < rl(0.0) || th > rl(1.0) { return Err(err_syn()); }
+            op.kind = OP_FLOOD_FILL;
+            (op.a, op.b) = (Val::r(src), Val::num(th));
+        }
+        15 if argc == 1 => {
+            let src = parse_reg(args[0], b'r', 16).ok_or_else(err_syn)?;
+            op.kind = OP_FF_RAND;
+            op.a = Val::r(src);
+        }
+        16 if argc == 2 || argc == 3 => {
+            let src = parse_reg(args[0], b'r', 16).ok_or_else(err_syn)?;
+            let av = parse_real(args[1]).ok_or_else(err_syn)?;
+            let ba = if argc == 3 { parse_real(args[2]).ok_or_else(err_syn)? } else { rl(0.0) };
+            if av < rl(0.0) || av > rl(1.0) { return Err(err_syn()); }
+            op.kind = OP_FF_GRAD;
+            (op.a, op.b, op.c) = (Val::r(src), Val::num(av), Val::num(ba));
+        }
+        17 if argc == 5 || argc == 6 => {
+            let cnt = parse_int(args[0], 4, 1024).ok_or_else(err_syn)?;
+            let sc = parse_real(args[1]).ok_or_else(err_syn)?;
+            let jit = parse_real(args[2]).ok_or_else(err_syn)?;
+            let shp = parse_int(args[3], 0, 2).ok_or_else(err_syn)?;
+            let msk = parse_val(args[4]).ok_or_else(err_syn)?;
+            let md = if argc == 6 {
+                let mw = which(args[5], "max add id");
+                if mw < 3 { mw as i64 } else { parse_int(args[5], 0, 2).ok_or_else(err_syn)? }
+            } else { 0 };
+            if sc < rl(0.004) || sc > rl(0.35) || jit < rl(0.0) || jit > rl(1.0) { return Err(err_syn()); }
+            op.kind = OP_SPLATTER;
+            op.flags = ((shp as u8) & 3) | (((md as u8) & 3) << 2);
+            (op.a, op.b, op.c, op.d) = (Val::num(rl(cnt as f64)), Val::num(sc), Val::num(jit), msk);
+        }
+        18 if argc == 4 => {
+            let ct = parse_real(args[3]).ok_or_else(err_syn)?;
+            if ct < rl(0.005) || ct > rl(1.0) { return Err(err_syn()); }
+            op.kind = OP_HEIGHT_BLEND;
+            (op.a, op.b, op.c, op.d) = (
+                parse_val(args[0]).ok_or_else(err_syn)?,
+                parse_val(args[1]).ok_or_else(err_syn)?,
+                parse_val(args[2]).ok_or_else(err_syn)?,
+                Val::num(ct),
+            );
+        }
+        19 | 20 if argc == 1 || argc == 2 => {
+            let src = parse_reg(args[0], b'r', 16).ok_or_else(err_syn)?;
+            let rad = if argc == 2 { parse_int(args[1], 1, 12).ok_or_else(err_syn)? } else { if ok == 19 { 2 } else { 3 } };
+            op.kind = if ok == 19 { OP_CURVATURE } else { OP_CAVITY };
+            (op.a, op.b) = (Val::r(src), Val::num(rl(rad as f64)));
         }
         _ => return Err(err_syn()),
     }
@@ -332,10 +399,578 @@ fn eval_barb(u: Real, v: Real, freq: Real, slope: Real, rachis: Real, mode: usiz
     clamp(vane_h * (rl(1.0) - shaft_a) + (rl(0.74) + rl(0.26) * sc) * shaft_a, rl(0.0), rl(1.0))
 }
 
+#[inline(never)]
+fn blank<T: Default + Copy>(n: usize) -> Vec<T> {
+    let mut v: Vec<T> = room(n);
+    for _ in 0..n { v.put(T::default()); }
+    v
+}
+
+#[inline(always)]
+fn eval_hblend(ha: Real, hb: Real, m: Real, depth: Real) -> Real {
+    let d = clamp(depth, rl(0.005), rl(1.0));
+    let a = ha + (rl(1.0) - m);
+    let b = hb + m;
+    let ma = fmax(a, b) - d;
+    let ba = fmax(a - ma, rl(0.0));
+    let bb = fmax(b - ma, rl(0.0));
+    clamp(bb / fmax(ba + bb, rl(1e-6)), rl(0.0), rl(1.0))
+}
+
+#[inline(always)]
+fn wrap_u(i: i64, n: usize) -> usize {
+    let m = n as i64;
+    let mut r = i % m;
+    if r < 0 { r += m; }
+    r as usize
+}
+
+#[inline(always)]
+fn bilerp(buf: &Vec<f32>, res: usize, fx: Real, fy: Real) -> Real {
+    let x0 = fx.floor().to_i64_in();
+    let y0 = fy.floor().to_i64_in();
+    let tx = fx - rl(x0 as f64);
+    let ty = fy - rl(y0 as f64);
+    let (ix0, ix1) = (wrap_u(x0, res), wrap_u(x0 + 1, res));
+    let (iy0, iy1) = (wrap_u(y0, res), wrap_u(y0 + 1, res));
+    let v00 = rl(f64::from(*buf.at(iy0.times(res).plus(ix0))));
+    let v10 = rl(f64::from(*buf.at(iy0.times(res).plus(ix1))));
+    let v01 = rl(f64::from(*buf.at(iy1.times(res).plus(ix0))));
+    let v11 = rl(f64::from(*buf.at(iy1.times(res).plus(ix1))));
+    let a = v00 + (v10 - v00) * tx;
+    let b = v01 + (v11 - v01) * tx;
+    a + (b - a) * ty
+}
+
+#[inline(never)]
+fn op_slope_blur(src: &Vec<f32>, slp: &Vec<f32>, res: usize, samples: usize, intensity: Real, mode: u8) -> Vec<f32> {
+    let n = res.times(res);
+    let mut out: Vec<f32> = blank(n);
+    let step = intensity * rl(res.f64()) / rl(samples.f64());
+    for y in 0..res {
+        calm();
+        let ym = wrap_u(y as i64 - 1, res);
+        let yp = wrap_u(y as i64 + 1, res);
+        let row = y.times(res);
+        for x in 0..res {
+            let xm = wrap_u(x as i64 - 1, res);
+            let xp = wrap_u(x as i64 + 1, res);
+            let gx = rl(f64::from(*slp.at(row.plus(xp)))) - rl(f64::from(*slp.at(row.plus(xm))));
+            let gy = rl(f64::from(*slp.at(yp.times(res).plus(x)))) - rl(f64::from(*slp.at(ym.times(res).plus(x))));
+            let len = (gx * gx + gy * gy).sqrt();
+            let (dx, dy) = if len > rl(1e-6) { (gx / len, gy / len) } else { (rl(0.0), rl(0.0)) };
+            let mut acc = rl(f64::from(*src.at(row.plus(x))));
+            let mut px = rl(x as f64);
+            let mut py = rl(y as f64);
+            for _ in 0..samples {
+                px += dx * step;
+                py += dy * step;
+                let v = bilerp(src, res, px, py);
+                if mode == 0 { acc = fmin(acc, v); }
+                else if mode == 1 { acc = fmax(acc, v); }
+                else { acc += v; }
+            }
+            if mode == 2 { acc = acc / rl((samples.plus(1)).f64()); }
+            *out.at_mut(row.plus(x)) = clamp(acc, rl(0.0), rl(1.0)).to_f32();
+        }
+    }
+    out
+}
+
+#[inline(never)]
+fn uf_find(par: &mut Vec<u32>, mut x: u32) -> u32 {
+    while *par.at(x as usize) != x {
+        let p = *par.at(x as usize);
+        let gp = *par.at(p as usize);
+        *par.at_mut(x as usize) = gp;
+        x = gp;
+    }
+    x
+}
+
+#[inline(never)]
+fn uf_union(par: &mut Vec<u32>, a: u32, b: u32) {
+    let ra = uf_find(par, a);
+    let rb = uf_find(par, b);
+    if ra != rb {
+        if ra < rb { *par.at_mut(rb as usize) = ra; } else { *par.at_mut(ra as usize) = rb; }
+    }
+}
+
+#[inline(never)]
+fn op_flood_fill(src: &Vec<f32>, res: usize, thresh: Real) -> (Vec<u32>, usize) {
+    let n = res.times(res);
+    let mut par: Vec<u32> = room(n);
+    let mut fg: Vec<u8> = blank(n);
+    for i in 0..n {
+        par.put(i as u32);
+        if rl(f64::from(*src.at(i))) >= thresh { *fg.at_mut(i) = 1; }
+    }
+    for y in 0..res {
+        calm();
+        let row = y.times(res);
+        let yn = if y.up() < res { y.up() } else { 0 };
+        let rown = yn.times(res);
+        for x in 0..res {
+            let idx = row.plus(x);
+            if *fg.at(idx) == 0 { continue; }
+            let xn = if x.up() < res { x.up() } else { 0 };
+            let r_idx = row.plus(xn);
+            if *fg.at(r_idx) != 0 { uf_union(&mut par, idx as u32, r_idx as u32); }
+            let d_idx = rown.plus(x);
+            if *fg.at(d_idx) != 0 { uf_union(&mut par, idx as u32, d_idx as u32); }
+        }
+    }
+    let mut remap: Vec<u32> = blank(n);
+    let mut labels: Vec<u32> = blank(n);
+    let mut next_id = 0u32;
+    for i in 0..n {
+        if *fg.at(i) == 0 { continue; }
+        let root = uf_find(&mut par, i as u32) as usize;
+        let mut id = *remap.at(root);
+        if id == 0 {
+            next_id = next_id.wrapping_add(1);
+            id = next_id;
+            *remap.at_mut(root) = id;
+        }
+        *labels.at_mut(i) = id;
+    }
+    free!(par, fg, remap);
+    (labels, next_id as usize)
+}
+
+#[inline(never)]
+fn op_ff_rand(labels: &Vec<u32>, res: usize, seed: u32) -> Vec<f32> {
+    let n = res.times(res);
+    let mut out: Vec<f32> = blank(n);
+    for i in 0..n {
+        let id = *labels.at(i);
+        if id == 0 { continue; }
+        let h = hash32(id.wrapping_mul(0x9E37_79B1) ^ seed);
+        let v = rl(0.08) + rl(0.92) * rl((h >> 8).f64() * (1.0 / 16777216.0));
+        *out.at_mut(i) = v.to_f32();
+    }
+    out
+}
+
+#[inline(never)]
+fn op_ff_grad(labels: &Vec<u32>, count: usize, res: usize, angle_var: Real, base_ang: Real, seed: u32) -> Vec<f32> {
+    let n = res.times(res);
+    let mut out: Vec<f32> = blank(n);
+    if count == 0 { return out; }
+    let m = count.up();
+    let (mut sx, mut cx, mut sy, mut cy): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = (blank(m), blank(m), blank(m), blank(m));
+    let k = (PI * 2.0) / rl(res.f64());
+    for y in 0..res {
+        calm();
+        let ay = rl(y as f64) * k;
+        let (say, cay) = (ay.sin().0, ay.cos().0);
+        let row = y.times(res);
+        for x in 0..res {
+            let id = *labels.at(row.plus(x)) as usize;
+            if id == 0 { continue; }
+            let ax = rl(x as f64) * k;
+            *sx.at_mut(id) += ax.sin().0;
+            *cx.at_mut(id) += ax.cos().0;
+            *sy.at_mut(id) += say;
+            *cy.at_mut(id) += cay;
+        }
+    }
+    let (mut mx, mut my, mut dxv, mut dyv): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = (blank(m), blank(m), blank(m), blank(m));
+    let (mut pmin, mut pmax): (Vec<f32>, Vec<f32>) = (blank(m), blank(m));
+    let r_f = rl(res.f64());
+    let base_rad = base_ang * (PI / 180.0);
+    for id in 1..m {
+        let mut ax = rl(*sx.at(id)).atan2(rl(*cx.at(id)));
+        if ax < rl(0.0) { ax += PI * 2.0; }
+        let mut ay = rl(*sy.at(id)).atan2(rl(*cy.at(id)));
+        if ay < rl(0.0) { ay += PI * 2.0; }
+        *mx.at_mut(id) = (ax / (PI * 2.0) * r_f).to_f32();
+        *my.at_mut(id) = (ay / (PI * 2.0) * r_f).to_f32();
+        let h = hash32((id as u32).wrapping_mul(0x85EB_CA6B) ^ seed);
+        let u = rl((h >> 8).f64() * (1.0 / 16777216.0)) - 0.5;
+        let ang = base_rad + u * (PI * 2.0) * angle_var;
+        *dxv.at_mut(id) = ang.cos().to_f32();
+        *dyv.at_mut(id) = ang.sin().to_f32();
+        *pmin.at_mut(id) = 1e9f32;
+        *pmax.at_mut(id) = -1e9f32;
+    }
+    let half = r_f * 0.5;
+    for y in 0..res {
+        calm();
+        let row = y.times(res);
+        for x in 0..res {
+            let id = *labels.at(row.plus(x)) as usize;
+            if id == 0 { continue; }
+            let mut rx = rl(x as f64) - rl(f64::from(*mx.at(id)));
+            let mut ry = rl(y as f64) - rl(f64::from(*my.at(id)));
+            if rx > half { rx -= r_f; } else if rx < -half { rx += r_f; }
+            if ry > half { ry -= r_f; } else if ry < -half { ry += r_f; }
+            let pr = (rx * rl(f64::from(*dxv.at(id))) + ry * rl(f64::from(*dyv.at(id)))).to_f32();
+            if pr < *pmin.at(id) { *pmin.at_mut(id) = pr; }
+            if pr > *pmax.at(id) { *pmax.at_mut(id) = pr; }
+        }
+    }
+    for y in 0..res {
+        calm();
+        let row = y.times(res);
+        for x in 0..res {
+            let id = *labels.at(row.plus(x)) as usize;
+            if id == 0 { continue; }
+            let mut rx = rl(x as f64) - rl(f64::from(*mx.at(id)));
+            let mut ry = rl(y as f64) - rl(f64::from(*my.at(id)));
+            if rx > half { rx -= r_f; } else if rx < -half { rx += r_f; }
+            if ry > half { ry -= r_f; } else if ry < -half { ry += r_f; }
+            let pr = rx * rl(f64::from(*dxv.at(id))) + ry * rl(f64::from(*dyv.at(id)));
+            let lo = rl(f64::from(*pmin.at(id)));
+            let span = fmax(rl(f64::from(*pmax.at(id))) - lo, rl(1e-4));
+            let g = rl(0.05) + rl(0.90) * clamp((pr - lo) / span, rl(0.0), rl(1.0));
+            *out.at_mut(row.plus(x)) = g.to_f32();
+        }
+    }
+    free!(sx, cx, sy, cy, mx, my, dxv, dyv, pmin, pmax);
+    out
+}
+
+#[inline(never)]
+fn op_splatter(res: usize, count: usize, scale: Real, jitter: Real, shape: u8, mode: u8, mask_buf: Option<&Vec<f32>>, mask_lit: Real, seed: u32) -> Vec<f32> {
+    let n = res.times(res);
+    let mut out: Vec<f32> = blank(n);
+    let grid = fmax(rl(count as f64).sqrt().ceil(), rl(2.0)).to_usize();
+    let inv_g = rl(1.0) / rl(grid.f64());
+    let r_f = rl(res.f64());
+    let mut idx = 0u32;
+    for gy in 0..grid {
+        calm();
+        for gx in 0..grid {
+            idx = idx.wrapping_add(1);
+            if idx as usize > count { break; }
+            let h0 = hash32(idx.wrapping_mul(0x9E37_79B1) ^ seed);
+            let h1 = hash32(h0 ^ 0x85EB_CA6B);
+            let h2 = hash32(h1 ^ 0xC2B2_AE35);
+            let h3 = hash32(h2 ^ 0x27D4_EB2D);
+            let jx = (rl((h0 >> 8).f64() * (1.0 / 16777216.0)) - 0.5) * jitter;
+            let jy = (rl((h1 >> 8).f64() * (1.0 / 16777216.0)) - 0.5) * jitter;
+            let cu = (rl(gx as f64) + 0.5 + jx) * inv_g;
+            let cv = (rl(gy as f64) + 0.5 + jy) * inv_g;
+            let mval = if let Some(mb) = mask_buf {
+                bilerp(mb, res, cu * r_f, cv * r_f)
+            } else { mask_lit };
+            let keep_r = rl((h2 & 0xFFFF).f64() * (1.0 / 65536.0));
+            if mval <= rl(0.02) || keep_r > mval { continue; }
+            let r_sc = scale * (rl(0.62) + rl(0.76) * rl(((h2 >> 16) & 0xFFFF).f64() * (1.0 / 65536.0))) * (rl(0.65) + rl(0.35) * mval);
+            let ang = rl((h3 >> 8).f64() * (1.0 / 16777216.0)) * (PI * 2.0);
+            let (ca, sa) = (ang.cos(), ang.sin());
+            let aspect = if shape == 0 { rl(0.62) + rl(0.55) * rl((h0 & 0xFF).f64() * (1.0 / 255.0)) }
+                else if shape == 1 { rl(0.16) + rl(0.10) * rl((h0 & 0xFF).f64() * (1.0 / 255.0)) }
+                else { rl(0.30) + rl(0.28) * rl((h0 & 0xFF).f64() * (1.0 / 255.0)) };
+            let sides = rl((5 + (h1 & 3)) as f64);
+            let id_val = rl(0.18) + rl(0.82) * rl((h3 & 0xFF).f64() * (1.0 / 255.0));
+            let rad_px = fmax((r_sc * r_f).ceil(), rl(2.0)).to_i64_in();
+            let cx_px = (cu * r_f).floor().to_i64_in();
+            let cy_px = (cv * r_f).floor().to_i64_in();
+            let mut dy = -rad_px;
+            while dy <= rad_px {
+                let py = wrap_u(cy_px + dy, res);
+                let row = py.times(res);
+                let mut dx = -rad_px;
+                while dx <= rad_px {
+                    let rx = rl(dx as f64) / (r_sc * r_f);
+                    let ry = rl(dy as f64) / (r_sc * r_f);
+                    let lx = rx * ca + ry * sa;
+                    let ly = (-rx * sa + ry * ca) / fmax(aspect, rl(0.10));
+                    let val = if shape == 1 {
+                        // Curved tapered grass/straw blade
+                        let bend = ly * ly * 0.22;
+                        let ax = (lx - bend).abs();
+                        let t = clamp(ly * 0.5 + 0.5, rl(0.0), rl(1.0));
+                        let hw = (rl(1.0) - t * t) * (rl(0.22) + rl(0.78) * smoothstep(rl(0.0), rl(0.22), t));
+                        let m = (rl(1.0) - smoothstep(hw * 0.65, hw, ax)) * smoothstep(rl(0.0), rl(0.08), t) * (rl(1.0) - smoothstep(rl(0.92), rl(1.0), t));
+                        m * (rl(0.35) + rl(0.65) * clamp(rl(1.0) - ax / fmax(hw, rl(1e-4)), rl(0.0), rl(1.0))) * (rl(0.45) + rl(0.55) * t)
+                    } else {
+                        // Angular faceted rock pebble (shape=0) or sharp cleaved talus flake (shape=2)
+                        let phi = ly.atan2(lx);
+                        let poly = rl(1.0) + rl(if shape == 0 { 0.14 } else { 0.24 }) * (phi * sides).cos() + rl(0.08) * (phi * 3.0 + 1.1).sin();
+                        let d = (lx * lx + ly * ly).sqrt() / fmax(poly, rl(0.4));
+                        let m = smoothstep(rl(1.0), rl(0.80), d);
+                        let facet = clamp(rl(1.0) - d * (if shape == 0 { 0.72 } else { 0.88 }), rl(0.0), rl(1.0));
+                        let tilt = clamp(rl(0.65) + lx * 0.35, rl(0.20), rl(1.0));
+                        m * (rl(0.28) + rl(0.72) * facet) * tilt
+                    };
+                    if val > rl(0.001) {
+                        let px = wrap_u(cx_px + dx, res);
+                        let cell = row.plus(px);
+                        let prev = rl(f64::from(*out.at(cell)));
+                        let nv = if mode == 0 { fmax(prev, val * (rl(0.55) + rl(0.45) * id_val)) }
+                            else if mode == 1 { clamp(prev + val * 0.45, rl(0.0), rl(1.0)) }
+                            else { if val > rl(0.18) { id_val } else { prev } };
+                        *out.at_mut(cell) = nv.to_f32();
+                    }
+                    dx += 1;
+                }
+                dy += 1;
+            }
+        }
+    }
+    out
+}
+
+#[inline(never)]
+fn op_curv_cav(src: &Vec<f32>, res: usize, radius: usize, is_cav: bool) -> Vec<f32> {
+    let n = res.times(res);
+    let mut out: Vec<f32> = blank(n);
+    let r1 = radius as i64;
+    let r2 = (radius.times(2)) as i64;
+    for y in 0..res {
+        calm();
+        let row = y.times(res);
+        let (ym1, yp1) = (wrap_u(y as i64 - r1, res).times(res), wrap_u(y as i64 + r1, res).times(res));
+        let (ym2, yp2) = (wrap_u(y as i64 - r2, res).times(res), wrap_u(y as i64 + r2, res).times(res));
+        for x in 0..res {
+            let (xm1, xp1) = (wrap_u(x as i64 - r1, res), wrap_u(x as i64 + r1, res));
+            let c = rl(f64::from(*src.at(row.plus(x))));
+            let avg1 = (
+                rl(f64::from(*src.at(row.plus(xm1)))) + rl(f64::from(*src.at(row.plus(xp1))))
+                + rl(f64::from(*src.at(ym1.plus(x)))) + rl(f64::from(*src.at(yp1.plus(x))))
+                + rl(f64::from(*src.at(ym1.plus(xm1)))) + rl(f64::from(*src.at(ym1.plus(xp1))))
+                + rl(f64::from(*src.at(yp1.plus(xm1)))) + rl(f64::from(*src.at(yp1.plus(xp1))))
+            ) * 0.125;
+            let v = if is_cav {
+                let (xm2, xp2) = (wrap_u(x as i64 - r2, res), wrap_u(x as i64 + r2, res));
+                let avg2 = (
+                    rl(f64::from(*src.at(row.plus(xm2)))) + rl(f64::from(*src.at(row.plus(xp2))))
+                    + rl(f64::from(*src.at(ym2.plus(x)))) + rl(f64::from(*src.at(yp2.plus(x))))
+                ) * 0.25;
+                clamp(((avg1 * 0.5 + avg2 * 0.5) - c) * 5.0, rl(0.0), rl(1.0))
+            } else {
+                clamp(rl(0.5) + (c - avg1) * 3.5, rl(0.0), rl(1.0))
+            };
+            *out.at_mut(row.plus(x)) = v.to_f32();
+        }
+    }
+    out
+}
+
+#[inline(always)]
+fn get_buf_val(v: Val, rbufs: &Vec<Vec<f32>>, idx: usize) -> Real {
+    if v.reg < 16 {
+        let b = rbufs.at(v.reg as usize);
+        if b.is_empty() { rl(0.0) } else { rl(f64::from(*b.at(idx))) }
+    } else { v.lit }
+}
+
+#[inline(never)]
+fn bake_v2(ops: &Vec<Op>, sinks: Sinks, res: usize, rough_def: Real, bump: Real, alpha_cutoff: Real) -> Result<[Img; 3], Fail> {
+    let n = res.times(res);
+    let mut rbufs: Vec<Vec<f32>> = Vec::new();
+    for _ in 0..16 { rbufs.put(Vec::new()); }
+    let mut cbufs: Vec<Vec<V3>> = Vec::new();
+    for _ in 0..4 { cbufs.put(Vec::new()); }
+    let mut wu_buf: Vec<f32> = Vec::new();
+    let mut wv_buf: Vec<f32> = Vec::new();
+    let mut warped = false;
+    let mut ff_labels: Vec<u32> = Vec::new();
+    let mut ff_count = 0usize;
+    let inv = rl(1.0) / rl(res.f64());
+    let aa = inv * 1.35;
+
+    for op in ops {
+        calm();
+        let dst = op.dst as usize;
+        match op.kind {
+            OP_WARP => {
+                if (op.flags & 4) != 0 {
+                    warped = false;
+                } else {
+                    if !warped {
+                        wu_buf = blank(n);
+                        wv_buf = blank(n);
+                        for y in 0..res {
+                            let v = rl(1.0) - (rl(y.f64()) + 0.5) * inv;
+                            let row = y.times(res);
+                            for x in 0..res {
+                                let u = (rl(x.f64()) + 0.5) * inv;
+                                *wu_buf.at_mut(row.plus(x)) = u.to_f32();
+                                *wv_buf.at_mut(row.plus(x)) = v.to_f32();
+                            }
+                        }
+                        warped = true;
+                    }
+                    let amp = op.c.lit;
+                    for i in 0..n {
+                        let a = get_buf_val(op.a, &rbufs, i);
+                        let b = get_buf_val(op.b, &rbufs, i);
+                        *wu_buf.at_mut(i) = (rl(f64::from(*wu_buf.at(i))) + (a - 0.5) * amp).to_f32();
+                        *wv_buf.at_mut(i) = (rl(f64::from(*wv_buf.at(i))) + (b - 0.5) * amp).to_f32();
+                    }
+                }
+            }
+            OP_SLOPE_BLUR => {
+                let sb = rbufs.at(op.a.reg as usize);
+                let lb = rbufs.at(op.b.reg as usize);
+                let res_b = if sb.is_empty() || lb.is_empty() { blank(n) }
+                    else { op_slope_blur(sb, lb, res, op.c.lit.to_usize(), op.d.lit, op.flags) };
+                *rbufs.at_mut(dst) = res_b;
+            }
+            OP_FLOOD_FILL => {
+                let sb = rbufs.at(op.a.reg as usize);
+                let (lbls, cnt) = if sb.is_empty() { (blank(n), 0usize) } else { op_flood_fill(sb, res, op.b.lit) };
+                let mut msk: Vec<f32> = blank(n);
+                for i in 0..n { if *lbls.at(i) != 0 { *msk.at_mut(i) = 1.0f32; } }
+                ff_labels = lbls;
+                ff_count = cnt;
+                *rbufs.at_mut(dst) = msk;
+            }
+            OP_FF_RAND => {
+                let res_b = if ff_labels.is_empty() { blank(n) } else { op_ff_rand(&ff_labels, res, op.seed) };
+                *rbufs.at_mut(dst) = res_b;
+            }
+            OP_FF_GRAD => {
+                let res_b = if ff_labels.is_empty() { blank(n) } else { op_ff_grad(&ff_labels, ff_count, res, op.b.lit, op.c.lit, op.seed) };
+                *rbufs.at_mut(dst) = res_b;
+            }
+            OP_SPLATTER => {
+                let shp = op.flags & 3;
+                let md = (op.flags >> 2) & 3;
+                let mb = if op.d.reg < 16 {
+                    let b = rbufs.at(op.d.reg as usize);
+                    if b.is_empty() { None } else { Some(b) }
+                } else { None };
+                let res_b = op_splatter(res, op.a.lit.to_usize(), op.b.lit, op.c.lit, shp, md, mb, op.d.lit, op.seed);
+                *rbufs.at_mut(dst) = res_b;
+            }
+            OP_CURVATURE | OP_CAVITY => {
+                let sb = rbufs.at(op.a.reg as usize);
+                let res_b = if sb.is_empty() { blank(n) } else { op_curv_cav(sb, res, op.b.lit.to_usize(), op.kind == OP_CAVITY) };
+                *rbufs.at_mut(dst) = res_b;
+            }
+            OP_RAMP => {
+                let mut out_c: Vec<V3> = room(n);
+                for i in 0..n {
+                    let t = clamp(get_buf_val(op.a, &rbufs, i), rl(0.0), rl(1.0));
+                    let col = if (op.flags & 1) != 0 {
+                        if t < rl(0.5) { op.c0.lerp(op.c1, t * 2.0) } else { op.c1.lerp(op.c2, (t - 0.5) * 2.0) }
+                    } else { op.c0.lerp(op.c1, t) };
+                    out_c.put(col);
+                }
+                *cbufs.at_mut(dst) = out_c;
+            }
+            OP_MIX if (op.flags & 2) != 0 => {
+                let ca = cbufs.at(op.a.reg as usize);
+                let cb = cbufs.at(op.b.reg as usize);
+                let mut out_c: Vec<V3> = room(n);
+                for i in 0..n {
+                    let t = clamp(get_buf_val(op.c, &rbufs, i), rl(0.0), rl(1.0));
+                    let va = if ca.is_empty() { V3::zero() } else { *ca.at(i) };
+                    let vb = if cb.is_empty() { V3::zero() } else { *cb.at(i) };
+                    out_c.put(va.lerp(vb, t));
+                }
+                *cbufs.at_mut(dst) = out_c;
+            }
+            _ => {
+                let mut out_r: Vec<f32> = blank(n);
+                for y in 0..res {
+                    calm();
+                    let v0 = rl(1.0) - (rl(y.f64()) + 0.5) * inv;
+                    let row = y.times(res);
+                    for x in 0..res {
+                        let i = row.plus(x);
+                        let (wu, wv) = if warped {
+                            (rl(f64::from(*wu_buf.at(i))), rl(f64::from(*wv_buf.at(i))))
+                        } else {
+                            ((rl(x.f64()) + 0.5) * inv, v0)
+                        };
+                        let val = match op.kind {
+                            OP_FBM => {
+                                let (sx, sy, oct) = (op.a.lit, op.b.lit, op.c.lit.to_usize());
+                                if op.px == op.py { fbm2(wu * sx, wv * sy, op.px, oct, op.seed) } else { fbm_xy(wu * sx, wv * sy, op.px, op.py, oct, op.seed) }
+                            }
+                            OP_RIDGED => eval_ridged(wu * op.a.lit, wv * op.b.lit, op.px, op.py, op.c.lit.to_usize(), op.seed),
+                            OP_VORONOI => {
+                                let (sx, sy, md, st) = (op.a.lit, op.b.lit, op.c.lit.to_usize(), op.d.lit > rl(0.5));
+                                if md == 3 { eval_scales(wu * sx, wv * sy, op.px, op.py, st, op.seed) }
+                                else {
+                                    let (f1, f2, cid) = voronoi2(wu * sx, wv * sy, if op.px == op.py { op.px } else { 0 }, op.seed, st);
+                                    if md == 0 { clamp(f1, rl(0.0), rl(1.0)) } else if md == 1 { clamp(f2 - f1, rl(0.0), rl(1.0)) } else { cid }
+                                }
+                            }
+                            OP_RADIAL => {
+                                let (dx, dy) = ((wu - op.a.lit) / fmax(op.c.lit, rl(1e-9)), (wv - op.b.lit) / fmax(op.d.lit, rl(1e-9)));
+                                clamp(rl(1.0) - (dx * dx + dy * dy).sqrt(), rl(0.0), rl(1.0))
+                            }
+                            OP_GRAD => {
+                                let (ax, fr, ph) = (op.a.lit.to_usize(), op.b.lit, op.c.lit);
+                                if ax == 0 { clamp(wu * fr + ph, rl(0.0), rl(1.0)) }
+                                else if ax == 1 { clamp(wv * fr + ph, rl(0.0), rl(1.0)) }
+                                else if ax == 2 { clamp((wu * 2.0 - 1.0).abs() * fr + ph, rl(0.0), rl(1.0)) }
+                                else { rl(0.5) + rl(0.5) * ((wv * fr + ph) * (PI * 2.0)).sin() }
+                            }
+                            OP_BARB => eval_barb(wu, wv, op.a.lit, op.b.lit, op.c.lit, op.d.lit.to_usize(), aa, op.seed),
+                            OP_REMAP => {
+                                let (val, lo, hi, olo, ohi) = (get_buf_val(op.a, &rbufs, i), op.b.lit, op.c.lit, op.d.lit, op.e);
+                                let span = hi - lo;
+                                let den = if span >= rl(0.0) { fmax(span, rl(1e-9)) } else { -fmax(-span, rl(1e-9)) };
+                                olo + (ohi - olo) * clamp((val - lo) / den, rl(0.0), rl(1.0))
+                            }
+                            OP_ADD => get_buf_val(op.a, &rbufs, i) + get_buf_val(op.b, &rbufs, i),
+                            OP_MUL => get_buf_val(op.a, &rbufs, i) * get_buf_val(op.b, &rbufs, i),
+                            OP_MIX => {
+                                let t = clamp(get_buf_val(op.c, &rbufs, i), rl(0.0), rl(1.0));
+                                let va = get_buf_val(op.a, &rbufs, i);
+                                va + (get_buf_val(op.b, &rbufs, i) - va) * t
+                            }
+                            OP_MIN => fmin(get_buf_val(op.a, &rbufs, i), get_buf_val(op.b, &rbufs, i)),
+                            OP_MAX => fmax(get_buf_val(op.a, &rbufs, i), get_buf_val(op.b, &rbufs, i)),
+                            OP_HEIGHT_BLEND => eval_hblend(get_buf_val(op.a, &rbufs, i), get_buf_val(op.b, &rbufs, i), get_buf_val(op.c, &rbufs, i), op.d.lit),
+                            _ => rl(0.0),
+                        };
+                        *out_r.at_mut(i) = val.to_f32();
+                    }
+                }
+                *rbufs.at_mut(dst) = out_r;
+            }
+        }
+    }
+
+    let (mut alb, mut rgh) = (init_img(res, true, String::new()), init_img(res, false, String::new()));
+    let has_a = sinks.alpha < 16;
+    alb.has_alpha = has_a;
+    let mut heights: Vec<f32> = room(n);
+    for i in 0..n {
+        let h = if sinks.h < 16 { clamp(get_buf_val(Val::r(sinks.h), &rbufs, i), rl(0.0), rl(1.0)) } else { rl(0.5) };
+        let ao = if sinks.ao < 16 { clamp(get_buf_val(Val::r(sinks.ao), &rbufs, i), rl(0.0), rl(1.0)) } else { rl(1.0) };
+        let r_val = if sinks.rough < 16 { clamp(get_buf_val(Val::r(sinks.rough), &rbufs, i), rl(0.01), rl(1.0)) } else { rough_def };
+        let col_raw = if sinks.rgb < 4 {
+            let cb = cbufs.at(sinks.rgb as usize);
+            if cb.is_empty() { V3::splat(rl(0.5)) } else { *cb.at(i) }
+        } else { V3::splat(rl(0.5)) };
+        let col = col_raw.mul(ao);
+        heights.put(h.to_f32());
+        if has_a { alb.raw.push(pack_srgb(col) | (to_u8(clamp(get_buf_val(Val::r(sinks.alpha), &rbufs, i), rl(0.0), rl(1.0))) << 24)); }
+        else { alb.raw.push(pack_srgb(col)); }
+        let rv = to_u8(r_val);
+        rgh.raw.push(rv | (rv << 8) | (rv << 16));
+    }
+    let nrm = bake_normals(&heights, res, bump * rl(res.f64() / 128.0), alpha_cutoff <= rl(0.0));
+    free!(heights, rbufs, cbufs, wu_buf, wv_buf, ff_labels);
+    if has_a { shrink_alpha_coverage(&mut alb, alpha_cutoff); } else { shrink(&mut alb); }
+    shrink(&mut rgh);
+    Ok([alb, rgh, nrm])
+}
+
 /// Compiles and bakes `[albedo, roughness, normal]` PBR maps from a compositional register script.
 #[inline(never)]
 pub fn bake(recipe: &str, res: usize, seed: u32, rough_def: Real, bump: Real, alpha_cutoff: Real) -> Result<[Img; 3], Fail> {
     let (mut ops, sinks) = compile(recipe, seed)?;
+    let mut has_spatial = false;
+    for op in &ops {
+        if op.kind >= OP_SLOPE_BLUR && op.kind != OP_HEIGHT_BLEND { has_spatial = true; break; }
+    }
+    if has_spatial {
+        let out = bake_v2(&ops, sinks, res, rough_def, bump, alpha_cutoff);
+        free!(ops);
+        return out;
+    }
     let (mut alb, mut rgh) = (init_img(res, true, String::new()), init_img(res, false, String::new()));
     let has_a = sinks.alpha < 16;
     alb.has_alpha = has_a;
@@ -401,6 +1036,9 @@ pub fn bake(recipe: &str, res: usize, seed: u32, rough_def: Real, bump: Real, al
                         *cols.at_mut(dst) = if (op.flags & 1) != 0 {
                             if t < rl(0.5) { op.c0.lerp(op.c1, t * 2.0) } else { op.c1.lerp(op.c2, (t - 0.5) * 2.0) }
                         } else { op.c0.lerp(op.c1, t) };
+                    }
+                    OP_HEIGHT_BLEND => {
+                        *regs.at_mut(dst) = eval_hblend(op.a.get(&regs), op.b.get(&regs), op.c.get(&regs), op.d.lit);
                     }
                     _ => {}
                 }

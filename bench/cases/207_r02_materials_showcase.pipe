@@ -1,0 +1,272 @@
+# R02 400x400m Terrain PBR Materials Showcase v2 — 5 Spatial PBR+POM Materials on Real 3D Geological Relief
+# Calibrated against the 5 official R02 AAA reference plates. Grounded cleanly at z0=0.
+# Zero black road seams, zero butter blocks, zero cheese-ring crater, zero black cow-spot pyramids.
+# Supports `--set view=0` (hero overview) and `--set view=1..5` (raking-light close-ups of each material).
+# check: meadow_terrain dirt_road_bed granite_outcrop dry_crater_basin alpine_snow_crag
+include("stdlib/materials/r02_terrain_pbr.pipe")
+
+view = 0
+
+# Helper: geological cleavage clip plane (breaks cuboid edges into natural fractured strata)
+def _clip(rx, ry, rz, d, cx=0.0, cy=0.0, cz=0.08) = (
+  box(3.8, 3.8, 3.8, z0=0)
+    | move(0, 0, d)
+    | rot(rx, ry, rz)
+    | move(cx, cy, cz)
+)
+
+# Helper: stepped horizontal cleaved granite slab (wide flat-topped fractured shelf, zero boxy butter block!)
+def _granite_slab(wx, wy, wz, rx, ry, rz, sd, x, y, z) = (
+  box(wx, wy, wz, z0=0)
+    | cut(_clip(6 + 10 * (rand(sd, seed=1) - 0.5), -6 + 10 * (rand(sd, seed=2) - 0.5), 360 * rand(sd, seed=3), wz * 0.48, 0.0, 0.0, wz * 0.50))
+    | cut(_clip(48 + 16 * (rand(sd, seed=4) - 0.5), -24 + 18 * (rand(sd, seed=5) - 0.5), 360 * rand(sd, seed=6), min(wx, wy) * (0.48 + 0.10 * rand(sd, seed=7)), wx * 0.18 * (rand(sd, seed=8) - 0.5), wy * 0.18 * (rand(sd, seed=9) - 0.5), wz * 0.50))
+    | cut(_clip(76 + 12 * (rand(sd, seed=10) - 0.5), 14 * (rand(sd, seed=11) - 0.5), 140 + 180 * rand(sd, seed=12), min(wx, wy) * (0.44 + 0.10 * rand(sd, seed=13)), 0.0, 0.0, wz * 0.42))
+    | cut(_clip(74 + 12 * (rand(sd, seed=14) - 0.5), -14 * (rand(sd, seed=15) - 0.5), 260 + 120 * rand(sd, seed=16), min(wx, wy) * (0.46 + 0.10 * rand(sd, seed=17)), 0.0, 0.0, wz * 0.38))
+    | bevel(all, 0.008, segs=1)
+    | subdivide(levels=2, smooth=false)
+    | displace("ridged", amp=0.014, scale=5.5, seed=sd, octaves=3)
+    | displace("noise", amp=0.007, scale=13.0, seed=sd + 77, octaves=3)
+    | smooth(14)
+    | unwrap(36, 0.003)
+    | rot(rx, ry, rz)
+    | move(x, y, z)
+)
+
+# Helper: jagged multi-faceted alpine cliff buttress (deep cleaved ridges + couloirs, zero 4-sided pyramid!)
+def _alpine_buttress(wx, wy, wz, rx, ry, rz, sd, x, y, z) = (
+  box(wx, wy, wz, z0=0)
+    | cut(_clip(24 + 16 * (rand(sd, seed=1) - 0.5), 18 + 14 * (rand(sd, seed=2) - 0.5), 25 + 65 * rand(sd, seed=3), min(wx, wy) * 0.40, 0.0, 0.0, wz * 0.56))
+    | cut(_clip(36 + 14 * (rand(sd, seed=4) - 0.5), -26 + 14 * (rand(sd, seed=5) - 0.5), 170 + 70 * rand(sd, seed=6), min(wx, wy) * 0.40, 0.0, 0.0, wz * 0.50))
+    | cut(_clip(62 + 12 * (rand(sd, seed=7) - 0.5), 14 * (rand(sd, seed=8) - 0.5), 85 + 60 * rand(sd, seed=9), min(wx, wy) * 0.44, 0.0, 0.0, wz * 0.42))
+    | cut(_clip(60 + 12 * (rand(sd, seed=10) - 0.5), -14 * (rand(sd, seed=11) - 0.5), 265 + 60 * rand(sd, seed=12), min(wx, wy) * 0.44, 0.0, 0.0, wz * 0.42))
+    | cut(_clip(16 + 10 * (rand(sd, seed=13) - 0.5), -14 + 10 * (rand(sd, seed=14) - 0.5), 120 + 90 * rand(sd, seed=15), wz * 0.44, 0.0, 0.0, wz * 0.52))
+    | subdivide(levels=3, smooth=false)
+    | displace("ridged", amp=0.042, scale=4.8, seed=sd, octaves=4)
+    | displace("noise", amp=0.016, scale=12.5, seed=sd + 91, octaves=3)
+    | smooth(10)
+    | unwrap(38, 0.003)
+    | rot(rx, ry, rz)
+    | move(x, y, z)
+)
+
+# Helper: angular broken talus stone / crater scree / roadside pebble
+def _talus(sx, sy, sz, sd, x, y, rz) = (
+  box(sx * 1.40, sy * 1.30, sz * 1.10, z0=0)
+    | cut(_clip(22 + 14 * (rand(sd, seed=1) - 0.5), -18 + 14 * (rand(sd, seed=2) - 0.5), 25, sz * 0.50, 0.0, 0.0, sz * 0.48))
+    | cut(_clip(50, -34, 22, min(sx, sy) * 0.52, sx * 0.22, -sy * 0.20, sz * 0.50))
+    | subdivide(levels=1, smooth=false)
+    | displace("ridged", amp=0.11 * sz, scale=7.2 / max(sx, 0.02), seed=sd, octaves=3)
+    | smooth(12)
+    | unwrap(32, 0.005)
+    | align_z0(0)
+    | rot(0, 0, rz)
+    | move(x, y, 0.0)
+)
+
+# ---- 1. R02 Olive Meadow Undulating Valley Terrain (Material 2: r02_olive_meadow) ----
+_cr_x = 0.92
+_cr_y = -0.18
+
+def _meadow_h(x, y) = (
+  0.052
+  + 0.030 * sin(x * 0.95 + 0.4) * cos(y * 0.85 - 0.3)
+  + 0.010 * sin(x * 2.1 - y * 1.4)
+  + (0.115 * clamp((y - 0.55) / 2.2, 0.0, 1.0))
+  - (0.092 * exp(-((x - _cr_x) ** 2 + (y - _cr_y) ** 2) / 0.28))
+)
+
+# 8x8 grid of 0.72m x 0.72m valley tiles (each unwrapped individually BEFORE join with smooth(24) so 2D splatter grass blades are razor-sharp 1:1!)
+def _meadow_tile(ix, iy) = (
+  sheet(
+    [
+      [
+        (-2.88 + (ix + ui / 5.0) * 0.72, -2.88 + (iy + vj / 5.0) * 0.72,
+         max(0.010, _meadow_h(-2.88 + (ix + ui / 5.0) * 0.72, -2.88 + (iy + vj / 5.0) * 0.72)))
+        for ui in range(6)
+      ]
+      for vj in range(6)
+    ],
+    t=0.024
+  ) | smooth(24) | unwrap(45)
+)
+
+meadow_terrain = join([
+  _meadow_tile(ix, iy)
+  for ix in range(8)
+  for iy in range(8)
+]) | align_z0(0) | r02_olive_meadow(res=512, seed=202, pom=0.010, bump=0.58)
+
+# ---- 2. R02 Winding Dirt Road — 4x SQUARE-ASPECT 1:1 UV TILES (1x width x 4x length, smooth(22) = ZERO black seam lines!) ----
+def _road_cx(v) = -0.16 + 0.24 * sin((v - 0.35) * 3.14159 * 1.15)
+def _road_profile(u) = (
+  0.024
+  - 0.019 * exp(-((abs(u * 2.0 - 1.0) - 0.48) / 0.15) ** 2)
+  + 0.009 * exp(-((u - 0.50) / 0.13) ** 2)
+  - 0.022 * max(0.0, (abs(u * 2.0 - 1.0) - 0.80) / 0.20)
+)
+
+def _road_seg(seg) = (
+  sheet(
+    [
+      [
+        (
+          _road_cx((seg + vj / 9.0) / 4.0) + (ui / 16.0 - 0.5) * 0.92,
+          -2.20 + (seg + vj / 9.0) * 0.86,
+          max(0.026, _meadow_h(_road_cx((seg + vj / 9.0) / 4.0) + (ui / 16.0 - 0.5) * 0.92, -2.20 + (seg + vj / 9.0) * 0.86) + _road_profile(ui / 16.0))
+        )
+        for ui in range(17)
+      ]
+      for vj in range(10)
+    ],
+    t=0.018
+  ) | smooth(22) | unwrap(45)
+)
+
+dirt_road_bed = join([_road_seg(s) for s in range(4)]) | r02_dirt_road(res=512, seed=201, pom=0.016, bump=0.72)
+
+# Scattered angular pebbles along the dirt road shoulders & center crown
+road_pebbles = join([
+  _talus(0.024, 0.018, 0.012, 301 + k,
+    _road_cx((k + 0.5) / 18.0) + (0.37 if k % 3 == 0 else (-0.36 if k % 3 == 1 else 0.02)) + (rand(k, seed=19) - 0.5) * 0.05,
+    -1.90 + 2.85 * ((k + 0.5) / 18.0),
+    360 * rand(k, seed=23)) | move(0, 0, 0.052)
+  for k in range(18)
+]) | r02_stratified_granite(res=512, seed=203, pom=0.016, bump=0.80)
+
+# ---- 3. R02 Stratified Granite Outcrop — Stepped Horizontal Fractured Ledges + Talus (Material 3: r02_stratified_granite) ----
+granite_outcrop = join([
+  # Lower broad terraced bedrock slabs (seated at z=0, stepped horizontally like R02 rock closeup!)
+  _granite_slab(0.46, 0.34, 0.14, 4, -5, 14, 401, -1.04, 0.06, 0.02),
+  _granite_slab(0.36, 0.28, 0.13, 6, -4, -12, 402, -0.78, -0.14, 0.01),
+  _granite_slab(0.38, 0.30, 0.15, -4, 6, 8, 403, -1.26, 0.16, 0.01),
+  _granite_slab(0.32, 0.26, 0.11, 3, -6, 22, 404, -0.98, -0.26, 0.01),
+  # Second stepped horizontal bedding tier (real 2cm overhang ledges & crevices!)
+  _granite_slab(0.34, 0.26, 0.11, 5, -4, 10, 405, -1.02, 0.08, 0.14),
+  _granite_slab(0.28, 0.22, 0.10, -3, 5, -10, 406, -1.18, 0.12, 0.13),
+  _granite_slab(0.24, 0.20, 0.09, 4, -5, 16, 407, -0.86, -0.06, 0.12),
+  # Crown fractured granite cap slab
+  _granite_slab(0.22, 0.18, 0.08, 3, -3, 6, 408, -1.04, 0.10, 0.23),
+  # Angular fractured granite talus cobbles around the outcrop skirt
+  _talus(0.075, 0.056, 0.038, 421, -0.66, -0.24, 24) | move(0, 0, 0.042),
+  _talus(0.064, 0.048, 0.032, 422, -0.84, -0.38, -36) | move(0, 0, 0.042),
+  _talus(0.058, 0.044, 0.030, 423, -1.24, -0.22, 62) | move(0, 0, 0.042),
+  _talus(0.048, 0.036, 0.024, 424, -1.10, -0.36, -18) | move(0, 0, 0.042),
+  _talus(0.042, 0.032, 0.020, 425, -0.72, -0.36, 84) | move(0, 0, 0.042),
+]) | align_z0(0) | r02_stratified_granite(res=512, seed=203, pom=0.018, bump=0.82)
+
+# ---- 4. R02 Dry Stratified Crater — Continuous Sculpted Terraced Basin + Low Ledges + Abundant Angular Talus (Material 4: r02_dry_crater) ----
+def _crater_z(dx, dy) = (
+  0.036
+  + 0.018 * min(1.0, (dx * dx + dy * dy) / 0.08)
+  + 0.068 * clamp((sqrt(dx * dx + dy * dy) - 0.24) / 0.14, 0.0, 1.0)
+  - 0.110 * clamp((sqrt(dx * dx + dy * dy) - 0.40) / 0.14, 0.0, 1.0)
+  + 0.010 * sin(dx * 14.0 + dy * 11.0)
+)
+
+def _crater_quad(qx, qy) = (
+  sheet(
+    [
+      [
+        (
+          _cr_x + (-0.58 + (qx + ui / 10.0) * 0.58),
+          _cr_y + (-0.52 + (qy + vj / 10.0) * 0.52),
+          _crater_z(-0.58 + (qx + ui / 10.0) * 0.58, -0.52 + (qy + vj / 10.0) * 0.52)
+        )
+        for ui in range(11)
+      ]
+      for vj in range(11)
+    ],
+    t=0.026
+  ) | smooth(20) | unwrap(45)
+)
+
+dry_crater_basin = join([
+  # 2x2 tiled sculpted terraced rocky crater basin & rim (4x sharper rim/ramp UV density, zero melted border!)
+  _crater_quad(0, 0),
+  _crater_quad(1, 0),
+  _crater_quad(0, 1),
+  _crater_quad(1, 1),
+  # Irregular low stratified bedrock ledges jutting out of the inner crater wall
+  _granite_slab(0.32, 0.18, 0.11, 12, -6, 18, 501, _cr_x - 0.34, _cr_y + 0.18, 0.06),
+  _granite_slab(0.34, 0.18, 0.12, -10, -8, 62, 502, _cr_x + 0.04, _cr_y + 0.34, 0.07),
+  _granite_slab(0.30, 0.18, 0.11, -8, 10, 124, 503, _cr_x + 0.36, _cr_y + 0.14, 0.06),
+  _granite_slab(0.28, 0.16, 0.09, 8, 10, 210, 504, _cr_x + 0.32, _cr_y - 0.22, 0.04),
+  _granite_slab(0.30, 0.16, 0.09, 10, -6, 315, 505, _cr_x - 0.32, _cr_y - 0.18, 0.04),
+  # Lower stepped inner quarry shelves
+  _granite_slab(0.24, 0.14, 0.07, 8, -4, 35, 511, _cr_x - 0.22, _cr_y + 0.12, 0.03),
+  _granite_slab(0.24, 0.14, 0.07, -6, 6, 108, 512, _cr_x + 0.20, _cr_y + 0.16, 0.03),
+  _granite_slab(0.22, 0.14, 0.06, 6, 6, 240, 513, _cr_x + 0.14, _cr_y - 0.20, 0.03),
+  # 16 scattered angular talus boulders & fractured scree chunks tumbled across the dry crater floor!
+  _talus(0.092, 0.068, 0.052, 541, _cr_x - 0.12, _cr_y + 0.06, 28) | move(0, 0, 0.036),
+  _talus(0.078, 0.058, 0.044, 542, _cr_x + 0.13, _cr_y - 0.05, -42) | move(0, 0, 0.036),
+  _talus(0.068, 0.050, 0.038, 543, _cr_x + 0.02, _cr_y + 0.13, 75) | move(0, 0, 0.036),
+  _talus(0.060, 0.046, 0.034, 544, _cr_x - 0.16, _cr_y - 0.08, 112) | move(0, 0, 0.036),
+  _talus(0.054, 0.040, 0.028, 545, _cr_x + 0.06, _cr_y - 0.14, -18) | move(0, 0, 0.036),
+  _talus(0.046, 0.034, 0.024, 546, _cr_x - 0.03, _cr_y - 0.02, 52) | move(0, 0, 0.036),
+  _talus(0.042, 0.030, 0.022, 547, _cr_x + 0.17, _cr_y + 0.08, -68) | move(0, 0, 0.036),
+  _talus(0.038, 0.028, 0.020, 548, _cr_x - 0.08, _cr_y + 0.16, 15) | move(0, 0, 0.036),
+  _talus(0.036, 0.026, 0.018, 549, _cr_x + 0.09, _cr_y + 0.02, 94) | move(0, 0, 0.036),
+  _talus(0.034, 0.024, 0.017, 550, _cr_x - 0.18, _cr_y + 0.02, -32) | move(0, 0, 0.036),
+  _talus(0.032, 0.024, 0.016, 551, _cr_x - 0.05, _cr_y - 0.12, 64) | move(0, 0, 0.036),
+  _talus(0.030, 0.022, 0.015, 552, _cr_x + 0.19, _cr_y - 0.12, -84) | move(0, 0, 0.036),
+  _talus(0.028, 0.020, 0.014, 553, _cr_x + 0.01, _cr_y + 0.05, 128) | move(0, 0, 0.036),
+  _talus(0.026, 0.020, 0.014, 554, _cr_x - 0.10, _cr_y - 0.16, 42) | move(0, 0, 0.036),
+  _talus(0.025, 0.018, 0.013, 555, _cr_x + 0.12, _cr_y + 0.14, -22) | move(0, 0, 0.036),
+  _talus(0.024, 0.018, 0.012, 556, _cr_x - 0.22, _cr_y - 0.04, 78) | move(0, 0, 0.036),
+]) | align_z0(0) | r02_dry_crater(res=512, seed=204, pom=0.015, bump=0.74)
+
+# ---- 5. R02 Alpine Snow-Crevice Dark Graphite Cliff Massif (Material 5: r02_alpine_snow_rock) ----
+# Layered jagged alpine cliff buttresses + deep couloirs (zero simple black pyramids!)
+alpine_snow_crag = join([
+  # Lower foreground fractured dark-slate scree & cliff shoulders
+  _alpine_buttress(0.66, 0.44, 0.36, -4, 6, 16, 601, -0.52, 0.90, 0.01),
+  _alpine_buttress(0.64, 0.44, 0.38, 5, -5, -18, 602, 0.36, 0.92, 0.01),
+  _alpine_buttress(0.68, 0.46, 0.42, -5, 4, 24, 603, -1.16, 1.02, 0.01),
+  _alpine_buttress(0.68, 0.46, 0.40, 4, -6, -22, 604, 1.04, 1.00, 0.01),
+  # Mid-elevation cleaved alpine crag wall
+  _alpine_buttress(0.84, 0.56, 0.68, -6, 5, 12, 605, -0.10, 1.32, 0.02),
+  _alpine_buttress(0.78, 0.54, 0.62, 5, -7, -20, 606, 0.68, 1.28, 0.02),
+  _alpine_buttress(0.80, 0.54, 0.64, -4, 7, 28, 607, -0.82, 1.30, 0.02),
+  _alpine_buttress(0.76, 0.52, 0.56, 4, -5, 22, 608, 1.48, 1.24, 0.02),
+  _alpine_buttress(0.76, 0.52, 0.58, -6, 4, -16, 609, -1.56, 1.26, 0.02),
+  # High jagged rear alpine range closing the valley horizon
+  _alpine_buttress(1.50, 0.90, 1.18, -4, 5, 14, 610, -1.15, 2.35, 0.02),
+  _alpine_buttress(1.60, 0.95, 1.32, 4, -6, -18, 611, 0.20, 2.45, 0.02),
+  _alpine_buttress(1.50, 0.90, 1.14, -5, 4, 24, 612, 1.55, 2.30, 0.02),
+]) | align_z0(0) | r02_alpine_snow_rock(res=512, seed=205, pom=0.015, bump=0.76)
+
+# ---- 6. Real 3D Desaturated Olive-Straw Grass Tufts (road crown, shoulders & meadow) ----
+grass_meadow_l = grass_patch(w=1.65, d=1.55, blades=2600, h=0.072, width=0.0048, bend=0.54, clump=0.64,
+                             c_root=(0.14, 0.16, 0.06), c_tip=(0.38, 0.40, 0.18), seed=701) | move(-1.12, -0.95, 0.048)
+grass_meadow_r = grass_patch(w=1.55, d=1.40, blades=2200, h=0.070, width=0.0048, bend=0.54, clump=0.66,
+                             c_root=(0.14, 0.16, 0.06), c_tip=(0.42, 0.41, 0.20), seed=702) | move(1.02, -1.08, 0.048)
+grass_road_crown = grass_patch(w=0.14, d=2.20, blades=560, h=0.048, width=0.0045, bend=0.58, clump=0.74,
+                               c_root=(0.16, 0.17, 0.07), c_tip=(0.45, 0.43, 0.21), seed=703) | move(-0.16, -0.62, 0.062)
+grass_granite_skirt = grass_patch(w=1.25, d=1.05, blades=1200, h=0.078, width=0.0048, bend=0.52, clump=0.64,
+                                  c_root=(0.13, 0.15, 0.06), c_tip=(0.36, 0.38, 0.17), seed=704) | move(-1.02, 0.38, 0.056)
+
+# ---- 7. Raking Outdoor Alpine Daylight (bold low side-key sun to prove POM + normal + 3D relief) ----
+ground(color=(0.24, 0.25, 0.14), color2=(0.16, 0.17, 0.10), roughness=0.96, shader="noise", scale=24, bump=0.8)
+world(physical=2.2, sun=(-0.86, -0.34, 0.28), strength=0.68, fog=0.016, fog_color=(0.74, 0.78, 0.84), fog_height=18)
+light("area", at=(-3.8, -1.6, 1.55), look=(0.0, 0.0, 0.18), size=(0.85, 0.85), power=360, color="#ffeed4")
+light("area", at=(3.2, -2.0, 2.6), look=(0.0, 0.0, 0.18), size=(2.6, 2.2), power=85, color="#c8dcff")
+
+# Camera presets: 0=hero overview, 1=dirt_road, 2=olive_meadow, 3=stratified_granite, 4=dry_crater, 5=alpine_snow_rock
+_cam_at = (
+  (-0.20, -2.12, 0.58) if view == 1 else
+  (-1.45, -1.95, 0.72) if view == 2 else
+  (-1.62, -0.88, 0.52) if view == 3 else
+  (1.62, -1.28, 0.76) if view == 4 else
+  (0.15, -0.58, 0.84) if view == 5 else
+  (-0.30, -2.75, 0.96)
+)
+_cam_look = (
+  (-0.15, -0.80, 0.06) if view == 1 else
+  (-1.05, -0.95, 0.07) if view == 2 else
+  (-0.98, 0.02, 0.14) if view == 3 else
+  (0.90, -0.16, 0.09) if view == 4 else
+  (0.02, 1.15, 0.36) if view == 5 else
+  (-0.02, 0.30, 0.24)
+)
+camera(_cam_at, _cam_look, fov=36)
+render(size=(768, 576), spp=32, denoise=true, round=0)
