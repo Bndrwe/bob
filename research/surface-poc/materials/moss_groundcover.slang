@@ -1,385 +1,359 @@
-// Aethera Procedural Material Surface Research — Natural Forest Moss Groundcover (R2 Iter 7)
-// Plump Overlapping Forest Moss Pillows, Crisp Bryophyte Leaf-Sprigs & Humus Clearings (2048px)
-// License: MIT / Apache-2.0. Zero external textures.
+#pragma once
+// =============================================================================
+// Bob Procedural Material: Velvety Forest Moss Cushions + Charlie Sheen Fuzz (R3)
+// License: MIT (clean-room implementation, zero external textures).
+// Targets: Metal MSL/AIR (macOS), Vulkan SPIR-V, D3D12 HLSL SM 6.0 (Windows), CPU.
+//
+// Anatomy (0 PNG, 2048px GPU-baked):
+//   - Macro: continuous plump rolling velvet cushions via multi-scale domain-warped
+//            fBm + mk_cushion_mounds_tile (ZERO stamped stars, ZERO Voronoi cracks).
+//   - Clearings: ~12-14% irregular dark damp humus depressions nestled in natural
+//                pillow valleys with soft organic moss-creeping edges.
+//   - Micro (2048px): thousands of sub-millimetric soft velvety moss tufts &
+//                     plush micro-fibers via exact-periodic integer-rotated octaves
+//                     (0.3-0.8mm scale, 0.5-1.1mm soft amplitude, ZERO FFT peaks).
+//   - Shading: exported Neubelt & Pettineo Charlie sheen fuzz (`moss_charlie_sheen_fuzz`)
+//              blending a luminous golden-green velvet halo on cushion crests against
+//              deep emerald-moss bases and soft non-black Root AO.
+// =============================================================================
 
-module moss_groundcover;
+#include "../material_kit.slang"
 
 public struct MossParams {
-    public uint  seed;
-    public float cushion_scale_m;
-    public float rosette_scale_m;
-    public float moss_coverage;
-    public float moisture;
-    public float tip_dryness;
-    public float grad_eps_m;
-    public float _pad0;
+    public uint seed;
+    public float cushion_scale_m, rosette_scale_m, moss_coverage, moisture, tip_dryness, grad_eps_m, _pad0;
 };
 
 public struct MossSample {
-    public float  height_m;
-    public float  roughness;
-    public float  metallic;
-    public float  _pad0;
-    public float4 gradient_xyz_mag;
-    public float4 albedo_linear;
-    public float4 semantic_masks; // x=moss_mat, y=shoot_tip, z=humus_litter, w=root_ao_cavity
+    public float height_m, roughness, metallic, _pad0;
+    public float4 gradient_xyz_mag, albedo_linear, semantic_masks; // x=moss, y=tip, z=litter, w=root_ao
 };
 
-public struct MaterialEcoTraits {
-    public float soil_fertility;
-    public float crevice_growth;
-    public float root_tint_weight;
-    public float moisture_bias;
+public struct MossEcoTraits {
+    public float soil_fertility, crevice_growth, root_tint_weight, moisture_bias;
 };
 
-public MaterialEcoTraits defaultMossEcoTraits() {
-    MaterialEcoTraits t;
-    t.soil_fertility = 0.82; t.crevice_growth = 0.92;
-    t.root_tint_weight = 0.78; t.moisture_bias = 0.80;
+public MossEcoTraits defaultMossEcoTraits() {
+    MossEcoTraits t = { 0.82f, 0.92f, 0.78f, 0.80f };
     return t;
 }
 
 public MossParams defaultMossParams(uint seed) {
-    MossParams p;
-    p.seed = seed; p.cushion_scale_m = 0.098; p.rosette_scale_m = 0.038;
-    p.moss_coverage = 0.85; p.moisture = 0.58; p.tip_dryness = 0.48;
-    p.grad_eps_m = 0.00028; p._pad0 = 0.0;
+    MossParams p = { seed, 0.098f, 0.038f, 0.85f, 0.58f, 0.48f, 0.00028f, 0.0f };
     return p;
 }
 
-static uint3 pcg3d(uint3 v) {
-    v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; v ^= (v >> 16u);
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; return v;
-}
-static float3 hash3f(int3 cell, uint seed) {
-    uint3 u = uint3(asuint(cell.x), asuint(cell.y), asuint(cell.z));
-    u ^= uint3(seed * 0x9E3779B9u, seed * 0x85EBCA6Bu, seed * 0xC2B2AE35u);
-    return float3(pcg3d(u)) * (1.0 / 4294967296.0);
-}
-static float3 quintic(float3 t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+// -----------------------------------------------------------------------------
+// Neubelt & Pettineo (2013) Charlie Sheen Micro-Fiber Velvet Fuzz Distribution
+// Computes grazing-angle velvet sheen backscatter for soft bryophyte micro-hairs.
+// -----------------------------------------------------------------------------
+public float3 moss_charlie_sheen_fuzz(float NdotV, float roughness, float3 tint) {
+    float r      = clamp(mk_finite_safe(roughness, 0.86f), 0.12f, 1.0f);
+    float alpha  = max(r * r, 0.02f);
+    float inv_r  = 1.0f / alpha;
+    float cos_t  = saturate(mk_finite_safe(NdotV, 0.5f));
+    float sin_t  = sqrt(saturate(1.0f - cos_t * cos_t));
 
-static float gradNoise3D(float3 p, uint seed) {
-    int3 i = int3(floor(p));
-    float3 f = frac(p), u = quintic(f);
-    float n000 = dot(hash3f(i + int3(0, 0, 0), seed) * 2.0 - 1.0, f - float3(0, 0, 0));
-    float n100 = dot(hash3f(i + int3(1, 0, 0), seed) * 2.0 - 1.0, f - float3(1, 0, 0));
-    float n010 = dot(hash3f(i + int3(0, 1, 0), seed) * 2.0 - 1.0, f - float3(0, 1, 0));
-    float n110 = dot(hash3f(i + int3(1, 1, 0), seed) * 2.0 - 1.0, f - float3(1, 1, 0));
-    float n001 = dot(hash3f(i + int3(0, 0, 1), seed) * 2.0 - 1.0, f - float3(0, 0, 1));
-    float n101 = dot(hash3f(i + int3(1, 0, 1), seed) * 2.0 - 1.0, f - float3(1, 0, 1));
-    float n011 = dot(hash3f(i + int3(0, 1, 1), seed) * 2.0 - 1.0, f - float3(0, 1, 1));
-    float n111 = dot(hash3f(i + int3(1, 1, 1), seed) * 2.0 - 1.0, f - float3(1, 1, 1));
-    return lerp(lerp(lerp(n000, n100, u.x), lerp(n010, n110, u.x), u.y),
-                lerp(lerp(n001, n101, u.x), lerp(n011, n111, u.x), u.y), u.z);
+    // Charlie NDF: D(sin_t) = (2 + 1/a) * sin_t^(1/a) / (2 * PI), energy-bounded
+    float ndf    = (2.0f + inv_r) * pow(max(sin_t, 1e-4f), inv_r) / (2.0f * MK_PI);
+    float vis    = 1.0f / (4.0f * (cos_t + 0.32f));
+    float fuzz_w = saturate(ndf * vis * (1.0f - cos_t * 0.62f));
+    return max(tint, float3(0.0f)) * fuzz_w;
 }
 
-static float2 rot2(float2 v, float a) {
-    float s = sin(a), c = cos(a);
-    return float2(c * v.x - s * v.y, s * v.x + c * v.y);
+// Exact-periodic integer rotation maps Z^2 -> Z^2 (seamless on [0,1)^2, breaks FFT axes)
+static float2 moss_int_rot(float2 uv01, float a, float b) {
+    return frac(float2(a * uv01.x + b * uv01.y, -b * uv01.x + a * uv01.y));
 }
 
-static float fbm3(float3 p, uint seed) {
-    float v = 0.0, amp = 0.5;
-    for (int i = 0; i < 3; ++i) {
-        v += amp * gradNoise3D(p, seed + uint(i) * 37u);
-        p = p * 2.07 + float3(11.3, 7.1, 5.7);
-        amp *= 0.5;
-    }
-    return v;
-}
+// Subtle tiny decayed forest humus bits ONLY inside dark damp soil depressions
+struct MossLitterEval { float mask, height_mm, tone; };
 
-static float ridgedFbm3(float3 p, uint seed) {
-    float sum = 0.0, amp = 0.55, w = 1.0;
-    for (int i = 0; i < 3; ++i) {
-        float n = clamp(1.0 - abs(gradNoise3D(p, seed + uint(i) * 53u) * 1.65), 0.0, 1.0);
-        n = n * n * w;
-        w = clamp(n * 1.75, 0.16, 1.0);
-        sum += n * amp;
-        float2 pr = rot2(p.xy, 0.67) * 2.11 + float2(6.3, 12.1);
-        p = float3(pr.x, pr.y, p.z * 2.11 + 4.1);
-        amp *= 0.48;
-    }
-    return sum;
-}
-
-// 1. Plump 3D Hemispherical Overlapping Moss Cushions (ZERO Voronoi cracks!)
-struct PillowEval { float height_01, valley_ao, species_id; };
-
-static PillowEval evalPlumpPillows(float3 p_w, float cell_m, uint seed) {
-    float2 q = (p_w.xy + float2(p_w.z * 0.53, -p_w.z * 0.41)) / cell_m;
+static MossLitterEval moss_eval_humus_litter(float2 uv01, int2 period, uint seed) {
+    int2 per = max(period, int2(4, 4));
+    float2 q = frac(uv01) * float2(per);
     int2 base = int2(floor(q));
-    float2 fq = frac(q);
-    float h_max = 0.0, h_sec = 0.0, best_sp = 0.5, sum_w = 0.0, acc_h = 0.0, acc_sp = 0.0;
+    float2 fq = q - float2(base);
+    MossLitterEval best = { 0.0f, 0.0f, 0.5f };
 
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
-            int2 cell = base + int2(dx, dy);
-            float3 r0 = hash3f(int3(cell.x, cell.y, 13), seed);
-            float3 r1 = hash3f(int3(cell.x, cell.y, 47), seed + 97u);
-            if (r0.z < 0.18) continue;
+            int2 cell  = mk_wrap_i2(base + int2(dx, dy), per);
+            float2 r0  = mk_hash22(cell, seed);
+            float  r1  = mk_hash21(cell, seed + 131u);
+            float  r2  = mk_hash21(cell, seed + 257u);
+            if (r1 > 0.58f) continue;
 
-            float2 ctr = float2(dx, dy) + lerp(float2(0.08, 0.08), float2(0.92, 0.92), r0.xy);
-            float2 loc = rot2(fq - ctr, r1.x * 6.2831853);
-            loc.x /= lerp(1.05, 1.72, r1.y);
-
-            float theta = atan2(loc.y, loc.x);
-            float lobe  = 1.0 + 0.22 * sin(theta * 3.0 + r0.z * 6.2831)
-                              + 0.13 * cos(theta * 5.0 + r1.z * 6.2831);
-            float rad   = lerp(0.54, 0.96, r1.z);
-            float rn    = length(loc) / max(rad * lobe, 0.24);
-            if (rn >= 1.0) continue;
-
-            float dome  = sqrt(saturate(1.0 - rn * rn)) * lerp(0.38, 1.24, r0.z);
-            float w     = exp(9.5 * dome);
-            sum_w += w; acc_h += dome * w; acc_sp += r0.z * w;
-            if (dome > h_max) { h_sec = h_max; h_max = dome; best_sp = r0.z; }
-            else if (dome > h_sec) { h_sec = dome; }
-        }
-    }
-
-    float smooth_h = (sum_w > 1e-5) ? (acc_h / sum_w) : 0.0;
-    // Soft rounded velvety pillow-to-pillow fold (100% green moss shadow, NEVER a Voronoi mud crack!)
-    float dimple   = saturate(1.0 - (h_max - h_sec) * 3.4) * smoothstep(0.08, 0.72, h_sec);
-    float mound    = saturate(lerp(smooth_h, h_max, 0.66) * (1.0 - dimple * 0.48));
-
-    PillowEval pe;
-    pe.height_01 = mound; pe.valley_ao = saturate(pow(1.0 - mound, 1.15) * 0.80 + dimple * 0.72);
-    pe.species_id = (sum_w > 1e-5) ? (acc_sp / sum_w) : best_sp;
-    return pe;
-}
-
-// 2. Crisp Overlapping Bryophyte Leaf-Sprigs (Real 2-5mm Pointed Moss Leaflets, ZERO stamped stars!)
-//    Each cell spawns 3 tiny radiating/leaning lancet moss shoots with crisp central spines & sunlit tips.
-struct SprigEval { float height_01, tip_mask, root_ao, tone_id; };
-
-static SprigEval evalMossLeafSprigs(float3 p_w, float cell_m, float rot_a, uint seed) {
-    float2 q = rot2(p_w.xy + float2(p_w.z * 0.43, p_w.z * 0.67), rot_a) / cell_m;
-    int2 base = int2(floor(q));
-    float2 fq = frac(q);
-    float sum_w = 0.0, acc_h = 0.0, acc_tip = 0.0, acc_tone = 0.0, best_h = 0.0;
-
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            int2 cell = base + int2(dx, dy);
-            float3 r0 = hash3f(int3(cell.x, cell.y, 23), seed);
-            float3 r1 = hash3f(int3(cell.x, cell.y, 61), seed + 173u);
-            float3 r2 = hash3f(int3(cell.x, cell.y, 97), seed + 251u);
-
-            float2 ctr = float2(dx, dy) + lerp(float2(0.08, 0.08), float2(0.92, 0.92), r0.xy);
-            float2 dv  = fq - ctr;
-            if (dot(dv, dv) > 1.35) continue;
-
-            float base_ang = r1.x * 6.2831853;
-            for (int k = 0; k < 7; ++k) {
-                float fk = float(k);
-                float ang = base_ang + fk * 0.897598 + (r2.x - 0.5) * 0.42 + fk * (r1.y - 0.5) * 0.26;
-                float2 loc = rot2(dv, ang);
-                float len  = lerp(0.46, 0.99, frac(r0.z + fk * 0.37));
-                float t    = loc.x / max(len, 0.1);
-                if (t < -0.02 || t > 1.02) continue;
-
-                float bend = (frac(r1.z + fk * 0.43) - 0.5) * 0.38 * t * t;
-                float lat  = abs(loc.y - bend);
-                float half_w = lerp(0.075, 0.120, r2.y) * sin(saturate(t) * 3.14159) * (1.0 - 0.34 * saturate(t));
-                if (lat >= half_w) continue;
-
-                float across    = saturate(1.0 - lat / max(half_w, 1e-4));
-                float prof      = across * across * (3.0 - 2.0 * across);
-                float along_env = smoothstep(0.0, 0.15, t) * smoothstep(1.0, 0.72, t);
-                float vein      = 1.0 + 0.26 * smoothstep(0.46, 0.98, across);
-                float h_leaf    = along_env * (0.24 + 0.76 * saturate(t)) * prof * vein * lerp(0.60, 1.22, frac(r2.z + fk * 0.29));
-                float tip       = smoothstep(0.28, 0.84, saturate(t)) * smoothstep(0.14, 0.80, prof);
-                float w = exp(12.5 * h_leaf) * smoothstep(0.0, 0.05, h_leaf);
-                sum_w += w; acc_h += h_leaf * w; acc_tip += tip * w; acc_tone += frac(r0.z + fk * 0.31) * w;
-                best_h = max(best_h, h_leaf);
-            }
-        }
-    }
-    float sh = (sum_w > 1e-5) ? lerp(acc_h / sum_w, best_h, 0.35) : 0.0;
-    SprigEval se;
-    se.height_01 = saturate(sh);
-    se.tip_mask  = (sum_w > 1e-5) ? saturate(acc_tip / sum_w) : 0.0;
-    se.root_ao   = saturate(1.0 - se.height_01 * 0.90);
-    se.tone_id   = (sum_w > 1e-5) ? (acc_tone / sum_w) : 0.5;
-    return se;
-}
-
-// 3. Subtle Organic Humus Litter (small decayed twigs/needles ONLY inside dark soil clearings)
-struct LitterEval { float mask, height_m, tone; };
-
-static LitterEval evalHumusLitter(float3 p_m, float cell_m, float rot_a, float density, uint seed) {
-    float2 q = rot2(p_m.xy + float2(p_m.z * 0.37, -p_m.z * 0.59), rot_a) / cell_m;
-    int2 base = int2(floor(q));
-    float2 fq = frac(q);
-    LitterEval best; best.mask = 0.0; best.height_m = 0.0; best.tone = 0.5;
-
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            int2 cell = base + int2(dx, dy);
-            float3 r0 = hash3f(int3(cell.x, cell.y, 31), seed);
-            float3 r1 = hash3f(int3(cell.x, cell.y, 79), seed + 211u);
-            if (r0.z > density) continue;
-
-            float2 ctr = float2(dx, dy) + lerp(float2(0.16, 0.16), float2(0.84, 0.84), r0.xy);
-            float2 loc = rot2(fq - ctr, r1.x * 6.2831853);
-            float half_len = lerp(0.18, 0.38, r1.y);
-            float cx = clamp(loc.x, -half_len, half_len);
-            float cy = (r1.z - 0.5) * 0.42 * (cx * cx) / max(half_len, 0.1);
-            float d  = length(float2(max(0.0, abs(loc.x) - half_len), abs(loc.y - cy)));
-            float rad = lerp(0.016, 0.026, r0.x);
+            float2 ctr  = float2(float(dx), float(dy)) + lerp(float2(0.18f), float2(0.82f), r0);
+            float2 loc  = mk_rot2(fq - ctr, r2 * MK_TAU);
+            float  hlen = lerp(0.10f, 0.22f, r1);
+            float  cx   = clamp(loc.x, -hlen, hlen);
+            float  cy   = (r0.x - 0.5f) * 0.28f * (cx * cx) / max(hlen, 0.1f);
+            float  d    = length(float2(max(0.0f, abs(loc.x) - hlen), abs(loc.y - cy)));
+            float  rad  = lerp(0.016f, 0.028f, r0.y);
             if (d < rad) {
-                float u = saturate(1.0 - d / rad);
-                float m = smoothstep(0.0, 0.35, u);
-                if (m > best.mask) { best.mask = m; best.height_m = sqrt(saturate(1.0 - (1.0 - u) * (1.0 - u))) * 0.00095; best.tone = r1.z; }
+                float u = saturate(1.0f - d / rad);
+                float m = smoothstep(0.0f, 0.45f, u);
+                if (m > best.mask) {
+                    best.mask      = m;
+                    best.height_mm = sqrt(saturate(1.0f - (1.0f - u) * (1.0f - u))) * 0.55f;
+                    best.tone      = r2;
+                }
             }
         }
     }
     return best;
 }
 
-struct MossInternal { float height_m; float3 albedo_linear; float roughness; float4 semantic_masks; };
+struct MossCoreOut {
+    float  height_mm;
+    float3 albedo;
+    float  roughness;
+    float  ao;
+    float  cavity;
+    float  porosity;
+    float4 semantic_masks; // x=moss_mat, y=velvet_tip, z=humus_litter, w=root_ao_cavity
+};
 
-static MossInternal evalMossInternal(float3 p_m, MossParams params) {
-    float cush_s = max(params.cushion_scale_m, 0.030);
-    float ros_s  = max(params.rosette_scale_m, 0.004);
-    float cov    = saturate(params.moss_coverage);
-    float moist  = saturate(params.moisture);
-    float dry_t  = saturate(params.tip_dryness);
+static MossCoreOut moss_eval_core(
+    float2 uv01,
+    float  z_phase,
+    uint   seed,
+    float  coverage,
+    float  moisture,
+    float  tip_dryness,
+    float  wear,
+    float  dust
+) {
+    float2 uv    = frac(uv01 + float2(z_phase * 0.37f, -z_phase * 0.29f));
+    float  cov   = saturate(coverage);
+    float  moist = saturate(moisture);
+    float  dry_t = saturate(tip_dryness);
 
-    // 1. Multi-scale organic domain warp (zero wide-wall periodicity)
-    float3 warp_l = float3(
-        fbm3(p_m * 1.8, params.seed + 11u),
-        fbm3(p_m * 1.8 + float3(7.3, 4.1, 2.9), params.seed + 29u),
-        fbm3(p_m * 1.8 + float3(3.1, 9.7, 6.2), params.seed + 43u)
-    );
-    float3 warp_m = float3(
-        fbm3(p_m * 8.2 + float3(2.4, 8.3, 1.7), params.seed + 59u),
-        fbm3(p_m * 8.2 + float3(9.1, 3.6, 5.4), params.seed + 71u),
-        0.0
-    );
-    float3 p_cush = p_m + warp_l * 0.056 + warp_m * 0.013;
+    // -------------------------------------------------------------------------
+    // 1. Macro: Plump Rolling Velvet Moss Cushions (ZERO stars, ZERO Voronoi)
+    //    Three overlapping Gaussian cushion scales visible in macro closeup.
+    // -------------------------------------------------------------------------
+    float2 uv_w1 = mk_domain_warp_tile(uv, int2(3, 3), 0.082f, seed + 17u);
+    float2 uv_w2 = mk_domain_warp_tile(uv, int2(6, 6), 0.036f, seed + 53u);
+    float2 uv_w3 = mk_domain_warp_tile(uv, int2(11, 11), 0.020f, seed + 89u);
 
-    // 2. Plump 3D Hemispherical Overlapping Moss Pillows (ZERO Voronoi cracks!)
-    PillowEval pil_l = evalPlumpPillows(p_cush, cush_s, params.seed + 101u);
-    PillowEval pil_m = evalPlumpPillows(p_cush + float3(0.031, -0.025, 0.013), cush_s * 0.47, params.seed + 157u);
-    float swell_n    = saturate(0.50 + fbm3(p_cush * 3.2 + float3(5.2, 1.9, 8.4), params.seed + 191u) * 0.95);
-    float cushion_h  = saturate(pil_l.height_01 * 0.62 + pil_m.height_01 * 0.32 + swell_n * 0.16);
-    float valley_ao  = saturate(pil_l.valley_ao * 0.66 + pil_m.valley_ao * 0.38);
+    MkCushionResult cush_macro = mk_cushion_mounds_tile(uv_w1, int2(6, 6), seed + 101u);
+    MkCushionResult cush_meso  = mk_cushion_mounds_tile(uv_w2, int2(13, 13), seed + 193u);
+    MkCushionResult cush_humm  = mk_cushion_mounds_tile(uv_w3, int2(25, 25), seed + 257u);
+    float swell = mk_fbm_tile(uv_w1, int2(2, 2), 4, 0.50f, seed + 307u);
 
-    // 3. Macro + Meso Overlapping Bryophyte Leaf-Fronds (38mm hero fronds + 17.5mm under-shoots!)
-    float3 p_sp = p_m + warp_l * 0.016 + warp_m * 0.007;
-    SprigEval sp_a = evalMossLeafSprigs(p_sp, ros_s, 0.33, params.seed + 223u);
-    SprigEval sp_b = evalMossLeafSprigs(p_sp + float3(0.006, -0.005, 0.002), ros_s * 0.46, 1.49, params.seed + 277u);
-    float sprig_h   = max(sp_a.height_01, sp_b.height_01 * 0.86);
-    float sprig_tip = saturate(max(sp_a.tip_mask, sp_b.tip_mask * 0.90));
-    float sprig_ao  = saturate(min(sp_a.root_ao, sp_b.root_ao * 1.06));
+    // Plump pillow silhouette: distinct sculpted sunlit domes & lush soft emerald folds
+    float p_macro    = pow(saturate(cush_macro.height), 1.35f);
+    float p_meso     = pow(saturate(cush_meso.height), 1.25f);
+    float pillow_mix = p_macro * 0.48f + p_meso * 0.30f
+                     + cush_humm.height * 0.14f + swell * 0.08f;
+    float cushion_h  = saturate(smoothstep(0.10f, 0.80f, pillow_mix));
+    float dome_crown = smoothstep(0.34f, 0.86f, cushion_h);
+    float valley_ao  = saturate((1.0f - cush_macro.valley_ao) * 0.48f
+                              + (1.0f - cush_meso.valley_ao) * 0.34f
+                              + (1.0f - cushion_h) * 0.28f);
 
-    // 4. Fine 2048px Velvety Micro-Fuzz (rotated octaves -> ZERO concentric rings, ZERO FFT grid!)
-    float3 p_f1    = float3(rot2(p_m.xy, 0.41), p_m.z);
-    float3 p_f2    = float3(rot2(p_m.xy, 1.27), p_m.z);
-    float fil_1    = ridgedFbm3(p_f1 * 210.0 + warp_m * 2.8, params.seed + 389u);
-    float fil_2    = 1.0 - abs(gradNoise3D(p_f2 * 440.0 + float3(5.3, 2.7, 7.9), params.seed + 439u) * 1.65);
-    float fil_fine = gradNoise3D(p_f1 * 680.0 + float3(9.2, 1.7, 5.4), params.seed + 521u);
-    float filament_h   = saturate(fil_1 * 0.52 + saturate(fil_2) * 0.36 + (0.5 + 0.5 * fil_fine) * 0.14);
-    float filament_tip = smoothstep(0.46, 0.84, filament_h);
+    // -------------------------------------------------------------------------
+    // 2. Meso Plush Moss Tufts + 2048px Ultra-Fine Sub-Millimetric Velvet Pile
+    //    Integer-rotated warped domains -> crisp plush stipple, ZERO FFT spikes!
+    // -------------------------------------------------------------------------
+    float2 uv_r1 = moss_int_rot(mk_domain_warp_tile(uv, int2(13, 13), 0.022f, seed + 353u), 2.0f, 1.0f);
+    float2 uv_r2 = moss_int_rot(mk_domain_warp_tile(uv, int2(17, 17), 0.018f, seed + 401u), 3.0f, 2.0f);
+    float2 uv_r3 = moss_int_rot(mk_domain_warp_tile(uv, int2(23, 23), 0.014f, seed + 449u), 4.0f, 1.0f);
 
-    // 5. Organic Irregular Humus Clearings (12-16% area via macro fBm, ZERO Voronoi cracks!)
-    float clear_n   = fbm3(p_cush * 2.6 + float3(6.7, 2.1, 9.3), params.seed + 211u);
-    float clear_m   = fbm3(p_m * 11.5 + warp_m * 1.2, params.seed + 229u);
-    float mat_field = (0.50 + 0.50 * clear_n) * 0.64 + cushion_h * 0.28 + clear_m * 0.10 + (sprig_h - 0.35) * 0.05;
-    float thresh    = lerp(0.705, 0.365, cov);
-    float moss_mask = smoothstep(thresh - 0.050, thresh + 0.070, mat_field);
-    float soil_gap  = saturate(1.0 - moss_mask);
+    // Soft rounded micro-clumps (~5-12mm plush moss puff clusters)
+    float clump_a = mk_vnoise_tile(uv_r1, int2(37, 41), seed + 503u);
+    float clump_b = mk_vnoise_tile(uv_r2, int2(59, 61), seed + 557u);
+    float clump_c = mk_vnoise_tile(uv_r3, int2(89, 97), seed + 607u);
+    float meso_tuft = saturate(clump_a * 0.44f + clump_b * 0.34f + clump_c * 0.22f);
 
-    // Crumbly DSLR-sharp dark forest humus & peat granules inside clearings
-    float humus_clod = ridgedFbm3(p_f1 * 95.0 + warp_m * 1.6, params.seed + 547u);
-    float humus_grit = gradNoise3D(p_f2 * 360.0 + float3(1.9, 6.2, 3.7), params.seed + 593u);
-    float humus_fine = gradNoise3D(p_f1 * 620.0 + float3(6.4, 3.1, 8.2), params.seed + 613u);
+    // Sub-millimetric plush velvet micro-fibers (~0.4-1.2mm at 2048px)
+    // Bright positive-skewed plush tips on soft recessed fiber bases!
+    float g1 = mk_vnoise_tile(uv_r1, int2(139, 149), seed + 659u);
+    float g2 = mk_vnoise_tile(uv_r2, int2(197, 211), seed + 709u);
+    float g3 = mk_vnoise_tile(uv_r3, int2(263, 277), seed + 761u);
+    float g4 = mk_vnoise_tile(uv_r1, int2(367, 383), seed + 797u);
 
-    // Subtle decayed pine needles / twigs integrated ONLY inside dark soil clearings & rims
-    LitterEval lit_a  = evalHumusLitter(p_m, 0.044, 0.52, 0.76, params.seed + 641u);
-    LitterEval lit_b  = evalHumusLitter(p_m + float3(0.021, 0.015, -0.009), 0.032, 2.09, 0.60, params.seed + 701u);
+    float velvet_raw  = saturate(g1 * 0.34f + g2 * 0.30f + g3 * 0.22f + g4 * 0.14f);
+    // Crisp plush micro-fiber tips (each sub-mm fiber catches light softly)
+    float velvet_pile = saturate(smoothstep(0.18f, 0.84f, velvet_raw));
+    float fiber_tip   = pow(saturate(g2 * 0.50f + g3 * 0.32f + g4 * 0.18f), 1.45f);
+    float fuzz_tips   = smoothstep(0.28f, 0.78f, velvet_pile * 0.52f + fiber_tip * 0.48f);
+
+    // -------------------------------------------------------------------------
+    // 3. Organic Irregular Humus Clearings (~12-14% dark damp soil in valleys)
+    // -------------------------------------------------------------------------
+    float clear_macro = mk_fbm_tile(uv_w1, int2(5, 5), 4, 0.52f, seed + 811u);
+    float clear_edge  = mk_fbm_tile(uv_w2, int2(17, 19), 3, 0.52f, seed + 863u);
+    float mat_field   = clear_macro * 0.44f + cushion_h * 0.44f + clear_edge * 0.12f
+                      + (meso_tuft - 0.5f) * 0.08f + (velvet_pile - 0.5f) * 0.04f;
+    float thresh      = lerp(0.72f, 0.432f, cov);
+    float moss_mask   = smoothstep(thresh - 0.088f, thresh + 0.098f, mat_field);
+    float soil_gap    = saturate(1.0f - moss_mask);
+
+    // Crumbly dark damp organic forest humus inside natural valleys
+    float humus_clod  = mk_fbm_tile(uv_w2, int2(31, 37), 3, 0.55f, seed + 911u);
+    float humus_grit  = mk_vnoise_tile(uv_r1, int2(127, 137), seed + 953u);
+    float humus_fine  = mk_vnoise_tile(uv_r2, int2(223, 233), seed + 997u);
+
+    MossLitterEval lit_a = moss_eval_humus_litter(uv, int2(21, 21), seed + 1039u);
+    MossLitterEval lit_b = moss_eval_humus_litter(frac(uv + float2(0.31f, 0.47f)), int2(29, 29), seed + 1093u);
     float litter_mask = saturate(max(lit_a.mask, lit_b.mask));
-    float litter_h    = max(lit_a.height_m, lit_b.height_m);
+    float litter_h    = max(lit_a.height_mm, lit_b.height_mm);
     float litter_tone = (lit_a.mask >= lit_b.mask) ? lit_a.tone : lit_b.tone;
-    float litter_vis  = smoothstep(0.14, 0.44, litter_mask) * smoothstep(0.18, 0.68, soil_gap);
+    float litter_vis  = smoothstep(0.18f, 0.50f, litter_mask) * smoothstep(0.28f, 0.78f, soil_gap);
 
-    // 6. Metric Height (-6.0 mm humus clearings -> sculptural 3D plump pillows + crystal-clear fronds -> +10.0 mm)
-    float h_soil  = -0.0054 + (humus_clod - 0.45) * 0.0022 + humus_grit * 0.00068 + humus_fine * 0.00024;
-    float h_moss  = -0.0048 + cushion_h * 0.0124 + sprig_h * 0.00335 * moss_mask * (0.38 + 0.62 * cushion_h)
-                  + (filament_h - 0.45) * 0.00025 + fil_fine * 0.00006;
-    float h_total = clamp(lerp(h_soil, h_moss, moss_mask) + litter_vis * litter_h, -0.0060, 0.0100);
+    // -------------------------------------------------------------------------
+    // 4. Metric Height (mm): [-5.4, +7.6] mm
+    //    Plump sculptural 3D cushions + crisp sub-mm velvet pile (0.5-1.1mm)!
+    // -------------------------------------------------------------------------
+    float h_soil = -4.90f + (humus_clod - 0.5f) * 1.90f
+                 + (humus_grit - 0.5f) * 0.55f + (humus_fine - 0.5f) * 0.22f;
+    float h_moss = -3.85f
+                 + cushion_h * 11.40f
+                 + (meso_tuft - 0.50f) * 1.25f * (0.42f + 0.58f * cushion_h)
+                 + ((g1 - 0.50f) * 0.50f + (g2 - 0.50f) * 0.34f
+                  + (g3 - 0.50f) * 0.20f + (g4 - 0.50f) * 0.11f)
+                   * (0.52f + 0.48f * dome_crown);
+    float h_mm   = clamp(lerp(h_soil, h_moss, moss_mask) + litter_vis * litter_h, -5.8f, 7.8f);
 
-    // 7. Deep Root AO in leaf-frond bases & soft pillow valleys
-    float moss_root_ao = saturate(valley_ao * 0.64 + sprig_ao * 0.48 + (1.0 - filament_h) * 0.12);
-    float soil_cav     = saturate(0.60 + (1.0 - humus_clod) * 0.32);
-    float cavity_mask  = saturate(lerp(soil_cav, moss_root_ao, moss_mask) * (1.0 - litter_vis * 0.55));
+    // -------------------------------------------------------------------------
+    // 5. Soft Plush Root AO (deep emerald-moss shadows, NEVER hard black cracks)
+    // -------------------------------------------------------------------------
+    float moss_root_ao = saturate(valley_ao * 0.62f + (1.0f - meso_tuft) * 0.20f + (1.0f - velvet_pile) * 0.14f);
+    float soil_cav     = saturate(0.54f + (1.0f - humus_clod) * 0.30f);
+    float cavity_mask  = saturate(lerp(soil_cav, moss_root_ao, moss_mask) * (1.0f - litter_vis * 0.42f));
+    float soft_ao      = saturate(lerp(1.0f, 0.20f, cavity_mask));
 
-    // 8. Rich Multi-Colony Temperate Forest Moss Albedo (Deep Shaded Emerald -> Lush Olive -> Sunlit Crowns)
-    float patch_hue = saturate(0.50 + fbm3(p_m * 2.2 + float3(8.1, 2.3, 6.5), params.seed + 757u) * 1.40);
-    float dry_patch = saturate(0.50 + fbm3(p_m * 4.6 + float3(1.7, 9.4, 3.2), params.seed + 809u) * 1.25);
+    // -------------------------------------------------------------------------
+    // 6. Photographic Forest Moss Albedo + Charlie Sheen Velvet Halo on Crests
+    // -------------------------------------------------------------------------
+    float colony_hue = mk_fbm_tile(uv_w1, int2(4, 4), 3, 0.50f, seed + 1151u);
+    float dry_patch  = mk_fbm_tile(uv_w1, int2(6, 6), 3, 0.50f, seed + 1201u);
 
-    float3 alb_soil = lerp(float3(0.016, 0.012, 0.008), float3(0.095, 0.066, 0.042),
-                           saturate(humus_clod * 0.85 + (1.0 - moist) * 0.28)) * (0.64 + 0.72 * saturate(0.5 + humus_grit));
-    alb_soil = lerp(alb_soil, float3(0.195, 0.152, 0.105), smoothstep(0.36, 0.74, humus_fine) * 0.50);
+    // Dark damp crumbly forest humus
+    float3 alb_soil = lerp(float3(0.015f, 0.011f, 0.008f), float3(0.072f, 0.049f, 0.030f),
+                           saturate(humus_clod * 0.78f + (1.0f - moist) * 0.24f));
+    alb_soil *= lerp(0.70f, 1.32f, humus_grit);
+    alb_soil  = lerp(alb_soil, float3(0.140f, 0.106f, 0.068f), smoothstep(0.55f, 0.88f, humus_fine) * 0.36f);
 
-    float3 moss_root   = float3(0.009, 0.020, 0.006);
-    float3 moss_deep   = float3(0.022, 0.064, 0.013);
-    float3 moss_mid    = float3(0.094, 0.172, 0.029);
-    float3 moss_bronze = float3(0.142, 0.134, 0.036);
-    float3 moss_core   = lerp(moss_deep, moss_mid, saturate(pil_l.species_id * 0.52 + patch_hue * 0.48));
-    moss_core          = lerp(moss_core, moss_bronze, smoothstep(0.54, 0.90, dry_patch) * 0.34);
+    // Deep emerald bases -> lush forest olive midtones -> luminous golden-green velvet tips
+    float3 moss_base  = float3(0.007f, 0.022f, 0.005f);
+    float3 moss_deep  = float3(0.015f, 0.052f, 0.009f);
+    float3 moss_olive = float3(0.062f, 0.124f, 0.018f);
+    float3 moss_warm  = float3(0.108f, 0.122f, 0.024f);
 
-    float shoot_elev = saturate(cushion_h * 0.46 + sprig_h * 0.40 + filament_h * 0.16);
-    float3 alb_moss  = lerp(moss_root, moss_core, smoothstep(0.08, 0.62, shoot_elev));
+    float3 moss_core = lerp(moss_deep, moss_olive, saturate(cush_macro.tuft_var * 0.44f + colony_hue * 0.56f));
+    moss_core        = lerp(moss_core, moss_warm, smoothstep(0.48f, 0.84f, dry_patch) * (0.32f + 0.18f * wear));
 
-    float tip_w    = saturate(sprig_tip * 0.90 + filament_tip * 0.24) * smoothstep(0.10, 0.68, cushion_h);
-    float3 tip_col = lerp(float3(0.238, 0.320, 0.056), float3(0.295, 0.262, 0.068),
-                          saturate(dry_t * 0.44 + dry_patch * 0.44 + sp_a.tone_id * 0.28));
-    alb_moss = lerp(alb_moss, tip_col, tip_w * 0.92) * (0.65 + 0.68 * sprig_h + 0.06 * fil_fine);
+    float elev_t    = saturate(cushion_h * 0.58f + meso_tuft * 0.24f + velvet_pile * 0.18f);
+    float3 alb_moss = lerp(moss_base, moss_core, smoothstep(0.12f, 0.72f, elev_t));
 
-    float3 alb_litter = lerp(float3(0.105, 0.066, 0.032), float3(0.235, 0.155, 0.074), litter_tone)
-                      * (0.86 + 0.26 * humus_fine);
+    // Luminous sunlit golden-green velvet micro-fiber tips + Charlie Sheen halo
+    float  tip_w       = saturate(fuzz_tips * 0.56f + dome_crown * 0.48f) * smoothstep(0.22f, 0.84f, cushion_h);
+    float3 tip_col     = lerp(float3(0.205f, 0.275f, 0.044f), float3(0.255f, 0.252f, 0.054f),
+                              saturate(dry_t * 0.44f + dry_patch * 0.36f + cush_meso.tuft_var * 0.20f));
+    alb_moss           = lerp(alb_moss, tip_col, tip_w * 0.74f);
+
+    // Grazing velvet micro-fiber halo on plump cushion shoulders & crests via Charlie sheen
+    float  ndotv_crest = lerp(0.84f, 0.14f, saturate(dome_crown * 0.65f + fuzz_tips * 0.35f));
+    float3 sheen_tint  = lerp(float3(0.200f, 0.268f, 0.044f), float3(0.250f, 0.258f, 0.058f), dry_t);
+    float3 charlie_vel = moss_charlie_sheen_fuzz(ndotv_crest, 0.84f, sheen_tint);
+    alb_moss          += charlie_vel * (0.78f * dome_crown * (0.32f + 0.68f * fiber_tip));
+
+    // Crisp tactile micro-fiber contrast (bright plush fiber tips vs shaded micro-bases)
+    alb_moss *= lerp(0.70f, 1.30f, velvet_pile * 0.60f + meso_tuft * 0.40f);
+
+    // Subtle decayed humus bits inside soil depressions
+    float3 alb_litter = lerp(float3(0.088f, 0.056f, 0.028f), float3(0.185f, 0.122f, 0.060f), litter_tone)
+                      * lerp(0.85f, 1.15f, humus_fine);
 
     float3 alb = lerp(lerp(alb_soil, alb_moss, moss_mask), alb_litter, litter_vis);
-    alb = clamp(alb * (1.0 - cavity_mask * 0.52), float3(0.012, 0.011, 0.008), float3(0.29, 0.28, 0.12));
+    // Soft non-black Root AO modulation + subtle forest dust in hollows
+    alb *= lerp(1.0f, 0.42f, cavity_mask);
+    alb  = lerp(alb, float3(0.072f, 0.064f, 0.048f), saturate(dust) * (1.0f - dome_crown) * 0.04f);
+    alb  = clamp(alb, float3(0.010f, 0.010f, 0.008f), float3(0.292f, 0.288f, 0.115f));
 
-    // 9. Strictly Matte Velvety Roughness (0.82 - 0.96, metallic = 0.0)
-    float r_moss   = lerp(0.86, 0.955, saturate(0.42 + (1.0 - tip_w) * 0.32 + filament_h * 0.25));
-    float r_soil   = lerp(0.84, 0.935, saturate(0.60 - moist * 0.28 + humus_clod * 0.30));
-    float r_litter = lerp(0.82, 0.89, litter_tone);
+    // -------------------------------------------------------------------------
+    // 7. Strictly Matte Velvety Roughness [0.82, 0.96], metallic = 0.0
+    // -------------------------------------------------------------------------
+    float r_moss   = lerp(0.855f, 0.952f, saturate(0.36f + (1.0f - tip_w) * 0.34f + velvet_pile * 0.30f));
+    float r_soil   = lerp(0.835f, 0.930f, saturate(0.58f - moist * 0.24f + humus_clod * 0.28f));
+    float r_litter = lerp(0.825f, 0.890f, litter_tone);
     float r_total  = lerp(lerp(r_soil, r_moss, moss_mask), r_litter, litter_vis);
-    r_total        = clamp(lerp(r_total, 0.958, cavity_mask * 0.40), 0.82, 0.96);
+    r_total        = clamp(lerp(r_total, 0.956f, cavity_mask * 0.34f), 0.82f, 0.96f);
 
-    MossInternal res;
-    res.height_m = h_total; res.albedo_linear = alb; res.roughness = r_total;
-    res.semantic_masks = float4(moss_mask, tip_w * moss_mask, litter_vis, cavity_mask);
-    return res;
+    MossCoreOut o;
+    o.height_mm      = h_mm;
+    o.albedo         = alb;
+    o.roughness      = r_total;
+    o.ao             = soft_ao;
+    o.cavity         = cavity_mask;
+    o.porosity       = lerp(0.82f, 0.68f, moss_mask);
+    o.semantic_masks = float4(moss_mask, tip_w * moss_mask, litter_vis, cavity_mask);
+    return o;
+}
+
+// -----------------------------------------------------------------------------
+// F_v2 Express Factory Entry Point (`mat_bench.py --entry evalMoss`)
+// -----------------------------------------------------------------------------
+MaterialEvalOut evalMoss(float2 uv01, MaterialEcoTraits eco) {
+    float cov   = (eco.moss_cover > 1e-4f) ? lerp(0.55f, 0.95f, saturate(eco.moss_cover)) : 0.85f;
+    float moist = max(saturate(eco.wetness), 0.52f);
+    MossCoreOut c = moss_eval_core(uv01, 0.0f, eco.seed, cov, moist, 0.44f, eco.wear, eco.dust);
+
+    MaterialEvalOut m = mk_zero_eval_out();
+    m.height_mm = c.height_mm;
+    m.albedo    = c.albedo;
+    m.roughness = c.roughness;
+    m.metallic  = 0.0f;
+    m.ao        = c.ao;
+    m.cavity    = c.cavity;
+    m.porosity  = c.porosity;
+    if (eco.wetness > 1e-4f) {
+        mk_apply_porosity(m, eco.wetness * 0.65f);
+        m.roughness = clamp(m.roughness, 0.72f, 0.96f);
+    }
+    return mk_clamp_pbr(m);
+}
+
+// -----------------------------------------------------------------------------
+// 3D Metric API (`test_moss_groundcover.py` & Biome/SurfaceField compatibility)
+// -----------------------------------------------------------------------------
+static MossCoreOut moss_eval_3d(float3 p_m, MossParams params) {
+    float tile_m = max(params.cushion_scale_m * 9.1836735f, 0.25f);
+    float2 uv01  = p_m.xy / tile_m;
+    float  z_ph  = p_m.z / tile_m;
+    return moss_eval_core(uv01, z_ph, params.seed, params.moss_coverage, params.moisture, params.tip_dryness, 0.25f, 0.12f);
 }
 
 public float evalMossHeight(float3 p_m, MossParams params) {
-    return evalMossInternal(p_m, params).height_m;
+    return moss_eval_3d(p_m, params).height_mm * 0.001f;
 }
 
 public MossSample evalMoss(float3 p_m, MossParams params) {
-    MossInternal center = evalMossInternal(p_m, params);
-    float eps = max(params.grad_eps_m, 1e-5);
-    float inv2eps = 0.5 / eps;
-    float3 grad = float3(
-        evalMossHeight(p_m + float3(eps, 0.0, 0.0), params) - evalMossHeight(p_m - float3(eps, 0.0, 0.0), params),
-        evalMossHeight(p_m + float3(0.0, eps, 0.0), params) - evalMossHeight(p_m - float3(0.0, eps, 0.0), params),
-        evalMossHeight(p_m + float3(0.0, 0.0, eps), params) - evalMossHeight(p_m - float3(0.0, 0.0, eps), params)
+    MossCoreOut center = moss_eval_3d(p_m, params);
+    float eps     = max(params.grad_eps_m, 1e-5f);
+    float inv2eps = 0.5f / eps;
+    float3 grad   = float3(
+        evalMossHeight(p_m + float3(eps, 0.0f, 0.0f), params) - evalMossHeight(p_m - float3(eps, 0.0f, 0.0f), params),
+        evalMossHeight(p_m + float3(0.0f, eps, 0.0f), params) - evalMossHeight(p_m - float3(0.0f, eps, 0.0f), params),
+        evalMossHeight(p_m + float3(0.0f, 0.0f, eps), params) - evalMossHeight(p_m - float3(0.0f, 0.0f, eps), params)
     ) * inv2eps;
 
     MossSample s;
-    s.height_m = center.height_m; s.roughness = center.roughness; s.metallic = 0.0; s._pad0 = 0.0;
+    s.height_m         = center.height_mm * 0.001f;
+    s.roughness        = center.roughness;
+    s.metallic         = 0.0f;
+    s._pad0            = 0.0f;
     s.gradient_xyz_mag = float4(grad, length(grad));
-    s.albedo_linear    = float4(center.albedo_linear, 1.0);
+    s.albedo_linear    = float4(center.albedo, 1.0f);
     s.semantic_masks   = center.semantic_masks;
     return s;
 }
 
+#ifdef MOSS_STANDALONE_ENTRY
 [shader("compute")]
 [numthreads(1, 1, 1)]
 public void evalMossBatch(
@@ -394,6 +368,20 @@ public void evalMossBatch(
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
-public void evalMossEcoTraits(RWStructuredBuffer<MaterialEcoTraits> outTraits) {
+public void evalMossEcoTraits(RWStructuredBuffer<MossEcoTraits> outTraits) {
     outTraits[0] = defaultMossEcoTraits();
 }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+public void evalMossSheenBatch(
+    uint3 tid : SV_DispatchThreadID,
+    StructuredBuffer<float4> inArgs,
+    RWStructuredBuffer<float4> outSheen)
+{
+    uint idx = tid.x;
+    float4 a = inArgs[idx]; // x=NdotV, y=roughness, z=tint_scale
+    float3 tint = float3(0.20f, 0.24f, 0.05f) * a.z;
+    outSheen[idx] = float4(moss_charlie_sheen_fuzz(a.x, a.y, tint), 1.0f);
+}
+#endif

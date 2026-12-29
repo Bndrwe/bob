@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 from typing import List, Tuple
 
-MATERIALS_DIR = Path(__file__).resolve().parent / "materials"
+MATERIALS_DIR = Path(__file__).resolve().parent.parent / "materials"
 SLANG_SRC = MATERIALS_DIR / "moss_groundcover.slang"
 TEMP_ROOT = Path(f"/tmp/bob-runs/moss_groundcover_verify_{os.getpid()}")
 
@@ -93,6 +93,13 @@ class EcoTraitsEntryPointParams(ctypes.Structure):
     _fields_ = [("outTraits", StructuredBuffer)]
 
 
+class SheenEntryPointParams(ctypes.Structure):
+    _fields_ = [
+        ("inArgs", StructuredBuffer),
+        ("outSheen", StructuredBuffer),
+    ]
+
+
 class EntryPointParams(ctypes.Structure):
     _fields_ = [
         ("params", MossParams),
@@ -114,6 +121,7 @@ def run_slangc(
     cmd = [
         "slangc",
         str(SLANG_SRC),
+        "-DMOSS_STANDALONE_ENTRY",
         "-target", target,
         "-entry", entry,
         "-stage", "compute",
@@ -152,7 +160,28 @@ def compile_targets(build_dir: Path) -> Path:
     eco_out = build_dir / f"moss_eco_traits{shared_ext}"
     ok, msg = run_slangc("shader-sharedlib", eco_out, entry="evalMossEcoTraits")
     assert ok and eco_out.exists(), f"slangc eco traits sharedlib failed: {msg}"
-    return shared_out, eco_out
+
+    sheen_out = build_dir / f"moss_sheen{shared_ext}"
+    ok, msg = run_slangc("shader-sharedlib", sheen_out, entry="evalMossSheenBatch")
+    assert ok and sheen_out.exists(), f"slangc sheen sharedlib failed: {msg}"
+    return shared_out, eco_out, sheen_out
+
+
+def eval_sheen_batch(sheen_lib_path: Path, args_list: List[Tuple[float, float, float]]) -> List[Float4]:
+    lib = ctypes.CDLL(str(sheen_lib_path))
+    fn = lib.evalMossSheenBatch
+    fn.argtypes = [ctypes.POINTER(ComputeVaryingInput), ctypes.POINTER(SheenEntryPointParams), ctypes.c_void_p]
+    fn.restype = None
+    n = len(args_list)
+    in_arr = (Float4 * n)(*[Float4(nv, r, ts, 0.0) for (nv, r, ts) in args_list])
+    out_arr = (Float4 * n)()
+    varying = ComputeVaryingInput(UInt3(0, 0, 0), UInt3(n, 1, 1))
+    ep = SheenEntryPointParams(
+        inArgs=StructuredBuffer(ctypes.cast(in_arr, ctypes.c_void_p), n),
+        outSheen=StructuredBuffer(ctypes.cast(out_arr, ctypes.c_void_p), n),
+    )
+    fn(ctypes.byref(varying), ctypes.byref(ep), None)
+    return list(out_arr)
 
 
 def eval_eco_traits(eco_lib_path: Path) -> MaterialEcoTraits:
@@ -189,23 +218,35 @@ def eval_batch(lib_path: Path, positions: List[Tuple[float, float, float]], para
 
 def main() -> int:
     try:
-        loc = len(SLANG_SRC.read_text(encoding="utf-8").splitlines())
+        src_text = SLANG_SRC.read_text(encoding="utf-8")
+        loc = len(src_text.splitlines())
         assert loc <= 400, f"moss_groundcover.slang exceeds 400 LOC limit: {loc}"
-        print(f"[1/4] Module LOC check: {loc} <= 400 OK")
+        assert "mk_voronoi_tile" not in src_text, "Organic velvet moss must not use Voronoi cracks"
+        assert "mk_cushion_mounds_tile" in src_text, "Expected mk_cushion_mounds_tile for continuous velvet cushions"
+        assert "moss_charlie_sheen_fuzz" in src_text, "Expected exported moss_charlie_sheen_fuzz"
+        print(f"[1/5] Module LOC & R3 velvet anatomy check: {loc} <= 400 OK")
 
         print("[2/5] Cross-target Slang compilation (Metal MSL + metallib + SPIR-V + HLSL SM 6.0 + CPU)...")
-        shared_lib, eco_lib = compile_targets(TEMP_ROOT)
+        shared_lib, eco_lib, sheen_lib = compile_targets(TEMP_ROOT)
 
-        print("[3/5] MaterialEcoTraits contract verification (BiomeField)...")
+        print("[3/5] MaterialEcoTraits & Charlie Sheen Fuzz verification...")
         eco = eval_eco_traits(eco_lib)
         assert abs(eco.soil_fertility - 0.82) < 1e-5, f"soil_fertility mismatch: {eco.soil_fertility}"
         assert abs(eco.crevice_growth - 0.92) < 1e-5, f"crevice_growth mismatch: {eco.crevice_growth}"
         assert abs(eco.root_tint_weight - 0.78) < 1e-5, f"root_tint_weight mismatch: {eco.root_tint_weight}"
         assert abs(eco.moisture_bias - 0.80) < 1e-5, f"moisture_bias mismatch: {eco.moisture_bias}"
+        sheen_out = eval_sheen_batch(sheen_lib, [(0.15, 0.85, 1.0), (0.50, 0.85, 1.0), (0.95, 0.85, 1.0), (0.20, 0.85, 0.0)])
+        for i, sh in enumerate(sheen_out):
+            assert all(math.isfinite(v) and v >= 0.0 for v in (sh.x, sh.y, sh.z)), f"Invalid sheen at {i}"
+        assert sheen_out[0].y > sheen_out[1].y > sheen_out[2].y, (
+            f"Charlie sheen must increase toward grazing angles: {sheen_out[0].y:.4f}, {sheen_out[1].y:.4f}, {sheen_out[2].y:.4f}"
+        )
+        assert sheen_out[3].x == 0.0 and sheen_out[3].y == 0.0 and sheen_out[3].z == 0.0, "Zero tint must yield zero sheen"
         print(
             f"  [OK] MaterialEcoTraits: soil_fertility={eco.soil_fertility:.2f} "
             f"crevice_growth={eco.crevice_growth:.2f} root_tint_weight={eco.root_tint_weight:.2f} "
-            f"moisture_bias={eco.moisture_bias:.2f}"
+            f"moisture_bias={eco.moisture_bias:.2f} | "
+            f"charlie_sheen_g(0.15/0.50/0.95)=({sheen_out[0].y:.4f}/{sheen_out[1].y:.4f}/{sheen_out[2].y:.4f})"
         )
 
         print("[4/5] Dense metric grid evaluation & physical PBR invariants...")
