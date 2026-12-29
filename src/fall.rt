@@ -712,8 +712,8 @@ impl Body {
 
     /// Pushes it by `d` at `arm`, where it may be `deep` in another.
     #[inline(never)]
-    fn push(&mut self, arm: &Lane, d: &Lane, deep: bool) {
-        self.deep = self.deep || deep;
+    fn push(&mut self, arm: &Lane, d: &Lane, deep: bool, awake: bool) {
+        (self.deep, self.driven) = (self.deep || deep, self.driven || awake);
         self.held = true;
         if !some(d) {
             return;
@@ -1269,23 +1269,14 @@ impl Tumble {
         t.hit = t.hit || some(&t.j);
         // What is in another gets out before it lies.
         let deep = gap < -x.size * 0.02;
-        self.bodies.at_mut(t.who[0]).push(&t.arm[0], &d, deep);
+        // What is driven keeps awake what it pushes.
+        let awake = t.hit && (x.driven || y.driven);
+        self.bodies.at_mut(t.who[0]).push(&t.arm[0], &d, deep, awake);
         if t.who[1] == last {
             return;
         }
         d = all(O) - d;
-        self.bodies.at_mut(t.who[1]).push(&t.arm[1], &d, deep);
-    }
-
-    /// What is driven keeps awake what it pushes.
-    #[inline(never)]
-    fn wake(&mut self, t: &Touch) {
-        for i in 0..count(2) {
-            calm();
-            if t.hit && self.bodies.at(*t.who.at(i)).driven {
-                self.bodies.at_mut(*t.who.at(1 - i)).driven = true;
-            }
-        }
+        self.bodies.at_mut(t.who[1]).push(&t.arm[1], &d, deep, awake);
     }
 
     /// Lets those of `ts` not push where the first part of `j` touches what it is joined to, or what stands still if it is joined to that: such a
@@ -1552,9 +1543,6 @@ impl Tumble {
                 calm();
                 if t.gap < 1e19 {
                     self.press(t, h, pass);
-                    if self.drives {
-                        self.wake(t);
-                    }
                 }
             }
         }
