@@ -1074,6 +1074,12 @@ impl Clip {
 }
 
 impl Scene {
+    /// One in a box: to put it there takes a copy, which is here once.
+    #[inline(never)]
+    pub fn boxed() -> Box<Scene> {
+        Box::new(Scene::new())
+    }
+
     #[inline(never)]
     pub fn new() -> Scene {
         let mut gm = Material::default_mat();
@@ -1287,12 +1293,11 @@ pub struct Interp {
     drops: Vec<String>,
     ways: Vec<fall::Four>,
     world: Option<Box<Tumble>>,
-    /// The parts that push() named, which push what falls. Set while the script runs only to see where those are in a frame.
-    pushes: Vec<String>,
-    joints: Vec<fall::Joint>,
-    /// Whether one of those changes with the time.
-    shifts: bool,
+    /// Set while the script runs only to see what moves and what is told in a frame.
     trial: bool,
+    joints: Vec<fall::Joint>,
+    /// Whether one of those changes with the time, or anything pushes.
+    shifts: bool,
     /// Set while a statement runs again at an earlier time: 1 to pass jiggle() by, 2 to stop there and
     /// leave what it was given in `asked`.
     again: usize,
@@ -2280,10 +2285,19 @@ pub fn once(warn: &mut Vec<String>, w: String) {
     warn.put(w);
 }
 
+/// The way of what the script moves, which pushes: with a mass below 0 it does not fall.
+const PUSHES: [V3; 4] = [vf(-1.0, -1.0, -1.0); 4];
+
 impl Interp {
+    /// One in a box, see `Scene::boxed`.
+    #[inline(never)]
+    pub fn boxed() -> Box<Interp> {
+        Box::new(Interp::new())
+    }
+
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, pushes: Vec::new(), joints: Vec::new(), shifts: false, trial: false, pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2556,7 +2570,7 @@ impl Interp {
             }
         }
         free!(late);
-        if !self.moving && !self.trial && !(self.drops.is_empty() && self.joints.is_empty()) && self.missing_assets.is_empty() { self.fall(prog) } else { Ok(()) }
+        if !self.moving && !self.trial && !self.drops.is_empty() && self.missing_assets.is_empty() { self.fall(prog) } else { Ok(()) }
     }
 
     /// drop("part" or [parts], ...): notes the names of what falls. `part | drop()` is the part that the statement makes.
@@ -2571,19 +2585,13 @@ impl Interp {
         self.loosen(a, &[speed, spin, one, two])
     }
 
-    /// Notes that the parts fall which the first argument of `a` gives, in what `way` (see `Tumble::new`), or, with a mass below 0, that they push.
+    /// Notes the `way` of the parts that the first argument of `a` gives.
     #[inline(never)]
     fn loosen(&mut self, a: &Args, way: &[V3; 4]) -> Result<Value, Fail> {
         (self.timed, self.inst) = (true, true);
         let v = a.get(0, w!("parts")).unwrap_or(&Value::None);
         for x in if let Value::List(xs) = v { xs.as_slice() } else { std::slice::from_ref(v) } {
-            let name = self.name_of(x);
-            if way[3].y < rl(0.0) {
-                self.pushes.put(name);
-            } else {
-                self.drops.put(name);
-                self.ways.put(fall::lanes(way));
-            }
+            self.line(self.name_of(x), way);
         }
         Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
     }
@@ -2598,10 +2606,31 @@ impl Interp {
         })
     }
 
+    /// Notes the `way` of the part `name`: see `Tumble::add`.
+    #[inline(never)]
+    fn line(&mut self, name: String, way: &[V3; 4]) {
+        self.drops.put(name);
+        self.ways.put(fall::lanes(way));
+    }
+
+    /// The last way that was noted for the part `name`, one to fall first.
+    #[inline(never)]
+    fn way(&self, name: &str) -> Option<&fall::Four> {
+        let mut way: Option<&fall::Four> = None;
+        for (x, w) in self.drops.iter().zip(&self.ways) {
+            calm();
+            if named(name, x) && (fall::falls(w) || !way.is_some_and(|w| fall::falls(w))) {
+                way = Some(w);
+            }
+        }
+        way
+    }
+
     /// hinge(part, to, at=, axis=, ...) and slider(part, to, axis=, ...): notes what joins them.
     #[inline(never)]
     fn joint(&mut self, a: &Args, slides: bool) -> Result<Value, Fail> {
         self.shifts = self.shifts || self.timed;
+        (self.timed, self.inst) = (true, true);
         let names = [w!("part"), w!("to")];
         let names = [0, 1].map(|i| self.name_of(a.get(i, names[i]).unwrap_or(&Value::None)));
         let at = a.vec3(2, w!("at"), V3::splat(rl(if slides { 0.0 } else { 1e30 })));
@@ -2620,30 +2649,36 @@ impl Interp {
         if !(axis.len() > rl(0.0) && at.x < most && limits.x <= rl(0.0) && limits.y >= rl(0.0)) {
             return Err(m!("hinge, slider: take at=(x, y, z), a point on the pin of a hinge, axis=x, -x, y, ... or (x, y, z), and limits=(least, most), as (0, 104) or (-90, 90), where 0 is as it is modelled").fail());
         }
-        let has = self.drops.iter().any(|x| named(&names[0], x));
         let said = cat!(a.fname, ' ', &names[0], if names[1].is_empty() { "" } else { " to " }, &names[1], ':');
+        if !names[1].is_empty() {
+            self.line(st(&names[1]), &PUSHES);
+        }
+        if !self.way(&names[0]).is_some_and(|w| fall::falls(w)) {
+            self.line(st(&names[0]), &[V3::zero(), V3::zero(), vf(0.2, 0.5, 9.81), vf(1000.0, 0.0, 0.0)]);
+        }
         self.joints.put(fall::Joint::new(names, slides, said, &[at, axis, limits, v3(speed.abs(), to, force)]));
-        if has { Ok(a.pos.first().map_or(Value::None, |v| v.clone())) } else { self.loosen(a, &[V3::zero(), V3::zero(), v3(rl(0.2), rl(0.5), rl(9.81)), v3(rl(1000.0), rl(0.0), rl(0.0))]) }
+        Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
     }
 
     /// push("part" or [parts]): notes the names of what pushes as the script moves it.
     #[inline(never)]
     fn push(&mut self, a: &Args) -> Result<Value, Fail> {
-        self.loosen(a, &[V3::splat(rl(-1.0)); 4])
+        self.shifts = true;
+        self.loosen(a, &PUSHES)
     }
 
-    /// Whether the part `name` of `sc` pushes.
+    /// Whether the part `name` of `sc` is there and pushes.
     #[inline(never)]
     fn pushes(&self, sc: &Scene, name: &str) -> bool {
-        self.pushes.iter().any(|x| named(name, x)) && sc.shown(name)
+        sc.shown(name) && self.way(name).is_some_and(|w| !fall::falls(w))
     }
 
     /// Runs the script for the first frame and the `n` after it: puts in `poses` where the parts that push are in each, and what the joints are told.
     /// Gives the scene of the first, as only there all is where it is modelled.
     #[inline(never)]
     fn paths(&mut self, prog: &Vec<Stmt>, n: usize, fps: Real, poses: &mut Vec<fall::Four>) -> Result<Box<Scene>, Fail> {
-        let mut first = Box::new(Scene::new());
-        let mut it = Box::new(Interp::new());
+        let mut first = Scene::boxed();
+        let mut it = Interp::boxed();
         std::mem::swap(&mut it.assets, &mut self.assets);
         let mut r = Ok(());
         for k in 0..n.up() {
@@ -2696,17 +2731,17 @@ impl Interp {
         let end = if film { n / fps } else { rl(30.0) };
         if !self.world.as_ref().is_some_and(|w| w.clip == self.clip) {
             let mut poses = Vec::new();
-            let frames = if film && (self.shifts || !self.pushes.is_empty()) { n.to_usize() } else { 0 };
-            let first = if self.joints.is_empty() && self.pushes.is_empty() { None } else { Some(self.paths(prog, frames, fps, &mut poses)?) };
+            let frames = if film && self.shifts { n.to_usize() } else { 0 };
+            let first = if self.joints.is_empty() && !self.shifts { None } else { Some(self.paths(prog, frames, fps, &mut poses)?) };
             let sc = first.as_deref().unwrap_or(&self.scene);
-            let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, sc.parts.len(), std::mem::take(&mut self.ways));
+            let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, sc.parts.len());
             w.clip = self.clip;
             (w.poses, w.frames) = (poses, frames);
             for pass in 0..count(2) {
                 for (name, m) in &sc.parts {
                     if sc.shown(name) && self.pushes(sc, name) == (pass > 0) {
                         // The last line that names it counts.
-                        w.add(name, m, self.drops.iter().rposition(|x| named(name, x)), pass > 0);
+                        w.add(name, m, self.way(name));
                     }
                 }
                 if pass == 0 {
@@ -2714,16 +2749,9 @@ impl Interp {
                 }
             }
             w.joints = std::mem::take(&mut self.joints);
-            for x in &w.joints {
-                calm();
-                // What it is joined to must be there too.
-                self.pushes.put(st(&x.names[usize::from(!x.names[1].is_empty())]));
-            }
-            for xs in [&self.drops, &self.pushes] {
-                for x in xs {
-                    if !sc.parts.iter().any(|p| sc.shown(&p.0) && named(&p.0, x)) || w.who.len() > 1000 {
-                        return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
-                    }
+            for x in &self.drops {
+                if !sc.parts.iter().any(|p| sc.shown(&p.0) && named(&p.0, x)) || w.who.len() > 1000 {
+                    return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
                 }
             }
             w.run(end);

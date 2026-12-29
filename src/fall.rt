@@ -184,9 +184,8 @@ pub struct Tumble {
     h: Small,
     rate: Real,
     unit: Real,
-    /// Where the lowest part starts, the floor=, and what drop() was told.
+    /// Where the lowest part starts, or the floor=.
     floor: Small,
-    ways: Vec<Four>,
     /// Whether anything is driven, and whether nothing moves any more.
     drives: bool,
     pub rest: bool,
@@ -224,7 +223,7 @@ pub fn wide(p: &V3) -> Lane {
 
 /// The points `p`.
 #[inline(never)]
-pub fn lanes(p: &[V3; 4]) -> Four {
+pub fn lanes(p: &[V3]) -> Four {
     let mut f = [all(O); 4];
     for (f, p) in rows(&mut f).iter_mut().zip(p.iter()) {
         calm();
@@ -370,6 +369,12 @@ fn between(a: &Four, b: &Four, x: Small) -> Four {
     f
 }
 
+/// Whether what has this `way` falls, see `Tumble::add`.
+#[inline(always)]
+pub fn falls(way: &Four) -> bool {
+    parts(way[3])[1] >= O
+}
+
 /// How the middle of `a` has moved and turned if `b` is that part later, and nothing if that has another shape or size.
 #[inline(never)]
 pub fn pose(a: &Mesh, b: Option<&Mesh>) -> Option<Four> {
@@ -377,11 +382,14 @@ pub fn pose(a: &Mesh, b: Option<&Mesh>) -> Option<Four> {
     let m = motion(&a.verts, &mut [(0, rl(0.0)); 3], true, &b?.verts)?;
     let c = lo.lerp(hi, rl(0.5));
     let p = m.of(c);
-    let mut f = [wide(&p); 4];
-    for (f, e) in rows(&mut f).iter_mut().zip(AXES.iter()) {
+    let mut f = [all(O); 4];
+    let mut e = AXES[0];
+    for f in rows(&mut f) {
         calm();
-        *f = wide(&m.of(c.add(*e)).sub(p)) - Lane::from_array([0.0, 0.0, 0.0, 1.0]);
+        *f = wide(&m.of(c.add(e)).sub(p)) - Lane::from_array([0.0, 0.0, 0.0, 1.0]);
+        e = v3(e.z, e.x, e.y);
     }
+    f[3] = wide(&p);
     if m.s.to(V3::splat(rl(1.0))) < rl(0.001) { Some(f) } else { None }
 }
 
@@ -531,7 +539,7 @@ impl Body {
         dot(*way, *n)
     }
 
-    /// Makes it what the mesh `m` falls as: its hull, or a ball if it has nearly the volume of one. For `way` see `Tumble::new`.
+    /// Makes it what the mesh `m` falls as: its hull, or a ball if it has nearly the volume of one. For `way` see `Tumble::add`.
     #[inline(always)]
     fn fill(&mut self, m: &Mesh, way: &Four, unit: Real) -> Small {
         let (lo, hi) = m.bbox();
@@ -798,18 +806,20 @@ fn find<'a>(ts: &'a Vec<Touch>, mut i: usize, o: &Touch, mut far: Small, least: 
 }
 
 impl Tumble {
-    /// A world for `n` parts, where a unit is `unit` metres long. `ways` has four vectors for each line with drop(): the speed in m/s,
-    /// the spin in radians per second, (bounce, friction, gravity in m/s2) and (density in kg/m3, mass in kg, where the ground is).
+    /// A world for `n` parts, where a unit is `unit` metres long.
     #[inline(never)]
-    pub fn new(unit: Real, rate: Real, n: usize, ways: Vec<Four>) -> Box<Tumble> {
-        Box::new(Tumble { who: Vec::new(), bodies: filled(n.up(), Body::new()), movers: Vec::new(), poses: Vec::new(), owners: Vec::new(), joints: Vec::new(), through: Vec::new(), frames: 0, walls: Vec::new(), boxes: Vec::new(), grid: Grid::new(Vec::new()), touches: Vec::new(), path: Vec::new(), steps: 0, work: 0, h: I / 60.0, rate, unit, floor: O, ways, drives: false, rest: false, clip: 0 })
+    pub fn new(unit: Real, rate: Real, n: usize) -> Box<Tumble> {
+        Box::new(Tumble { who: Vec::new(), bodies: filled(n.up(), Body::new()), movers: Vec::new(), poses: Vec::new(), owners: Vec::new(), joints: Vec::new(), through: Vec::new(), frames: 0, walls: Vec::new(), boxes: Vec::new(), grid: Grid::new(Vec::new()), touches: Vec::new(), path: Vec::new(), steps: 0, work: 0, h: I / 60.0, rate, unit, floor: O, drives: false, rest: false, clip: 0 })
     }
 
-    /// Adds the part `m`, which falls if there is a `line` for it. Last come those that `moves`, in the order of `poses`.
+    /// Adds the part `m`. It falls if there is a `way`: the speed in m/s, the spin in radians per second, (bounce, friction, gravity in
+    /// m/s2) and (density in kg/m3, mass in kg, where the ground is). If that is no way to fall it pushes: those come last, in the order
+    /// of `poses`.
     #[inline(never)]
-    pub fn add(&mut self, name: &str, m: &Mesh, line: Option<usize>, moves: bool) {
+    pub fn add(&mut self, name: &str, m: &Mesh, way: Option<&Four>) {
         self.floor = low(self.floor, small(m.bbox().0.z));
-        let Some(k) = line.filter(|_| !moves) else {
+        let moves = way.is_some();
+        let Some(way) = way.filter(|w| falls(w)) else {
             let first = self.walls.len();
             let mut mid = all(O);
             if moves {
@@ -832,7 +842,6 @@ impl Tumble {
             }
             return;
         };
-        let way = self.ways.at(k);
         self.floor = low(self.floor, parts(way[3])[2]);
         let b = self.bodies.at_mut(self.who.len());
         self.h = low(self.h, b.fill(m, way, self.unit));
@@ -872,10 +881,9 @@ impl Tumble {
             // thin rod that carries another would turn about its length faster than the passes could hold it.
             let mut c = inverse(&b.free);
             let k = (parts(c[0])[0] + parts(c[1])[1] + parts(c[2])[2]) * 0.5;
-            for i in usize::from(!j.slides)..count(3) {
+            for n in rows(&mut j.ways.clone()).iter().take(3).skip(usize::from(!j.slides)) {
                 calm();
-                let n = *j.ways.at(i);
-                gather(&mut c, &n, &(n * all(k)));
+                gather(&mut c, n, &(*n * all(k)));
             }
             b.free = inverse(&c);
             let heavy = I * 9.81 / high(b.light, light) * if j.slides { I } else { b.size };
@@ -957,7 +965,14 @@ impl Tumble {
     #[inline(always)]
     fn meet(&self, t: &mut Touch, reach: Small, got: &mut Vec<Touch>) {
         let (x, y) = (self.bodies.at(t.who[0]), self.bodies.at(t.who[1]));
-        let size = (x.size + y.size) * 0.002;
+        // How exact it has to be: for a triangle the size of what it belongs to does not count.
+        let size = if t.id < self.walls.len() {
+            x.size * 0.002
+        } else if self.drives {
+            low(x.size, y.size) * 0.004
+        } else {
+            (x.size + y.size) * 0.002
+        };
         let skin = x.skin + y.skin;
         let from = t.n;
         // What is more on the edge of a triangle than on it is for the next one.
@@ -1062,7 +1077,7 @@ impl Tumble {
     fn pair(&mut self, a: usize, b: usize, id: usize, new: &mut Vec<Touch>) {
         let last = self.who.len();
         let both = (a, if self.drives { self.owner(id) } else { 0 });
-        if self.through.contains(&both) {
+        if self.through.iter().any(|x| x.0 == both.0 && x.1 == both.1) {
             return;
         }
         let Body { out: [_, _, _, at], reach, slept, touch, size, thin, hung, .. } = *self.bodies.at(a);
@@ -1280,7 +1295,9 @@ impl Tumble {
         for t in ts.iter_mut() {
             calm();
             let i = usize::from(t.who[0] != a);
-            if t.who != [a, b] && t.who != [b, a] {
+            let o = *t.who.at(1 - i);
+            let still = |k: usize| k >= self.who.len() && self.bodies.at(k).slept;
+            if *t.who.at(i) != a || o != b && !(still(o) && still(b)) {
                 continue;
             }
             // How much farther apart they come there for each step of the joint; nothing if they only slide on each other, or at the pin.

@@ -821,7 +821,7 @@ fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize,
     if most > 1 {
         // As many as it takes for what moves to go 1.5 pixels between them, or 2 if they get few samples.
         // In a box: a move of a scene copies 1,400 bytes.
-        let mut was = Box::new(Scene::new());
+        let mut was = Scene::boxed();
         std::mem::swap(&mut *was, &mut it.scene);
         let (mut far, mut at, mut r) = (rl(0.0), open * 0.4, Ok(()));
         while at < open * 1.1 && r.is_ok() {
@@ -1009,7 +1009,7 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
     let mut bad = Ok(());
     let mut still = String::new();
     let mut k = 0;
-    let mut scene = Box::new(Scene::new());
+    let mut scene = Scene::boxed();
     std::mem::swap(&mut *scene, &mut it.scene);
     let mut spans = std::mem::take(&mut scene.clips);
     it.posing = true;
@@ -1266,7 +1266,7 @@ fn allowed(o: &Opts, n: usize, fps: usize, past: &Vec<u64>) -> Result<(), Fail> 
 /// that has read, what this one names too need not be read again.
 #[unconfined]
 fn cmd_eval(o: &Opts, src: &Result<String, Fail>, tag: &str, past: &mut Vec<u64>, it: &mut Box<Interp>) -> Result<(), Fail> {
-    let mut was = std::mem::replace(it, Box::new(Interp::new()));
+    let mut was = std::mem::replace(it, Interp::boxed());
     let s = src.as_ref().map_or("", |s| s);
     // Of the files, those that are still as they were.
     keep(&mut was.assets, None, s);
@@ -1808,7 +1808,7 @@ fn run_all(o: &mut Opts) -> Result<(), Fail> {
     if scripts.is_empty() {
         scripts.put(w!("-").text());
     }
-    let (mut past, mut it) = (Vec::new(), Box::new(Interp::new()));
+    let (mut past, mut it) = (Vec::new(), Interp::boxed());
     let nset = o.sets.len();
     let mut r = Ok(());
     for s in &scripts {
