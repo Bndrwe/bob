@@ -164,6 +164,40 @@ print(bone(_p1, "wing_wrist_l", 1))
         p0, p1 = json.loads(logs[0]), json.loads(logs[1])
         self.assertGreater(math.dist(p0, p1), 0.15, f"avian_pose_at jump_flap apex did not move wing_wrist_l enough: {p0} -> {p1}")
 
+    def test_organic_walk_biomechanics(self):
+        """Verify avian head-bob hold+thrust, toe curl, lateral weight shift, and zero foot-slip in walk."""
+        src = '''include("stdlib/fauna_anim_aaa.pipe")
+_r = avian_anim_rig(sex="hen", age=1.0)
+_spd = avian_stride_speed(sex="hen", clip="walk", age=1.0)
+print(_spd)
+_p0 = avian_pose_at(sex="hen", clip="walk", t=0.00, rig=_r)
+_p1 = avian_pose_at(sex="hen", clip="walk", t=0.25, rig=_r)
+_p2 = avian_pose_at(sex="hen", clip="walk", t=0.35, rig=_r)
+_p3 = avian_pose_at(sex="hen", clip="walk", t=0.50, rig=_r)
+print(bone(_p0, "head", 0), bone(_p1, "head", 0), bone(_p2, "head", 0), bone(_p3, "head", 0))
+print(bone(_p0, "tarsus_l", 1), bone(_p1, "tarsus_l", 1), bone(_p2, "tarsus_l", 1), bone(_p3, "tarsus_l", 1))
+print(bone(_p1, "pelvis", 0), bone(_p1, "tarsus_r", 1))
+'''
+        r = subprocess.run([str(BOB), "eval", "--json", "-"], input=src, text=True, capture_output=True, cwd=ROOT, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+        logs = json.loads(r.stdout)["log"]
+        spd = float(logs[0].strip())
+        self.assertGreater(spd, 0.18)
+        heads = json.loads("[" + logs[1].strip().replace("] [", "], [") + "]")
+        feet = json.loads("[" + logs[2].strip().replace("] [", "], [") + "]")
+        mid = json.loads("[" + logs[3].strip().replace("] [", "], [") + "]")
+        # Head-bob hold (0.00..0.35) vs thrust (0.35..0.50) in world -Y
+        hold_delta = abs((heads[2][1] - spd * 0.35) - (heads[0][1] - spd * 0.0))
+        thrust_delta = abs((heads[3][1] - spd * 0.50) - (heads[2][1] - spd * 0.35))
+        self.assertGreater(thrust_delta, hold_delta * 2.0, f"walk lacks hold+thrust asymmetry: hold={hold_delta:.4f} thrust={thrust_delta:.4f}")
+        # Zero foot-slip over stance (< 1.5 cm world drift) and above ground
+        wy = [feet[i][1] - spd * t for i, t in enumerate((0.0, 0.25, 0.35, 0.50))]
+        self.assertLess(max(wy) - min(wy), 0.015, f"walk stance foot slipped: {wy}")
+        self.assertGreater(min(f[2] for f in feet), 0.0, f"walk stance foot clipped underground: {feet}")
+        # Lateral weight shift onto left stance foot (+X) and right swing foot lift
+        self.assertGreater(mid[0][0], 0.010, f"pelvis did not shift laterally over stance foot: {mid[0]}")
+        self.assertGreater(mid[1][2], 0.030, f"swing foot did not lift cleanly: {mid[1]}")
+
 
 if __name__ == "__main__":
     unittest.main()

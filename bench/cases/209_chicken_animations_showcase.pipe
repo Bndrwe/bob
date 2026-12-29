@@ -40,8 +40,8 @@ plumage_wing_el_r = _b[25]
 plumage_wing_wr_r = _b[26]
 plumage_tail      = _b[27]
 
-# Physical sky + natural packed-dirt ground (AgX filmic pipeline)
+# Physical sky (golden-hour lateral sun) + natural packed-dirt ground (AgX filmic pipeline)
 ground(color=(0.30, 0.22, 0.15), color2=(0.16, 0.11, 0.07), roughness=0.95, shader="noise", scale=38, bump=0.92)
-world(physical=2.0, sun=(-0.78, -0.46, 0.42), sun_strength=4.2, strength=0.72, bottom=(0.34, 0.25, 0.17), fog=0.014, fog_height=20)
-camera((0.68, -0.92, 0.36), (0.0, 0.0, 0.26), fov=36)
+world(physical=2.0, sun=(-0.82, -0.42, 0.32), sun_strength=4.5, strength=0.68, bottom=(0.32, 0.24, 0.16), fog=0.012, fog_height=18)
+camera((0.52, -0.74, 0.30), (0.0, -0.02, 0.24), fov=36)
 render(size=(768, 768), spp=32, denoise=true, round=0)
