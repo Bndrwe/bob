@@ -136,7 +136,7 @@ pub struct Joint {
     x: Small,
     was: Small,
     pace: Small,
-    /// Between what it may go in this step, and whose bounds those are: numbers of owners, or too large for one.
+    /// Between what it may go in this step, and which touches those bounds are, or a number too large for one.
     stops: [Small; 2],
     by: [usize; 2],
     /// The last push of those bounds in this step, and how far the pin has been apart.
@@ -329,12 +329,12 @@ fn square(m: &mut Four) {
     m[1] = cross(m[2], m[0]);
 }
 
-/// The inverse of `m`.
+/// Makes of `m` its inverse.
 #[inline(never)]
-fn inverse(m: &Four) -> Four {
+fn inverse(m: &mut Four) {
     let [a, b, c] = [cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])];
     let k = all(I / dot(m[0], a));
-    [a * k, b * k, c * k, all(O)]
+    (m[0], m[1], m[2]) = (a * k, b * k, c * k);
 }
 
 /// A way across `n`.
@@ -363,12 +363,13 @@ fn swing(a: &Four, b: &Four) -> Lane {
     (cross(a[0], b[0]) + cross(a[1], b[1]) + cross(a[2], b[2])) * all(0.5)
 }
 
-/// The way from `a` to `b` as far as `x` says, 0 to 1.
+/// Puts in `f` the way from `a` to `b` as far as `x` says, 0 to 1.
 #[inline(never)]
-fn between(a: &Four, b: &Four, x: Small) -> Four {
-    let mut f = [mad(a[0], b[0] - a[0], x), mad(a[1], b[1] - a[1], x), all(O), mad(a[3], b[3] - a[3], x)];
-    square(&mut f);
-    f
+fn between(a: &Four, b: &Four, x: Small, f: &mut Four) {
+    for i in 0..4 {
+        f[i] = mad(a[i], b[i] - a[i], x);
+    }
+    square(f);
 }
 
 /// Whether what has this `way` falls, see `Tumble::add`.
@@ -377,33 +378,33 @@ pub fn falls(way: &Four) -> bool {
     parts(way[3])[1] >= O
 }
 
-/// Moves `p` by `m`.
+/// Moves each of `p` by `m` and takes away `at`.
 #[inline(never)]
-fn along(m: &Moved, p: &mut [V3]) {
+fn along(m: &Moved, p: &mut [V3], at: V3) {
     for p in p {
         calm();
-        *p = m.of(*p);
+        *p = m.of(*p).sub(at);
     }
 }
 
-/// Where the middle of `a` is and how that is turned if `b` is that part later, and nothing if that has another shape or size. The
-/// ways are as long as the part is large.
+/// Where the middle of `a` is and how that is turned if `b` is that part later, and nothing if that has another shape or size.
 #[inline(never)]
 pub fn pose(a: &Mesh, b: Option<&Mesh>) -> Option<Four> {
-    let (lo, hi) = a.bbox();
     let m = motion(&a.verts, &mut [(0, rl(0.0)); 3], true, &b?.verts)?;
     if !(m.s.to(V3::splat(rl(1.0))) < rl(0.001)) {
         return None;
     }
+    let (lo, hi) = a.bbox();
     let c = lo.lerp(hi, rl(0.5));
     let mut p = [c; 4];
-    let d = lo.to(hi);
-    p[0].x = c.x + d;
-    p[1].y = c.y + d;
-    p[2].z = c.z + d;
-    along(&m, &mut p);
-    let [x, y, z, w] = lanes(&p);
-    Some([x - w, y - w, z - w, w])
+    p[0].x += 1.0;
+    p[1].y += 1.0;
+    p[2].z += 1.0;
+    let at = m.of(c);
+    along(&m, &mut p, at);
+    let mut f = lanes(&p);
+    f[3] = wide(&at);
+    Some(f)
 }
 
 /// `m`, by a call: a loop over so few is not written out.
@@ -605,7 +606,8 @@ impl Body {
         for j in 0..3 {
             c[j] = (i[j] * all(sum) - c[j]) * all(I / k);
         }
-        self.free = inverse(&c);
+        self.free = c;
+        inverse(&mut self.free);
         self.go[1] = (way[1] - one) * all(DEG);
         self.go[4] = self.go[1];
         turn(&c, &mut self.go[4]);
@@ -848,9 +850,8 @@ impl Tumble {
             if moves {
                 let out = *self.poses.at(k.minus(1));
                 let b = self.bodies.at_mut(n);
-                b.size = len(&out[0]) * 0.5;
-                b.free = between(&out, &out, O);
-                (b.out, b.from) = (b.free, out[3]);
+                b.size = small(m.bbox().0.to(m.bbox().1)) * 0.5;
+                (b.out, b.free, b.from) = (out, out, out[3]);
                 mid = out[3];
             }
             let (mut vs, mut ts) = m.tri_mesh();
@@ -909,15 +910,16 @@ impl Tumble {
             j.ways = [e, f, cross(e, f), b.mid];
             // It gets hard to turn in all ways but about its pin. That changes nothing on a pin that stands still, and without it a
             // thin rod that carries another would turn about its length faster than the passes could hold it.
-            let mut c = inverse(&b.free);
+            let c = &mut b.free;
+            inverse(c);
             let k = (parts(c[0])[0] + parts(c[1])[1] + parts(c[2])[2]) * 0.5;
             for i in 0..3 {
                 c[i] += b.out[i] * all(k);
             }
             if !j.slides {
-                gather(&mut c, &e, &(e * all(-k)));
+                gather(c, &e, &(e * all(-k)));
             }
-            b.free = inverse(&c);
+            inverse(c);
             // Newtons, or a times the weight of the lighter one.
             let heavy = -I * 9.81 / high(b.light, light) / u;
             let (far, go, push, heavy) = if j.slides { (I, I / u, I / u, heavy) } else { (DEG, DEG, I / u / u, heavy * b.size) };
@@ -982,7 +984,8 @@ impl Tumble {
         let k = k.times(self.who.len()).plus(i);
         let a = self.path.at(k);
         let b = self.path.get(k.plus(self.who.len())).unwrap_or(a);
-        let mut f = between(a, b, x);
+        let mut f = *a;
+        between(a, b, x, &mut f);
         let at = std::mem::replace(&mut f[3], all(O));
         let mut o = self.bodies.at(i).from;
         turn(&f, &mut o);
@@ -1313,8 +1316,9 @@ impl Tumble {
         let x = self.bodies.at(j.who[0]);
         let [lo, hi, _, _] = parts(self.order(j)[2]);
         (j.stops, j.by, j.was, j.hit) = ([lo, hi], [usize::MAX, usize::MAX.minus(1)], j.x, O);
+        let near = x.size * 0.004;
         let [a, b] = j.who;
-        for t in ts.iter_mut() {
+        for (k, t) in ts.iter_mut().enumerate() {
             calm();
             let i = usize::from(t.who[0] != a);
             let o = *t.who.at(1 - i);
@@ -1323,21 +1327,19 @@ impl Tumble {
                 continue;
             }
             // How much farther apart they come there for each step of the joint; nothing if they only slide on each other, or at the pin.
-            let mut go = j.now[1][0];
+            let mut go = j.now[1][0] * all(j.far);
             if !j.slides {
                 go = cross(go, x.out[3] + *t.arm.at(i) - j.now[1][3]);
             }
-            let k = dot(go, t.n) * if i > 0 { -I } else { I };
-            let far = len(&go);
-            let near = t.gap < x.size * 0.003;
-            if !(high(k, -k) < far * 0.05 || !j.slides && far < x.size * 0.01) {
-                let to = j.x - t.gap / k;
-                if !near {
+            let v = dot(go, t.n) * if i > 0 { -I } else { I };
+            if v * v > (dot(go, go) + near * near * 2500.0) * 0.0025 {
+                if t.gap > near {
                     continue;
                 }
+                let to = j.x - t.gap * j.far / v;
                 if to > j.stops[0] && to < j.stops[1] {
-                    let i = usize::from(k < O);
-                    (*j.stops.at_mut(i), *j.by.at_mut(i)) = (to, self.other(t, a));
+                    let i = usize::from(v < O);
+                    (*j.stops.at_mut(i), *j.by.at_mut(i)) = (to, k);
                 }
             }
             // So far away that it does not push.
@@ -1385,12 +1387,16 @@ impl Tumble {
 
     /// Ends a step for `j`: notes what it met, and lets a motor on its way not sleep, but one that is held.
     #[inline(never)]
-    fn tell(&mut self, j: &mut Joint, ts: &Vec<Touch>) {
+    fn tell(&mut self, j: &mut Joint, ts: &mut Vec<Touch>) {
         let a = j.who[0];
         if j.hit != O {
-            self.meets(j, *j.by.at(usize::from(j.hit < O)));
+            let k = *j.by.at(usize::from(j.hit < O));
+            match ts.get_mut(k) {
+                Some(t) => t.hit = true,
+                None => self.meets(j, k),
+            }
         }
-        for t in ts {
+        for t in ts.iter() {
             calm();
             if t.hit && t.who.contains(&a) {
                 self.meets(j, self.other(t, a));
@@ -1438,9 +1444,10 @@ impl Tumble {
         if j.slides {
             j.x = dot(j.off[0], now[0]);
         } else {
+            // Nearer to the angle by the sine of what is missing: so it counts whole rounds too.
             let [s, c] = [now[2], now[1]].map(|n| rl(f64::from(bare(dot(own[1], n)))));
-            let (was, a) = (rl(f64::from(bare(j.x))), s.atan2(c));
-            j.x = small(a + ((was - a) / TAU).round() * TAU);
+            let (sin, cos) = sin_cos(rl(f64::from(bare(j.x))));
+            j.x += small(s * cos - c * sin);
         }
         j.gone = high(j.gone, len(&(j.off[0] - now[0] * all(if j.slides { j.x } else { O }))));
     }
@@ -1469,30 +1476,28 @@ impl Tumble {
             if pass > 0 {
                 // How fast it would go without this.
                 let v = v - w - was * ease;
-                let (right, soft) = if pass < 3 { (I / h * 0.2, I * 0.1) } else { (O, I * 0.03) };
-                let mut want = -dot(*j.off.at(k / 3), row.n) * right;
+                let (right, mut soft) = if pass < 3 { (I / h * 0.2, I * 0.1) } else { (O, I * 0.03) };
+                let (mut want, mut most) = (-dot(*j.off.at(k / 3), row.n) * right, I * 1e30);
                 if i == 0 {
+                    (soft, most) = (O, force * h);
                     want = low(high((target - j.x) * 30.0, -speed), speed);
                 } else if i == 1 {
+                    soft = O;
                     // What is past them comes back slowly.
-                    let most = j.far * 0.03;
-                    let (lo, hi) = (low(j.stops[0] - j.x, most), high(j.stops[1] - j.x, -most));
+                    let back = j.far * 0.03;
+                    let (lo, hi) = (low(j.stops[0] - j.x, back), high(j.stops[1] - j.x, -back));
                     want = high(low(v, hi * if hi < O { right } else { I / h }), lo * if lo > O { right } else { I / h });
                 }
-                to = (want - v) / ease;
-                if i > 1 {
-                    // Not all of it, or what many passes do not get right would build up.
-                    to -= was * soft;
-                } else if i == 0 {
-                    to = high(low(to, force * h), -force * h);
-                } else if to != O {
-                    j.hit = to;
-                }
+                // Not all of it, or what many passes do not get right would build up.
+                to = high(low((want - v) / ease - was * soft, most), -most);
             }
             *j.push.at_mut(i) = to;
             let to = if pass > 0 { to - was } else { to };
             self.bodies.at_mut(a).stir(&row, to);
             self.bodies.at_mut(b).stir(&row, -to);
+        }
+        if j.push[1] != O {
+            j.hit = j.push[1];
         }
     }
 
@@ -1510,13 +1515,12 @@ impl Tumble {
             // Where it will be waits where others have the inverse of their inertia.
             b.out = b.free;
             let p = self.poses.at(first.plus(k));
-            b.free = between(p, self.poses.get(first.plus(k).plus(n)).unwrap_or(p), small(t - f));
+            between(p, self.poses.get(first.plus(k).plus(n)).unwrap_or(p), small(t - f), &mut b.free);
             let k = I / self.h;
-            let w = swing(&b.out, &b.free);
             b.go[0] = (b.free[3] - b.out[3]) * all(k);
-            b.go[1] = w * all(k);
+            b.go[1] = swing(&b.out, &b.free) * all(k);
             b.reach = (len(&b.go[0]) + len(&b.go[1]) * b.size) * self.h;
-            b.driven = some(&b.go[0]) || some(&w);
+            b.driven = b.reach > O;
             b.slept = !b.driven;
         }
         t >= rl(self.frames.f64())
@@ -1562,7 +1566,7 @@ impl Tumble {
         }
         for j in joints.iter_mut() {
             calm();
-            self.tell(j, &ts);
+            self.tell(j, &mut ts);
         }
         self.touches = ts;
         self.rest = done;

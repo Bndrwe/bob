@@ -202,7 +202,7 @@ const I: Real = Real(1.0);
 /// Sine and cosine with the rounding residue at quarter turns (cos 90 degrees comes out
 /// as 6e-17) cleared, so a turn by a multiple of 90 degrees moves points exactly.
 #[inline(never)]
-fn sin_cos(a: Real) -> (Real, Real) {
+pub fn sin_cos(a: Real) -> (Real, Real) {
     let z = |x: Real| if x.abs() < rl(1e-15) { rl(0.0) } else { x };
     (z(a.sin()), z(a.cos()))
 }

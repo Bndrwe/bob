@@ -2286,7 +2286,9 @@ pub fn once(warn: &mut Vec<String>, w: String) {
 }
 
 /// The way of what the script moves, which pushes: with a mass below 0 it does not fall.
-const PUSHES: [V3; 4] = [vf(-1.0, -1.0, -1.0); 4];
+static PUSHES: [V3; 4] = [vf(-1.0, -1.0, -1.0); 4];
+/// And that of what falls, if nothing else is said.
+static FALLS: [V3; 4] = [vf(0.0, 0.0, 0.0), vf(0.0, 0.0, 0.0), vf(0.2, 0.5, 9.81), vf(1000.0, 0.0, 0.0)];
 
 impl Interp {
     /// One in a box, see `Scene::boxed`.
@@ -2575,42 +2577,50 @@ impl Interp {
 
     /// drop("part" or [parts], ...): notes the names of what falls. `part | drop()` is the part that the statement makes.
     #[inline(never)]
-    fn drop(&mut self, a: &Args) -> Result<Value, Fail> {
+    fn drop(&mut self, a: &Args) -> Result<(), Fail> {
         let [speed, spin] = [w!("speed"), w!("spin")].map(|w| a.vec3(99, w, V3::zero()));
-        let (mut one, mut two) = (v3(rl(0.2), rl(0.5), rl(9.81)), v3(rl(1000.0), rl(0.0), rl(0.0)));
+        let (mut one, mut two) = (FALLS[2], FALLS[3]);
         a.set("bounce friction gravity density mass floor", &mut [To::Num(&mut one.x), To::Num(&mut one.y), To::Num(&mut one.z), To::Num(&mut two.x), To::Num(&mut two.y), To::Num(&mut two.z)]);
         if !(one.x <= rl(1.0) && fmin(fmin(one.x, one.y), fmin(one.z, two.y)) >= rl(0.0) && two.x > rl(0.0)) {
             return Err(m!("drop: takes bounce= 0 to 1, friction=, gravity= and mass= from 0 and density= above 0").fail());
         }
-        self.loosen(a, &[speed, spin, one, two])
+        self.loosen(a, &[speed, spin, one, two]);
+        Ok(())
     }
 
     /// Notes the `way` of the parts that the first argument of `a` gives.
     #[inline(never)]
-    fn loosen(&mut self, a: &Args, way: &[V3; 4]) -> Result<Value, Fail> {
+    fn loosen(&mut self, a: &Args, way: &[V3; 4]) {
         (self.timed, self.inst) = (true, true);
         let v = a.get(0, w!("parts")).unwrap_or(&Value::None);
         for x in if let Value::List(xs) = v { xs.as_slice() } else { std::slice::from_ref(v) } {
             calm();
-            self.line(self.name_of(x), way);
+            self.line(&self.name_of(x), way);
         }
-        Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
     }
 
     /// The name of the part that `v` is or names.
     #[inline(never)]
     fn name_of(&self, v: &Value) -> String {
-        st(match v {
-            // A part that has no name yet is the one that this statement makes.
-            Value::Mesh(m) => self.scene.parts.iter().find(|p| Arc::ptr_eq(m, &p.1)).map(|p| &p.0).or(self.done.last().map(|x| &x.0)).map_or("", |s| s.as_str()),
-            _ => word(v),
-        })
+        // A part that has no name yet is the one that this statement makes.
+        let mut s = self.done.last().map_or("", |x| x.0.as_str());
+        if let Value::Mesh(m) = v {
+            for p in self.scene.parts.iter().rev() {
+                calm();
+                if Arc::ptr_eq(m, &p.1) {
+                    s = &p.0;
+                }
+            }
+        } else {
+            s = word(v);
+        }
+        st(s)
     }
 
     /// Notes the `way` of the part `name`: see `Tumble::add`.
     #[inline(never)]
-    fn line(&mut self, name: String, way: &[V3; 4]) {
-        self.drops.put(name);
+    fn line(&mut self, name: &str, way: &[V3; 4]) {
+        self.drops.put(st(name));
         self.ways.put(fall::lanes(way));
     }
 
@@ -2629,7 +2639,7 @@ impl Interp {
 
     /// hinge(part, to, at=, axis=, ...) and slider(part, to, axis=, ...): notes what joins them.
     #[inline(never)]
-    fn joint(&mut self, a: &Args, slides: bool) -> Result<Value, Fail> {
+    fn joint(&mut self, a: &Args, slides: bool) -> Result<(), Fail> {
         self.shifts = self.shifts || self.timed;
         (self.timed, self.inst) = (true, true);
         let names = [w!("part"), w!("to")];
@@ -2650,20 +2660,20 @@ impl Interp {
         }
         let said = cat!(a.fname, ' ', &names[0], if names[1].is_empty() { "" } else { " to " }, &names[1], ':');
         if !names[1].is_empty() {
-            self.line(st(&names[1]), &PUSHES);
+            self.line(&names[1], &PUSHES);
         }
         if !self.way(&names[0]).is_some_and(|w| fall::falls(w)) {
-            self.line(st(&names[0]), &[V3::zero(), V3::zero(), vf(0.2, 0.5, 9.81), vf(1000.0, 0.0, 0.0)]);
+            self.line(&names[0], &FALLS);
         }
         self.joints.put(fall::Joint::new(names, slides, said, &[at, axis, limits, v3(speed.abs(), to, force)]));
-        Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
+        Ok(())
     }
 
     /// push("part" or [parts]): notes the names of what pushes as the script moves it.
     #[inline(never)]
-    fn push(&mut self, a: &Args) -> Result<Value, Fail> {
+    fn push(&mut self, a: &Args) {
         self.shifts = true;
-        self.loosen(a, &PUSHES)
+        self.loosen(a, &PUSHES);
     }
 
     /// Whether the part `name` is there and pushes.
@@ -3256,11 +3266,14 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        match which(name, "drop push hinge slider") {
-            0 => return self.drop(a),
-            1 => return self.push(a),
-            k @ 2..=3 => return self.joint(a, k > 2),
-            _ => {}
+        let k = which(name, "drop push hinge slider");
+        if k < 4 {
+            match k {
+                0 => self.drop(a)?,
+                1 => self.push(a),
+                _ => self.joint(a, k > 2)?,
+            }
+            return Ok(a.pos.first().map_or(Value::None, |v| v.clone()));
         }
         if let Some(v) = sketch(name, a)? {
             return Ok(v);
