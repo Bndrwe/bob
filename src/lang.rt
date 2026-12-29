@@ -1295,7 +1295,7 @@ pub struct Interp {
     world: Option<Box<Tumble>>,
     /// Set while the script runs only to see what moves and what is told in a frame.
     trial: bool,
-    joints: Vec<fall::Joint>,
+    joints: Vec<Box<fall::Joint>>,
     /// Whether one of those changes with the time, or anything pushes.
     shifts: bool,
     /// Set while a statement runs again at an earlier time: 1 to pass jiggle() by, 2 to stop there and
@@ -2759,7 +2759,7 @@ impl Interp {
                     }
                 }
                 if pass == 0 {
-                    w.still(0);
+                    w.still();
                 }
             }
             for x in &it.drops {
