@@ -34,7 +34,7 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
  Colours (color=, color2=, emissive=, light and world colours) are sRGB as in CSS: (r,g,b) from 0 to 1, or a hex string, #rrggbb in quotes.
  A name containing a preset uses it (old_steel is steel); without color= a colour word tints it: red green navy beige ..., dark or light. Others are plain. color(r,g,b,a) sets only the colour.
  shader=checker|noise|marble|wood|gradient|brick|voronoi|wave|stripes|alpine|windows|ripple|plumage|down, color2=, scale= (without it, set by the size of the part), bump= (ripple: water streaks, bump=8)
- proc3d="granite"|"soil_gravel"|"granite_moss"|"meadow_turf"|"dirt_road"|"dry_crater"|"alpine_snow_rock", scale=1, strength=0.85, seed=0: infinite-resolution 3D procedural shader evaluated directly in object space (0 PNG)
+ proc3d="granite"|"soil_gravel"|"granite_moss"|"meadow_turf"|"dirt_road"|"dry_crater"|"alpine_snow_rock", scale=1, strength=0.85, seed=0, weathering=0..1, moisture=0..1, strata_angle=deg: infinite-resolution band-limited 3D procedural shader evaluated directly in object space (0 PNG)
  mat("water"): ior 1.33, color= is what 1 m of it lets through (depth=m); add shader="ripple", scale=3, bump=8 for waves; sink it into its basin so no faces coincide
  clearcoat_tex= replaces clearcoat with boxed linear luminance (0..1, not in GLB)
  texture="f.hdr"|"f.png", rough_tex=, bump_tex=, tscale=tile m: photo maps boxed on in world space (tools/totex.py makes them); color= tints, emissive= lights the picture (signs, screens)

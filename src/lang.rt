@@ -5100,6 +5100,13 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
     a.set("grime bay vary edge subsurface", &mut [
         To::Num(&mut m.snow), To::Num(&mut m.bump), To::Num(&mut m.vary), To::Colour(&mut m.edge), To::Num(&mut m.sss),
     ]);
+    if m.sk >= SH_PROC_GRANITE && m.sk <= SH_PROC_ALPINE_SNOW_ROCK {
+        m.edge = v3(
+            clamp(a.num(99, w!("weathering"), rl(0.0)), rl(0.0), rl(1.0)),
+            clamp(a.num(99, w!("moisture"), rl(0.0)), rl(0.0), rl(1.0)),
+            a.num(99, w!("strata_angle"), rl(0.0)) * rl(0.017453292519943295),
+        );
+    }
     m.sss_radius = match a.kw(w!("sss_radius")) {
         Some(Value::Num(r)) => V3::splat(*r),
         _ => a.vec3(99, w!("sss_radius"), m.sss_radius),

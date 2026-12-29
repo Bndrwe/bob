@@ -310,7 +310,7 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     float proc_alpha = 1.0f;
     bool proc_feather = (kind == SH_PLUMAGE || kind == SH_DOWN);
     if (kind >= SH_PROC_GRANITE && kind <= SH_PROC_ALPINE_SNOW_ROCK) {
-        Proc3DOut pr = eval_proc3d_layer(kind, local, n, d, m.pattern.z, m.secondary.w, m.pattern.y, fp);
+        Proc3DOut pr = eval_proc3d_layer(kind, local, n, d, m.pattern.z, m.secondary.w, m.pattern.y, fp, m.edge.xyz);
         o_mat.base = pr.albedo * m.color.xyz;
         o_mat.rough = pr.roughness;
         n = pr.normal;
@@ -469,7 +469,7 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     bool ds = (m.images.w & 4u) != 0u;
     o_mat.alpha = saturate(m.color.w) * ((cutoff_u8 > 0u || m.color.w < 1.0f) ? (tex_alpha * proc_alpha) : 1.0f);
     o_mat.cc_a = 0.0025f;
-    o_mat.edge = m.edge.xyz;
+    o_mat.edge = (kind >= SH_PROC_GRANITE && kind <= SH_PROC_ALPINE_SNOW_ROCK) ? float3(0.0f) : m.edge.xyz;
     o_mat.asp = proc_feather ? o_mat.asp : sqrt(1.0f - 0.9f * saturate(m.finish.z));
     uint brush = m.images.w & 3u;
     if (!proc_feather) {
