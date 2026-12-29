@@ -2650,8 +2650,8 @@ impl Interp {
         let most = rl(1e30);
         let mut to = a.num(99, w!("target"), most);
         let speed = a.num(99, w!("speed"), rl(if !(to < most) { 0.0 } else if slides { 0.5 } else { 90.0 }));
-        if speed < rl(0.0) && !(to < most) {
-            to = -to;
+        if !(to < most) {
+            to = to * speed;
         }
         // As a negative force is that many times the weight: enough to move it well, or the friction of a good pin.
         let force = a.num(99, w!("force"), rl(if speed == rl(0.0) { -0.005 } else { -10.0 }));
