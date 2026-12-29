@@ -134,8 +134,9 @@ fn usage() -> String {
     cat!(t!("bob: 3D modeling and path tracing from a script; `bob spec` gives the language."), cli.as_str().span(4, n))
 }
 
-fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
-    let mut o = Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] };
+fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
+    // In a box, or each that passes it on would copy it.
+    let mut o = Box::new(Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
     let mut i = start;
     while i < args.len() {
         calm();
@@ -1785,7 +1786,7 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
 /// each `--variant` of it, in turn, writing DIR/<stem>.<ext> (DIR/<stem>_<k>.<ext> for variant
 /// k) and a JSON line each. One failing does not stop the rest; any failing exits 1.
 #[unconfined]
-fn cmd_run(mut o: Opts) -> Result<(), Fail> {
+fn cmd_run(mut o: Box<Opts>) -> Result<(), Fail> {
     let r = run_all(&mut o);
     let_go(o);
     r
@@ -1891,7 +1892,8 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
                 say_line(&usage());
                 return Ok(());
             }
-            let mut o = parse_opts(args, 2)?;
+            let mut given = parse_opts(args, 2)?;
+            let o = &mut *given;
             if w!("convert").is(&args[1]) {
                 // The first file to the others.
                 o.scene = true;
@@ -1906,7 +1908,7 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
             if w!("render").is(&args[1]) && o.renders.is_empty() && o.exts.is_empty() {
                 return Err(m!("render needs --out FILE.png").fail());
             }
-            cmd_run(o)
+            cmd_run(given)
         }
         /* spec */ 2 => {
             let t = if args.len() > 2 { args[2].as_str() } else { "" };
