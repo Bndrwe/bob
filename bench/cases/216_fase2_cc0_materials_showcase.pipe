@@ -1,0 +1,52 @@
+# Fase 2 — CC0 Procedural Materials End-to-End Visual Proof (0 PNG textures)
+# Pipeline: blend_to_slang_presets/*.json -> blend_to_slang.py -> cc0_materials.slang
+#           (shader_nodes.slang) -> Metal/Slang RT (brdf_phys + sky_physical + AgX).
+# Views:
+#   --set view=0  Hero: Granite block, Wood beam/plank, Brick wall side by side
+#   --set view=1  Close-up (30 cm): Cleaved Granite block (cc0_granite)
+#   --set view=2  Close-up (30 cm): Chamfered Timber plank (cc0_wood)
+#   --set view=3  Close-up (30 cm): Chamfered Brick wall (cc0_brick)
+# check: granite_block wood_beam brick_wall
+include("stdlib/materials/cc0_library.pipe")
+
+view = 0
+
+# 1. Cleaved Granite Block (clean beveled stone monolith + stepped base slab seated into ground, 0 folds)
+_g_main = box(0.62, 0.48, 0.68, z0=-0.015) | bevel(all, 0.024, segs=2)
+_g_step = box(0.32, 0.36, 0.44, z0=-0.015) | bevel(all, 0.020, segs=2) | move(0.20, -0.09, 0.0)
+granite_block = _g_main | add(_g_step) | move(-0.84, 0.0, 0.0) | cc0_granite(scale=1.15, weathering=0.30, moisture=0.04, seed=11)
+
+# 2. Chamfered Timber Beam & Plank (clean architectural wood joinery showing 3D rings & grain)
+_w_beam = box(0.64, 0.24, 0.64, z0=-0.015) | bevel(all, 0.016, segs=3)
+_w_plank = box(0.56, 0.06, 0.40, z0=-0.015) | bevel(all, 0.008, segs=2) | rot(-14, 0, 8) | move(0.02, -0.17, 0.0)
+wood_beam = _w_beam | add(_w_plank) | move(0.0, 0.02, 0.0) | cc0_wood(scale=1.25, weathering=0.22, moisture=0.02, seed=23)
+
+# 3. Chamfered Brick Wall Pier (triplanar brick courses + sharp recessed mortar, 0 stretching)
+brick_wall = (
+  box(0.68, 0.30, 0.70, z0=-0.015)
+  | bevel(all, 0.014, segs=2)
+  | move(0.84, 0.0, 0.0)
+  | cc0_brick(scale=1.05, weathering=0.24, moisture=0.03, seed=37)
+)
+
+# Matte mineral ground plane + physical sky (sky_physical.slang) + raking sun + AgX
+ground(color="#4a453d", color2="#35312a", roughness=0.95, shader="noise", scale=10, bump=0.40)
+world(physical=2.1, sun=(-0.78, -0.52, 0.34), strength=0.60, fog=0.010, fog_color=(0.74, 0.78, 0.84), fog_height=18)
+light("area", at=(-2.8, -2.2, 1.35), look=(0.0, 0.0, 0.32), size=(0.85, 0.85), power=210, color="#ffe8c8")
+light("area", at=(2.6, -2.0, 2.10), look=(0.0, 0.0, 0.32), size=(2.2, 1.8), power=58, color="#c2d8ff")
+
+_cam_at = (
+  (-0.88, -0.62, 0.36) if view == 1 else
+  (-0.04, -0.54, 0.32) if view == 2 else
+  (0.78, -0.52, 0.36) if view == 3 else
+  (-0.14, -2.45, 0.84)
+)
+_cam_look = (
+  (-0.82, -0.22, 0.34) if view == 1 else
+  (0.00, -0.12, 0.30) if view == 2 else
+  (0.84, -0.14, 0.35) if view == 3 else
+  (0.00, 0.00, 0.32)
+)
+_fov = 38 if view > 0 else 36
+camera(_cam_at, _cam_look, fov=_fov)
+render(size=(960, 540), spp=32, denoise=true, tonemap="agx", round=0)

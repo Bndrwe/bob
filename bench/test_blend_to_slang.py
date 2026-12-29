@@ -17,52 +17,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 import blend_to_slang as b2s  # noqa: E402
 
 PRESETS_DIR = ROOT / "tools" / "blend_to_slang_presets"
+SLANG_DIR = ROOT / "tools" / "slang"
 TMP_ROOT = Path("/tmp/bob-runs") / f"test-blend-to-slang-{os.getpid()}"
-
-MOCK_SHADER_NODES_SLANG = """\
-module shader_nodes;
-
-public struct ShaderNodeOut {
-    public float3 albedo;
-    public float3 normal;
-    public float roughness;
-    public float metallic;
-    public float ao;
-    public float height;
-};
-
-public float3 sn_mapping_3d(float3 p, float3 loc, float3 rot, float3 scl) { return p * scl + loc; }
-public float sn_map_range(float v, float a, float b, float c, float d, bool cl) {
-    float t = (v - a) / max(b - a, 1e-6f);
-    return lerp(c, d, cl ? saturate(t) : t);
-}
-public float sn_shaping_bias_gain(float v, float bias, float gain) { return saturate(v * bias + gain * 0.1f); }
-public float3 sn_color_ramp_3(float t, float3 c0, float p0, float3 c1, float p1, float3 c2, float p2) {
-    return t < p1 ? lerp(c0, c1, saturate((t - p0) / max(p1 - p0, 1e-6f)))
-                  : lerp(c1, c2, saturate((t - p1) / max(p2 - p1, 1e-6f)));
-}
-public float3 sn_color_ramp_4(float t, float3 c0, float p0, float3 c1, float p1, float3 c2, float p2, float3 c3, float p3) {
-    return t < p2 ? sn_color_ramp_3(t, c0, p0, c1, p1, c2, p2) : lerp(c2, c3, saturate((t - p2) / max(p3 - p2, 1e-6f)));
-}
-public float3 sn_mix_color(uint mode, float3 a, float3 b, float fac) { return lerp(a, b, saturate(fac)); }
-public float4 sn_noise_3d_fp(float3 p, float sc, float det, float rgh, float lac, float dist, uint seed) {
-    return float4(frac(p.x * sc), p.x, p.y, p.z);
-}
-public float4 sn_voronoi_3d(float3 p, float sc, float rnd, uint feat, uint seed) {
-    return float4(frac(p.y * sc), p.x, p.y, p.z);
-}
-public float4 sn_wave_3d(float3 p, float sc, float dist, float det, float dsc, float drgh, float ph, uint wt, uint wd, uint wp, uint seed) {
-    return float4(0.5f + 0.5f * sin(p.x * sc + ph), p.x, p.y, p.z);
-}
-public float4 sn_brick_2d(float2 uv, float sc, float bw, float rh, float ms, float msm, float off, float bias, uint seed) {
-    return float4(frac(uv.x * sc), frac(uv.y * sc), 0.5f, 1.0f);
-}
-public float sn_sdf_shape_2d(float2 uv, uint shape, float r) { return length(uv) - r; }
-public float3 sn_domain_warp_3d(float3 p, float sc, float amp, uint seed) { return p + float3(amp, 0.0f, 0.0f); }
-public float3 sn_bump_3d(float3 n, float3 p, float h, float st, float dist, bool inv) { return normalize(n); }
-public float sn_height_blend(float h1, float h2, float fac, float cont) { return saturate(lerp(h1, h2, fac)); }
-public float sn_slope_cavity_mask(float3 n, float h) { return saturate(1.0f - h * abs(n.y)); }
-"""
 
 
 def _assert_decl_before_use(slang_src: str) -> None:
@@ -73,7 +29,7 @@ def _assert_decl_before_use(slang_src: str) -> None:
             if "{" in line:
                 in_body = True
             continue
-        m_decl = re.match(r"^\s*(?:float|float3|float4)\s+(n_[0-9A-Za-z_]+)\s*=", line)
+        m_decl = re.match(r"^\s*(?:float|float2|float3|float4)\s+(n_[0-9A-Za-z_]+)\s*=", line)
         rhs = line.split("=", 1)[1] if "=" in line else line
         for used in re.findall(r"\b(n_[0-9A-Za-z_]+)\b", rhs):
             assert used in declared, f"Variable {used} used before declaration in line: {line}"
@@ -148,13 +104,12 @@ def test_presets_and_cli() -> None:
     assert "public ShaderNodeOut eval_from_mtlx(" in mtlx_slang
     _assert_decl_before_use(mtlx_slang)
 
-    # Optional real slangc syntax/type verification if slangc is installed
-    slangc = shutil.which("slangc")
+    # Real slangc syntax/type verification against canonical tools/slang/shader_nodes.slang
+    slangc = shutil.which("slangc") or ("/Users/rodrigosouza/.local/bin/slangc" if Path("/Users/rodrigosouza/.local/bin/slangc").is_file() else None)
     if slangc:
-        (TMP_ROOT / "shader_nodes.slang").write_text(MOCK_SHADER_NODES_SLANG, encoding="utf-8")
         for sf in slang_files:
             chk = subprocess.run(
-                [slangc, str(sf), "-I", str(TMP_ROOT), "-o", str(sf.with_suffix(".slang-module"))],
+                [slangc, str(sf), "-I", str(SLANG_DIR), "-o", str(sf.with_suffix(".slang-module"))],
                 capture_output=True,
                 text=True,
                 check=False,

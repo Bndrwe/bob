@@ -329,7 +329,10 @@ pub const SH_PROC_MEADOW_TURF: u8 = 16;
 pub const SH_PROC_DIRT_ROAD: u8 = 17;
 pub const SH_PROC_DRY_CRATER: u8 = 18;
 pub const SH_PROC_ALPINE_SNOW_ROCK: u8 = 19;
-// Slots 20..=23 reserved for terrain/surface proc3d layers.
+pub const SH_CC0_GRANITE: u8 = 20;
+pub const SH_CC0_WOOD: u8 = 21;
+pub const SH_CC0_BRICK: u8 = 22;
+// Slot 23 reserved for terrain/surface proc3d layers.
 pub const SH_PLUMAGE: u8 = 24;
 pub const SH_DOWN: u8 = 25;
 pub const SH_OTHER: u8 = 26;
@@ -357,6 +360,9 @@ pub fn shader_name(k: u8) -> &'static str {
         SH_PROC_DIRT_ROAD => "dirt_road",
         SH_PROC_DRY_CRATER => "dry_crater",
         SH_PROC_ALPINE_SNOW_ROCK => "alpine_snow_rock",
+        SH_CC0_GRANITE => "cc0_granite",
+        SH_CC0_WOOD => "cc0_wood",
+        SH_CC0_BRICK => "cc0_brick",
         SH_PLUMAGE => "plumage",
         SH_DOWN => "down",
         _ => "",

@@ -4,6 +4,8 @@ module materials;
 import shared;
 import proc_layers;
 import proc_plumage;
+import shader_nodes;
+import cc0_materials;
 
 public static const uint SH_CHECKER = 1u;
 public static const uint SH_NOISE = 2u;
@@ -24,6 +26,9 @@ public static const uint SH_PROC_MEADOW_TURF = 16u;
 public static const uint SH_PROC_DIRT_ROAD = 17u;
 public static const uint SH_PROC_DRY_CRATER = 18u;
 public static const uint SH_PROC_ALPINE_SNOW_ROCK = 19u;
+public static const uint SH_CC0_GRANITE = 20u;
+public static const uint SH_CC0_WOOD = 21u;
+public static const uint SH_CC0_BRICK = 22u;
 
 public float mat_hash(int64_t x, int64_t y, int64_t z) {
     uint64_t h = (uint64_t(x) * 73856093ull) ^ (uint64_t(y) * 19349663ull) ^ (uint64_t(z) * 83492791ull);
@@ -309,10 +314,17 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     float3 local = pw - m.tex.xyz;
     float proc_alpha = 1.0f;
     bool proc_feather = (kind == SH_PLUMAGE || kind == SH_DOWN);
+    bool is_cc0 = (kind >= SH_CC0_GRANITE && kind <= SH_CC0_BRICK);
     if (kind >= SH_PROC_GRANITE && kind <= SH_PROC_ALPINE_SNOW_ROCK) {
         Proc3DOut pr = eval_proc3d_layer(kind, local, n, d, m.pattern.z, m.secondary.w, m.pattern.y, fp);
         o_mat.base = pr.albedo * m.color.xyz;
         o_mat.rough = pr.roughness;
+        n = pr.normal;
+    } else if (is_cc0) {
+        ShaderNodeOut pr = eval_cc0_material(kind, local, n, -d, fp, m.secondary.w, m.fx.y, m.edge.w, uint(max(m.pattern.z, 0.0f)));
+        o_mat.base = pr.albedo * m.color.xyz * pr.ao;
+        o_mat.rough = pr.roughness;
+        o_mat.metallic = pr.metallic;
         n = pr.normal;
     } else if (kind == SH_PLUMAGE) {
         eval_plumage_3d(m, local, n, fp, sheet, o_mat);
@@ -410,7 +422,7 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
 
     Mat3 turn = mat_turn_m();
     if (m.grain.w > 1.0f && fp * m.thin.w < 0.3f) mat_finish(m, local, fp, o_mat, n);
-    if (m.fx.y > 0.0f) {
+    if (m.fx.y > 0.0f && !is_cc0) {
         float wear = m.fx.y;
         float sm = mat_fbm(local * 25.0f + float3(3.1f, 7.7f, 1.3f), 4u).w;
         o_mat.base *= 1.0f - 0.12f * wear * sm;
@@ -418,7 +430,7 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
         float3 g = mat3_tmul(turn, mat_fbm(mat3_mul(turn, local) * 250.0f, 3u).xyz);
         n = unit(n - (g - n * dot(g, n)) * (wear * 0.02f * saturate(1.0f - fp * 500.0f)));
     }
-    if (m.edge.w > 0.0f) {
+    if (m.edge.w > 0.0f && !is_cc0) {
         float sm = mat_fbm(mat3_mul(turn, local) * 30.0f, 5u).w;
         o_mat.rough += m.edge.w * 0.3f * smoothstep(0.3f, 0.85f, sm);
     }

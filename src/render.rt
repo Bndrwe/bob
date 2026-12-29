@@ -1104,8 +1104,14 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
     };
     // How much of the surface is a window pane.
     let mut gloss = rl(0.0);
+    let is_cc0 = m.sk >= SH_CC0_GRANITE && m.sk <= SH_CC0_BRICK;
     if m.sk >= SH_PROC_GRANITE && m.sk <= SH_PROC_ALPINE_SNOW_ROCK {
         let (alb, n_out, rgh) = eval_proc3d_layer_cpu(m.sk, pw.sub(tex.0), n, d, m.snow, m.shader_scale, m.bump, fp);
+        base = v3(alb.x * m.color.x, alb.y * m.color.y, alb.z * m.color.z);
+        rough = rgh;
+        nn = n_out;
+    } else if is_cc0 {
+        let (alb, n_out, rgh) = eval_cc0_material_cpu(m.sk, pw.sub(tex.0), n, d.neg(), fp, m.shader_scale, m.fx.y, m.rough_var, m.snow);
         base = v3(alb.x * m.color.x, alb.y * m.color.y, alb.z * m.color.z);
         rough = rgh;
         nn = n_out;
@@ -1228,10 +1234,10 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
     if m.fin > FN_NONE && fp * m.fin_k < rl(0.3) {
         (base, rough, nn) = finish(m, pw.sub(tex.0), tex, fp, base, rough, nn);
     }
-    if m.fx.y > rl(0.0) {
+    if m.fx.y > rl(0.0) && !is_cc0 {
         (base, rough, nn) = wear(m.fx.y, pw.sub(tex.0), fp, base, rough, nn);
     }
-    if m.rough_var > rl(0.0) {
+    if m.rough_var > rl(0.0) && !is_cc0 {
         // Smudges a few cm across with finer streaks inside, on a lattice off the axes.
         rough += m.rough_var * 0.3 * smooth_step(rl(0.3), rl(0.85), if fp > rl(0.1) { rl(0.515) } else { fbm(turn(pw.sub(tex.0)).mul(rl(30.0)), 5) });
     }
@@ -1745,6 +1751,47 @@ fn eval_proc3d_rock_biome_cpu(alpine: bool, p: V3, n: V3, seed: Real, scale: Rea
     let rr = proc_clp(0.90 + 0.05 * crv + (gr[0] - 0.5) * 0.04, 0.88, 0.96);
     let rs = proc_clp(0.85 + 0.06 * gr[0], 0.84, 0.92);
     (proc_to_v3(proc_mix3(rc, sc_col, sw), 0.005), proc_nlerp(nr, ns, sw), rl((rr + (rs - rr) * sw) as f64))
+}
+
+#[inline(never)]
+fn eval_cc0_material_cpu(sk: u8, p: V3, n: V3, v: V3, fp: Real, scale: Real, weathering: Real, moisture: Real, seed: Real) -> (V3, V3, Real) {
+    let (s0, sc, ps) = proc_setup(p, seed, scale, 0x9E37_79B9);
+    let (w, m) = (proc_sat(weathering.to_f32()), proc_sat(moisture.to_f32()));
+    let (albedo, rough_base, h, g, bk) = if sk == SH_CC0_GRANITE {
+        let mp = [0.9928 * ps[0] - 0.1197 * ps[1], 0.1197 * ps[0] + 0.9928 * ps[1], ps[2] * 2.4];
+        let sn = proc_fbm3s(mp, 4.5, 4, 2.0, 0.62, s0, false);
+        let (_, ve, _, vg) = proc_voronoi3([mp[0] * 9.0, mp[1] * 9.0, mp[2] * 9.0], 0.85, s0.wrapping_add(37));
+        let h = proc_sat(sn[0] * 0.65 + ve);
+        let nyq = proc_aa(fp, sc, 9.0);
+        (proc_mix3([0.09, 0.09, 0.10], [0.68, 0.65, 0.60], h), 0.55 + 0.33 * proc_sat((sn[0] - 0.1) * 1.25), h, [sn[1] * 0.65 + vg[0] * 9.0 * nyq, sn[2] * 0.65 + vg[1] * 9.0 * nyq, sn[3] * 0.65 + vg[2] * 9.0 * nyq], 0.029f32)
+    } else if sk == SH_CC0_WOOD {
+        let mp = [ps[0] * 0.35, ps[1] * 3.2, ps[2] * 0.35];
+        let r = (mp[1] * mp[1] + mp[2] * mp[2]).sqrt();
+        let wn = proc_fbm3s([r, mp[0], mp[2]], 3.5, 4, 2.0, 0.5, s0, false);
+        let wv = 0.5 + 0.5 * ((r * 3.5 + 0.064) * 6.2831853 + 6.5 * (wn[0] - 0.5) * 12.56637).sin();
+        let ff = proc_fbm3s(mp, 28.0, 4, 2.0, 0.65, s0.wrapping_add(73), false);
+        let h = proc_sat(wv * 0.72 + ff[0] * 0.28);
+        (proc_mix3([0.11, 0.07, 0.04], [0.48, 0.36, 0.24], h), 0.48 + 0.38 * h, h, [ff[1] * 0.28, ff[2] * 0.28, ff[3] * 0.28], 0.011f32)
+    } else {
+        let (ax, ay, az) = (n.x.to_f32().abs(), n.y.to_f32().abs(), n.z.to_f32().abs());
+        let uv = if az >= ax && az >= ay { [ps[0], ps[1]] } else if ay >= ax { [ps[0], ps[2]] } else { [ps[1], ps[2]] };
+        let (sx, sy) = (uv[0] * 4.0, uv[1] * 8.0);
+        let row = sy.floor();
+        let bx = sx + (row - 2.0 * (row * 0.5).floor()).abs() * 0.5;
+        let ed = (bx - bx.floor()).min(1.0 - (bx - bx.floor())).min((sy - row).min(1.0 - (sy - row)) * 0.5);
+        let mr = 1.0 - proc_ss(0.0125, 0.0155, ed);
+        let ch = chance(rl(bx.floor() as f64), rl(row as f64), rl(7.0)).to_f32();
+        let bc = proc_mix3(proc_mix3([0.54, 0.19, 0.12], [0.34, 0.13, 0.09], proc_sat(ch - 0.075)), [0.38, 0.36, 0.32], mr);
+        let gr = proc_fbm3s([uv[0], uv[1], 0.0], 14.0, 4, 2.0, 0.68, s0.wrapping_add(97), false);
+        let f = 1.0 - mr;
+        (proc_mix3(bc, [bc[0] * gr[0], bc[1] * gr[0], bc[2] * gr[0]], 0.35), 0.62 + 0.32 * f, proc_sat(f * gr[0]), [gr[1] * f, gr[2] * f, gr[3] * f], 0.030f32)
+    };
+    let sl = proc_ss(0.35, 0.85, n.z.to_f32());
+    let cav = proc_sat(sl + ((1.0 - h) - sl) * 0.55);
+    let c = proc_scl3(proc_mix3(albedo, [albedo[0] * 0.65, albedo[1] * 0.62, albedo[2] * 0.58], proc_sat(w * cav)), (1.0 - 0.38 * m) * proc_sat(1.0 - w * 0.35 * cav));
+    let mut nn = proc_perturb(n, g, rl(bk as f64));
+    if nn.dot(v) < rl(0.05) { nn = n; }
+    (proc_to_v3(c, 0.005), nn, rl(proc_clp(rough_base + w * 0.18 * cav - m * 0.35, 0.04, 0.99) as f64))
 }
 
 #[inline(never)]

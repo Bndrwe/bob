@@ -5064,7 +5064,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
             _ => "",
         };
         m.set_shader(name);
-        if m.sk < SH_PROC_GRANITE || m.sk > SH_PROC_ALPINE_SNOW_ROCK {
+        if m.sk < SH_PROC_GRANITE || m.sk > SH_CC0_BRICK {
             return Err(m!("mat: unknown proc3d layer").fail());
         }
         if a.kw(w!("color")).is_none() {
@@ -5082,7 +5082,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
         To::Colour(&mut m.color2), To::Num(&mut m.shader_scale), To::Num(&mut m.bump), To::Num(&mut m.snow), To::Num(&mut m.lit),
         To::Num(&mut m.fx.x), To::Num(&mut m.fx.y), To::Num(&mut m.fx.z),
     ]);
-    a.set("seed strength", &mut [To::Num(&mut m.snow), To::Num(&mut m.bump)]);
+    a.set("seed strength weathering moisture", &mut [To::Num(&mut m.snow), To::Num(&mut m.bump), To::Num(&mut m.fx.y), To::Num(&mut m.rough_var)]);
     if a.kw(w!("round")).is_some() && m.fx.x <= rl(0.0) {
         m.fx.x = rl(-1.0);
     }

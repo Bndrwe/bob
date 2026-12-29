@@ -16,7 +16,7 @@
       "inputs": {
         "Location": [0.0, 0.0, 0.0],
         "Rotation": [0.0, 0.0, 0.0],
-        "Scale": [0.35, 3.2, 0.35]
+        "Scale": [0.22, 2.4, 2.4]
       }
     },
     {
@@ -28,9 +28,9 @@
         "wave_profile": "SIN"
       },
       "inputs": {
-        "Scale": 3.5,
-        "Distortion": 6.5,
-        "Detail": 5.0,
+        "Scale": 3.2,
+        "Distortion": 0.42,
+        "Detail": 4.0,
         "Detail Scale": 1.6,
         "Detail Roughness": 0.55,
         "Phase Offset": 0.4
@@ -41,11 +41,11 @@
       "bl_idname": "ShaderNodeTexNoise",
       "properties": {},
       "inputs": {
-        "Scale": 28.0,
-        "Detail": 6.0,
-        "Roughness": 0.65,
+        "Scale": 46.0,
+        "Detail": 8.0,
+        "Roughness": 0.72,
         "Lacunarity": 2.0,
-        "Distortion": 0.1
+        "Distortion": 0.15
       }
     },
     {
@@ -57,7 +57,7 @@
         "clamp_factor": true
       },
       "inputs": {
-        "Factor": 0.28
+        "Factor": 0.42
       }
     },
     {
@@ -78,9 +78,9 @@
       "properties": {
         "color_ramp": {
           "elements": [
-            {"position": 0.0, "color": [0.11, 0.07, 0.04, 1.0]},
-            {"position": 0.52, "color": [0.31, 0.20, 0.12, 1.0]},
-            {"position": 1.0, "color": [0.48, 0.36, 0.24, 1.0]}
+            {"position": 0.0, "color": [0.09, 0.055, 0.03, 1.0]},
+            {"position": 0.52, "color": [0.24, 0.15, 0.085, 1.0]},
+            {"position": 1.0, "color": [0.40, 0.28, 0.17, 1.0]}
           ]
         }
       },
@@ -95,8 +95,8 @@
       "inputs": {
         "From Min": 0.0,
         "From Max": 1.0,
-        "To Min": 0.48,
-        "To Max": 0.86
+        "To Min": 0.58,
+        "To Max": 0.88
       }
     },
     {
@@ -106,8 +106,8 @@
         "invert": false
       },
       "inputs": {
-        "Strength": 0.45,
-        "Distance": 0.025
+        "Strength": 0.78,
+        "Distance": 0.085
       }
     },
     {

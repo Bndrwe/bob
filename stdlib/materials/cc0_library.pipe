@@ -1,0 +1,31 @@
+# Bob CC0 Procedural PBR Material Stdlib (MIT / CC0-1.0, 0 PNG textures)
+# Pure `def` macros wrapping transpiled `tools/slang/cc0_materials.slang` (`shader_nodes.slang`).
+# Parametric in-code variants: scale, weathering, moisture, seed, color tint.
+# Usage: include("stdlib/materials/cc0_library.pipe")
+
+# 1. Stratified Granite (Voronoi Distance-to-Edge cleavage + Nyquist FBM strata + 3D bump)
+def cc0_granite(m, scale=1.0, weathering=0.22, moisture=0.0, seed=11, color=(1, 1, 1)) = (
+  m | mat("cc0_granite_mat", proc3d="cc0_granite", color=color, scale=scale, weathering=weathering, moisture=moisture, seed=seed)
+)
+
+def cc0_granite_wet(m, scale=1.0, weathering=0.35, moisture=0.60, seed=17, color=(1, 1, 1)) = (
+  m | mat("cc0_granite_wet_mat", proc3d="cc0_granite", color=color, scale=scale, weathering=weathering, moisture=moisture, seed=seed)
+)
+
+# 2. Weathered Timber / Wood (3D concentric Wave rings + fine Nyquist FBM fibers + bias/gain pores)
+def cc0_wood(m, scale=1.0, weathering=0.18, moisture=0.0, seed=23, color=(1, 1, 1)) = (
+  m | mat("cc0_wood_mat", proc3d="cc0_wood", color=color, scale=scale, weathering=weathering, moisture=moisture, seed=seed)
+)
+
+def cc0_wood_aged(m, scale=1.0, weathering=0.52, moisture=0.08, seed=29, color=(1, 1, 1)) = (
+  m | mat("cc0_wood_aged_mat", proc3d="cc0_wood", color=color, scale=scale, weathering=weathering, moisture=moisture, seed=seed)
+)
+
+# 3. Aged Terracotta Brick & Mortar (triplanar sn_brick_2d + FBM grime + recessed mortar 3D bump)
+def cc0_brick(m, scale=1.0, weathering=0.22, moisture=0.0, seed=37, color=(1, 1, 1)) = (
+  m | mat("cc0_brick_mat", proc3d="cc0_brick", color=color, scale=scale, weathering=weathering, moisture=moisture, seed=seed)
+)
+
+def cc0_brick_damp(m, scale=1.0, weathering=0.45, moisture=0.42, seed=41, color=(1, 1, 1)) = (
+  m | mat("cc0_brick_damp_mat", proc3d="cc0_brick", color=color, scale=scale, weathering=weathering, moisture=moisture, seed=seed)
+)
