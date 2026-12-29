@@ -1,0 +1,242 @@
+# Bob AAA Avian Rig & Pose Stdlib (MIT, 0B in src/) — pure `def` macros, zero top-level emitted parts.
+# Usage: include("stdlib/fauna_rig_aaa.pipe")
+# 23 real bones (46 glTF joints with _half; _l auto-mirrored to _r by skeleton() and Rig::find):
+#   pelvis -> spine -> chest -> neck_1 -> neck_2 -> head -> jaw
+#   pelvis -> tail_1 -> tail_2
+#   chest  -> wing_shoulder_l/r -> wing_elbow_l/r -> wing_wrist_l/r
+#   pelvis -> thigh_l/r -> drumstick_l/r -> tarsus_l/r -> toes_l/r
+include("stdlib/fauna_aaa.pipe")
+
+# ---- 1. Complete 23-Bone Avian Skeleton (matches fauna_aaa.pipe & fauna_head_aaa.pipe parametric coordinates) ----
+def avian_rig(sex="rooster", age=1.0,
+  a=_av_a(age), r=_av_r(_av_a(age), sex), s=_av_leg_s(_av_a(age), _av_r(_av_a(age), sex)),
+  z0=_av_hock_z(_av_a(age), _av_r(_av_a(age), sex)),
+  hx=_av_hock_x(_av_a(age), 1, _av_r(_av_a(age), sex)),
+  hy=_av_hock_y(_av_a(age), 1, _av_r(_av_a(age), sex)),
+  sx=_av_stance_x(_av_a(age), _av_r(_av_a(age), sex)),
+  sy=_av_stance_y(_av_a(age), 1, _av_r(_av_a(age), sex)),
+  hip_x=(0.014 + 0.030 * _av_a(age)) * (1.0 + 0.08 * _av_r(_av_a(age), sex)),
+  hip_y=_av_hock_y(_av_a(age), 1, _av_r(_av_a(age), sex)) - 0.004 - 0.016 * _av_a(age),
+  hip_z=(_av_hock_z(_av_a(age), _av_r(_av_a(age), sex)) - 0.018 * _av_leg_s(_av_a(age), _av_r(_av_a(age), sex))) + (0.024 + 0.080 * _av_a(age)) * (1.0 + 0.12 * _av_r(_av_a(age), sex)),
+  u0=_wg_u(_av_a(age), 0.8),
+  u1=_wg_u(_av_a(age), 6.0),
+  u2=_wg_u(_av_a(age), 10.8),
+  u3=_wg_u(_av_a(age), 16.0)) = skeleton([
+  # Central spine / neck / head / jaw (7 bones — strictly monotonic rear->front->up)
+  ("pelvis", (0.0, _bd_y(a, 0.22, r), _bd_z(a, 0.22, r)), (0.0, _bd_y(a, 0.50, r), _bd_z(a, 0.50, r))),
+  ("spine",  "-", (0.0, _bd_y(a, 0.74, r), _bd_z(a, 0.74, r)), "pelvis"),
+  ("chest",  "-", (0.0, _nk_y(a, 0.14, r), _nk_z(a, 0.14, r)), "spine"),
+  ("neck_1", "-", (0.0, _nk_y(a, 0.56, r), _nk_z(a, 0.56, r)), "chest"),
+  ("neck_2", "-", (0.0, _hd_hy(a, r), _hd_hz(a, r)), "neck_1"),
+  ("head",   "-", (0.0, _hd_hy(a, r) - _hd_hr(a, r) * 1.25, _hd_hz(a, r)), "neck_2"),
+  ("jaw",    (0.0, _bk_y0(a, r) + 0.002, _bk_z0(a, r) - 0.001),
+             (0.0, _bk_y0(a, r) - _bk_len(a, r) * 0.80, _bk_z0(a, r) - 0.004), "head"),
+  # Tail chain (2 bones)
+  ("tail_1", (0.0, _bd_y(a, 0.12, r), _bd_z(a, 0.12, r)),
+             (0.0, (0.036 + 0.080 * a) * (1.0 + 0.10 * r), z0 + 0.028 + 0.092 * a + 0.016 * r), "pelvis"),
+  ("tail_2", "-",
+             (0.0, (0.068 + 0.150 * a) * (1.0 + 0.12 * r), z0 + 0.056 + 0.158 * a + 0.045 * r), "tail_1"),
+  # Wings (_l auto-mirrored to _r -> 6 bones)
+  ("wing_shoulder_l",
+   (_bd_rx(a, u0, r) * 0.86, _bd_y(a, u0, r), _wg_zc(a, u0, 0.05, r) + _wg_h(a, 0.05, r) * 0.30),
+   (_bd_rx(a, u1, r) * 1.02 + _wg_thick(a, 0.375, r) * 0.55, _bd_y(a, u1, r), _wg_zc(a, u1, 0.375, r)),
+   "chest"),
+  ("wing_elbow_l", "-",
+   (_bd_rx(a, u2, r) * 1.00 + _wg_thick(a, 0.675, r) * 0.55, _bd_y(a, u2, r), _wg_zc(a, u2, 0.675, r) - _wg_h(a, 0.675, r) * 0.14),
+   "wing_shoulder_l"),
+  ("wing_wrist_l", "-",
+   (_bd_rx(a, u3, r) * 0.90 + _wg_thick(a, 1.00, r) * 0.50, _bd_y(a, u3, r) + 0.036 * (0.5 + 0.5 * a) * (1.0 + 0.10 * r), _wg_zc(a, u3, 1.00, r) - _wg_h(a, 1.00, r) * 0.34),
+   "wing_elbow_l"),
+  # Legs (_l auto-mirrored to _r -> 8 bones)
+  ("thigh_l", (hip_x, hip_y, hip_z),
+              (0.5 * (hip_x + hx), 0.5 * (hip_y + hy) - 0.012 * a, z0 + (0.014 + 0.046 * a) * (1.0 + 0.12 * r)),
+              "pelvis"),
+  ("drumstick_l", "-", (hx, hy, z0), "thigh_l"),
+  ("tarsus_l",    "-", (sx, sy - 0.006 * s, 0.018 * s), "drumstick_l"),
+  ("toes_l",      "-", (sx, sy - 0.180 * s, 0.012 * s), "tarsus_l"),
+])
+
+# ---- 2. Named Reusable Pose Macros (for Onda B Showcase & Onda C Animation Clips) ----
+# Right-hand rule about +X (bird faces -Y, +Z up, +X left):
+#   rx > 0 pitches +Z->-Y (torso/neck forward-down, jaw open down, leg back, tail up)
+#   rx < 0 pitches -Y->+Z (torso/chest rearing up, leg forward, tail down)
+#   wing_shoulder_l rz < 0 swings +Y wing outward to +X; wing_shoulder_r rz > 0 swings outward to -X.
+
+# Pose 1: Rooster jump/flap with wings 100% open in a wide fan, legs tucked/pushing off, tail fanned high.
+def pose_wings_open(rig, move=(0.0, 0.0, 0.0), yaw=0.0) = pose(
+  rig,
+  move=(move[0], move[1], move[2] + 0.085),
+  pelvis=(-18.0, 0.0, yaw),
+  spine=(-6.0, 0.0, 0.0),
+  chest=(-4.0, 0.0, 0.0),
+  neck_1=(12.0, 0.0, 0.0),
+  neck_2=(10.0, 0.0, 0.0),
+  head=(6.0, 0.0, 0.0),
+  jaw=(16.0, 0.0, 0.0),
+  tail_1=(18.0, 0.0, 0.0),
+  tail_2=(14.0, 0.0, 0.0),
+  # Wings spread 100% wide & lifted upward in full flap
+  wing_shoulder_l=(26.0, -18.0, -82.0),
+  wing_elbow_l=(10.0, -8.0, -14.0),
+  wing_wrist_l=(6.0, -6.0, -12.0),
+  wing_shoulder_r=(26.0, 18.0, 82.0),
+  wing_elbow_r=(10.0, 8.0, 14.0),
+  wing_wrist_r=(6.0, 6.0, 12.0),
+  # Legs tucked under jump
+  thigh_l=(-22.0, 0.0, 6.0),
+  drumstick_l=(36.0, 0.0, 0.0),
+  tarsus_l=(-24.0, 0.0, 0.0),
+  toes_l=(24.0, 0.0, 0.0),
+  thigh_r=(-10.0, 0.0, -6.0),
+  drumstick_r=(24.0, 0.0, 0.0),
+  tarsus_r=(-16.0, 0.0, 0.0),
+  toes_r=(18.0, 0.0, 0.0),
+)
+
+# Pose 2: Hen scratching/eating on the ground — torso pitched forward, neck curved down, jaw open, left leg scratching back.
+def pose_scratch_eat(rig, move=(0.0, 0.0, 0.0), yaw=0.0) = pose(
+  rig,
+  move=(move[0], move[1], move[2] + 0.024),
+  pelvis=(24.0, 0.0, yaw),
+  spine=(12.0, 0.0, 0.0),
+  chest=(10.0, 0.0, 0.0),
+  neck_1=(28.0, 0.0, 0.0),
+  neck_2=(22.0, 0.0, 0.0),
+  head=(16.0, 0.0, 0.0),
+  jaw=(28.0, 0.0, 0.0),
+  tail_1=(18.0, 0.0, 0.0),
+  tail_2=(8.0, 0.0, 0.0),
+  # Wings slightly loosened for balance while scratching
+  wing_shoulder_l=(6.0, -4.0, -14.0),
+  wing_elbow_l=(2.0, 0.0, -4.0),
+  wing_shoulder_r=(6.0, 4.0, 14.0),
+  wing_elbow_r=(2.0, 0.0, 4.0),
+  # Right leg planted on ground, left leg extended backward scratching the dirt
+  thigh_r=(-24.0, 0.0, 0.0),
+  drumstick_r=(-4.0, 0.0, 0.0),
+  tarsus_r=(4.0, 0.0, 0.0),
+  toes_r=(0.0, 0.0, 0.0),
+  thigh_l=(22.0, 0.0, 6.0),
+  drumstick_l=(-10.0, 0.0, 0.0),
+  tarsus_l=(16.0, 0.0, 0.0),
+  toes_l=(16.0, 0.0, 0.0),
+)
+
+# Pose 3: Rooster running in a wide alternating stride — torso leaning forward, wings half-open balancing.
+def pose_run_stride(rig, move=(0.0, 0.0, 0.0), yaw=0.0) = pose(
+  rig,
+  move=(move[0], move[1], move[2] + 0.032),
+  pelvis=(18.0, 0.0, yaw),
+  spine=(8.0, 0.0, 0.0),
+  chest=(6.0, 0.0, 0.0),
+  neck_1=(14.0, 0.0, 0.0),
+  neck_2=(-16.0, 0.0, 0.0),
+  head=(-24.0, 0.0, 0.0),
+  jaw=(10.0, 0.0, 0.0),
+  tail_1=(-16.0, 0.0, 0.0),
+  tail_2=(-10.0, 0.0, 0.0),
+  # Wings half-spread for balance
+  wing_shoulder_l=(14.0, -10.0, -48.0),
+  wing_elbow_l=(6.0, -4.0, -10.0),
+  wing_wrist_l=(4.0, -2.0, -8.0),
+  wing_shoulder_r=(14.0, 10.0, 48.0),
+  wing_elbow_r=(6.0, 4.0, 10.0),
+  wing_wrist_r=(4.0, 2.0, 8.0),
+  # Wide alternating running stride: left leg driving forward, right leg pushing off behind
+  thigh_l=(-44.0, 0.0, 4.0),
+  drumstick_l=(18.0, 0.0, 0.0),
+  tarsus_l=(-10.0, 0.0, 0.0),
+  toes_l=(16.0, 0.0, 0.0),
+  thigh_r=(24.0, 0.0, -4.0),
+  drumstick_r=(-14.0, 0.0, 0.0),
+  tarsus_r=(20.0, 0.0, 0.0),
+  toes_r=(22.0, 0.0, 0.0),
+)
+
+# Pose 4: Rooster attacking leap — upright chest, stretched neck, wide-open beak, high flapping wings, spurs thrust forward.
+def pose_attack_leap(rig, move=(0.0, 0.0, 0.0), yaw=0.0) = pose(
+  rig,
+  move=(move[0], move[1], move[2] + 0.095),
+  pelvis=(-24.0, 0.0, yaw),
+  spine=(-8.0, 0.0, 0.0),
+  chest=(-6.0, 0.0, 0.0),
+  neck_1=(24.0, 0.0, 0.0),
+  neck_2=(16.0, 0.0, 0.0),
+  head=(10.0, 0.0, 0.0),
+  jaw=(34.0, 0.0, 0.0),
+  tail_1=(14.0, 0.0, 0.0),
+  tail_2=(10.0, 0.0, 0.0),
+  # Aggressive high-swept flapping wings
+  wing_shoulder_l=(34.0, -22.0, -86.0),
+  wing_elbow_l=(12.0, -10.0, -16.0),
+  wing_wrist_l=(8.0, -6.0, -14.0),
+  wing_shoulder_r=(34.0, 22.0, 86.0),
+  wing_elbow_r=(12.0, 10.0, 16.0),
+  wing_wrist_r=(8.0, 6.0, 14.0),
+  # Spurs / feet thrust forward in combat strike
+  thigh_l=(-36.0, 0.0, 8.0),
+  drumstick_l=(14.0, 0.0, 0.0),
+  tarsus_l=(-10.0, 0.0, 0.0),
+  toes_l=(18.0, 0.0, 0.0),
+  thigh_r=(-44.0, 0.0, -8.0),
+  drumstick_r=(18.0, 0.0, 0.0),
+  tarsus_r=(-14.0, 0.0, 0.0),
+  toes_r=(20.0, 0.0, 0.0),
+)
+
+# ---- 3. Full Rigged Avian Assembly (29 skinned parts, bind LAST on every part, 0 L/R bleed, 0 wing-tearing) ----
+# Returned indices:
+#   0: body, 1: wing_core_l, 2: wing_core_r, 3: tail_core,
+#   4..8: leg_l (core, scutes, lips, creases, claws),
+#   9..13: leg_r (core, scutes, lips, creases, claws),
+#   14: head_eyes, 15: head_eyelids, 16: head_beak_upper, 17: head_beak_lower (jaw), 18: head_comb_wattles,
+#   19: plumage_body, 20: plumage_neck_head,
+#   21..23: plumage_wing_l (shoulder, elbow, wrist),
+#   24..26: plumage_wing_r (shoulder, elbow, wrist),
+#   27: plumage_tail
+def avian_rigged(p, sex="rooster", age=1.0, seed=17,
+  a=_av_a(age), r=_av_r(_av_a(age), sex),
+  _bd=avian_torso_neck(age=_av_a(age), sex=sex),
+  _ll=avian_leg(age=age, side=1, sex=sex, seed=seed + 37, styled=false),
+  _lr=avian_leg(age=age, side=-1, sex=sex, seed=seed, styled=false),
+  _ey=avian_eyes(age=age, sex=sex, seed=seed),
+  _wg=avian_plumage_wing_segments_pair(age=age, sex=sex, seed=seed),
+  _wc_col=((0.24, 0.06, 0.03) if _av_r(_av_a(age), sex) > 0.5 else (0.34, 0.16, 0.07)),
+  _wc_col2=((0.06, 0.03, 0.02) if _av_r(_av_a(age), sex) > 0.5 else (0.18, 0.08, 0.04)),
+  _b_torso=["pelvis", "spine", "chest", "thigh_l", "thigh_r"],
+  _b_neck=["neck_1", "neck_2", "head"],
+  _b_tail=["tail_1", "tail_2"],
+  _b_body=["pelvis", "spine", "chest", "neck_1", "neck_2", "head", "thigh_l", "drumstick_l", "thigh_r", "drumstick_r"],
+  _b_wl=["wing_shoulder_l", "wing_elbow_l", "wing_wrist_l"],
+  _b_wr=["wing_shoulder_r", "wing_elbow_r", "wing_wrist_r"],
+  _b_ll=["thigh_l", "drumstick_l", "tarsus_l", "toes_l"],
+  _b_lr=["thigh_r", "drumstick_r", "tarsus_r", "toes_r"]) = [
+  _bd | _mat_avian_body(a, r, seed=seed + 101, kind=0) | bind(p, _b_body),
+  avian_wing_core_side(age=a, sex=sex, side=1) | mat(shader="plumage", color=_wc_col, color2=_wc_col2, scale=42.0, bump=0.72, roughness=0.68, sheen=0.18) | bind(p, _b_wl),
+  avian_wing_core_side(age=a, sex=sex, side=-1) | mat(shader="plumage", color=_wc_col, color2=_wc_col2, scale=42.0, bump=0.72, roughness=0.68, sheen=0.18) | bind(p, _b_wr),
+  avian_tail_fan(age=a, sex=sex) | mat("tail_core", color=(0.03, 0.04, 0.04), roughness=0.74) | bind(p, _b_tail),
+  _ll[0] | mat("leg_skin", color=(0.64, 0.48, 0.26), color2=(0.38, 0.27, 0.14), shader="noise", scale=48, roughness=0.74, bump=0.55) | bind(p, _b_ll),
+  _ll[1] | mat("leg_scute", color=(0.74, 0.55, 0.25), color2=(0.48, 0.33, 0.14), shader="noise", scale=36, roughness=0.58, bump=0.62) | bind(p, _b_ll),
+  _ll[2] | mat("leg_lip", color=(0.76, 0.67, 0.50), roughness=0.56) | bind(p, _b_ll),
+  _ll[3] | mat("leg_crease", color=(0.18, 0.12, 0.07), roughness=0.92) | bind(p, _b_ll),
+  _ll[4] | mat("leg_claw", color=(0.45, 0.38, 0.31), roughness=0.69) | bind(p, _b_ll),
+  _lr[0] | mat("leg_skin", color=(0.64, 0.48, 0.26), color2=(0.38, 0.27, 0.14), shader="noise", scale=48, roughness=0.74, bump=0.55) | bind(p, _b_lr),
+  _lr[1] | mat("leg_scute", color=(0.74, 0.55, 0.25), color2=(0.48, 0.33, 0.14), shader="noise", scale=36, roughness=0.58, bump=0.62) | bind(p, _b_lr),
+  _lr[2] | mat("leg_lip", color=(0.76, 0.67, 0.50), roughness=0.56) | bind(p, _b_lr),
+  _lr[3] | mat("leg_crease", color=(0.18, 0.12, 0.07), roughness=0.92) | bind(p, _b_lr),
+  _lr[4] | mat("leg_claw", color=(0.45, 0.38, 0.31), roughness=0.69) | bind(p, _b_lr),
+  _ey[0] | bind(p, "head"),
+  _ey[1] | bind(p, "head"),
+  avian_beak_upper(age=a, sex=sex, seed=seed) | bind(p, "head"),
+  avian_beak_lower(age=a, sex=sex, seed=seed) | bind(p, "jaw"),
+  avian_comb_wattles(age=a, sex=sex, seed=seed) | bind(p, "head"),
+  avian_plumage_torso_rig(age=age, sex=sex, seed=seed, host_body=_bd) | bind(p, _b_torso),
+  avian_plumage_neck_head_rig(age=age, sex=sex, seed=seed, host_body=_bd) | bind(p, _b_neck),
+  _wg[0] | bind(p, "wing_shoulder_l"),
+  _wg[1] | bind(p, "wing_elbow_l"),
+  _wg[2] | bind(p, "wing_wrist_l"),
+  _wg[3] | bind(p, "wing_shoulder_r"),
+  _wg[4] | bind(p, "wing_elbow_r"),
+  _wg[5] | bind(p, "wing_wrist_r"),
+  avian_plumage_tail_rig(age=age, sex=sex, seed=seed) | bind(p, _b_tail),
+]

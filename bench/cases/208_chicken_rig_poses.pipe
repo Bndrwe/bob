@@ -1,0 +1,145 @@
+# Onda B Avian Rig Showcase: 4 Extreme Poses (23-bone rig / 46 glTF joints, pos_bind procedural plumage)
+# 1. Rooster jump_flap (wings 100% open)  2. Hen scratch_eat (jaw open, scratching)
+# 3. Rooster run (wide alternating stride) 4. Rooster attack (leaping strike, open beak, spurs forward)
+# check: flap_body eat_body run_body atk_body
+include("stdlib/fauna_rig_aaa.pipe")
+
+_rig_r = avian_rig(sex="rooster", age=1.0)
+_rig_h = avian_rig(sex="hen", age=1.0)
+
+# ---- 1. Rooster — Wings 100% Open / Jump Flap (front-left) ----
+_p1 = pose_wings_open(_rig_r, move=(-0.72, 0.12, 0.0), yaw=20.0)
+_b1 = avian_rigged(_p1, sex="rooster", age=1.0, seed=17)
+flap_body              = _b1[0]
+flap_wing_core_l       = _b1[1]
+flap_wing_core_r       = _b1[2]
+flap_tail_core         = _b1[3]
+flap_leg_l_core        = _b1[4]
+flap_leg_l_scutes      = _b1[5]
+flap_leg_l_lips        = _b1[6]
+flap_leg_l_creases     = _b1[7]
+flap_leg_l_claws       = _b1[8]
+flap_leg_r_core        = _b1[9]
+flap_leg_r_scutes      = _b1[10]
+flap_leg_r_lips        = _b1[11]
+flap_leg_r_creases     = _b1[12]
+flap_leg_r_claws       = _b1[13]
+flap_head_eyes         = _b1[14]
+flap_head_eyelids      = _b1[15]
+flap_head_beak_upper   = _b1[16]
+flap_head_beak_lower   = _b1[17]
+flap_head_comb_wattles = _b1[18]
+flap_plumage_body      = _b1[19]
+flap_plumage_neck_head = _b1[20]
+flap_plumage_wing_sh_l = _b1[21]
+flap_plumage_wing_el_l = _b1[22]
+flap_plumage_wing_wr_l = _b1[23]
+flap_plumage_wing_sh_r = _b1[24]
+flap_plumage_wing_el_r = _b1[25]
+flap_plumage_wing_wr_r = _b1[26]
+flap_plumage_tail      = _b1[27]
+
+# ---- 2. Hen — Scratching / Eating on Ground (center-left) ----
+_p2 = pose_scratch_eat(_rig_h, move=(-0.22, -0.14, 0.0), yaw=56.0)
+_b2 = avian_rigged(_p2, sex="hen", age=1.0, seed=11)
+eat_body              = _b2[0]
+eat_wing_core_l       = _b2[1]
+eat_wing_core_r       = _b2[2]
+eat_tail_core         = _b2[3]
+eat_leg_l_core        = _b2[4]
+eat_leg_l_scutes      = _b2[5]
+eat_leg_l_lips        = _b2[6]
+eat_leg_l_creases     = _b2[7]
+eat_leg_l_claws       = _b2[8]
+eat_leg_r_core        = _b2[9]
+eat_leg_r_scutes      = _b2[10]
+eat_leg_r_lips        = _b2[11]
+eat_leg_r_creases     = _b2[12]
+eat_leg_r_claws       = _b2[13]
+eat_head_eyes         = _b2[14]
+eat_head_eyelids      = _b2[15]
+eat_head_beak_upper   = _b2[16]
+eat_head_beak_lower   = _b2[17]
+eat_head_comb_wattles = _b2[18]
+eat_plumage_body      = _b2[19]
+eat_plumage_neck_head = _b2[20]
+eat_plumage_wing_sh_l = _b2[21]
+eat_plumage_wing_el_l = _b2[22]
+eat_plumage_wing_wr_l = _b2[23]
+eat_plumage_wing_sh_r = _b2[24]
+eat_plumage_wing_el_r = _b2[25]
+eat_plumage_wing_wr_r = _b2[26]
+eat_plumage_tail      = _b2[27]
+
+# ---- 3. Rooster — Running Stride (center-right) ----
+_p3 = pose_run_stride(_rig_r, move=(0.24, -0.06, 0.0), yaw=-64.0)
+_b3 = avian_rigged(_p3, sex="rooster", age=1.0, seed=23)
+run_body              = _b3[0]
+run_wing_core_l       = _b3[1]
+run_wing_core_r       = _b3[2]
+run_tail_core         = _b3[3]
+run_leg_l_core        = _b3[4]
+run_leg_l_scutes      = _b3[5]
+run_leg_l_lips        = _b3[6]
+run_leg_l_creases     = _b3[7]
+run_leg_l_claws       = _b3[8]
+run_leg_r_core        = _b3[9]
+run_leg_r_scutes      = _b3[10]
+run_leg_r_lips        = _b3[11]
+run_leg_r_creases     = _b3[12]
+run_leg_r_claws       = _b3[13]
+run_head_eyes         = _b3[14]
+run_head_eyelids      = _b3[15]
+run_head_beak_upper   = _b3[16]
+run_head_beak_lower   = _b3[17]
+run_head_comb_wattles = _b3[18]
+run_plumage_body      = _b3[19]
+run_plumage_neck_head = _b3[20]
+run_plumage_wing_sh_l = _b3[21]
+run_plumage_wing_el_l = _b3[22]
+run_plumage_wing_wr_l = _b3[23]
+run_plumage_wing_sh_r = _b3[24]
+run_plumage_wing_el_r = _b3[25]
+run_plumage_wing_wr_r = _b3[26]
+run_plumage_tail      = _b3[27]
+
+# ---- 4. Rooster — Attack Leap (far right) ----
+_p4 = pose_attack_leap(_rig_r, move=(0.74, 0.12, 0.0), yaw=-36.0)
+_b4 = avian_rigged(_p4, sex="rooster", age=1.0, seed=31)
+atk_body              = _b4[0]
+atk_wing_core_l       = _b4[1]
+atk_wing_core_r       = _b4[2]
+atk_tail_core         = _b4[3]
+atk_leg_l_core        = _b4[4]
+atk_leg_l_scutes      = _b4[5]
+atk_leg_l_lips        = _b4[6]
+atk_leg_l_creases     = _b4[7]
+atk_leg_l_claws       = _b4[8]
+atk_leg_r_core        = _b4[9]
+atk_leg_r_scutes      = _b4[10]
+atk_leg_r_lips        = _b4[11]
+atk_leg_r_creases     = _b4[12]
+atk_leg_r_claws       = _b4[13]
+atk_head_eyes         = _b4[14]
+atk_head_eyelids      = _b4[15]
+atk_head_beak_upper   = _b4[16]
+atk_head_beak_lower   = _b4[17]
+atk_head_comb_wattles = _b4[18]
+atk_plumage_body      = _b4[19]
+atk_plumage_neck_head = _b4[20]
+atk_plumage_wing_sh_l = _b4[21]
+atk_plumage_wing_el_l = _b4[22]
+atk_plumage_wing_wr_l = _b4[23]
+atk_plumage_wing_sh_r = _b4[24]
+atk_plumage_wing_el_r = _b4[25]
+atk_plumage_wing_wr_r = _b4[26]
+atk_plumage_tail      = _b4[27]
+
+# ---- 5. Packed Dirt Ground + Physical Sky + Warm Afternoon Sunlight ----
+ground(color=(0.30, 0.22, 0.15), color2=(0.16, 0.11, 0.07), roughness=0.95, shader="noise", scale=38, bump=0.92)
+world(physical=2.2, sun=(-0.78, -0.46, 0.42), strength=0.68, fog=0.022, fog_color=(0.76, 0.77, 0.72), fog_height=18)
+light("area", at=(-1.8, -1.4, 1.45), look=(0.05, 0.0, 0.28), size=(0.80, 0.80), power=210, color="#ffecd0")
+light("area", at=(1.8, -1.3, 1.50), look=(0.05, 0.0, 0.28), size=(1.6, 1.4), power=70, color="#cbe0ff")
+light("area", at=(0.1, 1.8, 1.40), look=(0.05, 0.0, 0.28), size=(1.5, 1.2), power=110, color="#ffe8cc")
+camera((0.02, -2.95, 0.56), (0.02, 0.02, 0.28), fov=38)
+render(size=(768, 768), spp=32, denoise=true, round=0)

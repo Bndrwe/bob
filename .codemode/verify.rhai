@@ -122,6 +122,7 @@ if bob_bin != "" {
         ["texgraph", "bench/test_texgraph.py"],
         ["relief_pom", "bench/test_relief_pom.py"],
         ["chicken_anatomy", "bench/test_chicken_anatomy.py"],
+        ["avian_rig", "bench/test_avian_rig.py"],
         ["plumage_aaa", "bench/test_plumage_aaa.py"],
         ["proc_plumage", "bench/test_proc_plumage.py"],
         ["slang_parity", "bench/test_slang_parity.py"],

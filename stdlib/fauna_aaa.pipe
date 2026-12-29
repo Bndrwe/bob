@@ -378,6 +378,23 @@ def _wg_core(a, side, r=0.0) = loft(
   closed=false
 )
 
+def _wg_core_slim(a, side, r=0.0) = loft(
+  [[
+    (
+      side * (_bd_rx(a, _wg_u(a, 16.0 * k / 10.0), r) * (0.84 + 0.18 * max(0.0, cos(radians(360.0 * j / 12))))
+              + _wg_thick(a, k / 10.0, r) * 0.45 * (0.5 + 0.5 * cos(radians(360.0 * j / 12)))),
+      _bd_y(a, _wg_u(a, 16.0 * k / 10.0), r),
+      _wg_zc(a, _wg_u(a, 16.0 * k / 10.0), k / 10.0, r) + _wg_h(a, k / 10.0, r) * 0.22 + _wg_h(a, k / 10.0, r) * 0.36 * sin(radians(360.0 * j / 12))
+    ) for j in range(12)
+  ] for k in range(11)],
+  closed=false
+)
+
+def avian_wing_core_side(age=1.0, sex="hen", side=1, a=_av_a(age), r=_av_r(_av_a(age), sex)) = (
+  _wg_core_slim(a, side, r) | smooth(62) | unwrap(55)
+  | phys_bind("feather", 0.58, 0.24, 0.02 + 0.08 * a, ("wing_l" if side >= 0 else "wing_r"))
+)
+
 def avian_folded_wings(age=1.0, sex="hen", a=_av_a(age), r=_av_r(_av_a(age), sex)) = join(
   [_wg_core(a, 1, r), _wg_core(a, -1, r)]
 ) | smooth(62) | unwrap(55) | phys_bind("feather", 0.58, 0.24, 0.04 + 0.16 * a, "wing")

@@ -131,6 +131,26 @@ def avian_beak(age=1.0, sex="hen", seed=1, a=_hd_a(age), r=_hd_r(_hd_a(age), sex
   | phys_bind("rigid", 1.0, 0.05, 0.04, "head")
 )
 
+# Public macros for rigged jaw articulation: upper beak+cere (head bone) vs lower mandible (jaw bone).
+def avian_beak_upper(age=1.0, sex="hen", seed=1, a=_hd_a(age), r=_hd_r(_hd_a(age), sex)) = (
+  join([
+    _bk_upper(a, r),
+    _bk_cere(a, r),
+  ])
+  | smooth(52)
+  | unwrap(55)
+  | mat_avian_beak(a, res=64, seed=seed + 41, pom=0.005, bump=0.44)
+  | phys_bind("rigid", 1.0, 0.05, 0.04, "head")
+)
+
+def avian_beak_lower(age=1.0, sex="hen", seed=1, a=_hd_a(age), r=_hd_r(_hd_a(age), sex)) = (
+  _bk_lower(a, r)
+  | smooth(52)
+  | unwrap(55)
+  | mat_avian_beak(a, res=64, seed=seed + 41, pom=0.005, bump=0.44)
+  | phys_bind("rigid", 1.0, 0.05, 0.04, "jaw")
+)
+
 # ---- 3. Thin Sculpted Serrated Comb Blade + Paired Pendulous Wattles + Earlobes + Facial Skin ----
 def _cw_s(a) = clamp((a - 0.08) / 0.92, 0.0, 1.0) ** 1.15
 
