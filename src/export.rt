@@ -850,7 +850,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
     let none: Vec<(String, String, V3)> = Vec::new();
     let tags = scene.map_or(&none, |s| &s.tags);
     let mut grouped: Vec<(&str, usize)> = Vec::new();
-    // Each skeleton once: parts that move alike share it.
+    // Each named skeleton and its animation once.
     let mut skins: Vec<&Take> = Vec::new();
     // Nodes that move: (node, its origin, that of the node above it, how it moves).
     let mut movers: Vec<Mover> = Vec::new();
@@ -1210,11 +1210,32 @@ impl Take {
     }
 }
 
-/// The number of the skin for `t`. Parts that move alike share it.
+/// The pose key is only a filter. Check the names and free root used by skeletons(),
+/// then the hierarchy and inputs to track() for both full and half bones.
+#[inline(never)]
+fn same_skin(a: &Take, b: &Take) -> bool {
+    if a.key != b.key || a.poses.len() != b.poses.len() {
+        return false;
+    }
+    for f in 0..a.poses.len() {
+        let (r, s) = (a.pose(f), b.pose(f));
+        if r.bones.len() != s.bones.len() || (f == 0 && r.base() != s.base()) {
+            return false;
+        }
+        for (i, (x, y)) in r.bones.iter().zip(s.bones.iter()).enumerate() {
+            if x.up != y.up || x.head != y.head || x.mv != y.mv || x.q != y.q || (f == 0 && !is(&r.alias(i), &s.alias(i))) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The number of the skin for `t`.
 #[inline(never)]
 fn number<'a>(skins: &mut Vec<&'a Take>, t: &'a Take) -> usize {
     let mut k = 0;
-    while k < skins.len() && skins.at(k).key != t.key {
+    while k < skins.len() && !same_skin(skins.at(k), t) {
         k = k.up();
     }
     if k == skins.len() {
