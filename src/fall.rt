@@ -9,6 +9,7 @@
 // bodies come nearer, the last answer first; one that is not there yet lets them come as near as it is. The path of every
 // body is kept, so what a frame shows does not depend on the frames before it.
 
+use crate::anim::motion;
 use crate::at::{At, AtMut};
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
 use crate::csg::{tri_box, Grid};
@@ -67,6 +68,8 @@ struct Body {
     held: bool,
     /// Whether it is in another body.
     deep: bool,
+    /// Whether what the script moves or a motor moves it, by itself or through others.
+    driven: bool,
     /// How fast the middle of the mass moves and how fast it turns, how far it did both in this step, and the momentum of the turning,
     /// which it keeps.
     go: [Lane; 5],
@@ -108,7 +111,11 @@ pub struct Tumble {
     /// The names of the parts that fall.
     pub who: Vec<String>,
     bodies: Vec<Body>,
-    /// The triangles that stand still. The last is the ground, which is not in the grid.
+    /// What the script moves and pushes: the number of its first triangle, and the grid for those. Its body comes after the one that
+    /// stands still. And where each is in the first frame, in the second, and so on.
+    movers: Vec<(usize, Box<Grid>)>,
+    pub poses: Vec<Four>,
+    /// The triangles that stand still, then those of the movers, about their middle. The last is the ground, which is not in the grid.
     walls: Vec<Four>,
     boxes: Vec<(V3, V3)>,
     grid: Box<Grid>,
@@ -118,13 +125,15 @@ pub struct Tumble {
     /// The steps made and the pairs looked at.
     steps: usize,
     work: usize,
-    /// The length of a step and that of a unit in metres.
+    /// The length of a step, how many frames there are in a second, and the length of a unit in metres.
     h: Small,
+    rate: Real,
     unit: Real,
     /// Where the lowest part starts, the floor=, and what drop() was told.
     floor: Small,
     ways: Vec<Four>,
-    /// Whether nothing moves any more.
+    /// Whether anything is driven, and whether nothing moves any more.
+    drives: bool,
     pub rest: bool,
     /// The clip that it is for.
     pub clip: usize,
@@ -281,6 +290,27 @@ fn spin(e: &mut Lane, n: &Lane) {
     *e = mad(*e * all(0.8660254), cross(*n, *e), 0.5);
 }
 
+/// The way from `a` to `b` as far as `x` says, 0 to 1.
+#[inline(never)]
+fn between(a: &Four, b: &Four, x: Small) -> Four {
+    let mut f = [mad(a[0], b[0] - a[0], x), mad(a[1], b[1] - a[1], x), all(O), mad(a[3], b[3] - a[3], x)];
+    square(&mut f);
+    f
+}
+
+/// How the middle of `a` has moved and turned if `b` is that part later, and nothing if that has another shape or size.
+#[inline(never)]
+pub fn pose(a: &Mesh, b: Option<&Mesh>) -> Option<Four> {
+    let (lo, hi) = a.bbox();
+    let m = motion(&a.verts, &mut [(0, rl(0.0)); 3], true, &b?.verts)?;
+    let c = lo.lerp(hi, rl(0.5));
+    let mut f = [wide(&m.of(c)); 4];
+    for i in 0..3 {
+        f[i] = wide(&m.q.turn(AXES[i])) * Lane::from_array([1.0, 1.0, 1.0, 0.0]);
+    }
+    if m.s.to(V3::splat(rl(1.0))) < rl(0.001) { Some(f) } else { None }
+}
+
 /// `m`, by a call: a loop over so few is not written out.
 #[inline(never)]
 fn rows(m: &mut [Lane]) -> &mut [Lane] {
@@ -362,7 +392,7 @@ impl Body {
     fn new() -> Body {
         let o = all(O);
         let i = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]].map(|x| Lane::from_array(x));
-        Body { go: [o; 5], out: i, from: i[3], easy: [o; 4], free: [o; 4], light: O, pts: [[0.0; 8]; MANY / 8 * 3], many: 3, skin: O, size: O, thin: O, g: O, bounce: O, rub: 1e30, reach: O, spot: o, calm: O, touch: 0, slept: true, idle: false, held: false, deep: false }
+        Body { go: [o; 5], out: i, from: i[3], easy: [o; 4], free: [o; 4], light: O, pts: [[0.0; 8]; MANY / 8 * 3], many: 3, skin: O, size: O, thin: O, g: O, bounce: O, rub: 1e30, reach: O, spot: o, calm: O, touch: 0, slept: true, idle: false, held: false, deep: false, driven: false }
     }
 
     /// Makes of `d` its point farthest along it, without the skin.
@@ -598,6 +628,9 @@ impl Body {
         let calm = self.calm * self.calm * self.g / self.size;
         let lies = calm > 25.0;
         (self.slept, self.idle) = (self.idle, lies);
+        if self.driven {
+            self.calm = O;
+        }
         // It comes to rest little by little. Asleep it does not even creep.
         let k: Small = if self.idle { O } else if calm > 4.0 { 0.96 } else { I };
         self.go[0] *= all(k);
@@ -605,7 +638,7 @@ impl Body {
         // And ready for the next one.
         (self.go[2], self.go[3]) = (all(O), all(O));
         self.reach = (e + self.g * h) * h + self.size * 0.002;
-        (self.held, self.deep) = (false, false);
+        (self.held, self.deep, self.driven) = (false, false, false);
         lies
     }
 }
@@ -632,22 +665,34 @@ impl Tumble {
     /// A world for `n` parts, where a unit is `unit` metres long. `ways` has four vectors for each line with drop(): the speed in m/s,
     /// the spin in radians per second, (bounce, friction, gravity in m/s2) and (density in kg/m3, mass in kg, where the ground is).
     #[inline(never)]
-    pub fn new(unit: Real, n: usize, ways: Vec<Four>) -> Box<Tumble> {
-        Box::new(Tumble { who: Vec::new(), bodies: filled(n.up(), Body::new()), walls: Vec::new(), boxes: Vec::new(), grid: Grid::new(Vec::new()), touches: Vec::new(), path: Vec::new(), steps: 0, work: 0, h: I / 60.0, unit, floor: O, ways, rest: false, clip: 0 })
+    pub fn new(unit: Real, rate: Real, n: usize, ways: Vec<Four>) -> Box<Tumble> {
+        Box::new(Tumble { who: Vec::new(), bodies: filled(n.up(), Body::new()), movers: Vec::new(), poses: Vec::new(), walls: Vec::new(), boxes: Vec::new(), grid: Grid::new(Vec::new()), touches: Vec::new(), path: Vec::new(), steps: 0, work: 0, h: I / 60.0, rate, unit, floor: O, ways, drives: false, rest: false, clip: 0 })
     }
 
-    /// Adds the part `m`, which falls if there is a `line` for it.
+    /// Adds the part `m`, which falls if there is a `line` for it. Last come those that `moves`, in the order of `poses`.
     #[inline(never)]
-    pub fn add(&mut self, name: &str, m: &Mesh, line: Option<usize>) {
+    pub fn add(&mut self, name: &str, m: &Mesh, line: Option<usize>, moves: bool) {
         self.floor = low(self.floor, small(m.bbox().0.z));
-        let Some(k) = line else {
+        let Some(k) = line.filter(|_| !moves) else {
+            let first = self.walls.len();
+            let mut mid = all(O);
+            if moves {
+                let k = self.movers.len();
+                let out = *self.poses.at(k);
+                let b = self.bodies.at_mut(self.who.len().plus(k).up());
+                (b.out, b.from, b.size) = (out, out[3], small(m.bbox().0.to(m.bbox().1)) * 0.5);
+                mid = out[3];
+            }
             let (mut vs, mut ts) = m.tri_mesh();
             for t in &ts {
-                let [a, b, c] = tri_points(&vs, t);
+                let [a, b, c] = tri_points(&vs, t).map(|p| p.sub(thin(mid)));
                 self.boxes.put(tri_box(a, b, c));
                 self.walls.put([wide(&a), wide(&b), wide(&c), all(O)]);
             }
             free!(vs, ts);
+            if moves {
+                self.movers.put((first, Grid::new(std::mem::take(&mut self.boxes))));
+            }
             return;
         };
         let way = self.ways.at(k);
@@ -657,12 +702,18 @@ impl Tumble {
         self.who.put(st(name));
     }
 
+    /// To be called once all that stands still is there.
+    #[inline(never)]
+    pub fn still(&mut self) {
+        replace_by(&mut self.grid, Grid::new(std::mem::take(&mut self.boxes)));
+    }
+
     /// Works it out up to the time `t`, or until all is at rest, or until it has taken too long.
     #[inline(never)]
     pub fn run(&mut self, t: Real) {
         let z = bare(self.floor);
         self.walls.put([[-1e6, -1e6, z, 1.0], [4e6, -1e6, z, 1.0], [-1e6, 4e6, z, 1.0], [0.0; 4]].map(|x| Lane::from_array(x)));
-        replace_by(&mut self.grid, Grid::new(std::mem::take(&mut self.boxes)));
+        self.drives = !self.movers.is_empty();
         self.keep();
         // The step that `t` is in must have an end.
         while !self.rest && self.time() < t + f64::from(bare(self.h)) && self.path.len().plus(self.work) < MOST {
@@ -700,11 +751,11 @@ impl Tumble {
         let k = k.times(self.who.len()).plus(i);
         let a = self.path.at(k);
         let b = self.path.get(k.plus(self.who.len())).unwrap_or(a);
-        let mut f = [mad(a[0], b[0] - a[0], x), mad(a[1], b[1] - a[1], x), all(O), all(O)];
-        square(&mut f);
+        let mut f = between(a, b, x);
+        let at = std::mem::replace(&mut f[3], all(O));
         let mut o = self.bodies.at(i).from;
         turn(&f, &mut o);
-        f[3] = mad(a[3], b[3] - a[3], x) - o;
+        f[3] = at - o;
         let [a, b, c, d] = f.map(thin);
         Mat { m: [a.x, b.x, c.x, d.x, a.y, b.y, c.y, d.y, a.z, b.z, c.z, d.z] }
     }
@@ -801,11 +852,10 @@ impl Tumble {
         free!(ps, base, out);
     }
 
-    /// Adds to `new` where body `a` touches what has the number `id`, or may within the step.
+    /// Adds to `new` where body `a` touches what has the number `id` and is or belongs to body `b`, or may within the step.
     #[inline(never)]
-    fn pair(&mut self, a: usize, id: usize, new: &mut Vec<Touch>) {
-        let last = self.bodies.len().minus(1);
-        let b = if id < self.walls.len() { last } else { id.minus(self.walls.len()) };
+    fn pair(&mut self, a: usize, b: usize, id: usize, new: &mut Vec<Touch>) {
+        let last = self.who.len();
         let Body { out: [_, _, _, at], reach, slept, touch, size, thin, .. } = *self.bodies.at(a);
         let mut up = all(O);
         let y = self.bodies.at_mut(b);
@@ -827,16 +877,24 @@ impl Tumble {
             }
         }
         if got.is_empty() {
-            if b == last {
+            if b >= last {
                 let w = self.walls.at(id);
                 for i in 0..3 {
                     point(y.pts.as_chunks_mut::<3>().0, i, &w[i]);
                 }
                 up = cross(w[1] - w[0], w[2] - w[0]);
                 unit(&mut up);
+                let mut to = at;
+                if b > last {
+                    to -= y.out[3];
+                    unturn(&y.out, &mut to);
+                }
                 // The side on which it is, and always above the ground.
-                if dot(at - w[0], up) < O && id.up() < self.walls.len() {
+                if dot(to - w[0], up) < O && id.up() < self.walls.len() {
                     up = all(O) - up;
+                }
+                if b > last {
+                    bend(&y.out, &mut up);
                 }
                 t.n = up;
             }
@@ -857,6 +915,18 @@ impl Tumble {
         free!(got);
     }
 
+    /// `pair` with the triangles `near`, which have those numbers from `first` on.
+    #[inline(never)]
+    fn sweep(&mut self, a: usize, b: usize, first: usize, near: &Vec<u32>, new: &mut Vec<Touch>) {
+        // Some of them, all over, if there are very many.
+        let mut k = near.len();
+        while k > 0 {
+            self.pair(a, b, first.plus(*near.at(k.minus(1)) as usize), new);
+            k = k.saturating_sub(near.len() / 256 + 1);
+        }
+        self.work = self.work.plus(near.len());
+    }
+
     /// Finds all touches for the next step. What they pushed in the last one is where they start.
     #[inline(never)]
     fn touch(&mut self) {
@@ -871,21 +941,28 @@ impl Tumble {
             self.grid.query(thin(at - r), thin(at + r), rl(0.0), &mut near);
             near.put(self.walls.len().minus(1).u32_in());
             let first = new.len();
-            // Some of them, all over, if there are very many.
-            let mut k = near.len();
-            while k > 0 {
-                self.pair(a, *near.at(k.minus(1)) as usize, &mut new);
-                k = k.saturating_sub(near.len() / 256 + 1);
-            }
+            self.sweep(a, last, 0, &near, &mut new);
             for b in a.up()..last {
                 calm();
                 let y = self.bodies.at(b);
                 if len(&(at - y.out[3])) < far + y.size + y.reach {
-                    near.put(0);
-                    self.pair(a, self.walls.len().plus(b), &mut new);
+                    self.work = self.work.up();
+                    self.pair(a, b, self.walls.len().plus(b), &mut new);
                 }
             }
-            self.work = self.work.plus(near.len());
+            for k in 0..self.movers.len() {
+                let b = last.plus(k).up();
+                let y = self.bodies.at(b);
+                let mut p = at - y.out[3];
+                if len(&p) < far + y.size + y.reach {
+                    unturn(&y.out, &mut p);
+                    let r = all(far + y.reach);
+                    let (first, grid) = self.movers.at_mut(k);
+                    let first = *first;
+                    grid.query(thin(p - r), thin(p + r), rl(0.0), &mut near);
+                    self.sweep(a, b, first, &near, &mut new);
+                }
+            }
             self.bodies.at_mut(a).touch = first;
         }
         let_go(near);
@@ -954,6 +1031,11 @@ impl Tumble {
         }
         // What is in another gets out before it lies.
         let deep = gap < -x.size * 0.02;
+        if self.drives && pass == 0 && (x.driven || y.driven) && some(&d) && t.who[1] != last {
+            for i in t.who {
+                self.bodies.at_mut(i).driven = true;
+            }
+        }
         self.bodies.at_mut(t.who[0]).push(&t.arm[0], &d, deep);
         if t.who[1] == last {
             return;
@@ -962,10 +1044,41 @@ impl Tumble {
         self.bodies.at_mut(t.who[1]).push(&t.arm[1], &d, deep);
     }
 
+    /// Sets the speeds of the movers for the next step. Gives whether they are past their last frame.
+    #[inline(never)]
+    fn drive(&mut self) -> bool {
+        let n = self.movers.len();
+        if n == 0 {
+            return true;
+        }
+        let t = fmin((self.time() + f64::from(bare(self.h))) * self.rate, rl((self.poses.len() / n).minus(1).f64()));
+        let f = t.floor();
+        let first = f.to_usize().times(n);
+        for k in 0..n {
+            calm();
+            let b = self.bodies.at_mut(self.who.len().plus(k).up());
+            // Where it will be waits where others have the inverse of their inertia.
+            let p = self.poses.at(first.plus(k));
+            b.free = between(p, self.poses.get(first.plus(k).plus(n)).unwrap_or(p), small(t - f));
+            let k = I / self.h;
+            let mut w = all(O);
+            for i in 0..3 {
+                w += cross(b.out[i], b.free[i]);
+            }
+            b.go[0] = (b.free[3] - b.out[3]) * all(k);
+            b.go[1] = w * all(k * 0.5);
+            b.reach = (len(&b.go[0]) + len(&b.go[1]) * b.size) * self.h;
+            b.driven = some(&b.go[0]) || some(&w);
+            b.slept = !b.driven;
+        }
+        first.plus(n) >= self.poses.len()
+    }
+
     /// One step.
     #[inline(never)]
     fn step(&mut self) {
         let last = self.who.len();
+        let done = self.drive();
         // Six parts of five passes.
         let h = self.h / 6.0;
         self.touch();
@@ -977,13 +1090,25 @@ impl Tumble {
                 let b = self.bodies.at_mut(i);
                 b.part(h, pass);
             }
+            if pass == 3 {
+                for i in 0..self.movers.len() {
+                    calm();
+                    self.bodies.at_mut(last.plus(i).up()).part(h, pass);
+                }
+            }
             for t in ts.iter_mut() {
                 calm();
                 self.press(t, h, pass);
             }
         }
         self.touches = ts;
-        self.rest = true;
+        for i in 0..self.movers.len() {
+            calm();
+            let b = self.bodies.at_mut(last.plus(i).up());
+            b.out = b.free;
+            (b.go[2], b.go[3]) = (all(O), all(O));
+        }
+        self.rest = done;
         for i in 0..last {
             calm();
             let b = self.bodies.at_mut(i);
