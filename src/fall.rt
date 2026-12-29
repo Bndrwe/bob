@@ -164,7 +164,7 @@ pub struct Tumble {
     /// The names of the parts that fall.
     pub who: Vec<String>,
     bodies: Vec<Body>,
-    /// The grid of what stands still, then of each part that the script moves and pushes, about its middle. In that order come their
+    /// The grid of what stands still, then of each part that the script moves and pushes. In that order come their
     /// bodies. And where the latter are in the first frame, in the second, and so on.
     movers: Vec<Box<Grid>>,
     pub poses: Vec<Four>,
@@ -173,7 +173,7 @@ pub struct Tumble {
     ends: Vec<usize>,
     /// The number of the last frame in which the script moves something.
     pub frames: usize,
-    /// The triangles that stand still, then those of the movers, about their middle. The last is the ground, which is not in the grid.
+    /// The triangles that stand still, then those of the movers, as they are modelled. The last is the ground, which is not in the grid.
     walls: Vec<Four>,
     boxes: Vec<(V3, V3)>,
     touches: Vec<Touch>,
@@ -378,32 +378,26 @@ pub fn falls(way: &Four) -> bool {
     parts(way[3])[1] >= O
 }
 
-/// Moves each of `p` by `m` and takes away `at`.
+/// Moves each of the ways `p` by `m`.
 #[inline(never)]
-fn along(m: &Moved, p: &mut [V3], at: V3) {
+fn along(m: &Moved, p: &mut [V3]) {
     for p in p {
         calm();
-        *p = m.of(*p).sub(at);
+        *p = m.of(*p).sub(m.by);
     }
 }
 
-/// Where the middle of `a` is and how that is turned if `b` is that part later, and nothing if that has another shape or size.
+/// Where the zero point of `a` is and how that is turned if `b` is that part later, and nothing if that has another shape or size.
 #[inline(never)]
 pub fn pose(a: &Mesh, b: Option<&Mesh>) -> Option<Four> {
     let m = motion(&a.verts, &mut [(0, rl(0.0)); 3], true, &b?.verts)?;
     if !(m.s.to(V3::splat(rl(1.0))) < rl(0.001)) {
         return None;
     }
-    let (lo, hi) = a.bbox();
-    let c = lo.lerp(hi, rl(0.5));
-    let mut p = [c; 4];
-    p[0].x += 1.0;
-    p[1].y += 1.0;
-    p[2].z += 1.0;
-    let at = m.of(c);
-    along(&m, &mut p, at);
+    let mut p = AXES;
+    along(&m, &mut p);
     let mut f = lanes(&p);
-    f[3] = wide(&at);
+    f[3] = wide(&m.by);
     Some(f)
 }
 
@@ -487,9 +481,9 @@ impl Joint {
     #[inline(never)]
     pub fn new(names: [String; 2], slides: bool, said: String, at: &[V3; 4]) -> Box<Joint> {
         let o = [all(O); 4];
-        let mut told = Vec::new();
-        told.put(lanes(at));
-        Box::new(Joint { names, who: [0; 2], slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told, x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, through: 0, said, push: [O; 8] })
+        let mut j = Box::new(Joint { names, who: [0; 2], slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told: Vec::new(), x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, through: 0, said, push: [O; 8] });
+        j.told.put(lanes(at));
+        j
     }
 }
 
@@ -845,21 +839,19 @@ impl Tumble {
         self.floor = low(self.floor, small(m.bbox().0.z));
         let moves = way.is_some();
         let Some(way) = way.filter(|w| falls(w)) else {
-            let mut mid = all(O);
             if moves {
                 let k = self.movers.len();
-                let out = *self.poses.at(k.minus(1));
                 let b = self.bodies.at_mut(self.who.len().plus(k));
-                b.size = small(m.bbox().0.to(m.bbox().1)) * 0.5;
-                b.touch = self.walls.len();
-                (b.out, b.free, b.from) = (out, out, out[3]);
-                mid = out[3];
+                b.out = *self.poses.at(k.minus(1));
+                (b.free, b.touch) = (b.out, self.walls.len());
+                let (lo, hi) = m.bbox();
+                b.size = small(lo.len() + hi.len());
             }
             let (mut vs, mut ts) = m.tri_mesh();
             for t in &ts {
                 let [a, b, c] = tri_points(&vs, t);
                 self.boxes.put(tri_box(a, b, c));
-                self.walls.put([wide(&a) - mid, wide(&b) - mid, wide(&c) - mid, all(O)]);
+                self.walls.put([wide(&a), wide(&b), wide(&c), all(O)]);
             }
             free!(vs, ts);
             self.owners.put(st(name));
@@ -1173,9 +1165,21 @@ impl Tumble {
         free!(got);
     }
 
-    /// `pair` with the triangles `near`, which have those numbers from `first` on.
+    /// `pair` with the triangles of grid `k` that are near `a`, and with the ground for the first. `near` is room for their numbers.
     #[inline(never)]
-    fn sweep(&mut self, a: usize, b: usize, first: usize, near: &Vec<u32>, new: &mut Vec<Touch>) {
+    fn sweep(&mut self, a: usize, k: usize, near: &mut Vec<u32>, new: &mut Vec<Touch>) {
+        let b = self.who.len().plus(k);
+        let Body { out: [_, _, _, mut at], size, reach, .. } = *self.bodies.at(a);
+        let y = self.bodies.at(b);
+        at -= y.out[3];
+        // The grid is where it was modelled.
+        unturn(&y.out, &mut at);
+        let r = all(size + reach + y.reach);
+        let first = y.touch;
+        self.movers.at_mut(k).query(thin(at - r), thin(at + r), rl(0.0), near);
+        if k == 0 {
+            near.put(self.walls.len().minus(1).u32_in());
+        }
         // Some of them, all over, if there are very many.
         let mut k = near.len();
         while k > 0 {
@@ -1197,22 +1201,8 @@ impl Tumble {
             let first = new.len();
             // The triangles and the ground, then the bodies after this one.
             for k in 0..self.movers.len() {
-                let b = last.plus(k);
-                let y = self.bodies.at(b);
-                let mut p = at - y.out[3];
-                if k == 0 || len(&p) < far + y.size + y.reach {
-                    unturn(&y.out, &mut p);
-                    // The grid is where it was modelled.
-                    p += y.from;
-                    let r = all(far + y.reach);
-                    let first = y.touch;
-                    let grid = self.movers.at_mut(k);
-                    grid.query(thin(p - r), thin(p + r), rl(0.0), &mut near);
-                    if k == 0 {
-                        near.put(self.walls.len().minus(1).u32_in());
-                    }
-                    self.sweep(a, b, first, &near, &mut new);
-                }
+                calm();
+                self.sweep(a, k, &mut near, &mut new);
             }
             for b in a.up()..last {
                 calm();
@@ -1473,9 +1463,6 @@ impl Tumble {
             calm();
             self.hold(j, i, h, pass);
         }
-        if j.push[1] != O {
-            j.hit = j.push[1];
-        }
     }
 
     /// `join` along or about one of its ways: the motor for `i` 0, the bounds for 1, then what holds it.
@@ -1496,7 +1483,7 @@ impl Tumble {
             // How fast it would go without this.
             let v = v - w - was * ease;
             let (right, mut soft) = if pass < 3 { (I / h * 0.2, I * 0.1) } else { (O, I * 0.03) };
-            let (mut want, mut most) = (-dot(*j.off.at(k / 3), row.n) * right, I * 1e30);
+            let (mut want, mut most) = (-dot(if k > 2 { j.off[1] } else { j.off[0] }, row.n) * right, I * 1e30);
             if i == 0 {
                 let [speed, target, force, _] = parts(self.order(j)[3]);
                 (soft, most) = (O, force * h);
@@ -1512,6 +1499,9 @@ impl Tumble {
             to = high(low((want - v) / ease - was * soft, most), -most);
         }
         *j.push.at_mut(i) = to;
+        if i == 1 && to != O {
+            j.hit = to;
+        }
         let to = if pass > 0 { to - was } else { to };
         self.bodies.at_mut(a).stir(&row, to);
         self.bodies.at_mut(b).stir(&row, -to);
