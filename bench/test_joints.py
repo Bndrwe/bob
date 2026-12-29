@@ -158,7 +158,7 @@ class Joints(unittest.TestCase):
         self.assertAlmostEqual(a[-1], -104, delta=0.1)
         self.assertGreater(min(a), -104.3)
         self.assertLess(off(paths, "lid", (0, 0.13, 0.2)), 0.0005)
-        self.assertRegex(out["log"][-1], r"^hinge lid: .*stops at its limit, 104 degrees \(1\.1\d* s\), ends at 104 degrees$")
+        self.assertRegex(out["log"][-1], r"^hinge lid to chest: stops at its limit, 104 degrees \(1\.1\d* s\), ends at 104 degrees$")
 
     def test_a_door_hits_its_frame(self):
         # A door on a pin at the middle of its thickness, 40 mm, 10 mm from the jamb: its corner is there at 30 degrees, as sin 30 is 10 / 20.
@@ -172,7 +172,7 @@ class Joints(unittest.TestCase):
         self.assertAlmostEqual(at(paths, "d", 2)[1], -0.32, delta=0.001)
         # On its way at half a metre a second.
         self.assertAlmostEqual(at(paths, "d", 0.4)[1] - at(paths, "d", 0.2)[1], -0.1, delta=0.002)
-        self.assertEqual(out["log"][-1], "slider d: ends at 0.3")
+        self.assertEqual(out["log"][-1], "slider d to c: ends at 0.3")
 
     def test_a_slide_goes_down_as_its_weight_pulls(self):
         s, c = math.sin(math.radians(30)), math.cos(math.radians(30))

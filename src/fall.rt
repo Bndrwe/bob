@@ -136,8 +136,9 @@ pub struct Joint {
     /// What it has met, by its owner, how far it had gone a step ago, and what there is to tell.
     met: Vec<usize>,
     was: Small,
-    /// The last push of its limits in this step.
+    /// The last push of its limits in this step, and how far its pin has been apart.
     hit: Small,
+    gone: Small,
     said: String,
     /// How hard it holds along and about the ways, then how hard the motor and the limits push.
     push: [Small; 8],
@@ -158,6 +159,8 @@ pub struct Tumble {
     pub joints: Vec<Joint>,
     /// Which bodies pass through which owners, as they are in each other at the start.
     through: Vec<(usize, usize)>,
+    /// Which joined bodies are pushed by which numbers in this step.
+    hits: Vec<(usize, usize)>,
     /// The number of the last frame in which the script moves something.
     pub frames: usize,
     /// The triangles that stand still, then those of the movers, about their middle. The last is the ground, which is not in the grid.
@@ -448,7 +451,7 @@ impl Joint {
         unit(&mut e);
         let f = across(&e);
         let axes = [e, f, cross(e, f)];
-        Joint { names, who: [0; 2], slides, at: wide(&at), axes, now: axes, told: filled(1, told), arm: [e; 2], off: [O; 6], x: O, stops: [O; 2], by: [0; 2], met: Vec::new(), was: O, hit: O, said: String::new(), push: [O; 8] }
+        Joint { names, who: [0; 2], slides, at: wide(&at), axes, now: axes, told: filled(1, told), arm: [e; 2], off: [O; 6], x: O, stops: [O; 2], by: [0; 2], met: Vec::new(), was: O, hit: O, gone: O, said: String::new(), push: [O; 8] }
     }
 }
 
@@ -764,7 +767,7 @@ impl Tumble {
     /// the spin in radians per second, (bounce, friction, gravity in m/s2) and (density in kg/m3, mass in kg, where the ground is).
     #[inline(never)]
     pub fn new(unit: Real, rate: Real, n: usize, ways: Vec<Four>) -> Box<Tumble> {
-        Box::new(Tumble { who: Vec::new(), bodies: filled(n.up(), Body::new()), movers: Vec::new(), poses: Vec::new(), owners: Vec::new(), joints: Vec::new(), through: Vec::new(), frames: 0, walls: Vec::new(), boxes: Vec::new(), grid: Grid::new(Vec::new()), touches: Vec::new(), path: Vec::new(), steps: 0, work: 0, h: I / 60.0, rate, unit, floor: O, ways, drives: false, rest: false, clip: 0 })
+        Box::new(Tumble { who: Vec::new(), bodies: filled(n.up(), Body::new()), movers: Vec::new(), poses: Vec::new(), owners: Vec::new(), joints: Vec::new(), through: Vec::new(), hits: Vec::new(), frames: 0, walls: Vec::new(), boxes: Vec::new(), grid: Grid::new(Vec::new()), touches: Vec::new(), path: Vec::new(), steps: 0, work: 0, h: I / 60.0, rate, unit, floor: O, ways, drives: false, rest: false, clip: 0 })
     }
 
     /// Adds the part `m`, which falls if there is a `line` for it. Last come those that `moves`, in the order of `poses`.
@@ -950,6 +953,16 @@ impl Tumble {
             k = O;
             n = v;
             unit(&mut n);
+        }
+        if self.drives && t.id >= self.walls.len() {
+            // What is joined often lies side by side, where the search is far from done: the ways in which both were modelled.
+            for i in 0..count(12) {
+                let c = *(if i < 6 { x } else { y }).out.at(i % 3) * all(if i % 6 < 3 { I } else { -I });
+                let gap = x.apart(y, &c, &mut e);
+                if gap > best {
+                    (best, t.n) = (gap, c);
+                }
+            }
         }
         if self.drives && self.steps == 0 && best < -size && t.id < self.walls.len() {
             let w = self.walls.at(t.id);
@@ -1203,6 +1216,14 @@ impl Tumble {
             }
             d = t.j - was;
         }
+        if self.drives && pass == 4 && some(&t.j) {
+            for (i, id) in [(0, t.id), (1, self.walls.len().plus(t.who[0]))] {
+                let hit = (t.who[i % 2], id);
+                if self.bodies.at(hit.0).hung && !self.hits.contains(&hit) {
+                    self.hits.put(hit);
+                }
+            }
+        }
         // What is in another gets out before it lies.
         let deep = gap < -x.size * 0.02;
         if self.drives && pass == 0 && (x.driven || y.driven) && some(&d) && t.who[1] != last {
@@ -1306,7 +1327,7 @@ impl Tumble {
 
     /// Notes what the first part of `j` meets in this step for the first time.
     #[inline(never)]
-    fn tell(&self, j: &mut Joint, ts: &Vec<Touch>) {
+    fn tell(&self, j: &mut Joint) {
         let a = j.who[0];
         let mut new = Vec::new();
         let to = j.hit;
@@ -1315,9 +1336,9 @@ impl Tumble {
             let own = parts(self.order(j)[0])[i];
             new.put(if if i > 0 { own <= j.stops[1] } else { own >= j.stops[0] } { usize::MAX.minus(i) } else { j.by[i] });
         }
-        for t in ts {
-            if t.who.contains(&a) && dot(t.j, t.n) > O {
-                new.put(if t.who[0] == a { self.owner(t.id) } else { self.owners.len().plus(t.who[0]) });
+        for (who, id) in &self.hits {
+            if *who == a {
+                new.put(self.owner(*id));
             }
         }
         for k in &new {
@@ -1331,7 +1352,11 @@ impl Tumble {
                 continue;
             }
             let x = j.far(if own { *parts(self.order(j)[0]).at(usize::MAX.minus(*k)) } else { j.x });
-            put!(j.said, if own { w!(" stops at") } else if self.steps < 3 { w!(" touches ") } else { w!(" hits ") }, if own { " its limit," } else { self.name(*k) }, if own { "" } else { " at" }, ' ', x, w!(" ("), G(self.time(), false), w!(" s),"));
+            if self.steps < 3 {
+                put!(j.said, w!(" touches "), self.name(*k), t!(" from the start,"));
+                continue;
+            }
+            put!(j.said, if own { w!(" stops at") } else { w!(" hits ") }, if own { " its limit," } else { self.name(*k) }, if own { "" } else { " at" }, ' ', x, w!(" ("), G(self.time(), false), w!(" s),"));
         }
         free!(new);
     }
@@ -1340,7 +1365,7 @@ impl Tumble {
     #[inline(never)]
     pub fn report(&self, log: &mut Vec<String>) {
         for j in &self.joints {
-            let mut s = cat!(if j.slides { w!("slider ") } else { w!("hinge ") }, &j.names[0], ':', &j.said, w!(" ends at "), j.far(j.x));
+            let mut s = cat!(if j.slides { w!("slider ") } else { w!("hinge ") }, &j.names[0], if j.names[1].is_empty() { "" } else { " to " }, &j.names[1], ':', &j.said, w!(" ends at "), j.far(j.x));
             let v = (j.x - j.was) / self.h;
             if high(v, -v) > if j.slides { self.bodies.at(j.who[0]).size } else { I } * 0.02 {
                 put!(s, w!(", still moving "), if j.slides { j.far(v * small(self.unit)) } else { j.far(v) }, if j.slides { " m/s" } else { "/s" });
@@ -1348,6 +1373,9 @@ impl Tumble {
             let to = parts(j.told.at(j.told.len().minus(1))[0]);
             if to[2] > O && high(to[3], -to[3]) < 1e9 && high(to[3] - j.x, j.x - to[3]) > 0.01 {
                 put!(s, t!(", not at its target, "), j.far(to[3]));
+            }
+            if j.gone > self.bodies.at(j.who[0]).size * 0.02 {
+                put!(s, m!(", and it was pulled apart by up to "), G(rl(f64::from(bare(j.gone))), false));
             }
             log.put(s);
         }
@@ -1378,6 +1406,9 @@ impl Tumble {
                 let k = usize::from(i == 0);
                 j.off[i] = dot(p - q, j.now[i]);
                 j.off[i + 3] = dot(cross(j.now[k], own[k]), j.now[i]);
+                if i > 0 || !j.slides {
+                    j.gone = high(j.gone, high(j.off[i], -j.off[i]));
+                }
             }
             j.x = if j.slides {
                 j.off[0]
@@ -1435,7 +1466,7 @@ impl Tumble {
                 }
             }
             j.push[i] = to;
-            if i == 7 && to != O {
+            if i == 7 && pass > 0 && to != O {
                 j.hit = to;
             }
             let to = all(if pass > 0 { to - was } else { to });
@@ -1522,7 +1553,7 @@ impl Tumble {
         }
         for j in joints.iter_mut() {
             calm();
-            self.tell(j, &ts);
+            self.tell(j);
             // A motor on its way does not let it sleep, but one that is held does.
             let [_, _, speed, to] = parts(self.order(j)[0]);
             let b = self.bodies.at_mut(j.who[0]);
@@ -1532,6 +1563,7 @@ impl Tumble {
         }
         self.joints = joints;
         self.touches = ts;
+        self.hits.clear();
         for i in 0..self.movers.len() {
             calm();
             let b = self.bodies.at_mut(last.plus(i).up());
