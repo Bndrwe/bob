@@ -2687,12 +2687,12 @@ impl Interp {
         self.scene.shown(name) && self.way(name).is_some_and(|w| !fall::falls(w))
     }
 
-    /// Runs the script for the first frame and the `n` after it: puts in `poses` where the parts that push are in each. Gives what came of the
+    /// Runs the script for each of `n` frames, or for one: puts in `poses` where the parts that push are in each. Gives what came of the
     /// first, as only there all is where it is modelled, with what the joints are told in each.
     #[inline(never)]
     fn paths(&mut self, prog: &Vec<Stmt>, n: usize, fps: Real, poses: &mut Vec<fall::Four>) -> Result<Box<Interp>, Fail> {
         let mut first: Option<Box<Interp>> = None;
-        for k in 0..n.up() {
+        for k in 0..n.max(1) {
             let mut it = Interp::boxed();
             std::mem::swap(&mut it.assets, &mut self.assets);
             (it.trial, it.strict, it.keep) = (true, self.strict, self.keep);
@@ -2703,20 +2703,11 @@ impl Interp {
             let one = first.as_deref().unwrap_or(&it);
             for (name, m) in &one.scene.parts {
                 calm();
-                if r.is_ok() && one.pushes(name) {
-                    match fall::pose(m, it.scene.part(name)) {
-                        Some(x) => poses.put(x),
-                        None => r = Err(words!(m!("push: what pushes must keep its shape and size, but not so '"), name, '\'')),
-                    }
+                if r.is_ok() && one.pushes(name) && !fall::pose(m, it.scene.part(name), poses) {
+                    r = Err(words!(m!("push: what pushes must keep its shape and size, but not so '"), name, '\''));
                 }
             }
-            if let Err(e) = r {
-                // The frame after the last may be past the end of what the script moves.
-                if k == 0 || k < n {
-                    return Err(e);
-                }
-                break;
-            }
+            r?;
             let Some(one) = &mut first else {
                 first = Some(it);
                 continue;

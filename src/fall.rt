@@ -170,7 +170,7 @@ pub struct Tumble {
     /// The names of what stands still, then of the movers, then of the ground, and the number of the triangle after the last of each.
     owners: Vec<String>,
     ends: Vec<usize>,
-    /// The number of the last frame in which the script moves something.
+    /// How many frames there are in which the script moves something.
     pub frames: usize,
     /// The triangles that stand still, then those of the movers, as they are modelled. The last is the ground, which is not in the grid.
     walls: Vec<Four>,
@@ -377,31 +377,20 @@ pub fn falls(way: &Four) -> bool {
     parts(way[3])[1] >= O
 }
 
-/// Moves each of the ways `p` by `m`.
+/// Puts in `out` how `a` is turned if `b` is that part later, and where its zero point is. Not if that has another shape or size.
 #[inline(never)]
-fn along(m: &Moved, p: &mut [V3]) {
-    for p in p {
+pub fn pose(a: &Mesh, b: Option<&Mesh>, out: &mut Vec<Four>) -> bool {
+    let m = b.and_then(|b| motion(&a.verts, &mut [(0, rl(0.0)); 3], true, &b.verts));
+    let Some(m) = &m else { return false };
+    let mut p = [AXES[0], AXES[1], AXES[2], m.by];
+    for p in &mut p[..count(3)] {
         calm();
         *p = m.of(*p).sub(m.by);
     }
+    out.put(lanes(&p));
+    m.s.to(V3::splat(rl(1.0))) < rl(0.001)
 }
 
-/// Where the zero point of `a` is and how that is turned if `b` is that part later, and nothing if that has another shape or size.
-#[inline(never)]
-pub fn pose(a: &Mesh, b: Option<&Mesh>) -> Option<Four> {
-    let m = motion(&a.verts, &mut [(0, rl(0.0)); 3], true, &b?.verts)?;
-    if !(m.s.to(V3::splat(rl(1.0))) < rl(0.001)) {
-        return None;
-    }
-    let mut p = AXES;
-    along(&m, &mut p);
-    let mut f = lanes(&p);
-    f[3] = wide(&m.by);
-    Some(f)
-}
-
-/// `m`, by a call: a loop over so few is not written out.
-#[inline(never)]
 fn rows(m: &mut [Lane]) -> &mut [Lane] {
     m
 }
@@ -1510,8 +1499,9 @@ impl Tumble {
     #[inline(never)]
     fn drive(&mut self) -> bool {
         let n = self.movers.len().minus(1);
-        let t = fmin((self.time() + f64::from(bare(self.h))) * self.rate, rl(self.frames.f64()));
-        let f = t.floor();
+        let t = (self.time() + f64::from(bare(self.h))) * self.rate;
+        // Past the last frame it goes on as before that.
+        let f = fmin(t.floor(), rl(self.frames.saturating_sub(2).f64()));
         let first = f.to_usize().times(n);
         for k in 0..n {
             calm();
