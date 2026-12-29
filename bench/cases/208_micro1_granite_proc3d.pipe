@@ -1,0 +1,128 @@
+# Micro-Avanco 1: Infinite-Resolution 3D Procedural Granite directly in Slang Shader (0 PNG)
+# Pilot scene focused 100% on stratified matte mineral granite outcrop.
+# Views:
+#   --set view=0  Medium view of cleaved granite outcrop under raking sunlight
+#   --set view=1  Extreme close-up (~32cm from rock face) proving infinite-res crystalline grain
+#   --set view=2  Side-by-side comparison: LEFT = old 512px PNG (r02_stratified_granite), RIGHT = new proc3d="granite"
+# check: granite_outcrop
+include("stdlib/materials/r02_terrain_pbr.pipe")
+
+view = 0
+
+# Geological cleavage clip plane (breaks cuboid geometry into sharp natural fractured rock planes)
+def _clip(rx, ry, rz, d, cx=0.0, cy=0.0, cz=0.08) = (
+  box(3.2, 3.2, 3.2, z0=0)
+    | move(0, 0, d)
+    | rot(rx, ry, rz)
+    | move(cx, cy, cz)
+)
+
+# Stepped horizontally-bedded fractured granite slab (asymmetric cleavage, never straight cubes)
+def _granite_slab(wx, wy, wz, rx, ry, rz, sd, x, y, z) = (
+  box(wx, wy, wz, z0=0)
+    | cut(_clip(7 + 10 * (rand(sd, seed=1) - 0.5), -6 + 10 * (rand(sd, seed=2) - 0.5), 360 * rand(sd, seed=3), wz * 0.47, 0.0, 0.0, wz * 0.50))
+    | cut(_clip(46 + 16 * (rand(sd, seed=4) - 0.5), -22 + 18 * (rand(sd, seed=5) - 0.5), 360 * rand(sd, seed=6), min(wx, wy) * (0.46 + 0.10 * rand(sd, seed=7)), wx * 0.16 * (rand(sd, seed=8) - 0.5), wy * 0.16 * (rand(sd, seed=9) - 0.5), wz * 0.48))
+    | cut(_clip(74 + 12 * (rand(sd, seed=10) - 0.5), 14 * (rand(sd, seed=11) - 0.5), 135 + 180 * rand(sd, seed=12), min(wx, wy) * (0.43 + 0.10 * rand(sd, seed=13)), 0.0, 0.0, wz * 0.42))
+    | cut(_clip(72 + 12 * (rand(sd, seed=14) - 0.5), -14 * (rand(sd, seed=15) - 0.5), 255 + 120 * rand(sd, seed=16), min(wx, wy) * (0.45 + 0.10 * rand(sd, seed=17)), 0.0, 0.0, wz * 0.38))
+    | bevel(all, 0.005, segs=1)
+    | subdivide(levels=2, smooth=false)
+    | displace("ridged", amp=0.015, scale=5.8, seed=sd, octaves=3)
+    | displace("noise", amp=0.006, scale=14.0, seed=sd + 77, octaves=3)
+    | smooth(12)
+    | rot(rx, ry, rz)
+    | move(x, y, z)
+)
+
+# Angular broken talus stone
+def _talus(sx, sy, sz, sd, x, y, rz) = (
+  box(sx * 1.38, sy * 1.28, sz * 1.08, z0=0)
+    | cut(_clip(22 + 14 * (rand(sd, seed=1) - 0.5), -18 + 14 * (rand(sd, seed=2) - 0.5), 25, sz * 0.48, 0.0, 0.0, sz * 0.48))
+    | cut(_clip(52, -32, 22, min(sx, sy) * 0.50, sx * 0.20, -sy * 0.18, sz * 0.48))
+    | subdivide(levels=1, smooth=false)
+    | displace("ridged", amp=0.10 * sz, scale=7.5 / max(sx, 0.02), seed=sd, octaves=3)
+    | smooth(10)
+    | align_z0(0)
+    | rot(0, 0, rz)
+    | move(x, y, 0.006)
+)
+
+# Subtle sculpted dry earth/gravel base under the outcrop
+def _soil_h(x, y) = (
+  0.014
+  + 0.010 * sin(x * 2.1 + 0.5) * cos(y * 1.9 - 0.3)
+  + 0.004 * sin(x * 5.2 - y * 4.4)
+)
+
+soil_bed = sheet(
+  [
+    [
+      (-4.2 + ui * 0.56, -4.2 + vj * 0.56, max(0.002, _soil_h(-4.2 + ui * 0.56, -4.2 + vj * 0.56)))
+      for ui in range(16)
+    ]
+    for vj in range(16)
+  ],
+  t=0.015
+) | smooth(24) | align_z0(0) | mat("dry_earth", color="#4d4439", color2="#322c24", roughness=0.96, shader="noise", scale=18, bump=0.55)
+
+# Main stratified granite outcrop (view=0 medium & view=1 extreme close-up)
+_outcrop_geo = join([
+  # Lower broad terraced bedrock slabs
+  _granite_slab(0.56, 0.42, 0.18, 3, -4, 12, 401, -0.02, 0.04, 0.00),
+  _granite_slab(0.44, 0.34, 0.16, 5, -3, -14, 402, 0.32, -0.14, 0.00),
+  _granite_slab(0.46, 0.36, 0.17, -4, 5, 8, 403, -0.34, 0.14, 0.00),
+  _granite_slab(0.38, 0.30, 0.14, 3, -5, 22, 404, -0.16, -0.26, 0.00),
+  # Second stepped horizontal bedding tier (overhang ledges & crevices)
+  _granite_slab(0.42, 0.32, 0.14, 4, -3, 10, 405, 0.00, 0.04, 0.15),
+  _granite_slab(0.34, 0.26, 0.13, -3, 4, -10, 406, -0.24, 0.10, 0.14),
+  _granite_slab(0.30, 0.24, 0.12, 4, -4, 16, 407, 0.22, -0.06, 0.13),
+  # Crown fractured granite cap slab
+  _granite_slab(0.28, 0.22, 0.10, 2, -3, 6, 408, -0.02, 0.06, 0.26),
+  # Angular fractured granite talus cobbles around the outcrop skirt
+  _talus(0.088, 0.064, 0.044, 421, 0.44, -0.28, 24),
+  _talus(0.072, 0.054, 0.036, 422, 0.14, -0.44, -36),
+  _talus(0.066, 0.048, 0.032, 423, -0.38, -0.32, 62),
+  _talus(0.054, 0.040, 0.026, 424, -0.18, -0.46, -18),
+  _talus(0.048, 0.036, 0.022, 425, 0.32, -0.42, 84),
+  _talus(0.042, 0.032, 0.020, 426, -0.46, -0.16, 42),
+  _talus(0.038, 0.028, 0.018, 427, 0.02, -0.48, -64),
+]) | align_z0(0)
+
+# Side-by-side comparison blocks (view=2): identical cleaved block geometry!
+_cmp_left_geo = _granite_slab(0.42, 0.34, 0.24, 4, -4, 12, 405, -0.25, 0.0, 0.0) | unwrap(36, 0.003) | align_z0(0)
+_cmp_right_geo = _granite_slab(0.42, 0.34, 0.24, 4, -4, 12, 405, 0.25, 0.0, 0.0) | align_z0(0)
+
+granite_outcrop = (
+  _cmp_right_geo | mat("granite_proc3d", proc3d="granite", scale=1.15, strength=0.90, seed=17)
+  if view == 2 else
+  _outcrop_geo | mat("granite_proc3d", proc3d="granite", scale=1.15, strength=0.90, seed=17)
+)
+
+granite_old512 = (
+  _cmp_left_geo | r02_stratified_granite(res=512, seed=203, pom=0.018, bump=0.82)
+  if view == 2 else
+  _talus(0.01, 0.01, 0.01, 999, 0.0, 0.0, 0.0) | move(0, 0, -5.0) | mat("hidden", color="#222222")
+)
+
+# Raking outdoor alpine daylight (low side-key sun to reveal crisp mineral relief and micro-grain)
+ground(color="#3d372f", color2="#2c2721", roughness=0.96, shader="noise", scale=22, bump=0.6)
+world(physical=2.2, sun=(-0.84, -0.38, 0.32), strength=0.62, fog=0.01, fog_color=(0.74, 0.78, 0.84), fog_height=18)
+light("area", at=(-3.2, -1.8, 1.35), look=(0.0, 0.0, 0.16), size=(0.75, 0.75), power=320, color="#ffefd8")
+light("area", at=(2.8, -1.8, 2.2), look=(0.0, 0.0, 0.16), size=(2.2, 2.0), power=75, color="#c8dcff")
+
+# Camera presets:
+#   view=0: Medium hero view of the outcrop
+#   view=1: Extreme close-up at ~32cm from rock face (proves infinite resolution!)
+#   view=2: Side-by-side comparison (LEFT = old 512px PNG, RIGHT = new proc3d Slang)
+_cam_at = (
+  (-0.22, -0.52, 0.26) if view == 1 else
+  (0.00, -0.92, 0.30) if view == 2 else
+  (-0.78, -1.18, 0.54)
+)
+_cam_look = (
+  (0.02, -0.06, 0.16) if view == 1 else
+  (0.00, 0.00, 0.11) if view == 2 else
+  (0.00, -0.02, 0.14)
+)
+_fov = 30 if view == 1 else (34 if view == 2 else 36)
+camera(_cam_at, _cam_look, fov=_fov)
+render(size=(768, 576), spp=32, denoise=true, round=0)

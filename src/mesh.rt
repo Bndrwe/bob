@@ -322,7 +322,8 @@ pub const SH_STRIPES: u8 = 9;
 pub const SH_ALPINE: u8 = 10;
 pub const SH_WINDOWS: u8 = 11;
 pub const SH_RIPPLE: u8 = 12;
-pub const SH_OTHER: u8 = 13;
+pub const SH_PROC_GRANITE: u8 = 13;
+pub const SH_OTHER: u8 = 14;
 
 /// The name of shader kind `k` (SH_CHECKER..=SH_RIPPLE): the one copy of each name.
 #[inline(never)]
@@ -340,6 +341,7 @@ pub fn shader_name(k: u8) -> &'static str {
         SH_ALPINE => "alpine",
         SH_WINDOWS => "windows",
         SH_RIPPLE => "ripple",
+        SH_PROC_GRANITE => "granite",
         _ => "",
     }
 }

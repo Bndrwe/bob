@@ -2,6 +2,7 @@
 module materials;
 
 import shared;
+import proc_layers;
 
 public static const uint SH_CHECKER = 1u;
 public static const uint SH_NOISE = 2u;
@@ -15,6 +16,7 @@ public static const uint SH_STRIPES = 9u;
 public static const uint SH_ALPINE = 10u;
 public static const uint SH_WINDOWS = 11u;
 public static const uint SH_RIPPLE = 12u;
+public static const uint SH_PROC_GRANITE = 13u;
 
 public float mat_hash(int64_t x, int64_t y, int64_t z) {
     uint64_t h = (uint64_t(x) * 73856093ull) ^ (uint64_t(y) * 19349663ull) ^ (uint64_t(z) * 83492791ull);
@@ -298,7 +300,12 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     uint kind = uint(m.pattern.x);
     float bump = m.pattern.y, gloss = 0.0f;
     float3 local = pw - m.tex.xyz;
-    if (kind != 0u) {
+    if (kind == SH_PROC_GRANITE) {
+        Proc3DOut pr = eval_proc3d_granite_ex(local, n, m.pattern.z, m.secondary.w, m.pattern.y, fp);
+        o_mat.base = pr.albedo * m.color.xyz;
+        o_mat.rough = pr.roughness;
+        n = pr.normal;
+    } else if (kind != 0u) {
         float3 p = local;
         float scale = m.secondary.w;
         float2 board = float2(1.0f, 0.0f);

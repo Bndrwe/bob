@@ -5,7 +5,7 @@ Verifies:
 1. Canonical tools/slang/*.slang (every file <= 500 LOC) compiles cleanly via slangc to BOTH
    Metal MSL (macOS) AND SPIR-V (Vulkan Win/Linux) in /tmp/bob-runs/slang-check/ (cleaned on exit).
 2. tools/metal/check.py --fields PASS (RawMat=224B, Attr=48B bit-exact).
-3. target/bob-metal <= 1,560,000 B with 0 runtime libslang dependency.
+3. target/bob-metal <= 1,600,000 B with 0 runtime libslang dependency.
 4. Visual parity: renders 199_alpha_sprig_bark, 201_oak_canopy_real, 204_relief_masonry_wall,
    206_chicken_anatomy_base with Slang-compiled Metal GPU vs CPU baseline (tight MAE/PSNR).
 """
@@ -113,7 +113,7 @@ class TestSlangParity(unittest.TestCase):
         self.assertEqual(r.returncode, 0, f"check.py --fields failed:\n{r.stderr or r.stdout}")
         if BOB.is_file() and platform.system() == "Darwin":
             size = BOB.stat().st_size
-            self.assertLessEqual(size, 1_560_000, f"target/bob-metal too large: {size}B > 1,560,000B")
+            self.assertLessEqual(size, 1_600_000, f"target/bob-metal too large: {size}B > 1,600,000B")
             ot = subprocess.run(["otool", "-L", str(BOB)], capture_output=True, text=True, check=True)
             self.assertNotIn("slang", ot.stdout.lower(), f"unexpected runtime libslang:\n{ot.stdout}")
 

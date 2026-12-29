@@ -5081,10 +5081,32 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
             _ => "",
         });
     }
+    if let Some(s) = a.kw(w!("proc3d")) {
+        let name = match s {
+            Value::Str(x) => x.as_str(),
+            Value::Sym(x) => x.as_str(),
+            _ => "",
+        };
+        if !is("granite", name) {
+            return Err(m!("mat: proc3d must be \"granite\"").fail());
+        }
+        m.set_shader("granite");
+        if a.kw(w!("color")).is_none() {
+            m.color = V3::splat(rl(1.0));
+        }
+        if a.kw(w!("roughness")).is_none() {
+            m.roughness = rl(0.90);
+        }
+        m.shader_scale = rl(1.0);
+        m.bump = rl(0.85);
+        m.snow = rl(0.0);
+        m.fin = FN_NONE;
+    }
     a.set("color2 scale bump snow lit round wear dirt", &mut [
         To::Colour(&mut m.color2), To::Num(&mut m.shader_scale), To::Num(&mut m.bump), To::Num(&mut m.snow), To::Num(&mut m.lit),
         To::Num(&mut m.fx.x), To::Num(&mut m.fx.y), To::Num(&mut m.fx.z),
     ]);
+    a.set("seed strength", &mut [To::Num(&mut m.snow), To::Num(&mut m.bump)]);
     if a.kw(w!("round")).is_some() && m.fx.x <= rl(0.0) {
         m.fx.x = rl(-1.0);
     }
