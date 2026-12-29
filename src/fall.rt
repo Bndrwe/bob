@@ -139,6 +139,7 @@ pub struct Joint {
     /// The last push of its limits in this step, and how far its pin has been apart.
     hit: Small,
     gone: Small,
+    pace: Small,
     said: String,
     /// How hard it holds along and about the ways, then how hard the motor and the limits push.
     push: [Small; 8],
@@ -451,7 +452,7 @@ impl Joint {
         unit(&mut e);
         let f = across(&e);
         let axes = [e, f, cross(e, f)];
-        Joint { names, who: [0; 2], slides, at: wide(&at), axes, now: axes, told: filled(1, told), arm: [e; 2], off: [O; 6], x: O, stops: [O; 2], by: [0; 2], met: Vec::new(), was: O, hit: O, gone: O, said: String::new(), push: [O; 8] }
+        Joint { names, who: [0; 2], slides, at: wide(&at), axes, now: axes, told: filled(1, told), arm: [e; 2], off: [O; 6], x: O, stops: [O; 2], by: [0; 2], met: Vec::new(), was: O, hit: O, gone: O, pace: O, said: String::new(), push: [O; 8] }
     }
 }
 
@@ -832,7 +833,7 @@ impl Tumble {
             // thin rod that carries another would turn about its length faster than the passes could hold it.
             let mut c = inverse(&b.free);
             let k = (parts(c[0])[0] + parts(c[1])[1] + parts(c[2])[2]) * 0.5;
-            for n in rows(j.axes.get_mut(usize::from(!j.slides)..).unwrap_or(&mut [])) {
+            for n in j.axes.get(usize::from(!j.slides)..).unwrap_or(&[]) {
                 gather(&mut c, n, &(*n * all(k)));
             }
             b.free = inverse(&c);
@@ -1366,7 +1367,7 @@ impl Tumble {
     pub fn report(&self, log: &mut Vec<String>) {
         for j in &self.joints {
             let mut s = cat!(if j.slides { w!("slider ") } else { w!("hinge ") }, &j.names[0], if j.names[1].is_empty() { "" } else { " to " }, &j.names[1], ':', &j.said, w!(" ends at "), j.far(j.x));
-            let v = (j.x - j.was) / self.h;
+            let v = j.pace;
             if high(v, -v) > if j.slides { self.bodies.at(j.who[0]).size } else { I } * 0.02 {
                 put!(s, w!(", still moving "), if j.slides { j.far(v * small(self.unit)) } else { j.far(v) }, if j.slides { " m/s" } else { "/s" });
             }
@@ -1422,9 +1423,9 @@ impl Tumble {
         let ([lo, hi, speed, target], [force, ..]) = (parts(told[0]), parts(told[1]));
         let mut force = force;
         if force < O {
-            // Enough to move it well, or the friction of a good pin.
+            // Enough to move the lighter one well, or the friction of a good pin.
             let far: Small = if j.slides { I } else { x.size };
-            force = -force * 9.81 / small(self.unit) / x.light * far;
+            force = -force * 9.81 / small(self.unit) / high(x.light, y.light) * far;
         }
         let free = if j.slides { 0 } else { 3 };
         // The motor and the limits first: what holds has the last word.
@@ -1457,9 +1458,9 @@ impl Tumble {
                     want = high(low(v, hi * if hi < O { right } else { now }), lo * if lo > O { right } else { now });
                 }
                 to = (want - v) / ease;
-                if i < 6 && pass < 3 {
+                if i < 6 {
                     // Not all of it, or what many passes do not get right would build up.
-                    to -= was * 0.03;
+                    to -= was * if pass < 3 { I * 0.1 } else { I * 0.03 };
                 }
                 if i == 6 {
                     to = high(low(to, force * h), -force * h);
@@ -1554,6 +1555,8 @@ impl Tumble {
         for j in joints.iter_mut() {
             calm();
             self.tell(j);
+            // Without what only trembles.
+            j.pace += ((j.x - j.was) / self.h - j.pace) * high(I / small(rl(self.steps.up().f64())), I * 0.2);
             // A motor on its way does not let it sleep, but one that is held does.
             let [_, _, speed, to] = parts(self.order(j)[0]);
             let b = self.bodies.at_mut(j.who[0]);
