@@ -99,5 +99,127 @@ drop("b")
             self.assertIn(want, out["error"], line)
 
 
+def angles(paths, name, axis):
+    """How far part `name` has turned about the axis with that number in each frame, in degrees, counted on past 180."""
+    out = [0.0]
+    for q in paths[name][1]:
+        a = math.degrees(2 * math.atan2(q[axis], q[3]))
+        out.append(a + 360 * round((out[-1] - a) / 360))
+    return out[1:]
+
+
+def off(paths, name, pin):
+    """The most that the point `pin` of the part has left its place."""
+    ps, qs = paths[name]
+    o = [a - b for a, b in zip(pin, ps[0])]
+    return max(math.dist([a + b for a, b in zip(p, turned(q, o))], pin) for p, q in zip(ps, qs))
+
+
+def crossings(xs):
+    """The times at which `xs`, one a frame, goes through zero."""
+    return [(i + a / (a - b)) / 60 for i, (a, b) in enumerate(zip(xs, xs[1:])) if a * b < 0]
+
+
+class Joints(unittest.TestCase):
+    def test_a_door_hung_sideways_swings_like_a_pendulum(self):
+        # A flap 0.5 m long on a pin along its upper edge, let go 10 and 80 degrees from where it hangs. Its period is that of a
+        # plate, 2 pi sqrt(I / (m g d)), longer for a wide swing by 1 / agm(1, cos(a / 2)).
+        for deg in (10, 80):
+            paths, _ = film(FILM + f"flap = box(0.4,0.02,0.5,at=(0,0,-0.25)) | rot({deg},0,0) | move(0,0,1)\nhinge(flap, at=(0,0,1), axis=x, force=0)\n")
+            a, b = 1.0, math.cos(math.radians(deg / 2))
+            for _ in range(9):
+                a, b = (a + b) / 2, math.sqrt(a * b)
+            period = 2 * math.pi * math.sqrt((0.5**2 / 3 + 0.02**2 / 12) / (G * 0.25)) / a
+            swing = [x + deg for x in angles(paths, "flap", 0)]
+            ts = crossings(swing)
+            self.assertAlmostEqual(2 * (ts[2] - ts[1]), period, delta=0.01 * period)
+            # What it loses in a swing without friction, and how far the pin is off.
+            self.assertGreater(max(map(abs, swing[60:])), 0.97 * deg)
+            self.assertLess(off(paths, "flap", (0, 0, 1)), 0.0005)
+
+    def test_a_motor_turns_as_fast_as_it_is_told(self):
+        paths, out = film(FILM + "w = box(0.6,0.1,0.02,at=(0,0,1))\nhinge(w, at=(0,0,1), speed=75)\n")
+        a = angles(paths, "w", 2)
+        self.assertAlmostEqual(a[120] - a[60], 75, delta=0.1)
+        self.assertIn("hinge w: ends at 15", out["log"][-1])
+        self.assertIn("still moving 75 degrees/s", out["log"][-1])
+
+    def test_force_turns_a_wheel_and_moves_a_car(self):
+        # A wheel of 1 m radius: I = m r2 / 2, and M = 5 N m; a car of 20 kg with 40 N.
+        m = 1000 * math.pi * 0.02
+        paths, _ = film(FILM + "w = cyl(1,0.02,segs=96) | move(0,0,1)\nhinge(w, at=(0,0,1), speed=9999, force=5)\nc = box(0.2,0.2,0.5) | move(3,0,1)\nslider(c, axis=y, speed=99, force=40)\n")
+        self.assertAlmostEqual(math.radians(angles(paths, "w", 2)[60]), 5 / (m / 2) / 2, delta=0.004)
+        self.assertAlmostEqual(at(paths, "c", 1)[1], 1, delta=0.02)
+        self.assertLess(abs(at(paths, "c", 1)[2] - 1), 1e-3)
+
+    def test_a_lid_stops_at_its_limit(self):
+        paths, out = film(FILM + "chest = box(0.4,0.26,0.2,z0=0) | shell(0.015)\nlid = box(0.4,0.26,0.02,z0=0.2)\nhinge(lid, chest, at=(0,0.13,0.2), axis=-x, limits=(0,104), speed=90)\n")
+        a = angles(paths, "lid", 0)
+        self.assertAlmostEqual(a[-1], -104, delta=0.1)
+        self.assertGreater(min(a), -104.3)
+        self.assertLess(off(paths, "lid", (0, 0.13, 0.2)), 0.0005)
+        self.assertRegex(out["log"][-1], r"^hinge lid: .*stops at its limit, 104 degrees \(1\.1\d* s\), ends at 104 degrees$")
+
+    def test_a_door_hits_its_frame(self):
+        # A door on a pin at the middle of its thickness, 40 mm, 10 mm from the jamb: its corner is there at 30 degrees, as sin 30 is 10 / 20.
+        paths, out = film(FILM + "frame = box(1.2,0.1,2.1,z0=0) | cut(box(0.92,0.2,4.02))\ndoor = box(0.9,0.04,2,z0=0.005)\nhinge(door, frame, at=(-0.45,0,0), speed=90)\n")
+        self.assertAlmostEqual(angles(paths, "door", 2)[-1], 30, delta=0.1)
+        self.assertLess(off(paths, "door", (-0.45, 0, 0)), 0.0005)
+        self.assertRegex(out["log"][-1], r"hits frame at (30|29.9|30.1) degrees")
+
+    def test_a_drawer_goes_to_its_target(self):
+        paths, out = film(FILM + "c = box(0.5,0.5,0.2,z0=0) | cut(box(0.46,0.5,0.16,at=(0,-0.02,0.1)))\nd = box(0.45,0.45,0.15,at=(0,-0.02,0.1))\nslider(d, c, axis=-y, limits=(0,0.4), target=0.3)\n")
+        self.assertAlmostEqual(at(paths, "d", 2)[1], -0.32, delta=0.001)
+        # On its way at half a metre a second.
+        self.assertAlmostEqual(at(paths, "d", 0.4)[1] - at(paths, "d", 0.2)[1], -0.1, delta=0.002)
+        self.assertEqual(out["log"][-1], "slider d: ends at 0.3")
+
+    def test_a_slide_goes_down_as_its_weight_pulls(self):
+        s, c = math.sin(math.radians(30)), math.cos(math.radians(30))
+        paths, out = film(FILM + f"b = box(0.1,0.1,0.1) | move(0,0,3)\nslider(b, axis=({c},0,{-s}), force=0, limits=(0,1.5))\n")
+        x, _, z = at(paths, "b", 0.5)
+        self.assertAlmostEqual(x / c, G * s * 0.5**2 / 2, delta=0.02)
+        x, _, z = at(paths, "b", 2)
+        self.assertAlmostEqual(math.hypot(x, z - 3), 1.5, delta=0.001)
+        self.assertRegex(out["log"][-1], r"stops at its limit, 1.5 \(0\.7\d* s\)")
+
+    def test_a_lift_that_is_too_weak_stays(self):
+        # 8 kg weigh 78.5 N.
+        for force, up in ((70, False), (100, True)):
+            paths, _ = film(FILM + f"b = box(0.2,z0=1)\nslider(b, axis=z, limits=(0,1), speed=0.2, force={force})\nq = box(0.1,at=(4,0,2))\ndrop(q)\n")
+            z = at(paths, "b", 2)[2] - 1.1 if "b" in paths else 0
+            self.assertAlmostEqual(z, 0.4 if up else 0, delta=0.02)
+
+    def test_two_rods_keep_their_energy(self):
+        paths, _ = film(FILM + "a = box(0.5,0.04,0.04,at=(0.25,0,2))\nb = box(0.5,0.04,0.04,at=(0.75,0.05,2))\nhinge(a, at=(0,0,2), axis=y, force=0)\nhinge(b, a, at=(0.5,0,2), axis=y, force=0)\n")
+        # For each kilogram, from the places one frame before and after.
+        def energy(f):
+            e = 0
+            for n in "ab":
+                p, w = paths[n][0], angles(paths, n, 1)
+                v = [(x - y) * 30 for x, y in zip(p[f + 1], p[f - 1])]
+                spin = math.radians(w[f + 1] - w[f - 1]) * 30
+                e += G * (p[f][2] - 2) + sum(x * x for x in v) / 2 + spin**2 * (0.5**2 + 0.04**2) / 24
+            return e
+        self.assertLess(max(abs(energy(f)) for f in range(2, 119)), 0.06 * G)
+        # The second pin: an end of each.
+        for f in range(120):
+            ends = [[x + y for x, y in zip(paths[n][0][f], turned(paths[n][1][f], o))] for n, o in (("a", (0.25, 0, 0)), ("b", (-0.25, -0.05, 0)))]
+            self.assertLess(math.dist(*ends), 0.001)
+
+    def test_a_flap_on_a_moving_part_goes_with_it(self):
+        paths, _ = film(FILM + "car = box(0.4,0.4,0.1) | move(0.5*t,0,1)\nflap = box(0.3,0.02,0.3,at=(0,0.3,0.8))\npush(car)\nhinge(flap, car, at=(0,0.3,0.95), axis=x)\n")
+        for s in (0.5, 1, 2):
+            self.assertAlmostEqual(at(paths, "flap", s)[0], 0.5 * s, delta=0.001)
+
+    def test_millimetres_and_metres_do_the_same(self):
+        ends = []
+        for k in (1, 1000):
+            paths, _ = film(FILM + ("units(mm)\n" if k > 1 else "") + f"f = box({0.4*k},{0.02*k},{0.5*k},at=(0,0,{0.75*k})) | rot(0,0,0)\nb = sphere({0.05*k},at=({0.05*k},{-0.3*k},{0.6*k}))\nhinge(f, at=(0,0,{k}), axis=x)\ndrop(b, speed=(0,3,0))\n")
+            ends.append(angles(paths, "f", 0))
+        self.assertGreater(max(map(abs, ends[0])), 15)
+        self.assertLess(max(abs(a - b) for a, b in zip(*ends)), 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

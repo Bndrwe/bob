@@ -308,7 +308,7 @@ fn square(m: &mut Four) {
 }
 
 /// The inverse of `m`.
-#[inline(always)]
+#[inline(never)]
 fn inverse(m: &Four) -> Four {
     let [a, b, c] = [cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])];
     let k = all(I / dot(m[0], a));
@@ -825,6 +825,14 @@ impl Tumble {
             // Of the points on the pin that nearest to the middle of the part, and a rail through that: what holds there is short.
             let to = b.from - j.at;
             j.at += if j.slides { to } else { j.axes[0] * all(dot(to, j.axes[0])) };
+            // It gets hard to turn in all ways but about its pin. That changes nothing on a pin that stands still, and without it a
+            // thin rod that carries another would turn about its length faster than the passes could hold it.
+            let mut c = inverse(&b.free);
+            let k = (parts(c[0])[0] + parts(c[1])[1] + parts(c[2])[2]) * 0.5;
+            for n in rows(j.axes.get_mut(usize::from(!j.slides)..).unwrap_or(&mut [])) {
+                gather(&mut c, n, &(*n * all(k)));
+            }
+            b.free = inverse(&c);
             let (mut far, mut speed, mut force) = (I, I / u, I / u);
             if !j.slides {
                 far = DEG;
@@ -919,7 +927,8 @@ impl Tumble {
         let mut n = from;
         let (mut v, mut e) = (all(O), all(O));
         let mut k = I;
-        for _ in 0..8 {
+        // A door is wide and thin: that takes longer. What only falls is left as it always was.
+        for _ in 0..if self.drives { 24 } else { 8 } {
             calm();
             let gap = x.apart(y, &n, &mut e);
             if gap - skin > reach {
@@ -1321,7 +1330,7 @@ impl Tumble {
             if j.met.len() > 6 || own && self.steps < 3 {
                 continue;
             }
-            let x = j.far(j.x);
+            let x = j.far(if own { *parts(self.order(j)[0]).at(usize::MAX.minus(*k)) } else { j.x });
             put!(j.said, if own { w!(" stops at") } else if self.steps < 3 { w!(" touches ") } else { w!(" hits ") }, if own { " its limit," } else { self.name(*k) }, if own { "" } else { " at" }, ' ', x, w!(" ("), G(self.time(), false), w!(" s),"));
         }
         free!(new);
@@ -1333,7 +1342,7 @@ impl Tumble {
         for j in &self.joints {
             let mut s = cat!(if j.slides { w!("slider ") } else { w!("hinge ") }, &j.names[0], ':', &j.said, w!(" ends at "), j.far(j.x));
             let v = (j.x - j.was) / self.h;
-            if high(v, -v) > 0.02 {
+            if high(v, -v) > if j.slides { self.bodies.at(j.who[0]).size } else { I } * 0.02 {
                 put!(s, w!(", still moving "), if j.slides { j.far(v * small(self.unit)) } else { j.far(v) }, if j.slides { " m/s" } else { "/s" });
             }
             let to = parts(j.told.at(j.told.len().minus(1))[0]);
@@ -1417,6 +1426,10 @@ impl Tumble {
                     want = high(low(v, hi * if hi < O { right } else { now }), lo * if lo > O { right } else { now });
                 }
                 to = (want - v) / ease;
+                if i < 6 && pass < 3 {
+                    // Not all of it, or what many passes do not get right would build up.
+                    to -= was * 0.03;
+                }
                 if i == 6 {
                     to = high(low(to, force * h), -force * h);
                 }
@@ -1510,6 +1523,12 @@ impl Tumble {
         for j in joints.iter_mut() {
             calm();
             self.tell(j, &ts);
+            // A motor on its way does not let it sleep, but one that is held does.
+            let [_, _, speed, to] = parts(self.order(j)[0]);
+            let b = self.bodies.at_mut(j.who[0]);
+            if speed > O && high(to - j.x, j.x - to) > 1e-3 && len(&b.go[0]) + len(&b.go[1]) * b.size > b.size * 1e-3 {
+                b.driven = true;
+            }
         }
         self.joints = joints;
         self.touches = ts;
