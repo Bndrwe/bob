@@ -135,7 +135,6 @@ fn usage() -> String {
 }
 
 fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
-    // In a box, or each that passes it on would copy it.
     let mut o = Box::new(Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
     let mut i = start;
     while i < args.len() {
@@ -1784,7 +1783,8 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
 
 /// Runs the script, or a batch: `bob eval a.pipe b.pipe --out-dir DIR` runs each script, and
 /// each `--variant` of it, in turn, writing DIR/<stem>.<ext> (DIR/<stem>_<k>.<ext> for variant
-/// k) and a JSON line each. One failing does not stop the rest; any failing exits 1.
+/// k) and a JSON line each. One failing does not stop the rest; any failing exits 1. The options are in
+/// a box, or each that passes them on would copy them.
 #[unconfined]
 fn cmd_run(mut o: Box<Opts>) -> Result<(), Fail> {
     let r = run_all(&mut o);

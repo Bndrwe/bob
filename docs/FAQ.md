@@ -81,9 +81,35 @@ As a still, this is a bowl with apples lying in it. With `render(frames=75, fps=
 `--out f.glb` writes it as an animated GLB. `speed=` and `spin=` throw a part; `bounce=`, `friction=`, `density=` or
 `mass=` and `gravity=` say how it behaves (`bob spec drop`).
 
-Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. There are no hinges, ropes, cloth or
-liquids. Parts moved by the script do not push falling ones. A hollow part that falls counts as closed. Up to 1,000 parts fall;
+Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. There are no springs, ropes, cloth or
+liquids. A hollow part that falls counts as closed. Up to 1,000 parts fall;
 200 boxes take one to two seconds to work out, lumpy shapes longer. Keep lengths in metres, or set `gravity=` to match.
+
+## Can a door swing or a motor turn?
+
+Yes. `hinge()` lets a part turn about a pin and `slider()` lets it slide on a rail, with limits and a motor if you
+want one. `push()` names parts that the script moves and that push what is loose:
+
+```
+render(frames=90, fps=30)
+chest = box(0.4,0.26,0.2,z0=0) | shell(0.015)
+lid = box(0.4,0.26,0.02,z0=0.205)
+hinge(lid, chest, at=(0,0.13,0.205), axis=-x, limits=(0,104), speed=90)
+piston = box(0.3,0.1,0.1,z0=0) | move(-0.9+0.3*t,0,0)
+push(piston)
+ball = sphere(0.05,at=(-0.6,0,0.05)) | drop()
+```
+
+- Angles are in degrees and count from how the part is modelled, sliders go in the units of the scene.
+- `speed=` turns it on and on, `target=` takes it to a place, `force=` is the most that the motor gives. All of it may
+  change with `t`: `target=50 if t>1 else 0`.
+- Without a motor the part swings freely, by its weight and by what hits it.
+- `bob eval` tells what happened, a line for each joint: `hinge door to frame: hits frame at 71 degrees (0.8 s), ends at
+  71 degrees`, or `hits its limit at 104 degrees`. So an agent can check a mechanism without a picture.
+
+Loose parts, joined ones too, meet others as if they were wrapped tight: nothing lies in a drawer that slides. Parts that
+overlap where they are modelled pass through each other, and the line says so. Leave a small gap where a part must not rub.
+See `bob spec hinge`.
 
 ## Does Bob have rigging and joints?
 

@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop push hinge slider
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -72,6 +72,11 @@ part | follow(path,u,bank=0): a part (or pose) made at the origin facing -y at u
 drop(parts, speed=(x,y,z) in m/s, spin=(rx,ry,rz) per s, bounce=0.2, friction=0.5, density=1000|mass=kg, gravity=9.81): these fall, hit, stack and roll, all others stand still. A still shows them at rest, a film from t=0
  parts: names, variables or a list; "brick" is all copies of inst(part,name="brick",at=[...]). A line for each kind; or ball = sphere(1) | drop()
  the ground is at 0 or, if that is lower, under all parts or at floor=z. A bowl that stands holds things, one that falls is closed on top
+push(parts): these, which the script moves with t, push what is loose: p = box(1) | move(t-2,0,0) then push(p)
+hinge(part, to, at=(x,y,z), axis=z|-x|(x,y,z), limits=(lo,hi), speed=|target=, force=): part turns about the pin through at, on the part to or in the air. 0 is as modelled. speed= in degrees/s or target= in degrees (at speed=90) drives it, with at most force= N m
+ e.g. hinge(lid, chest, at=(0,0.1,0.2), axis=-x, limits=(0,104), speed=90); it may change with t: target=50 if t>1 else 0. force=0 is a pin without friction
+slider(part, to, axis=z, limits=(lo,hi), speed=|target=, force=): the same on a rail, in units of the scene, m/s (0.5) and N
+ a joined part is loose without drop(); drop(part, density=600) says more. The log tells what it hits, at which limit it stops and where it ends. Leave a gap to what it must not rub on; what overlaps at the start passes through. Loose parts are hulls: a drawer holds nothing
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video (ffmpeg -i f.y4m f.mp4)
 --out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ, 3MF have frame 0
 each frame is a full render: try --fast, or --preview --frames 4, first
