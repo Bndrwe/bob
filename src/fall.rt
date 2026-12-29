@@ -383,8 +383,9 @@ pub fn pose(a: &Mesh, b: Option<&Mesh>, out: &mut Vec<Four>) -> bool {
     let m = b.and_then(|b| motion(&a.verts, &mut [(0, rl(0.0)); 3], true, &b.verts));
     let Some(m) = &m else { return false };
     let mut p = [AXES[0], AXES[1], AXES[2], m.by];
-    for p in &mut p[..count(3)] {
+    for i in 0..count(3) {
         calm();
+        let p = p.at_mut(i % 4);
         *p = m.of(*p).sub(m.by);
     }
     out.put(lanes(&p));
@@ -1343,7 +1344,7 @@ impl Tumble {
     /// What `j` is told in this step.
     #[inline(never)]
     fn order<'a>(&self, j: &'a Joint) -> &'a Four {
-        let k = ((self.time() + f64::from(bare(self.h)) * 0.5) * self.rate).floor().to_usize();
+        let k = ((self.time() + rl(f64::from(bare(self.h))) * 0.5) * self.rate).floor().to_usize();
         j.told.at(k.min(j.told.len().minus(1)))
     }
 
