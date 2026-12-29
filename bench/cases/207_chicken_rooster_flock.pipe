@@ -1,0 +1,78 @@
+# Onda A Avian Flock Showcase: Adult Rooster (sex="rooster") + Adult Hen (sex="hen") + Downy Chick (age=0.0)
+# 100% continuous instanced alpha-cutout plumage + Kajiya-Kay anisotropic sheen, grounded z=0 on packed dirt + 3D v2 grass.
+# check: rooster_body hen_body chick_body rooster_leg_core hen_leg_core chick_leg_core
+include("stdlib/fauna_aaa.pipe")
+
+# ---- 1. Adult Rooster (age=1.0, sex="rooster") in proud 3/4 profile facing right-front (matching ref_rooster_adult.jpg) ----
+_roo = avian_base(age=1.0, sex="rooster", seed=17)
+rooster_body              = _roo[0]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_wings             = _roo[1]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_tail              = _roo[2]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_leg_core          = _roo[3]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_leg_scutes        = _roo[4]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_leg_lips          = _roo[5]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_leg_creases       = _roo[6]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_leg_claws         = _roo[7]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_head_eyes         = _roo[8]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_head_eyelids      = _roo[9]  | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_head_beak         = _roo[10] | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_head_comb_wattles = _roo[11] | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_plumage_body      = _roo[12] | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_plumage_neck_head = _roo[13] | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_plumage_wings     = _roo[14] | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+rooster_plumage_tail      = _roo[15] | rot(0, 0, 62) | move(-0.22, 0.04, 0.0)
+
+# ---- 2. Adult Hen (age=1.0, sex="hen") in 3/4 profile facing left-front (matching ref_chicken_adult.jpg) ----
+_hen = avian_base(age=1.0, sex="hen", seed=11)
+hen_body              = _hen[0]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_wings             = _hen[1]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_tail              = _hen[2]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_leg_core          = _hen[3]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_leg_scutes        = _hen[4]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_leg_lips          = _hen[5]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_leg_creases       = _hen[6]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_leg_claws         = _hen[7]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_head_eyes         = _hen[8]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_head_eyelids      = _hen[9]  | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_head_beak         = _hen[10] | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_head_comb_wattles = _hen[11] | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_plumage_body      = _hen[12] | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_plumage_neck_head = _hen[13] | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_plumage_wings     = _hen[14] | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+hen_plumage_tail      = _hen[15] | rot(0, 0, -56) | move(0.18, 0.02, 0.0)
+
+# ---- 3. Downy Chick (age=0.0) tucked beside hen facing front-left ----
+_chk = avian_base(age=0.0, sex="hen", seed=29)
+chick_body              = _chk[0]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_wings             = _chk[1]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_tail              = _chk[2]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_leg_core          = _chk[3]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_leg_scutes        = _chk[4]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_leg_lips          = _chk[5]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_leg_creases       = _chk[6]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_leg_claws         = _chk[7]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_head_eyes         = _chk[8]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_head_eyelids      = _chk[9]  | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_head_beak         = _chk[10] | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_head_comb_wattles = _chk[11] | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_plumage_body      = _chk[12] | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_plumage_neck_head = _chk[13] | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_plumage_wings     = _chk[14] | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+chick_plumage_tail      = _chk[15] | rot(0, 0, -34) | move(0.01, -0.11, 0.0)
+
+# ---- 4. 3D V-Folded Meadow Grass Tufts framing the packed dirt patch (z0=0) ----
+grass_back  = grass_patch(w=2.8, d=1.2, blades=1350, h=0.22, width=0.010, bend=0.45, clump=0.52,
+                          c_root=(0.06, 0.12, 0.03), c_tip=(0.28, 0.42, 0.11), seed=71) | move(0.0, 0.94, 0.0)
+grass_left  = grass_patch(w=0.80, d=0.75, blades=420, h=0.14, width=0.009, bend=0.48, clump=0.58,
+                          c_root=(0.06, 0.12, 0.03), c_tip=(0.27, 0.40, 0.11), seed=72) | move(-0.82, 0.10, 0.0)
+grass_right = grass_patch(w=0.80, d=0.75, blades=420, h=0.14, width=0.009, bend=0.48, clump=0.58,
+                          c_root=(0.06, 0.12, 0.03), c_tip=(0.26, 0.39, 0.10), seed=73) | move(0.80, 0.10, 0.0)
+
+# ---- 5. Warm Afternoon Raking Sunlight + Packed Dirt Ground ----
+ground(color=(0.30, 0.22, 0.15), color2=(0.16, 0.11, 0.07), roughness=0.95, shader="noise", scale=38, bump=0.92)
+world(physical=2.2, sun=(-0.78, -0.46, 0.42), strength=0.68, fog=0.022, fog_color=(0.76, 0.77, 0.72), fog_height=18)
+light("area", at=(-1.5, -1.0, 1.15), look=(0.0, 0.0, 0.20), size=(0.60, 0.60), power=140, color="#ffecd0")
+light("area", at=(1.5, -1.0, 1.40), look=(0.0, 0.0, 0.20), size=(1.5, 1.3), power=50, color="#cbe0ff")
+light("area", at=(0.1, 1.6, 1.30), look=(0.0, 0.0, 0.20), size=(1.3, 1.1), power=90, color="#ffe8cc")
+camera((-0.02, -1.26, 0.28), (-0.01, 0.01, 0.20), fov=35)
+render(size=(768, 768), spp=32, denoise=true, round=0)

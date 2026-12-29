@@ -446,6 +446,7 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     o_mat.f0 = max(min(1.186f * r * r, 0.04f), r * r) + gloss * 0.6f * lum(m.secondary.xyz);
     o_mat.sheen = saturate(m.finish.y);
     uint cutoff_u8 = (m.images.w >> 8u) & 255u;
+    bool ds = (m.images.w & 4u) != 0u;
     o_mat.alpha = saturate(m.color.w) * ((cutoff_u8 > 0u || m.color.w < 1.0f) ? tex_alpha : 1.0f);
     o_mat.cc_a = 0.0025f;
     o_mat.edge = m.edge.xyz;
@@ -453,6 +454,10 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     uint brush = m.images.w & 3u;
     o_mat.bt = brush == 1u ? float3(local.x, local.y, 0.0f) :
                (brush == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f));
+    if (ds && cutoff_u8 > 0u && m.fx.w > 0.0f) {
+        o_mat.sheen = -max(o_mat.sheen, clamp(m.fx.w * 0.45f, 0.08f, 0.22f));
+        if (brush == 0u && laid) o_mat.bt = sheet.v;
+    }
     o_mat.lam = false;
     return o_mat;
 }

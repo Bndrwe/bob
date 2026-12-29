@@ -23,6 +23,7 @@ from check_glb import check as check_glb
 ROOT = Path(__file__).resolve().parents[1]
 BOB = Path(os.environ.get("BOB", ROOT / "target" / "bob-metal")).resolve()
 CASE_206 = Path(__file__).resolve().parent / "cases" / "206_chicken_anatomy_base.pipe"
+CASE_207 = Path(__file__).resolve().parent / "cases" / "207_chicken_rooster_flock.pipe"
 PART_NAMES = (
     "body",
     "wings",
@@ -177,6 +178,65 @@ class ChickenAnatomyTests(unittest.TestCase):
                 self.assertEqual(nodes[prefix + "plumage_body"]["extras"]["bob_physics"]["kind"], "feather")
                 self.assertEqual(nodes[prefix + "plumage_tail"]["extras"]["bob_physics"]["kind"], "feather")
                 self.assertEqual(nodes[prefix + "leg_core"]["extras"]["bob_physics"]["kind"], "rigid")
+
+    def test_rooster_sex_spurs_sickle_and_compact_glb_budget(self):
+        reps = {}
+        sizes = {}
+        for sex, max_bytes in (("hen", 1_100_000), ("rooster", 1_200_000)):
+            script = (
+                'include("stdlib/fauna_aaa.pipe")\n'
+                f'_b = avian_base(age=1.0, sex="{sex}", seed=17)\n'
+                + "\n".join(f"{name} = _b[{idx}]" for idx, name in enumerate(ALL_PART_NAMES))
+                + "\n"
+            )
+            with tempfile.TemporaryDirectory() as td:
+                glb = Path(td) / f"{sex}_compact.glb"
+                r = self.run_bob("eval", "--scene", "--compact", "--json", "--out", str(glb), "-", script=script)
+                self.assertEqual(r.returncode, 0, f"sex={sex}: {r.stderr or r.stdout}")
+                rep = json.loads(r.stdout)
+                self.assertTrue(rep["ok"], f"sex={sex}: eval not ok")
+                for name in WATERTIGHT_PART_NAMES:
+                    self.assertTrue(rep["parts"][name]["watertight"], f"sex={sex}: {name} not watertight")
+                    self.assertGreater(rep["parts"][name]["volume"], 0.0)
+                for name in PLUMAGE_PART_NAMES:
+                    self.assertGreater(rep["parts"][name]["faces"], 0)
+                self.assertAlmostEqual(rep["parts"]["leg_core"]["bbox_min"][2], 0.0, places=4)
+                self.assertAlmostEqual(rep["parts"]["leg_claws"]["bbox_min"][2], 0.0, places=4)
+                errs, _ = check_glb(str(glb))
+                self.assertEqual(errs, [], f"sex={sex}: check_glb errors: {errs}")
+                sz = glb.stat().st_size
+                self.assertLess(sz, max_bytes, f"{sex}_compact.glb too large: {sz}B >= {max_bytes}B")
+                reps[sex] = rep
+                sizes[sex] = sz
+
+        # Rooster must be taller, have larger comb/wattles, real tarsal spurs on leg_claws, and taller sickle tail.
+        self.assertGreater(reps["rooster"]["parts"]["body"]["bbox_max"][2], reps["hen"]["parts"]["body"]["bbox_max"][2] * 1.12)
+        self.assertGreater(reps["rooster"]["parts"]["head_comb_wattles"]["volume"], reps["hen"]["parts"]["head_comb_wattles"]["volume"] * 1.8)
+        self.assertGreater(reps["rooster"]["parts"]["leg_claws"]["bbox_max"][2], reps["hen"]["parts"]["leg_claws"]["bbox_max"][2] * 2.0)
+        self.assertGreater(reps["rooster"]["parts"]["leg_claws"]["volume"], reps["hen"]["parts"]["leg_claws"]["volume"] * 1.5)
+        self.assertGreater(reps["rooster"]["parts"]["plumage_tail"]["bbox_max"][2], reps["hen"]["parts"]["plumage_tail"]["bbox_max"][2] * 1.10)
+
+    def test_case_207_rooster_flock_compact_glb(self):
+        self.assertTrue(CASE_207.exists(), "missing bench/cases/207_chicken_rooster_flock.pipe")
+        with tempfile.TemporaryDirectory() as td:
+            glb = Path(td) / "207_compact.glb"
+            r = self.run_bob("eval", "--scene", "--compact", "--json", "--out", str(glb), str(CASE_207))
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            rep = json.loads(r.stdout)
+            self.assertTrue(rep["ok"])
+            for prefix in ("rooster_", "hen_", "chick_"):
+                for name in WATERTIGHT_PART_NAMES:
+                    full = prefix + name
+                    self.assertIn(full, rep["parts"], f"missing {full}")
+                    self.assertTrue(rep["parts"][full]["watertight"], f"{full} not watertight")
+                for name in PLUMAGE_PART_NAMES:
+                    full = prefix + name
+                    self.assertIn(full, rep["parts"], f"missing {full}")
+                    self.assertGreater(rep["parts"][full]["faces"], 0, f"{full} empty plumage")
+                self.assertAlmostEqual(rep["parts"][prefix + "leg_core"]["bbox_min"][2], 0.0, places=4)
+                self.assertAlmostEqual(rep["parts"][prefix + "leg_claws"]["bbox_min"][2], 0.0, places=4)
+            errs, _ = check_glb(str(glb))
+            self.assertEqual(errs, [], f"207 --compact GLB errors: {errs}")
 
 
 if __name__ == "__main__":

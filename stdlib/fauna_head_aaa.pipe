@@ -6,39 +6,40 @@ include("stdlib/materials/organic_pbr.pipe")
 
 # ---- Shared Head-Base Anchor Coordinates (exact match to avian_torso_neck in fauna_aaa.pipe) ----
 def _hd_a(age) = clamp(age, 0.0, 1.0)
-def _hd_hz0(a) = 0.312 * (0.115 + 0.205 * a)
-def _hd_hy(a) = -0.028 - 0.091 * a
-def _hd_hz(a) = _hd_hz0(a) + 0.057 + 0.178 * a
-def _hd_hr(a) = 0.021 + 0.002 * a
+def _hd_r(a, sex="hen") = (1.0 if sex == "rooster" else 0.0) * clamp((a - 0.25) / 0.75, 0.0, 1.0)
+def _hd_hz0(a, r=0.0) = 0.312 * (0.115 + 0.205 * a) * (1.0 + 0.16 * r)
+def _hd_hy(a, r=0.0) = (-0.024 - 0.082 * a) * (1.0 + 0.10 * r) + 0.010 * r - (0.004 + 0.009 * a) * (1.0 + 0.08 * r)
+def _hd_hz(a, r=0.0) = _hd_hz0(a, r) + (0.024 + 0.068 * a) + 0.024 * r + (0.026 + 0.106 * a) * (1.0 + 0.24 * r) + (0.007 + 0.004 * a) * (1.0 + 0.08 * r)
+def _hd_hr(a, r=0.0) = (0.021 + 0.002 * a) * (1.0 + 0.10 * r)
 
 # ---- 1. Paired Eyes (Glossy Wet Cornea + Oriented Iris + Sculpted Fleshy Eyelid Ring) ----
-def _hd_eye_x(a, side) = side * (0.0140 + 0.0006 * a)
-def _hd_eye_y(a) = _hd_hy(a) - _hd_hr(a) * (0.44 + 0.08 * a)
-def _hd_eye_z(a) = _hd_hz(a) + _hd_hr(a) * (0.04 + 0.11 * a)
-def _hd_eye_r(a) = 0.0046 + 0.0005 * a
+def _hd_eye_x(a, side, r=0.0) = side * (0.0140 + 0.0006 * a) * (1.0 + 0.09 * r)
+def _hd_eye_y(a, r=0.0) = _hd_hy(a, r) - _hd_hr(a, r) * (0.44 + 0.08 * a)
+def _hd_eye_z(a, r=0.0) = _hd_hz(a, r) + _hd_hr(a, r) * (0.04 + 0.11 * a)
+def _hd_eye_r(a, r=0.0) = (0.0046 + 0.0005 * a) * (1.0 + 0.06 * r)
 def _hd_eye_yaw(side) = side * 72.0
 
 # Single eyeball with pbr_tex("iris") aimed cleanly outward-forward along eye gaze axis.
-def _hd_eyeball(a, side, seed=1, r=_hd_eye_r(a),
+def _hd_eyeball(a, side, r=0.0, seed=1, er=_hd_eye_r(a, r),
   c1=("#1d1008" if a < 0.30 else ("#c86d16" if a < 0.70 else "#e88814")),
   c2=("#070301" if a < 0.30 else ("#4a1a04" if a < 0.70 else "#5a1e04"))) = (
-  sphere(r, segs=16, rings=10)
+  sphere(er, segs=16, rings=10)
   | pbr_tex("iris", res=64, scale=8, seed=seed, c1=c1, c2=c2, roughness=0.02, bump=0.08)
   | rot(rx=86, rz=-98)
   | rot(rx=4, ry=0, rz=_hd_eye_yaw(side))
-  | move(_hd_eye_x(a, side), _hd_eye_y(a), _hd_eye_z(a))
+  | move(_hd_eye_x(a, side, r), _hd_eye_y(a, r), _hd_eye_z(a, r))
 )
 
 # Sculpted fleshy eyelid ring hugging the eyeball cleanly all 360 deg (0 gap, seamless into skull).
-def _hd_lid_ring(a, side, r=_hd_eye_r(a),
-  rm=(_hd_eye_r(a) * (0.98 + 0.03 * a)),
-  rt=(0.00080 + 0.00085 * a)) = (
+def _hd_lid_ring(a, side, r=0.0, er=_hd_eye_r(a, r),
+  rm=(_hd_eye_r(a, r) * (0.98 + 0.03 * a)),
+  rt=(0.00080 + 0.00085 * a) * (1.0 + 0.18 * r)) = (
   loft(
     [[
       (
         (rm + rt * (1.28 if cos(radians(360.0 * j / 8)) > 0.0 else 0.78) * cos(radians(360.0 * j / 8)))
           * cos(radians(360.0 * k / 16)) * (1.06 + 0.08 * a),
-        -r * (0.34 - 0.02 * a) + rt * (1.05 if sin(radians(360.0 * j / 8)) > 0.0 else 1.80) * sin(radians(360.0 * j / 8)),
+        -er * (0.34 - 0.02 * a) + rt * (1.05 if sin(radians(360.0 * j / 8)) > 0.0 else 1.80) * sin(radians(360.0 * j / 8)),
         (rm + rt * (1.24 if cos(radians(360.0 * j / 8)) > 0.0 else 0.78) * cos(radians(360.0 * j / 8)))
           * sin(radians(360.0 * k / 16)) * (0.98 + 0.02 * a)
       ) for j in range(8)
@@ -46,7 +47,7 @@ def _hd_lid_ring(a, side, r=_hd_eye_r(a),
     closed=true
   )
   | rot(rx=4, ry=0, rz=_hd_eye_yaw(side))
-  | move(_hd_eye_x(a, side), _hd_eye_y(a), _hd_eye_z(a))
+  | move(_hd_eye_x(a, side, r), _hd_eye_y(a, r), _hd_eye_z(a, r))
 )
 
 # Shared fleshy crimson SSS material (adult) vs soft flat chick lid/nub material (0 extra PNGs on chick).
@@ -55,34 +56,34 @@ def _hd_flesh_mat(m, a, seed) = (
   else (m | mat("chick_lid", color=(0.74, 0.63, 0.52), roughness=0.64))
 )
 
-# Public macro: avian_eyes(age=1.0, seed=1) -> [eyes_iris, eyes_lids] (both WT=ok).
-def avian_eyes(age=1.0, seed=1, a=_hd_a(age)) = [
+# Public macro: avian_eyes(age=1.0, sex="hen", seed=1) -> [eyes_iris, eyes_lids] (both WT=ok).
+def avian_eyes(age=1.0, sex="hen", seed=1, a=_hd_a(age), r=_hd_r(_hd_a(age), sex)) = [
   join([
-    _hd_eyeball(a, 1, seed=seed + 11),
-    _hd_eyeball(a, -1, seed=seed + 11),
+    _hd_eyeball(a, 1, r, seed=seed + 11),
+    _hd_eyeball(a, -1, r, seed=seed + 11),
   ]) | smooth(68) | phys_bind("rigid", 1.0, 0.05, 0.02, "head"),
   join([
-    _hd_lid_ring(a, 1),
-    _hd_lid_ring(a, -1),
+    _hd_lid_ring(a, 1, r),
+    _hd_lid_ring(a, -1, r),
   ]) | smooth(64) | unwrap(55) | _hd_flesh_mat(a, seed) | phys_bind("soft", 0.65, 0.20, 0.03, "head"),
 ]
 
 # ---- 2. Sculpted Keratin Beak (Curved Upper Culmen + Lower Mandible + Tomia Seam + Basal Cere) ----
-def _bk_y0(a) = _hd_hy(a) - _hd_hr(a) * (0.86 + 0.14 * a)
-def _bk_z0(a) = _hd_hz(a) - _hd_hr(a) * (0.14 + 0.04 * a)
-def _bk_len(a) = 0.0124 + 0.0132 * a
+def _bk_y0(a, r=0.0) = _hd_hy(a, r) - _hd_hr(a, r) * (0.86 + 0.14 * a)
+def _bk_z0(a, r=0.0) = _hd_hz(a, r) - _hd_hr(a, r) * (0.14 + 0.04 * a)
+def _bk_len(a, r=0.0) = (0.0124 + 0.0132 * a) * (1.0 + 0.12 * r)
 
 # Upper mandible (arched culmen overhanging lower mandible, sleek triangular-arch cross-section).
-def _bk_upper(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = loft(
+def _bk_upper(a, r=0.0, y0=_bk_y0(a, r), z0=_bk_z0(a, r), L=_bk_len(a, r)) = loft(
   [[
     (
-      ((0.0046 + 0.0036 * a) * ((1.0 - k / 10.0) ** 0.72) + 0.00048)
+      ((0.0046 + 0.0036 * a) * (1.0 + 0.12 * r) * ((1.0 - k / 10.0) ** 0.72) + 0.00048)
         * cos(radians(360.0 * j / 14))
         * (0.84 if sin(radians(360.0 * j / 14)) > 0.35 else 1.0),
       y0 - L * (k / 10.0),
-      z0 + (0.0012 + 0.0015 * a) * (1.0 - k / 10.0)
-        - (0.0024 + 0.0080 * a) * ((k / 10.0) ** 1.85)
-        + ((0.0038 + 0.0046 * a) * ((1.0 - k / 10.0) ** 0.70) + 0.00038)
+      z0 + (0.0012 + 0.0015 * a) * (1.0 + 0.10 * r) * (1.0 - k / 10.0)
+        - (0.0024 + 0.0080 * a) * (1.0 + 0.16 * r) * ((k / 10.0) ** 1.85)
+        + ((0.0038 + 0.0046 * a) * (1.0 + 0.14 * r) * ((1.0 - k / 10.0) ** 0.70) + 0.00038)
           * (sin(radians(360.0 * j / 14)) if sin(radians(360.0 * j / 14)) >= 0.0 else 0.18 * sin(radians(360.0 * j / 14)))
     ) for j in range(14)
   ] for k in range(11)],
@@ -90,13 +91,13 @@ def _bk_upper(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = loft(
 )
 
 # Lower mandible tucked tightly beneath upper mandible with crisp narrow tomia seam.
-def _bk_lower(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a) * 0.80) = loft(
+def _bk_lower(a, r=0.0, y0=_bk_y0(a, r), z0=_bk_z0(a, r), L=_bk_len(a, r) * 0.80) = loft(
   [[
     (
-      ((0.0039 + 0.0030 * a) * ((1.0 - k / 9.0) ** 0.74) + 0.00038) * cos(radians(360.0 * j / 12)),
+      ((0.0039 + 0.0030 * a) * (1.0 + 0.12 * r) * ((1.0 - k / 9.0) ** 0.74) + 0.00038) * cos(radians(360.0 * j / 12)),
       y0 + 0.0010 - L * (k / 9.0),
-      z0 - (0.0002 + 0.0005 * a) - (0.0016 + 0.0048 * a) * ((k / 9.0) ** 1.75)
-        + ((0.0024 + 0.0029 * a) * ((1.0 - k / 9.0) ** 0.72) + 0.00030)
+      z0 - (0.0002 + 0.0005 * a) - (0.0016 + 0.0048 * a) * (1.0 + 0.14 * r) * ((k / 9.0) ** 1.75)
+        + ((0.0024 + 0.0029 * a) * (1.0 + 0.12 * r) * ((1.0 - k / 9.0) ** 0.72) + 0.00030)
           * (0.16 * sin(radians(360.0 * j / 12)) if sin(radians(360.0 * j / 12)) >= 0.0 else sin(radians(360.0 * j / 12)))
     ) for j in range(12)
   ] for k in range(10)],
@@ -104,7 +105,7 @@ def _bk_lower(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a) * 0.80) = loft(
 )
 
 # Streamlined basal cere / nostril ridge hugging upper culmen slope (subtle, seamless).
-def _bk_cere(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = join([
+def _bk_cere(a, r=0.0, y0=_bk_y0(a, r), z0=_bk_z0(a, r), L=_bk_len(a, r)) = join([
   sphere(1.0, segs=10, rings=6)
     | scale(0.0022 + 0.0014 * a, 0.0030 + 0.0032 * a, 0.0009 + 0.0007 * a)
     | rot(rx=-26, ry=0, rz=0)
@@ -117,12 +118,12 @@ def _bk_cere(a, y0=_bk_y0(a), z0=_bk_z0(a), L=_bk_len(a)) = join([
     | move(-(0.0020 + 0.0015 * a), y0 - L * 0.24, z0 + 0.0015 + 0.0016 * a),
 ])
 
-# Public macro: avian_beak(age=1.0, seed=1) -> single watertight keratin beak mesh.
-def avian_beak(age=1.0, seed=1, a=_hd_a(age)) = (
+# Public macro: avian_beak(age=1.0, sex="hen", seed=1) -> single watertight keratin beak mesh.
+def avian_beak(age=1.0, sex="hen", seed=1, a=_hd_a(age), r=_hd_r(_hd_a(age), sex)) = (
   join([
-    _bk_upper(a),
-    _bk_lower(a),
-    _bk_cere(a),
+    _bk_upper(a, r),
+    _bk_lower(a, r),
+    _bk_cere(a, r),
   ])
   | smooth(52)
   | unwrap(55)
@@ -134,79 +135,79 @@ def avian_beak(age=1.0, seed=1, a=_hd_a(age)) = (
 def _cw_s(a) = clamp((a - 0.08) / 0.92, 0.0, 1.0) ** 1.15
 
 # Crown height curve along comb u in [0..1] (u=0 front above beak, u=1 rear crown heel).
-def _cb_y(a, u, hy=_hd_hy(a), hr=_hd_hr(a)) = hy - hr * 1.00 + hr * 1.72 * u
-def _cb_zbot(a, u, hz=_hd_hz(a), hr=_hd_hr(a)) = hz + hr * (0.34 + 0.26 * sin(pi * clamp(u, 0.02, 0.98)) - 0.14 * u)
-# Organic rounded 6-point single-comb serration (dome-rounded finger lobes + crisp U-valleys, zero sharp spikes!).
+def _cb_y(a, u, r=0.0, hy=_hd_hy(a, r), hr=_hd_hr(a, r)) = hy - hr * (1.00 + 0.14 * r) + hr * (1.72 + 0.56 * r) * u
+def _cb_zbot(a, u, r=0.0, hz=_hd_hz(a, r), hr=_hd_hr(a, r)) = hz + hr * (0.34 + 0.26 * sin(pi * clamp(u, 0.02, 0.98)) - 0.14 * u)
+# Organic rounded 6-point single-comb serration (deeper taller points on rooster matching ref_rooster_adult.jpg).
 def _cb_serr(u) = 1.0 - ((0.5 - 0.5 * cos(2.0 * pi * (5.5 * u - 0.34))) ** 1.65)
 def _cb_env(u) = (sin(pi * clamp(u, 0.008, 0.992)) ** 0.44) * (0.68 + 0.40 * sin(pi * clamp((u - 0.14) / 0.86, 0.0, 1.0)))
-def _cb_h(a, u, s=_cw_s(a)) = (0.025 * s) * _cb_env(u) * (0.66 + 0.34 * _cb_serr(u))
-def _cb_tx(a, u, ang, s=_cw_s(a)) = (
-  (0.0046 * s) * (sin(pi * clamp(u, 0.015, 0.985)) ** 0.45)
-  * (0.54 + 0.46 * ((1.0 - sin(ang)) * 0.5))
-  + 0.0008 * s
+def _cb_h(a, u, r=0.0, s=_cw_s(a)) = (0.025 * s * (1.0 + 0.92 * r)) * _cb_env(u) * ((0.62 - 0.14 * r) + (0.38 + 0.14 * r) * _cb_serr(u))
+def _cb_tx(a, u, ang, r=0.0, s=_cw_s(a)) = (
+  (0.0046 * s * (1.0 + 0.42 * r)) * (sin(pi * clamp(u, 0.015, 0.985)) ** 0.45)
+  * (0.58 + 0.42 * ((1.0 - sin(ang)) * 0.5))
+  + 0.0010 * s
 )
 
-# Thin serrated sagittal comb blade (6 organic rounded points, subtle living S-wave, zero meatball!).
-def _cb_blade(a, s=_cw_s(a)) = loft(
+# Thin serrated sagittal comb blade (6 organic rounded points, subtle living S-wave).
+def _cb_blade(a, r=0.0, s=_cw_s(a)) = loft(
   [[
     (
-      0.0010 * s * sin(pi * 1.6 * (k / 30.0)) * (0.35 + 0.65 * max(0.0, sin(radians(360.0 * j / 10))))
-        + _cb_tx(a, k / 30.0, radians(360.0 * j / 10), s) * cos(radians(360.0 * j / 10)),
-      _cb_y(a, k / 30.0) + 0.0020 * s * max(0.0, sin(radians(360.0 * j / 10))) * _cb_serr(k / 30.0),
-      _cb_zbot(a, k / 30.0) + _cb_h(a, k / 30.0, s) * (0.5 + 0.5 * sin(radians(360.0 * j / 10)))
+      0.0010 * s * (1.0 + 0.6 * r) * sin(pi * 1.6 * (k / 36.0)) * (0.35 + 0.65 * max(0.0, sin(radians(360.0 * j / 10))))
+        + _cb_tx(a, k / 36.0, radians(360.0 * j / 10), r, s) * cos(radians(360.0 * j / 10)),
+      _cb_y(a, k / 36.0, r) + 0.0020 * s * (1.0 + 0.8 * r) * max(0.0, sin(radians(360.0 * j / 10))) * _cb_serr(k / 36.0),
+      _cb_zbot(a, k / 36.0, r) + _cb_h(a, k / 36.0, r, s) * (0.5 + 0.5 * sin(radians(360.0 * j / 10)))
     ) for j in range(10)
-  ] for k in range(31)],
+  ] for k in range(37)],
   closed=false
 )
 
-# Paired soft pendulous teardrop wattle anchored deeply under lower mandible / throat.
-def _cb_wattle(a, side, s=_cw_s(a), hy=_hd_hy(a), hz=_hd_hz(a), hr=_hd_hr(a)) = loft(
+# Paired soft pendulous teardrop wattle anchored deeply under lower mandible / throat (longer & fuller on rooster).
+def _cb_wattle(a, side, r=0.0, s=_cw_s(a), hy=_hd_hy(a, r), hz=_hd_hz(a, r), hr=_hd_hr(a, r)) = loft(
   [[
     (
-      side * (0.0048 + 0.0052 * (k / 10.0) * (1.0 - 0.18 * (k / 10.0)))
-        + (0.0024 * s * (sin(pi * clamp(k / 10.0, 0.02, 0.98)) ** 0.55) + 0.0004 * s) * cos(radians(360.0 * j / 12)),
-      hy - hr * 0.78 + 0.0050 * s * (k / 10.0)
-        + (0.0084 * s * (sin(pi * clamp(k / 10.0, 0.02, 0.98)) ** 0.58) * (0.72 + 0.45 * (k / 10.0)) + 0.0005 * s) * sin(radians(360.0 * j / 12)),
-      hz - hr * 0.50 - (0.021 * s) * (k / 10.0)
+      side * ((0.0048 + 0.0052 * (k / 10.0) * (1.0 - 0.18 * (k / 10.0))) * (1.0 + 0.25 * r))
+        + (0.0024 * s * (1.0 + 0.35 * r) * (sin(pi * clamp(k / 10.0, 0.02, 0.98)) ** 0.55) + 0.0004 * s) * cos(radians(360.0 * j / 12)),
+      hy - hr * 0.78 + 0.0050 * s * (1.0 + 0.35 * r) * (k / 10.0)
+        + (0.0084 * s * (1.0 + 0.45 * r) * (sin(pi * clamp(k / 10.0, 0.02, 0.98)) ** 0.58) * (0.72 + 0.45 * (k / 10.0)) + 0.0005 * s) * sin(radians(360.0 * j / 12)),
+      hz - hr * 0.50 - (0.021 * s * (1.0 + 0.95 * r)) * (k / 10.0)
     ) for j in range(12)
   ] for k in range(11)],
   closed=false
 )
 
 # Subtle reddish oval earlobe seated cleanly on the cheek behind/below the eye.
-def _cb_ear_face(a, side, s=_cw_s(a), hy=_hd_hy(a), hz=_hd_hz(a), hr=_hd_hr(a)) = (
+def _cb_ear_face(a, side, r=0.0, s=_cw_s(a), hy=_hd_hy(a, r), hz=_hd_hz(a, r), hr=_hd_hr(a, r)) = (
   sphere(1.0, segs=14, rings=10)
-    | scale(0.0028 * s, 0.0054 * s, 0.0074 * s)
+    | scale(0.0028 * s * (1.0 + 0.35 * r), 0.0054 * s * (1.0 + 0.35 * r), 0.0074 * s * (1.0 + 0.40 * r))
     | rot(rx=14, ry=side * -14, rz=side * 12)
     | move(side * (hr * 0.82), hy + hr * 0.12, hz - hr * 0.40)
 )
 
 # Tiny forehead nub tucked cleanly inside chick brow (age <= 0.12) so part stays watertight & non-empty with 0 visible bump.
-def _cb_chick_nub(a, hy=_hd_hy(a), hz=_hd_hz(a), hr=_hd_hr(a)) = (
+def _cb_chick_nub(a, hy=_hd_hy(a, 0.0), hz=_hd_hz(a, 0.0), hr=_hd_hr(a, 0.0)) = (
   sphere(0.0012, segs=10, rings=6)
   | scale(0.75, 1.25, 0.85)
   | move(0.0, hy - hr * 0.55, hz + hr * 0.42)
 )
 
-# Public macro: avian_comb_wattles(age=1.0, seed=1) -> watertight comb/wattles/earlobes with SSS + soft phys_bind.
-def avian_comb_wattles(age=1.0, seed=1, a=_hd_a(age)) = (
+# Public macro: avian_comb_wattles(age=1.0, sex="hen", seed=1) -> watertight comb/wattles/earlobes with SSS + soft phys_bind.
+def avian_comb_wattles(age=1.0, sex="hen", seed=1, a=_hd_a(age), r=_hd_r(_hd_a(age), sex)) = (
   (join([
-    _cb_blade(a),
-    _cb_wattle(a, 1),
-    _cb_wattle(a, -1),
-    _cb_ear_face(a, 1),
-    _cb_ear_face(a, -1),
+    _cb_blade(a, r),
+    _cb_wattle(a, 1, r),
+    _cb_wattle(a, -1, r),
+    _cb_ear_face(a, 1, r),
+    _cb_ear_face(a, -1, r),
   ]) if a > 0.12 else _cb_chick_nub(a))
   | smooth(64)
   | unwrap(55)
   | _hd_flesh_mat(a, seed)
-  | phys_bind("soft", 0.42, 0.24, 0.02 + 0.10 * a, "head")
+  | phys_bind("soft", 0.42, 0.24, 0.02 + 0.10 * a + 0.08 * r, "head")
 )
 
-# ---- 4. Complete Head Features Composition (anchored to avian_torso_neck(age), 0 gaps across age=0..1) ----
-def avian_head_features(age=1.0, seed=1, a=_hd_a(age), _ey=avian_eyes(age=age, seed=seed)) = [
+# ---- 4. Complete Head Features Composition (anchored to avian_torso_neck(age, sex), 0 gaps across age=0..1) ----
+def avian_head_features(age=1.0, sex="hen", seed=1, a=_hd_a(age), _ey=avian_eyes(age=age, sex=sex, seed=seed)) = [
   _ey[0],
   _ey[1],
-  avian_beak(age=a, seed=seed),
-  avian_comb_wattles(age=a, seed=seed),
+  avian_beak(age=a, sex=sex, seed=seed),
+  avian_comb_wattles(age=a, sex=sex, seed=seed),
 ]
