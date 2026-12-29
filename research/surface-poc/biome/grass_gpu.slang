@@ -157,6 +157,10 @@ public void cs_scatter_grass(
     float on_trail = eval_biome_path_fast(world_xz, seed);
     VoronoiClump clump = gg_eval_voronoi_clump(world_xz, lerp(0.30f, 0.22f, on_trail), seed);
     if (on_trail > 0.40f && clump.tuft_active > 0.45f) return;
+    // Organic shoulder pockets so Layer 3 ferns, clover, mushrooms, twigs & pebbles breathe through!
+    float shoulder_band = smoothstep(0.05f, 0.38f, 1.0f - on_trail) * smoothstep(0.02f, 0.55f, on_trail + 0.22f);
+    float clearing_n = bf_fbm2(world_xz * 0.75f + float2(2.3f, -4.1f), seed ^ 0x7E57C1EAu);
+    if (shoulder_band > 0.25f && clearing_n < 0.48f) return;
     float clump_mask = 1.0f - smoothstep(0.46f, 0.98f, clump.dist_norm);
     if (clump_mask < 0.12f) return;
 
