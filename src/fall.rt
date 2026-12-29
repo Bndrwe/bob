@@ -9,7 +9,7 @@
 // bodies come nearer, the last answer first; one that is not there yet lets them come as near as it is. The path of every
 // body is kept, so what a frame shows does not depend on the frames before it.
 
-use crate::anim::motion;
+use crate::anim::{motion, Moved};
 use crate::at::{At, AtMut};
 use crate::cli::G;
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
@@ -225,9 +225,9 @@ pub fn wide(p: &V3) -> Lane {
 #[inline(never)]
 pub fn lanes(p: &[V3]) -> Four {
     let mut f = [all(O); 4];
-    for (f, p) in rows(&mut f).iter_mut().zip(p.iter()) {
+    for (i, p) in p.iter().enumerate() {
         calm();
-        *f = wide(p);
+        *f.at_mut(i % 4) = wide(p);
     }
     f
 }
@@ -375,22 +375,33 @@ pub fn falls(way: &Four) -> bool {
     parts(way[3])[1] >= O
 }
 
-/// How the middle of `a` has moved and turned if `b` is that part later, and nothing if that has another shape or size.
+/// Moves `p` by `m`.
+#[inline(never)]
+fn along(m: &Moved, p: &mut [V3]) {
+    for p in p {
+        calm();
+        *p = m.of(*p);
+    }
+}
+
+/// Where the middle of `a` is and how that is turned if `b` is that part later, and nothing if that has another shape or size. The
+/// ways are as long as the part is large.
 #[inline(never)]
 pub fn pose(a: &Mesh, b: Option<&Mesh>) -> Option<Four> {
     let (lo, hi) = a.bbox();
     let m = motion(&a.verts, &mut [(0, rl(0.0)); 3], true, &b?.verts)?;
-    let c = lo.lerp(hi, rl(0.5));
-    let p = m.of(c);
-    let mut f = [all(O); 4];
-    let mut e = AXES[0];
-    for f in rows(&mut f) {
-        calm();
-        *f = wide(&m.of(c.add(e)).sub(p)) - Lane::from_array([0.0, 0.0, 0.0, 1.0]);
-        e = v3(e.z, e.x, e.y);
+    if !(m.s.to(V3::splat(rl(1.0))) < rl(0.001)) {
+        return None;
     }
-    f[3] = wide(&p);
-    if m.s.to(V3::splat(rl(1.0))) < rl(0.001) { Some(f) } else { None }
+    let c = lo.lerp(hi, rl(0.5));
+    let mut p = [c; 4];
+    let d = lo.to(hi);
+    p[0].x = c.x + d;
+    p[1].y = c.y + d;
+    p[2].z = c.z + d;
+    along(&m, &mut p);
+    let [x, y, z, w] = lanes(&p);
+    Some([x - w, y - w, z - w, w])
 }
 
 /// `m`, by a call: a loop over so few is not written out.
@@ -826,7 +837,9 @@ impl Tumble {
                 let k = self.movers.len();
                 let out = *self.poses.at(k);
                 let b = self.bodies.at_mut(self.who.len().plus(k).up());
-                (b.out, b.free, b.from, b.size) = (out, out, out[3], small(m.bbox().0.to(m.bbox().1)) * 0.5);
+                b.size = len(&out[0]) * 0.5;
+                b.free = between(&out, &out, O);
+                (b.out, b.from) = (b.free, out[3]);
                 mid = out[3];
             }
             let (mut vs, mut ts) = m.tri_mesh();
