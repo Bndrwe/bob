@@ -1,0 +1,68 @@
+# Micro2A Physical Sky Showcase — Stone & Terrain Blocks under Grazing Sunlight
+# Proves Rayleigh + light Mie + sun disk + cool azure skylight in shadows + warm ground bounce.
+# Supports `--set flat=1` for before/after flat gray sky comparison.
+# check: terrain monolith_l monolith_c monolith_r arch_lintel talus_stones
+
+flat = 0
+
+# ---- 1. Undulating rocky sandstone/limestone terrain terrace ----
+def _h(x, y) = (
+  0.04
+  + 0.055 * sin(x * 0.65 + 0.3) * cos(y * 0.55 - 0.2)
+  + 0.022 * sin(x * 1.7 - y * 1.3)
+  + 0.12 * clamp((y - 0.8) / 2.6, 0.0, 1.0)
+)
+
+terrain = sheet(
+  [
+    [(-7.2 + ix * 0.90, -4.0 + iy * 0.90, _h(-7.2 + ix * 0.90, -4.0 + iy * 0.90))
+     for ix in range(17)]
+    for iy in range(15)
+  ],
+  t=0.06
+) | smooth(24) | align_z0(0) | mat(color=(0.44, 0.39, 0.33), color2=(0.30, 0.26, 0.22), roughness=0.92, shader="noise", scale=6.5, bump=0.55)
+
+# ---- 2. Stepped dressed limestone/granite stone blocks (catch warm grazing sun, cool sky shadow, warm ground bounce) ----
+def _stone_block(wx, wy, wz, sd, x, y, z, rz=0) = (
+  box(wx, wy, wz, z0=0)
+    | bevel(all, 0.022, segs=2)
+    | subdivide(levels=2, smooth=false)
+    | displace("ridged", amp=0.016, scale=4.2, seed=sd, octaves=3)
+    | displace("noise", amp=0.008, scale=11.0, seed=sd + 31, octaves=3)
+    | smooth(16)
+    | rot(0, 0, rz)
+    | move(x, y, z)
+)
+
+monolith_l = _stone_block(0.72, 0.56, 1.22, 101, -1.02, 0.45, -0.02, 18) | mat(color=(0.56, 0.53, 0.48), color2=(0.39, 0.37, 0.34), roughness=0.86, shader="noise", scale=9.0, bump=0.62)
+monolith_c = _stone_block(0.88, 0.64, 1.56, 202, 0.04, 0.78, -0.02, -16) | mat(color=(0.60, 0.56, 0.50), color2=(0.42, 0.39, 0.35), roughness=0.84, shader="noise", scale=8.5, bump=0.65)
+monolith_r = _stone_block(0.76, 0.58, 1.04, 303, 1.12, 0.32, -0.02, -24) | mat(color=(0.53, 0.50, 0.46), color2=(0.37, 0.35, 0.32), roughness=0.88, shader="noise", scale=9.5, bump=0.58)
+
+# Elevated stone lintel seated flush on monolith_l & monolith_c to expose underside to warm ground bounce
+arch_lintel = _stone_block(1.52, 0.54, 0.28, 404, -0.48, 0.60, 1.15, 6) | mat(color=(0.58, 0.54, 0.48), color2=(0.40, 0.38, 0.34), roughness=0.85, shader="noise", scale=9.0, bump=0.60)
+
+# Foreground stepped plinths and fractured talus boulders seated into terrain
+talus_stones = join([
+  _stone_block(0.58, 0.46, 0.36, 501, -0.55, -0.42, -0.02, 22),
+  _stone_block(0.46, 0.38, 0.28, 502, 0.52, -0.35, -0.02, -26),
+  _stone_block(0.32, 0.28, 0.22, 503, -1.32, -0.30, -0.02, 35),
+  _stone_block(0.36, 0.30, 0.24, 504, 1.28, -0.48, -0.02, -14),
+  _stone_block(0.24, 0.20, 0.16, 505, 0.02, -0.72, -0.02, 9),
+]) | mat(color=(0.52, 0.49, 0.44), color2=(0.36, 0.34, 0.30), roughness=0.88, shader="noise", scale=10.5, bump=0.60)
+
+# ---- 3. Lighting: Physical grazing sun sky (default) vs old flat gray sky (`--set flat=1`) ----
+ground(color=(0.38, 0.32, 0.25), color2=(0.26, 0.22, 0.17), roughness=0.94, shader="noise", scale=14, bump=0.5)
+world(
+  color=(0.54, 0.54, 0.56),
+  physical=0.0 if flat > 0 else 1.6,
+  sun=(-0.92, -0.32, 0.22),
+  sun_strength=0.0 if flat > 0 else 4.8,
+  strength=0.82 if flat > 0 else 0.86,
+  bottom=(0.54, 0.54, 0.56) if flat > 0 else (0.48, 0.34, 0.21),
+  fog=0.0 if flat > 0 else 0.008,
+  fog_height=22
+)
+
+# Three-quarter hero camera framing sunlit warm bevels + cool blue shadowed flanks + sky dome
+camera((0.88, -3.10, 0.84), (-0.12, 0.45, 0.68), fov=42)
+render(size=(768, 576), spp=32, denoise=true, round=0)

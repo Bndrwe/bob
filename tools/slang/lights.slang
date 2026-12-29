@@ -4,6 +4,7 @@ module lights;
 import shared;
 import random;
 import materials;
+import sky_physical;
 
 public float sun_cap(Light l) {
     float s = sin(min(180.0f, l.tangent.w) * (PI / 720.0f));
@@ -122,30 +123,14 @@ public float hit_light(Light l, float3 o, float3 d, float tmax, float seg_t, out
 }
 
 public float3 sky_tr(World w, float z, float k) {
-    float elevation = max(z, 0.0f) * 800.0f;
-    float airMass = 1601.0f / (sqrt(elevation * elevation + 1601.0f) + elevation);
-    float3 scatter = float3(0.046f, 0.108f, 0.265f) + 0.023f * w.horizon.w;
-    return exp(-airMass * (scatter * k + float3(0.03f, 0.035f, 0.002f)));
+    return sky_physical_tr(w, z, k);
 }
 
 public float3 sky(World w, float3 d) {
     float z = d.z;
     float3 glow = w.glow.xyz * exp(-max(0.0f, z) / max(1e-3f, w.glow.w));
     if (w.horizon.w > 0.0f) {
-        float3 s = w.sun.xyz;
-        float cg = dot(d, s);
-        float mie = 0.021f * w.horizon.w;
-        float hg = 1.5776f - 1.52f * cg;
-        float pm = mie * 0.0337f / (hg * sqrt(hg));
-        float3 rayleigh = float3(0.046f, 0.108f, 0.265f);
-        float3 scatter = rayleigh * (0.0597f * (1.0f + cg * cg)) + pm;
-        float3 extinction = rayleigh + mie * 1.1f;
-        float3 tv = sky_tr(w, z, 1.0f);
-        float k = 1.0f - saturate(z);
-        float3 ts = sky_tr(w, s.z, k * k * k * k) + 0.2f * sky_tr(w, s.z, 0.15f);
-        float3 c = (scatter / extinction) * (1.0f - tv) * ts *
-                   (4.0f * w.sun.w * w.top.w * smoothstep(-0.12f, 0.0f, s.z));
-        return lerp(c, w.bottom.xyz * lum(c), sqrt(max(-z, 0.0f))) + glow;
+        return sky_physical_eval(w, d) + glow;
     }
     float3 c = z >= 0.0f ? lerp(w.horizon.xyz, w.top.xyz, pow(z, 0.6f))
                          : lerp(w.horizon.xyz, w.bottom.xyz, pow(-z, 0.4f));
