@@ -2604,43 +2604,34 @@ impl Interp {
     fn joint(&mut self, a: &Args, slides: bool) -> Result<Value, Fail> {
         self.shifts = self.shifts || self.timed;
         (self.timed, self.inst) = (true, true);
-        let name = |i, w| a.get(i, w).map_or(String::new(), |v| self.name_of(v));
-        let names = [name(0, w!("part")), name(1, w!("to"))];
-        let at = a.get(2, w!("at"));
-        if at.is_none() && !slides {
-            return Err(m!("hinge: say where its pin is: at=(x, y, z), any point on it, and axis=x, -x, (x, y, z), ...").fail());
-        }
-        let at = a.vec3(2, w!("at"), V3::zero());
-        let mut axis = V3::zero();
-        match a.get(3, w!("axis")) {
-            Some(Value::Sym(s) | Value::Str(s)) => {
-                let back = starts(s, "-");
-                let k = which(s.get(usize::from(back)..).unwrap_or(""), "x y z");
-                if k < 3 {
-                    axis = if back { AXES[k].neg() } else { AXES[k] };
-                }
-            }
-            Some(v) => axis = to_v3(v).unwrap_or(axis),
-            None => axis = AXES[2],
+        let names = [(0, w!("part")), (1, w!("to"))].map(|(i, w)| a.get(i, w).map_or(String::new(), |v| self.name_of(v)));
+        let at = a.vec3(2, w!("at"), V3::splat(rl(if slides { 0.0 } else { 1e30 })));
+        let mut axis = a.get(3, w!("axis")).and_then(|v| to_v3(v)).unwrap_or(V3::zero());
+        let k = which(&a.word(3, w!("axis"), if axis.len() > rl(0.0) { "" } else { "z" }), "x y z -x -y -z");
+        if k < 6 {
+            axis = AXES[k % 3].mul(rl(if k < 3 { 1.0 } else { -1.0 }));
         }
         let limits = a.vec3(99, w!("limits"), v3(rl(-1e30), rl(1e30), rl(0.0)));
-        if !(axis.len() > rl(0.0) && limits.x <= rl(0.0) && limits.y >= rl(0.0)) {
-            return Err(words!(a.fname, m!(": takes axis=x, -x, y, ... or (x, y, z), and limits=(least, most) from where it is modelled, which is 0, as (0, 104) or (-90, 90)")));
+        // As a negative force is that many times the weight: enough to move it well, or the friction of a good pin.
+        let (mut speed, mut to, mut force) = (rl(0.0), rl(1e30), rl(-10.0));
+        a.set("speed target force", &mut [To::Num(&mut speed), To::Num(&mut to), To::Num(&mut force)]);
+        if speed == rl(0.0) && to < rl(1e30) {
+            speed = rl(if slides { 0.5 } else { 90.0 });
         }
-        let (speed, target, force) = (a.kw(w!("speed")).is_some(), a.kw(w!("target")).is_some(), a.kw(w!("force")).is_some());
-        let (mut much, mut to, mut hard) = (rl(0.0), rl(0.0), rl(if speed || target { -10.0 } else { -0.005 }));
-        if target {
-            much = rl(if slides { 0.5 } else { 90.0 });
+        if speed == rl(0.0) && force < rl(0.0) {
+            force = rl(-0.005);
         }
-        a.set("speed target force", &mut [To::Num(&mut much), To::Num(&mut to), To::Num(&mut hard)]);
-        if !target {
-            // As far as it goes.
-            to = much * 1e30;
+        if speed < rl(0.0) && !(to < rl(1e30)) {
+            to = -to;
         }
-        if force && !(hard >= rl(0.0)) {
-            return Err(words!(a.fname, m!(": force= is from 0")));
+        if !(axis.len() > rl(0.0) && at.x < rl(1e30) && limits.x <= rl(0.0) && limits.y >= rl(0.0)) {
+            return Err(words!(a.fname, m!(": takes at=(x, y, z), a point on its pin, axis=x, -x, y, ... or (x, y, z), and limits=(least, most), as (0, 104) or (-90, 90), where 0 is as it is modelled")));
         }
-        self.joints.push(fall::Joint::new(names, slides, at, axis, fall::told(&limits, much.abs(), to, hard)));
+        if !self.drops.iter().any(|x| named(&names[0], x)) {
+            self.drops.put(st(&names[0]));
+            self.ways.put([V3::zero(), V3::zero(), v3(rl(0.2), rl(0.5), rl(9.81)), v3(rl(1000.0), rl(0.0), rl(0.0))].map(|x| fall::wide(&x)));
+        }
+        self.joints.put(fall::Joint::new(names, slides, [at, axis, limits, v3(speed.abs(), to, force)]));
         Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
     }
 
@@ -2648,10 +2639,7 @@ impl Interp {
     #[inline(never)]
     fn push(&mut self, a: &Args) -> Result<Value, Fail> {
         (self.timed, self.inst) = (true, true);
-        let mut names = self.names(a);
-        while let Some(name) = names.pop() {
-            self.pushes.put(name);
-        }
+        self.pushes.append(&mut self.names(a));
         Ok(a.pos.first().map_or(Value::None, |v| v.clone()))
     }
 
@@ -2661,37 +2649,31 @@ impl Interp {
         self.pushes.iter().any(|x| named(name, x)) && sc.shown(name)
     }
 
-    /// Runs the script for the first frame and, if `n` is not 0, for the `n` after it: puts in `poses` where the parts that push are
-    /// in each. Gives the scene of the first.
+    /// Runs the script for the first frame and the `n` after it: puts in `poses` where the parts that push are in each, and what the joints are told.
+    /// Gives the scene of the first, as only there all is where it is modelled.
     #[inline(never)]
     fn paths(&mut self, prog: &Vec<Stmt>, n: usize, fps: Real, poses: &mut Vec<fall::Four>) -> Result<Box<Scene>, Fail> {
         let mut first = Box::new(Scene::new());
         let mut it = Box::new(Interp::new());
         std::mem::swap(&mut it.assets, &mut self.assets);
         let mut r = Ok(());
-        let mut k = 0;
-        while k <= n && r.is_ok() {
+        for k in 0..n.up() {
             it.reset();
             (it.trial, it.strict, it.keep) = (true, self.strict, self.keep);
             it.pick = if self.scene.clips.is_empty() { 0 } else { self.clip.up() };
             it.time = [rl(k.f64()), rl(n.max(1).f64()), fps];
             r = it.run(prog);
-            if r.is_err() && k > 0 && k == n {
-                // The frame after the last may be past the end of the script's motion.
-                r = Ok(());
-                break;
-            }
             if k == 0 {
                 std::mem::swap(&mut *first, &mut it.scene);
-            }
-            for (j, now) in self.joints.iter_mut().zip(it.joints.iter()) {
-                if k > 0 {
+                std::mem::swap(&mut self.joints, &mut it.joints);
+            } else {
+                for (j, now) in self.joints.iter_mut().zip(it.joints.iter()) {
+                    calm();
                     j.told.put(*now.told.at(0));
-                } else {
-                    *j.told.at_mut(0) = *now.told.at(0);
                 }
             }
             for (name, m) in &first.parts {
+                calm();
                 if r.is_ok() && self.pushes(&first, name) {
                     match fall::pose(m, if k == 0 { &first } else { &it.scene }.part(name)) {
                         Some(x) => poses.put(x),
@@ -2699,7 +2681,13 @@ impl Interp {
                     }
                 }
             }
-            k = k.up();
+            if r.is_err() {
+                if k > 0 && k == n {
+                    // The frame after the last may be past the end of what the script moves.
+                    r = Ok(());
+                }
+                break;
+            }
         }
         std::mem::swap(&mut it.assets, &mut self.assets);
         let_go(it);
@@ -2719,15 +2707,9 @@ impl Interp {
         let end = if film { n / fps } else { rl(30.0) };
         if !self.world.as_ref().is_some_and(|w| w.clip == self.clip) {
             let mut poses = Vec::new();
-            let more = film && (self.shifts || !self.pushes.is_empty());
-            let frames = if more { n.to_usize() } else { 0 };
-            // Only the first frame has them all where they are modelled.
-            let first = if more || f > rl(0.0) && !self.joints.is_empty() { Some(self.paths(prog, frames, fps, &mut poses)?) } else { None };
+            let frames = if film && (self.shifts || !self.pushes.is_empty()) { n.to_usize() } else { 0 };
+            let first = if self.joints.is_empty() && self.pushes.is_empty() { None } else { Some(self.paths(prog, frames, fps, &mut poses)?) };
             let sc = first.as_deref().unwrap_or(&self.scene);
-            if !self.joints.is_empty() {
-                // For what is joined but not dropped.
-                self.ways.put([fall::wide(&V3::zero()), fall::wide(&V3::zero()), fall::wide(&v3(rl(0.2), rl(0.5), rl(9.81))), fall::wide(&v3(rl(1000.0), rl(0.0), rl(0.0)))]);
-            }
             let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, sc.parts.len(), std::mem::take(&mut self.ways));
             w.clip = self.clip;
             (w.poses, w.frames) = (poses, frames);
@@ -2735,8 +2717,7 @@ impl Interp {
                 for (name, m) in &sc.parts {
                     if sc.shown(name) && self.pushes(sc, name) == (pass > 0) {
                         // The last line that names it counts.
-                        let line = self.drops.iter().rposition(|x| named(name, x)).or(self.joints.iter().position(|j| is(&j.names[0], name)).map(|_| self.drops.len()));
-                        w.add(name, m, line, pass > 0);
+                        w.add(name, m, self.drops.iter().rposition(|x| named(name, x)), pass > 0);
                     }
                 }
                 if pass == 0 {
@@ -2744,9 +2725,16 @@ impl Interp {
                 }
             }
             w.joints = std::mem::take(&mut self.joints);
-            for x in self.drops.iter().chain(self.pushes.iter()).chain(w.joints.iter().flat_map(|j| j.names.iter()).filter(|x| !x.is_empty())) {
-                if !sc.parts.iter().any(|p| sc.shown(&p.0) && named(&p.0, x)) || w.who.len() > 1000 {
-                    return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
+            for x in &w.joints {
+                calm();
+                // What it is joined to must be there too.
+                self.pushes.put(st(&x.names[usize::from(!x.names[1].is_empty())]));
+            }
+            for xs in [&self.drops, &self.pushes] {
+                for x in xs {
+                    if !sc.parts.iter().any(|p| sc.shown(&p.0) && named(&p.0, x)) || w.who.len() > 1000 {
+                        return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
+                    }
                 }
             }
             w.run(end);

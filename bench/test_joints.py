@@ -142,7 +142,7 @@ class Joints(unittest.TestCase):
         a = angles(paths, "w", 2)
         self.assertAlmostEqual(a[120] - a[60], 75, delta=0.1)
         self.assertIn("hinge w: ends at 15", out["log"][-1])
-        self.assertIn("still moving 75 degrees/s", out["log"][-1])
+        self.assertIn("still moving 75 degrees a second", out["log"][-1])
 
     def test_force_turns_a_wheel_and_moves_a_car(self):
         # A wheel of 1 m radius: I = m r2 / 2, and M = 5 N m; a car of 20 kg with 40 N.
@@ -158,7 +158,7 @@ class Joints(unittest.TestCase):
         self.assertAlmostEqual(a[-1], -104, delta=0.1)
         self.assertGreater(min(a), -104.3)
         self.assertLess(off(paths, "lid", (0, 0.13, 0.2)), 0.0005)
-        self.assertRegex(out["log"][-1], r"^hinge lid to chest: stops at its limit, 104 degrees \(1\.1\d* s\), ends at 104 degrees$")
+        self.assertRegex(out["log"][-1], r"^hinge lid to chest: hits its limit at 10(3.9|4) degrees \(1\.1\d* s\), ends at 104 degrees$")
 
     def test_a_door_hits_its_frame(self):
         # A door on a pin at the middle of its thickness, 40 mm, 10 mm from the jamb: its corner is there at 30 degrees, as sin 30 is 10 / 20.
@@ -181,7 +181,7 @@ class Joints(unittest.TestCase):
         self.assertAlmostEqual(x / c, G * s * 0.5**2 / 2, delta=0.02)
         x, _, z = at(paths, "b", 2)
         self.assertAlmostEqual(math.hypot(x, z - 3), 1.5, delta=0.001)
-        self.assertRegex(out["log"][-1], r"stops at its limit, 1.5 \(0\.7\d* s\)")
+        self.assertRegex(out["log"][-1], r"hits its limit at 1.\d* \(0\.7\d* s\)")
 
     def test_a_lift_that_is_too_weak_stays(self):
         # 8 kg weigh 78.5 N.
