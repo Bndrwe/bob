@@ -146,7 +146,7 @@ pub struct Joint {
     through: usize,
     said: String,
     /// How hard the motor pushes and the bounds, then what holds it along each of its ways and about each.
-    push: [Small; 8],
+    push: [Lane; 2],
 }
 
 /// A way along which a joint pushes, or about which it turns, and where.
@@ -469,7 +469,7 @@ impl Joint {
     #[inline(never)]
     pub fn new(who: [usize; 2], slides: bool, said: String, at: &[V3; 4]) -> Box<Joint> {
         let o = [all(O); 4];
-        let mut j = Box::new(Joint { who, slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told: Vec::new(), x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, through: 0, said, push: [O; 8] });
+        let mut j = Box::new(Joint { who, slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told: Vec::new(), x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, through: 0, said, push: [o[0]; 2] });
         j.told.put(lanes(at));
         j
     }
@@ -1456,7 +1456,7 @@ impl Tumble {
         let row = Row { n: *j.now[1].at(k % 3), at: j.now[0][3], turns: k > 2 };
         let ([v, more], [w, ease]) = (self.bodies.at(a).feel(&row), self.bodies.at(b).feel(&row));
         let ease = ease + more;
-        let was = *j.push.at(i);
+        let was = parts(*j.push.at(i / 4))[i % 4];
         let mut to = was;
         if pass > 0 {
             // How fast it would go without this.
@@ -1477,7 +1477,7 @@ impl Tumble {
             // Not all of it, or what many passes do not get right would build up.
             to = high(low((want - v) / ease - was * soft, most), -most);
         }
-        *j.push.at_mut(i) = to;
+        j.push.at_mut(i / 4).as_mut_array()[i % 4] = bare(to);
         if i == 1 && to != O {
             j.hit = to;
         }
