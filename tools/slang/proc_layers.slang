@@ -156,44 +156,38 @@ public float3 perturb_normal_3d(float3 N, float3 grad, float strength) {
     return unit(N - delta);
 }
 
-// 1. Stratified matte mineral granite in 3D (micro-fractured strata, dry cleavage, crystalline grain).
+// 1. Stratified matte mineral granite in 3D (micro-fractured strata, dry cleavage, subtle broadband mineral grain).
 public Proc3DOut eval_proc3d_granite_ex(float3 p, float3 N, float seed, float scale, float strength, float fp) {
     uint s0 = uint(int(floor(seed * 131.0f))) ^ 0x51A7E31Du;
     float sc = max(scale, 1e-3f);
-    float3 ps = p * sc, pw = domain_warp_3d(ps, 0.16f, 1.9f, 0.048f, 6.2f, s0);
+    float3 ps = p * sc, pw = domain_warp_3d(ps, 0.14f, 1.8f, 0.040f, 5.6f, s0);
     float4 micro_w = value_noise_3d(ps * 22.0f, s0 + 61u);
     float3 strata_dir = unit(float3(0.12f, -0.08f, 0.989f));
-    float z_bed = dot(pw, strata_dir) + (micro_w.x - 0.5f) * 0.042f;
+    float z_bed = dot(pw, strata_dir) + (micro_w.x - 0.5f) * 0.036f;
     float4 macro_fbm = fbm_3d_grad(pw * 2.4f, 3u, 2.05f, 0.52f, s0 + 19u);
-    float4 strata_n = fbm_3d_grad(float3(pw.x * 1.8f, pw.y * 1.8f, z_bed * 7.2f), 3u, 2.05f, 0.55f, s0 + 43u);
-    float4 ridge_m = fbm_3d_core(pw * 6.5f, 4u, 2.12f, 0.52f, s0 + 211u, true);
-    float4 fw1 = value_noise_3d(pw * 9.5f, s0 + 89u), fw2 = value_noise_3d(pw * 21.0f + float3(7.3f, 19.1f, 3.7f), s0 + 137u);
-    float3 fp_v = pw + fw1.yzw * 0.032f + float3(fw1.x - 0.5f, fw2.x - 0.5f, (fw1.x + fw2.x) * 0.5f - 0.5f) * 0.18f;
-    Voronoi3D v1 = voronoi_3d_f2_f1(float3(fp_v.x * 3.8f, fp_v.y * 3.8f, dot(fp_v, strata_dir) * 9.5f), 0.92f, s0 + 71u);
-    float stress = smoothstep(0.45f, 0.75f, macro_fbm.x * 0.65f + ridge_m.x * 0.35f);
-    float crack = (1.0f - smoothstep(0.0f, 0.040f, v1.f2_f1)) * stress;
-    float strata_brk = (v1.f2_f1 - 0.25f) * 0.55f + (micro_w.x - 0.5f) * 0.45f;
-    float bed_ledge = smoothstep(-0.82f, 0.82f, sin((z_bed * 6.5f + macro_fbm.x * 2.6f + strata_brk) * 6.2831853f));
-    float bed_seam = smoothstep(0.78f, 0.96f, abs(strata_n.x * 2.0f - 1.0f)) * smoothstep(0.35f, 0.75f, macro_fbm.x) * smoothstep(0.02f, 0.16f, v1.f2_f1);
-    float crevice = saturate(crack * 0.68f + bed_seam * 0.40f + (1.0f - ridge_m.x) * 0.25f);
-    float ao = 1.0f - crevice * 0.50f;
+    float4 strata_n = fbm_3d_grad(float3(pw.x * 1.6f, pw.y * 1.6f, z_bed * 6.8f), 3u, 2.05f, 0.54f, s0 + 43u);
+    float4 ridge_m = fbm_3d_core(pw * 5.8f, 4u, 2.12f, 0.52f, s0 + 211u, true);
+    float bed_ledge = smoothstep(-0.78f, 0.78f, sin((z_bed * 5.8f + macro_fbm.x * 2.1f + (strata_n.x - 0.5f) * 0.9f) * 6.2831853f));
+    float micro_fissure = smoothstep(0.68f, 0.95f, 1.0f - ridge_m.x) * smoothstep(0.32f, 0.74f, macro_fbm.x);
+    float crevice = saturate(micro_fissure * 0.55f + (1.0f - ridge_m.x) * 0.24f);
+    float ao = 1.0f - crevice * 0.38f;
     float fp_sc = max(fp, 0.0f) * sc;
     float aa1 = saturate(1.25f - fp_sc * 95.0f), aa2 = saturate(1.25f - fp_sc * 260.0f), aa3 = saturate(1.25f - fp_sc * 640.0f);
-    float4 g1 = value_noise_3d(ps * 72.0f, s0 + 307u), g2 = value_noise_3d(ps * 195.0f, s0 + 409u), g3 = value_noise_3d(ps * 480.0f, s0 + 521u);
-    float speck = (g1.x - 0.5f) * 0.34f * aa1 + (g2.x - 0.5f) * 0.42f * aa2 + (g3.x - 0.5f) * 0.36f * aa3;
-    float quartz = smoothstep(0.65f, 0.83f, g2.x * 0.45f + g3.x * 0.55f) * aa2;
-    float biotite = smoothstep(0.67f, 0.85f, (1.0f - g2.x) * 0.45f + (1.0f - g3.x) * 0.55f) * aa2;
-    float macro_t = saturate(macro_fbm.x * 0.48f + ridge_m.x * 0.34f + bed_ledge * 0.18f);
-    float3 col = ramp3(float3(0.068f, 0.064f, 0.058f), float3(0.145f, 0.138f, 0.126f), float3(0.245f, 0.234f, 0.214f), macro_t);
-    col *= lerp(float3(0.95f, 0.97f, 1.02f), float3(1.04f, 1.00f, 0.95f), bed_ledge) * (1.0f + speck * 0.65f);
-    col = lerp(col, float3(0.395f, 0.382f, 0.358f), quartz * 0.52f);
-    col = lerp(col, float3(0.024f, 0.022f, 0.020f), biotite * 0.58f);
-    col = lerp(col * ao, float3(0.034f, 0.032f, 0.029f), crack * 0.46f + bed_seam * 0.24f);
-    float3 strata_grad = strata_n.yzw * float3(1.8f, 1.8f, 6.2f) * 0.026f + micro_w.yzw * (22.0f * 0.0022f);
-    float3 crack_g = v1.edge_grad * float3(3.8f, 3.8f, 9.5f) * (crack * 0.12f);
-    float3 micro_g = g1.yzw * (72.0f * 0.0026f * aa1) + g2.yzw * (195.0f * 0.0015f * aa2) + g3.yzw * (480.0f * 0.00080f * aa3);
-    float rough = clamp(0.87f + 0.04f * (1.0f - quartz) + 0.05f * crevice + speck * 0.03f, 0.84f, 0.96f);
-    return mk_out(max(col, float3(0.006f)), perturb_normal_3d(N, strata_grad + ridge_m.yzw * (6.5f * 0.028f) + crack_g + micro_g, strength), rough, ao);
+    float4 g1 = value_noise_3d(ps * 58.0f, s0 + 307u), g2 = value_noise_3d(ps * 165.0f, s0 + 409u), g3 = value_noise_3d(ps * 420.0f, s0 + 521u);
+    float speck = (g1.x - 0.5f) * 0.28f * aa1 + (g2.x - 0.5f) * 0.24f * aa2 + (g3.x - 0.5f) * 0.20f * aa3;
+    float grain_mix = g1.x * 0.35f + g2.x * 0.35f + g3.x * 0.30f;
+    float feldspar = smoothstep(0.56f, 0.86f, grain_mix) * aa1;
+    float mica = smoothstep(0.62f, 0.88f, 1.0f - grain_mix) * aa2;
+    float macro_t = saturate(macro_fbm.x * 0.50f + ridge_m.x * 0.34f + bed_ledge * 0.16f);
+    float3 col = ramp3(float3(0.072f, 0.068f, 0.062f), float3(0.148f, 0.141f, 0.129f), float3(0.240f, 0.229f, 0.210f), macro_t);
+    col *= lerp(float3(0.96f, 0.98f, 1.01f), float3(1.03f, 1.00f, 0.96f), bed_ledge) * (1.0f + speck * 0.42f);
+    col = lerp(col, col * float3(1.18f, 1.15f, 1.10f), feldspar * 0.40f);
+    col = lerp(col, col * float3(0.68f, 0.67f, 0.65f), mica * 0.42f);
+    col = lerp(col * ao, float3(0.042f, 0.040f, 0.036f), micro_fissure * 0.26f);
+    float3 strata_grad = strata_n.yzw * float3(1.6f, 1.6f, 5.4f) * 0.022f + micro_w.yzw * (22.0f * 0.0020f);
+    float3 micro_g = g1.yzw * (58.0f * 0.0024f * aa1) + g2.yzw * (165.0f * 0.0012f * aa2) + g3.yzw * (420.0f * 0.00065f * aa3);
+    float rough = clamp(0.87f + 0.04f * (1.0f - feldspar) + 0.05f * crevice + speck * 0.03f, 0.84f, 0.96f);
+    return mk_out(max(col, float3(0.006f)), perturb_normal_3d(N, strata_grad + ridge_m.yzw * (5.8f * 0.024f) + micro_g, strength), rough, ao);
 }
 
 public Proc3DOut eval_proc3d_granite(float3 p, float3 N, float seed) {
@@ -242,14 +236,14 @@ public Proc3DOut eval_shell_groundcover(
     float st_len = length(step_t);
     if (st_len > 1.85f) step_t *= (1.85f / st_len);
 
-    float far_fade = saturate((fp * strand_freq - 0.85f) * 0.85f);
-    float3 avg_c = lerp(col_mid, col_dry, dry_mix * 0.45f) * lerp(0.52f, 0.94f, cov);
+    float far_fade = saturate((fp * strand_freq - 0.90f) * 0.55f);
+    float3 avg_c = lerp(lerp(col_root, col_mid, 0.58f), col_dry * 0.78f, dry_mix * 0.45f) * lerp(0.46f, 0.82f, cov);
     if (far_fade >= 0.99f)
         return mk_out(lerp(base_albedo, avg_c, cov), unit(lerp(base_normal, N, cov * 0.6f)), lerp(base_rough, 0.90f, cov), 1.0f);
 
-    float4 cn = value_noise_3d(p * clump_freq, seed + 29u), wn = value_noise_3d(p * (clump_freq * 2.4f), seed + 41u);
-    float2 bend_dir = float2(cn.x - 0.5f, cn.y - 0.5f) * (bend * shell_h);
-    float2 warp_uv = float2(wn.x - 0.5f, wn.y - 0.5f) * 1.45f;
+    float4 cn1 = value_noise_3d(p * clump_freq, seed + 29u);
+    float4 cn2 = value_noise_3d(p * clump_freq + float3(17.3f, 31.7f, 11.1f), seed + 41u);
+    float2 bend_dir = float2(cn1.x - 0.5f, cn2.x - 0.5f) * (bend * shell_h * 0.55f);
     bool hit = false;
     float hit_h = 0.0f, hit_id = 0.0f;
     float2 hit_off = float2(0.0f);
@@ -258,7 +252,7 @@ public Proc3DOut eval_shell_groundcover(
     for (uint i = 0u; i < LAYERS; ++i) {
         float h = saturate(1.0f - (float(i) + 0.5f) * (1.0f / float(LAYERS)) + jh);
         float3 sp = p - step_t * (h * shell_h);
-        float2 uv = (sp.xy + bend_dir * (h * h)) * strand_freq + warp_uv;
+        float2 uv = (sp.xy + bend_dir * (h * h)) * strand_freq;
         float2 bf = floor(uv - 0.5f), best_off = float2(0.0f);
         float best_d = 10.0f, best_id = 0.0f;
         for (int oy = 0; oy <= 1; ++oy) for (int ox = 0; ox <= 1; ++ox) {

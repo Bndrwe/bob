@@ -3,6 +3,7 @@ module bsdf;
 
 import shared;
 import random;
+import brdf_phys;
 
 public float3 cosine_sample(float3 n, float r1, float r2) {
     float3 t, b;
@@ -101,13 +102,7 @@ public float3 eval_opaque(Mat m, float3 n, float3 wo, float3 wi) {
     }
     float inv = 1.0f / (4.0f * nv * nl + 1e-12f);
     float3 spec = f * (dg * inv);
-    if (m.metallic > 0.0f) {
-        float r = m.rough;
-        float3 q = float3(2.297f, -4.639f, 2.77f)
-                  + nv * (float3(-5.805f, 16.53f, -10.374f) + nv * float3(2.597f, -8.45f, 5.775f));
-        float e = clamp(1.0f - r * r * (q.x + r * (q.y + r * q.z)), 0.25f, 1.0f);
-        spec *= 1.0f + f0 * (1.0f / e - 1.0f);
-    }
+    spec *= ggx_multiscatter_comp(f0, nv, m.rough);
     float3 kd = (1.0f - f) * (1.0f - m.metallic);
     float nh = saturate(dot(n, h));
     float3 sheen_term = float3(0.0f);
@@ -124,7 +119,7 @@ public float3 eval_opaque(Mat m, float3 n, float3 wo, float3 wi) {
         float fuzz = 0.45f * m.sheen * (1.0f - nh * nh) / (nl + nv - nl * nv);
         sheen_term = lerp(m.base, float3(1.0f), 0.1f) * fuzz;
     }
-    float3 diff = (m.base * kd + sheen_term) / PI;
+    float3 diff = eval_eon_diffuse(m.base, m.rough, n, wo, wi) * kd + sheen_term / PI;
     float3 result = (diff + spec) * nl;
     if (m.clearcoat > 0.0f) {
         float ac = m.cc_a;

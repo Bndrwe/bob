@@ -1,0 +1,67 @@
+# Frente A — Physical BRDF (EON Diffuse + Multi-GGX) + Jimenez Multi-Bounce AO + Contact AO
+# Combines stdlib/geo/rock_strata.pipe + proc3d granite_moss/meadow_turf + sky_physical + AgX.
+# Views:
+#   --set view=0  Hero view: stratified granite outcrops, interlocking talus blocks & meadow turf
+#   --set view=1  Close-up: rock-to-ground & rock-to-rock base junctions showing Contact AO & warm crevices
+# check: meadow_ground hero_outcrop flank_outcrop base_boulder
+include("stdlib/geo/rock_strata.pipe")
+
+view = 0
+
+# Gentle undulating highland meadow floor (zero flat planes, zero straight seams)
+def _gnd_z(x, y) = (
+  0.032
+  + 0.038 * sin(x * 0.72 + 0.4) * cos(y * 0.68 - 0.3)
+  + 0.016 * sin(x * 1.9 - y * 1.7 + 1.1)
+  + 0.007 * cos(x * 3.8 + y * 3.2)
+  + (0.26 * max(0.0, (y - 2.6) / 10.0) * max(0.0, (y - 2.6) / 10.0))
+)
+
+meadow_ground = sheet(
+  [
+    [
+      (-12.0 + ui * 0.75, -8.0 + vj * 0.75, _gnd_z(-12.0 + ui * 0.75, -8.0 + vj * 0.75))
+      for ui in range(33)
+    ]
+    for vj in range(33)
+  ],
+  t=0.05
+) | smooth(32) | align_z0(-0.045) | mat("meadow_turf_mat", proc3d="meadow_turf", scale=1.0, strength=0.90, seed=23)
+
+# Primary hero stratified granite outcrop resting on the meadow floor
+hero_outcrop = rock_outcrop(seed=47, strata=4, scale=1.12, talus=16)
+  | move(0.0, 0.08, -0.010)
+  | mat("granite_moss_hero", proc3d="granite_moss", scale=1.18, strength=0.90, seed=17)
+
+# Interlocking flanking outcrop forming deep crevice & contact joint with hero
+flank_outcrop = rock_outcrop(seed=11, strata=3, scale=0.78, talus=10)
+  | rot(0, 0, 26)
+  | move(1.06, 0.34, -0.014)
+  | mat("granite_moss_flank", proc3d="granite_moss", scale=1.15, strength=0.88, seed=41)
+
+# Foreground granite boulder seated tightly against the hero base & ground (ideal for Contact AO)
+base_boulder = rock_outcrop(seed=29, strata=3, scale=0.46, talus=6)
+  | rot(0, 0, -34)
+  | move(-0.56, -0.34, -0.012)
+  | mat("granite_moss_boulder", proc3d="granite_moss", scale=1.24, strength=0.92, seed=61)
+
+# Physical sky (sky_physical.slang): low raking warm sun + cool azure hemisphere fill
+ground(color="#3d382b", color2="#29251d", roughness=0.96, shader="noise", scale=14, bump=0.55)
+world(physical=2.1, sun=(-0.82, -0.44, 0.28), strength=0.58, fog=0.018, fog_color=(0.72, 0.76, 0.82), fog_height=14)
+light("area", at=(-3.4, -2.1, 1.35), look=(0.0, 0.0, 0.22), size=(0.70, 0.70), power=260, color="#ffe7c4")
+light("area", at=(2.8, -1.9, 2.30), look=(0.0, 0.0, 0.22), size=(2.4, 2.0), power=62, color="#bcd4ff")
+
+# Camera presets:
+#   view=0: Hero 3/4 view (granite outcrops, talus boulders, meadow turf, sky)
+#   view=1: Close-up on rock-to-ground and rock-to-rock base junction (Contact AO + Jimenez crevices)
+_cam_at = (
+  (-0.52, -1.04, 0.26) if view == 1 else
+  (-0.82, -1.62, 0.50)
+)
+_cam_look = (
+  (-0.18, -0.14, 0.10) if view == 1 else
+  (0.06, 0.06, 0.22)
+)
+_fov = 30 if view == 1 else 36
+camera(_cam_at, _cam_look, fov=_fov)
+render(size=(960, 540), spp=32, denoise=true, tonemap="agx", round=0)

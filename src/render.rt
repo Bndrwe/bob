@@ -1486,46 +1486,34 @@ fn proc_aa(fp: Real, sc: f32, k: f32) -> f32 {
 #[inline(never)]
 fn eval_proc3d_granite_cpu(p: V3, n: V3, seed: Real, scale: Real, strength: Real, fp: Real) -> (V3, V3, Real, f32) {
     let (s0, sc, ps) = proc_setup(p, seed, scale, 0x51A7_E31D);
-    let pw = proc_warp3(ps, 0.16, 1.9, 0.048, 6.2, s0);
+    let pw = proc_warp3(ps, 0.14, 1.8, 0.040, 5.6, s0);
     let micro_w = proc_vnoise3s(ps, 22.0, s0.wrapping_add(61));
 
     let sd_len = (0.12f32 * 0.12 + 0.08 * 0.08 + 0.989 * 0.989).sqrt();
     let sdir = [0.12 / sd_len, -0.08 / sd_len, 0.989 / sd_len];
-    let z_bed = pw[0] * sdir[0] + pw[1] * sdir[1] + pw[2] * sdir[2] + (micro_w[0] - 0.5) * 0.042;
+    let z_bed = pw[0] * sdir[0] + pw[1] * sdir[1] + pw[2] * sdir[2] + (micro_w[0] - 0.5) * 0.036;
 
     let mfbm = proc_fbm3s(pw, 2.4, 3, 2.05, 0.52, s0.wrapping_add(19), false);
-    let strata_n = proc_fbm3([pw[0] * 1.8, pw[1] * 1.8, z_bed * 7.2], 3, 2.05, 0.55, s0.wrapping_add(43), false);
-    let ridge_m = proc_fbm3s(pw, 6.5, 4, 2.12, 0.52, s0.wrapping_add(211), true);
+    let strata_n = proc_fbm3([pw[0] * 1.6, pw[1] * 1.6, z_bed * 6.8], 3, 2.05, 0.54, s0.wrapping_add(43), false);
+    let ridge_m = proc_fbm3s(pw, 5.8, 4, 2.12, 0.52, s0.wrapping_add(211), true);
 
-    let fw1 = proc_vnoise3s(pw, 9.5, s0.wrapping_add(89));
-    let fw2 = proc_vnoise3([pw[0] * 21.0 + 7.3, pw[1] * 21.0 + 19.1, pw[2] * 21.0 + 3.7], s0.wrapping_add(137));
-    let fp_v = [
-        pw[0] + fw1[1] * 0.032 + (fw1[0] - 0.5) * 0.18,
-        pw[1] + fw1[2] * 0.032 + (fw2[0] - 0.5) * 0.18,
-        pw[2] + fw1[3] * 0.032 + ((fw1[0] + fw2[0]) * 0.5 - 0.5) * 0.18,
-    ];
-    let fz_bed = fp_v[0] * sdir[0] + fp_v[1] * sdir[1] + fp_v[2] * sdir[2];
-    let (_, v1_e, _, v1_g) = proc_voronoi3([fp_v[0] * 3.8, fp_v[1] * 3.8, fz_bed * 9.5], 0.92, s0.wrapping_add(71));
-    let crack = (1.0 - proc_ss(0.0, 0.040, v1_e)) * proc_ss(0.45, 0.75, mfbm[0] * 0.65 + ridge_m[0] * 0.35);
+    let bed_ledge = proc_ss(-0.78, 0.78, ((z_bed * 5.8 + mfbm[0] * 2.1 + (strata_n[0] - 0.5) * 0.9) * 6.2831853).sin());
+    let micro_fissure = proc_ss(0.68, 0.95, 1.0 - ridge_m[0]) * proc_ss(0.32, 0.74, mfbm[0]);
 
-    let strata_brk = (v1_e - 0.25) * 0.55 + (micro_w[0] - 0.5) * 0.45;
-    let bed_ledge = proc_ss(-0.82, 0.82, ((z_bed * 6.5 + mfbm[0] * 2.6 + strata_brk) * 6.2831853).sin());
-    let bed_seam = proc_ss(0.78, 0.96, (strata_n[0] * 2.0 - 1.0).abs()) * proc_ss(0.35, 0.75, mfbm[0]) * proc_ss(0.02, 0.16, v1_e);
+    let crevice = proc_sat(micro_fissure * 0.55 + (1.0 - ridge_m[0]) * 0.24);
+    let ao = 1.0 - crevice * 0.38;
 
-    let crevice = proc_sat(crack * 0.68 + bed_seam * 0.40 + (1.0 - ridge_m[0]) * 0.25);
-    let ao = 1.0 - crevice * 0.50;
-
-    let ck = crack * 0.12;
-    let mut g = [strata_n[1] * 0.0468 + v1_g[0] * 3.8 * ck, strata_n[2] * 0.0468 + v1_g[1] * 3.8 * ck, strata_n[3] * 0.1612 + v1_g[2] * 9.5 * ck];
-    proc_gadd(&mut g, micro_w, 22.0 * 0.0022);
-    proc_gadd(&mut g, ridge_m, 6.5 * 0.028);
+    let mut g = [strata_n[1] * 0.0352, strata_n[2] * 0.0352, strata_n[3] * 0.1188];
+    proc_gadd(&mut g, micro_w, 22.0 * 0.0020);
+    proc_gadd(&mut g, ridge_m, 5.8 * 0.024);
     let mut speck = 0.0f32;
     let mut gv = [0.0f32; 3];
+    let mut aa1 = 0.0f32;
     let mut aa2 = 0.0f32;
     const GR_P: [(f32, f32, u32, f32, f32); 3] = [
-        (72.0, 95.0, 307, 0.34, 72.0 * 0.0026),
-        (195.0, 260.0, 409, 0.42, 195.0 * 0.0015),
-        (480.0, 640.0, 521, 0.36, 480.0 * 0.00080),
+        (58.0, 95.0, 307, 0.28, 58.0 * 0.0024),
+        (165.0, 260.0, 409, 0.24, 165.0 * 0.0012),
+        (420.0, 640.0, 521, 0.20, 420.0 * 0.00065),
     ];
     for i in 0..3 {
         let (fr, ak, sd, sw, gw) = GR_P[i];
@@ -1533,21 +1521,23 @@ fn eval_proc3d_granite_cpu(p: V3, n: V3, seed: Real, scale: Real, strength: Real
         let gn = proc_vnoise3s(ps, fr, s0.wrapping_add(sd));
         speck += (gn[0] - 0.5) * sw * aa;
         gv[i] = gn[0];
+        if i == 0 { aa1 = aa; }
         if i == 1 { aa2 = aa; }
         proc_gadd(&mut g, gn, gw * aa);
     }
-    let quartz = proc_ss(0.65, 0.83, gv[1] * 0.45 + gv[2] * 0.55) * aa2;
-    let biotite = proc_ss(0.67, 0.85, (1.0 - gv[1]) * 0.45 + (1.0 - gv[2]) * 0.55) * aa2;
+    let grain_mix = gv[0] * 0.35 + gv[1] * 0.35 + gv[2] * 0.30;
+    let feldspar = proc_ss(0.56, 0.86, grain_mix) * aa1;
+    let mica = proc_ss(0.62, 0.88, 1.0 - grain_mix) * aa2;
 
-    let mt = proc_sat(mfbm[0] * 0.48 + ridge_m[0] * 0.34 + bed_ledge * 0.18);
-    let b = proc_ramp_i(0, mt);
-    let spk = 1.0 + speck * 0.65;
-    let mut c = [b[0] * (0.95 + 0.09 * bed_ledge) * spk, b[1] * (0.97 + 0.03 * bed_ledge) * spk, b[2] * (1.02 - 0.07 * bed_ledge) * spk];
-    c = proc_mix3(c, [0.395, 0.382, 0.358], quartz * 0.52);
-    c = proc_mix3(c, [0.024, 0.022, 0.020], biotite * 0.58);
-    c = proc_mix3(proc_scl3(c, ao), [0.034, 0.032, 0.029], crack * 0.46 + bed_seam * 0.24);
+    let mt = proc_sat(mfbm[0] * 0.50 + ridge_m[0] * 0.34 + bed_ledge * 0.16);
+    let b = proc_ramp3([0.072, 0.068, 0.062], [0.148, 0.141, 0.129], [0.240, 0.229, 0.210], mt);
+    let spk = 1.0 + speck * 0.42;
+    let mut c = [b[0] * (0.96 + 0.07 * bed_ledge) * spk, b[1] * (0.98 + 0.02 * bed_ledge) * spk, b[2] * (1.01 - 0.05 * bed_ledge) * spk];
+    c = proc_mix3(c, [c[0] * 1.18, c[1] * 1.15, c[2] * 1.10], feldspar * 0.40);
+    c = proc_mix3(c, [c[0] * 0.68, c[1] * 0.67, c[2] * 0.65], mica * 0.42);
+    c = proc_mix3(proc_scl3(c, ao), [0.042, 0.040, 0.036], micro_fissure * 0.26);
     let col = proc_to_v3(c, 0.006);
-    let rough = proc_clp(0.87 + 0.04 * (1.0 - quartz) + 0.05 * crevice + speck * 0.03, 0.84, 0.96);
+    let rough = proc_clp(0.87 + 0.04 * (1.0 - feldspar) + 0.05 * crevice + speck * 0.03, 0.84, 0.96);
     (col, proc_perturb(n, g, strength), rl(rough as f64), ao)
 }
 
@@ -1639,23 +1629,22 @@ fn eval_shell_cpu(
         let k = 1.85 / sl;
         sx *= k; sy *= k; sz *= k;
     }
-    let far = proc_sat((fp.to_f32() * sfreq - 0.85) * 0.85);
+    let far = proc_sat((fp.to_f32() * sfreq - 0.90) * 0.55);
     let ba = proc_f3(base_alb, 1.0);
-    let avg_c = proc_scl3(proc_mix3(cols[1], cols[3], dry_mix * 0.45), 0.52 + 0.42 * cov);
+    let avg_c = proc_scl3(proc_mix3(proc_mix3(cols[0], cols[1], 0.58), proc_scl3(cols[3], 0.78), dry_mix * 0.45), 0.46 + 0.36 * cov);
     if far >= 0.99 {
         return (proc_to_v3(proc_mix3(ba, avg_c, cov), 0.005), proc_nlerp(base_n, n, cov * 0.6), base_r + (rl(0.90) - base_r) * rl(cov as f64));
     }
     let pv = proc_f3(p, 1.0);
-    let cn = proc_vnoise3s(pv, cfreq, seed.wrapping_add(29));
-    let (bx, by) = ((cn[0] - 0.5) * bend * shell_h, (cn[1] - 0.5) * bend * shell_h);
-    let wn = proc_vnoise3s(pv, cfreq * 2.4, seed.wrapping_add(41));
-    let (wx, wy) = ((wn[0] - 0.5) * 1.45, (wn[1] - 0.5) * 1.45);
+    let cn1 = proc_vnoise3s(pv, cfreq, seed.wrapping_add(29));
+    let cn2 = proc_vnoise3([pv[0] * cfreq + 17.3, pv[1] * cfreq + 31.7, pv[2] * cfreq + 11.1], seed.wrapping_add(41));
+    let (bx, by) = ((cn1[0] - 0.5) * bend * shell_h * 0.55, (cn2[0] - 0.5) * bend * shell_h * 0.55);
     let (mut hit, mut hh, mut hid, mut hox, mut hoy) = (false, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
     let jh = (proc_hash31((pv[0] * 4096.0).floor() as i32, (pv[1] * 4096.0).floor() as i32, (pv[2] * 4096.0).floor() as i32, seed.wrapping_add(61)) - 0.5) * (1.0 / 16.0);
     for i in 0..16 {
         let h = proc_sat(1.0 - (i as f32 + 0.5) * (1.0 / 16.0) + jh);
-        let ux = (pv[0] - sx * (h * shell_h) + bx * (h * h)) * sfreq + wx;
-        let uy = (pv[1] - sy * (h * shell_h) + by * (h * h)) * sfreq + wy;
+        let ux = (pv[0] - sx * (h * shell_h) + bx * (h * h)) * sfreq;
+        let uy = (pv[1] - sy * (h * shell_h) + by * (h * h)) * sfreq;
         let (bfx, bfy) = ((ux - 0.5).floor() as i32, (uy - 0.5).floor() as i32);
         let (mut bd, mut bid, mut box_, mut boy_) = (10.0f32, 0.0f32, 0.0f32, 0.0f32);
         for o in 0..4i32 {
@@ -2224,6 +2213,113 @@ fn aniso_dg(n: V3, h: V3, v: V3, a: Real, asp: Real, bt: V3) -> (Real, Real) {
     (1.0 / (PI * ax * ay * k * k + 1e-30), 2.0 * vz / (vz + (vx * vx + vy * vy + vz * vz).sqrt()))
 }
 
+/// Physical BRDF & Multi-Bounce/Contact AO (Pilares 3 & 4 — matches tools/slang/brdf_phys.slang).
+const EON_C1: f64 = 0.2877934095;
+const EON_C2: f64 = 0.0724964366;
+const CONTACT_AO_RMIN: f64 = 0.02;
+const CONTACT_AO_RMAX: f64 = 0.35;
+const CONTACT_AO_STRENGTH: f64 = 0.84;
+
+fn eon_directional_albedo(mu: Real, r: Real, af: Real) -> Real {
+    let c = clamp(mu, rl(0.0), rl(1.0));
+    let g = EON_C1 * (1.0 - c) * (1.0 - 0.48857 * c);
+    clamp(af * (1.0 + r * g), af, rl(1.0))
+}
+
+fn eval_eon_diffuse(albedo: V3, roughness: Real, n: V3, wo: V3, wi: V3) -> V3 {
+    if roughness <= rl(0.4) {
+        return albedo.mul(1.0 / PI);
+    }
+    let r = clamp(roughness, rl(0.0), rl(1.0)) * clamp((roughness - 0.4) / 0.15, rl(0.0), rl(1.0));
+    if r <= rl(1e-4) {
+        return albedo.mul(1.0 / PI);
+    }
+    let nl = clamp(n.dot(wi), rl(0.0), rl(1.0));
+    let nv = clamp(n.dot(wo), rl(0.0), rl(1.0));
+    let af = 1.0 / (1.0 + EON_C1 * r);
+    let s = wi.dot(wo) - nl * nv;
+    let t = if s > rl(0.0) { 1.0 / fmax(fmax(nl, nv), rl(1e-6)) } else { rl(1.0) };
+    let f_ss = albedo.mul((af * (1.0 + r * s * t)) / PI);
+    let e_wi = eon_directional_albedo(nl, r, af);
+    let e_wo = eon_directional_albedo(nv, r, af);
+    let e_avg = af * (1.0 + EON_C2 * r);
+    let rho = v3(clamp(albedo.x, rl(0.0), rl(0.999)), clamp(albedo.y, rl(0.0), rl(0.999)), clamp(albedo.z, rl(0.0), rl(0.999)));
+    let om = 1.0 - e_avg;
+    let ms_scale = (1.0 - e_wi) * (1.0 - e_wo) / (fmax(om, rl(1e-4)) * PI);
+    let f_ms = v3(
+        rho.x * rho.x * e_avg / fmax(1.0 - rho.x * om, rl(1e-4)) * ms_scale,
+        rho.y * rho.y * e_avg / fmax(1.0 - rho.y * om, rl(1e-4)) * ms_scale,
+        rho.z * rho.z * e_avg / fmax(1.0 - rho.z * om, rl(1e-4)) * ms_scale,
+    );
+    v3(fmax(f_ss.x + f_ms.x, rl(0.0)), fmax(f_ss.y + f_ms.y, rl(0.0)), fmax(f_ss.z + f_ms.z, rl(0.0)))
+}
+
+fn ggx_directional_albedo(nv: Real, rough: Real) -> Real {
+    let r = clamp(rough, rl(0.0), rl(1.0));
+    let c = clamp(nv, rl(0.0), rl(1.0));
+    let q = |c0: f64, c1: f64, c2: f64| c0 + c * (c1 + c * c2);
+    clamp(1.0 - r * r * (q(2.297, -5.805, 2.597) + r * (q(-4.639, 16.53, -8.45) + r * q(2.77, -10.374, 5.775))), rl(0.25), rl(1.0))
+}
+
+fn ggx_multiscatter_comp(f0: V3, nv: Real, rough: Real) -> V3 {
+    let e = ggx_directional_albedo(nv, rough);
+    V3::splat(rl(1.0)).add(f0.mul(1.0 / e - 1.0))
+}
+
+fn ao_multibounce_jimenez(ao: Real, albedo: V3) -> V3 {
+    let o = clamp(ao, rl(0.0), rl(1.0));
+    if o >= rl(0.999) {
+        return V3::splat(rl(1.0));
+    }
+    let alb = v3(clamp(albedo.x, rl(0.0), rl(1.0)), clamp(albedo.y, rl(0.0), rl(1.0)), clamp(albedo.z, rl(0.0), rl(1.0)));
+    let ch = |v: Real| -> Real {
+        let a = 2.0404 * v - 0.3324;
+        let b = -4.7951 * v + 0.6417;
+        let c = 2.7552 * v + 0.6903;
+        clamp(fmax(o, ((o * a + b) * o + c) * o), rl(0.0), rl(1.0))
+    };
+    v3(ch(alb.x), ch(alb.y), ch(alb.z))
+}
+
+fn contact_ao_ray_dir(n: V3, idx: usize, u0: Real) -> V3 {
+    let (t, b) = onb(n);
+    let mut u = u0 + idx.f64() * 0.25;
+    if u >= rl(1.0) {
+        u = u - 1.0;
+    }
+    let cos_t = rl(0.08) + rl(0.09) * idx.f64();
+    let sin_t = fmax(rl(1.0) - cos_t * cos_t, rl(0.0)).sqrt();
+    let (cx, sy) = circle(u, sin_t);
+    t.mul(cx).add(b.mul(sy)).add(n.mul(cos_t)).norm_in()
+}
+
+fn contact_ao_falloff(hit_t: Real) -> Real {
+    let u = clamp((hit_t - CONTACT_AO_RMIN) / (CONTACT_AO_RMAX - CONTACT_AO_RMIN), rl(0.0), rl(1.0));
+    let w = 1.0 - u;
+    w * w
+}
+
+fn clamp_shading_normal(n: V3, ng: V3, wo: V3) -> V3 {
+    let mut res = n;
+    let dng = res.dot(ng);
+    if dng < rl(0.25) {
+        res = res.add(ng.mul(rl(0.28) - dng)).norm_in();
+    }
+    let vng = wo.dot(ng);
+    if vng > rl(0.0) {
+        let nv = res.dot(wo);
+        if nv < rl(0.05) {
+            let t = clamp((rl(0.06) - nv) / fmax(vng - nv, rl(1e-4)), rl(0.0), rl(1.0));
+            res = res.lerp(ng, t).norm_in();
+            let nv2 = res.dot(wo);
+            if nv2 < rl(0.05) {
+                res = res.add(wo.mul(rl(0.06) - nv2)).norm_in();
+            }
+        }
+    }
+    res
+}
+
 /// Opaque BSDF value * cos for directions wo (to viewer) and wi (to light), and what `pdf_opaque`
 /// needs of it: the half vector and the pdf of the specular lobe.
 fn eval_opaque(m: &Mat, n: V3, wo: V3, wi: V3) -> (V3, (V3, Real)) {
@@ -2255,14 +2351,7 @@ fn eval_opaque(m: &Mat, n: V3, wo: V3, wi: V3) -> (V3, (V3, Real)) {
         (ggx_d(nh, a), smith_g1(nl, a), smith_g1(nv, a))
     };
     let mut spec = f.mul(d * (gi * go) / (4.0 * nv * nl + 1e-12));
-    if m.metallic > rl(0.0) {
-        // Multiple scattering (Turquin 2019): single-scatter GGX loses up to 70% of the light
-        // on rough metal. e = directional albedo for F = 1, a polynomial fit (7%) in r and nv.
-        let r = m.rough;
-        let q = |c0: f64, c1: f64, c2: f64| c0 + nv * (c1 + nv * c2);
-        let e = clamp(1.0 - r * r * (q(2.297, -5.805, 2.597) + r * (q(-4.639, 16.53, -8.45) + r * q(2.77, -10.374, 5.775))), rl(0.25), rl(1.0));
-        spec = spec.hadamard(V3::splat(rl(1.0)).add(f0.mul(1.0 / e - 1.0)));
-    }
+    spec = spec.hadamard(ggx_multiscatter_comp(f0, nv, m.rough));
     // Transmission is chosen stochastically before this lobe is evaluated,
     // so it must not scale the diffuse weight again.
     let mut kd = V3::splat(rl(1.0)).sub(f).mul(1.0 - m.metallic);
@@ -2281,7 +2370,7 @@ fn eval_opaque(m: &Mat, n: V3, wo: V3, wi: V3) -> (V3, (V3, Real)) {
         let s = (1.0 - nh * nh) / (nl + nv - nl * nv);
         sheen_term = m.base.lerp(V3::splat(rl(1.0)), rl(0.1)).mul(s * m.sheen * 0.45);
     }
-    let diff = m.base.hadamard(kd).add(sheen_term).mul(1.0 / PI);
+    let diff = eval_eon_diffuse(m.base, m.rough, n, wo, wi).hadamard(kd).add(sheen_term.mul(1.0 / PI));
     let mut out = diff.add(spec).mul(nl);
     if m.clearcoat > rl(0.0) {
         let ac = m.cc_a;
@@ -3466,8 +3555,10 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         let eps = 1e-5 * (1.0 + s.p.len());
         // Alpha cutout / blend: passing straight through is not a bounce and
         // leaves emission and denoiser guides for the surface behind it. The strands on a part have none.
+        let mut hit_alpha = rl(1.0);
         if s.on.0 < STRAND {
             let alpha = c.alpha_at(s.mat, s.p, s.n, s.on, travel * c.pix);
+            hit_alpha = alpha;
             let skip = if raw.alpha_cutoff > rl(0.0) {
                 alpha < raw.alpha_cutoff
             } else {
@@ -3502,7 +3593,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         }
         let (mut m, n, mut pom_info) = if s.on.0 < STRAND { c.material_pom(s.mat, s.p, s.n, s.on, d, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix, hit_ao) } else { (c.hair(&s), s.n, crate::pom::PomInfo::none()) };
         if s.on.0 < STRAND && c.ground.map_or(true, |(_, gm)| s.mat != gm) {
-            m.base = m.base.hadamard(hit_vcol).mul(hit_ao);
+            m.base = m.base.hadamard(hit_vcol);
         }
         let n = if c.air.wet > rl(0.0) && m.lam == 0 { wet(&c.air, &mut m, s.p, n) } else { n };
         // Light reaches a strand from all round.
@@ -3527,7 +3618,28 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
                 m.cc_a = fmax(m.cc_a, blur * blur); // of a strand it is where the ray met it
             }
         }
-        let n = if n.dot(s.ng) < rl(0.0) { s.n } else { n };
+        let n = clamp_shading_normal(n, s.ng, d.neg());
+        let mut contact_ao = rl(1.0);
+        if bounce == 0 && s.on.0 < STRAND && m.lam == 0 && m.transmission <= rl(0.1) && !(raw.double_sided && raw.sss > rl(0.0)) && hit_alpha >= rl(0.99) {
+            let u0 = rng.f();
+            let mut occ = rl(0.0);
+            let ao_n = s.ng.lerp(n, rl(0.25)).norm_in();
+            let ao_o = s.p.add(s.ng.mul(fmax(eps * 2.0, rl(0.005))));
+            for k in 0usize..4usize {
+                let ao_d = contact_ao_ray_dir(ao_n, k, u0);
+                if ao_d.dot(s.ng) <= rl(0.04) {
+                    continue;
+                }
+                if let Some((t, _)) = intersect_scene(c, ao_o, ao_d, rl(CONTACT_AO_RMAX), st) {
+                    occ += contact_ao_falloff(t);
+                }
+            }
+            contact_ao = clamp(1.0 - clamp(occ * 0.5, rl(0.0), rl(1.0)) * CONTACT_AO_STRENGTH, rl(0.0), rl(1.0));
+        }
+        let total_ao = hit_ao * contact_ao;
+        if total_ao < rl(0.999) {
+            m.base = m.base.hadamard(ao_multibounce_jimenez(total_ao, m.base));
+        }
         if raw.fx.z > rl(0.0) && bounce < 2 {
             // Dirt settles where the surface is hemmed in: one short occlusion ray (half the
             // part's half-height, 5 mm to 20 cm) darkens and dulls crevices and corners.

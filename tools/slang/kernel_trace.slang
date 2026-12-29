@@ -1,6 +1,7 @@
 // Bob canonical path-tracing compute kernel (trace_pixels) — Metal MSL + Vulkan SPIR-V.
 import shared;
 import random;
+import brdf_phys;
 import bsdf;
 import materials;
 import lights;
@@ -115,12 +116,12 @@ bool path_shade(Config c, inout Path path, inout Hit s, inout Rng rng) {
     uint most = c.frame.w;
     PomInfo pom = empty_pom();
     Mat m = material_at(vertices, attrs, edges, info, pixels, raw, s.p, n, s.tri, path.d, fp, path.travel * c.params.z, pom, s.ao);
-    m.base *= s.vcol * s.ao;
+    m.base *= s.vcol;
     if (path.blur > 0.0f && m.transmission <= 0.0f) {
         m.rough = max(m.rough, path.blur);
         m.cc_a = max(m.cc_a, path.blur * path.blur);
     }
-    if (dot(n, s.ng) < 0.0f) n = s.n;
+    n = clamp_shading_normal(n, s.ng, -path.d);
     float eps = epsilon_at(s.p);
     uint cutoff_u8 = (raw.images.w >> 8u) & 255u;
     bool discard_hit = cutoff_u8 > 0u
@@ -130,6 +131,28 @@ bool path_shade(Config c, inout Path path, inout Hit s, inout Rng rng) {
         if (++path.passes > 64u) return false;
         path.seg = max(s.t + eps, asfloat(asuint(s.t) + 1u));
         return true;
+    }
+    bool ds = (raw.images.w & 4u) != 0u;
+    bool thin_sss = ds && raw.fx.w > 0.0f;
+    float contact_ao = 1.0f;
+    if (path.bounce == 0u && !m.lam && m.transmission <= 0.1f && !thin_sss && m.alpha >= 0.99f) {
+        float phi0 = rng.f() * (2.0f * PI);
+        float occ = 0.0f;
+        float3 ao_n = unit(lerp(s.ng, n, 0.25f));
+        float3 ao_o = s.p + s.ng * max(eps * 2.0f, 0.005f);
+        for (uint k = 0u; k < CONTACT_AO_RAYS; ++k) {
+            float3 ao_d = contact_ao_ray_dir(ao_n, k, phi0);
+            if (dot(ao_d, s.ng) <= 0.04f) continue;
+            Hit ao_hit;
+            if (surface(c, vertices, attrs, edges, materials, geometry, ao_o, ao_d, CONTACT_AO_RMAX, ao_hit)) {
+                occ += contact_ao_falloff(ao_hit.t, CONTACT_AO_RMIN, CONTACT_AO_RMAX);
+            }
+        }
+        contact_ao = contact_ao_resolve(occ, CONTACT_AO_RAYS, CONTACT_AO_STRENGTH);
+    }
+    float total_ao = s.ao * contact_ao;
+    if (total_ao < 0.999f) {
+        m.base *= ao_multibounce_jimenez(total_ao, m.base);
     }
     if (raw.fx.z > 0.0f && path.bounce < 2u) {
         float r = clamp(raw.tex.w * 0.5f, 0.005f, 0.2f);
@@ -146,7 +169,6 @@ bool path_shade(Config c, inout Path path, inout Hit s, inout Rng rng) {
         path.normal = n;
         path.guide = false;
     }
-    bool ds = (raw.images.w & 4u) != 0u;
     if (max3(m.emit) > 0.0f && (s.front || ds) && !counted) {
         float w = 1.0f;
         if (path.pdf > 0.0f && c.params.w > 0.0f) {
@@ -213,7 +235,6 @@ bool path_shade(Config c, inout Path path, inout Hit s, inout Rng rng) {
     }
 
     if (path.guide) path.tint *= lerp(float3(m.f0), m.base, m.metallic);
-    bool thin_sss = ds && raw.fx.w > 0.0f;
     float trans_w = 0.0f;
     float3 trans_tint = float3(0.0f);
     if (thin_sss) {

@@ -18,7 +18,7 @@ def _rs_clip(rx, ry, rz, d, cx=0.0, cy=0.0, cz=0.0, span=6.0) = (
 # Single cleaved sedimentary stratum slab: 4 asymmetric planar cleavage cuts (gently dipping top bedding
 # plane + oblique front wall + diagonal corner spall + opposing tapered flank) -> crisp bevel + ridged micro-relief.
 def _rs_slab(wx, wy, wz, dip_x, dip_y, yaw, sd, sc=1.0,
-             _b=max(0.008 * sc, min(min(wx, wy), wz) * 0.055),
+             _b=max(0.012 * sc, min(min(wx, wy), wz) * 0.065),
              _s=max(wx, max(wy, wz)) * 4.0) = (
   box(wx, wy, wz, z0=0)
     # 1. Planar bedding-plane top cleavage (subtle natural dip 6-16 deg, preserves horizontal strata shelf)
@@ -58,8 +58,8 @@ def _rs_slab(wx, wy, wz, dip_x, dip_y, yaw, sd, sc=1.0,
     | bevel(all, _b, segs=1)
     | subdivide(levels=1, smooth=false)
     | unwrap(38, 0.003)
-    | displace("ridged", amp=0.012 * sc, scale=4.5 / max(sc, 0.1), seed=sd + 19, octaves=3)
-    | displace("noise", amp=0.005 * sc, scale=11.5 / max(sc, 0.1), seed=sd + 73, octaves=2)
+    | displace("ridged", amp=0.006 * sc, scale=4.5 / max(sc, 0.1), seed=sd + 19, octaves=3)
+    | displace("noise", amp=0.0025 * sc, scale=11.5 / max(sc, 0.1), seed=sd + 73, octaves=2)
     | smooth(22)
 )
 
