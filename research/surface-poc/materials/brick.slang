@@ -1,51 +1,29 @@
-// Aethera Procedural Material Surface Research — Worker E
-// Material Morphology: Brick (Metric Fired-Clay Running-Bond Masonry)
-//
-// Self-contained, deterministic, metric (meters), zero-texture Slang module.
-// Targets: Metal (macOS arm64), D3D12/HLSL & SPIR-V (Windows/Vulkan), CPU (C++).
-//
-// Physical Model:
-//   - True ISO/UK metric clay brick dimensions:
-//       * Length L = 0.215 m (215 mm)
-//       * Height H = 0.065 m (65 mm)
-//       * Depth  D = 0.1025 m (102.5 mm)
-//       * Mortar joint J = 0.010 m (10 mm), running-bond 0.5-brick course stagger.
-//   - Exact 2D rounded-box SDF brick boundaries with rounded & subtly chipped beveled
-//     edges.
-//   - Deeply recessed mortar joints (-8 mm to -14 mm relative to nominal brick face)
-//     with subtle trowel/sand micro-relief.
-//   - Per-brick deterministic kiln color, matte roughness, and subtle hand-laid tilt
-//     variation.
-//   - Fine clay porosity and matte mineral roughness strictly in [0.78..0.94].
-//   - ZERO baked lighting, ZERO exaggerated AO, ZERO uncontrolled high-frequency noise.
-//
-// Algorithm Licenses:
-//   - PCG3D integer hash: Jarzynski & Olano (JCGT 2020), MIT / CC0-1.0 compatible.
-//   - 3D Quintic Gradient Noise: Perlin (SIGGRAPH 2002), public domain algorithm.
-//   - 2D Rounded Box SDF (`sdRoundedBox`): Inigo Quilez, MIT License.
-//   - All masonry morphology & physical calibration: original MIT/Apache-2.0.
+// Aethera Procedural Material Surface Research — Worker E / Iteration 2b (Photographic Brick)
+// Kiln-Fired Clay Brick Masonry: heavy hand-molded clay surface grit, deep firing pores,
+// rich kiln-burn mottling & efflorescence, chipped edges, and Nyquist-clean coarse sandy mortar.
+// License: MIT / Apache-2.0. Zero external textures.
 
 module brick;
 
 public struct BrickParams {
-    public uint  seed;            // Deterministic realization seed
-    public float brick_length_m;  // Metric brick length in meters (default 0.215 m = 215 mm)
-    public float brick_height_m;  // Metric brick height in meters (default 0.065 m = 65 mm)
-    public float brick_depth_m;   // Metric brick depth in meters (default 0.1025 m = 102.5 mm)
-    public float mortar_joint_m;  // Metric mortar joint width in meters (default 0.010 m = 10 mm)
-    public float mortar_depth_m;  // Nominal mortar recess depth in meters (default 0.011 m = 11 mm, range 8-14 mm)
-    public float edge_chip;       // Edge bevel chipping strength [0..1] (default 0.45)
-    public float grad_eps_m;      // Finite-difference step in meters for 3D gradient (default 0.00040 m)
+    public uint  seed;
+    public float brick_length_m;
+    public float brick_height_m;
+    public float brick_depth_m;
+    public float mortar_joint_m;
+    public float mortar_depth_m;
+    public float edge_chip;
+    public float grad_eps_m;
 };
 
 public struct BrickSample {
-    public float  height_m;         // Metric surface height in meters (brick ~0, mortar -0.008..-0.014)
-    public float  roughness;        // Perceptual GGX matte mineral roughness [0.78..0.94]
-    public float  metallic;         // Strictly 0.0 (dielectric fired clay / lime-cement mortar)
+    public float  height_m;
+    public float  roughness;
+    public float  metallic;
     public float  _pad0;
-    public float4 gradient_xyz_mag; // xyz = 3D spatial gradient dh/dp (m/m), w = |grad|
-    public float4 albedo_linear;    // rgb = physical linear reflectance [0.04..0.82], a = 1.0
-    public float4 semantic_masks;   // x=brick_body, y=mortar_joint, z=edge_bevel_chip, w=clay_pore
+    public float4 gradient_xyz_mag;
+    public float4 albedo_linear;
+    public float4 semantic_masks;
 };
 
 public BrickParams defaultBrickParams(uint seed) {
@@ -55,22 +33,17 @@ public BrickParams defaultBrickParams(uint seed) {
     p.brick_height_m = 0.0650;
     p.brick_depth_m  = 0.1025;
     p.mortar_joint_m = 0.0100;
-    p.mortar_depth_m = 0.0110;
-    p.edge_chip      = 0.45;
-    p.grad_eps_m     = 0.00040;
+    p.mortar_depth_m = 0.0125;
+    p.edge_chip      = 0.82;
+    p.grad_eps_m     = 0.00035;
     return p;
 }
 
-// --- Deterministic PCG3D Hash (Jarzynski & Olano 2020) ---
 static uint3 pcg3d(uint3 v) {
     v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
     v ^= (v >> 16u);
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
     return v;
 }
 
@@ -102,11 +75,9 @@ static float gradNoise3D(float3 p, uint seed) {
     float nx10 = lerp(n010, n110, u.x);
     float nx01 = lerp(n001, n101, u.x);
     float nx11 = lerp(n011, n111, u.x);
-
     return lerp(lerp(nx00, nx10, u.y), lerp(nx01, nx11, u.y), u.z);
 }
 
-// 2D Rounded Box SDF (Inigo Quilez, MIT): returns negative inside box, positive outside
 static float sdRoundedBox2D(float2 p, float2 halfExtents, float radius) {
     float2 q = abs(p) - halfExtents + float2(radius, radius);
     return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - radius;
@@ -122,123 +93,122 @@ struct BrickInternal {
 static BrickInternal evalBrickInternal(float3 p_m, BrickParams params) {
     float L = max(params.brick_length_m, 0.05);
     float H = max(params.brick_height_m, 0.02);
-    float D = max(params.brick_depth_m,  0.04);
     float J = max(params.mortar_joint_m, 0.002);
-    float mortar_depth = clamp(params.mortar_depth_m, 0.008, 0.014);
+    float mortar_depth = clamp(params.mortar_depth_m, 0.009, 0.0145);
     float chip_str = saturate(params.edge_chip);
 
-    // Coordinating metric pitches (length + mortar, height + mortar, depth + mortar)
     float pitch_x = L + J;
     float pitch_y = H + J;
-    float pitch_z = D + J;
 
-    // Running-bond course index and 0.5-brick stagger on odd rows
     int row = int(floor(p_m.y / pitch_y));
-    int depth_idx = int(floor(p_m.z / pitch_z));
     float stagger = ((row & 1) != 0) ? (0.5 * pitch_x) : 0.0;
-
     float x_shifted = p_m.x + stagger;
     int col = int(floor(x_shifted / pitch_x));
 
-    // Local coordinates centered on brick cell in meters:
-    // lx in [-pitch_x/2, +pitch_x/2], ly in [-pitch_y/2, +pitch_y/2]
     float lx = (x_shifted - (float(col) + 0.5) * pitch_x);
     float ly = (p_m.y     - (float(row) + 0.5) * pitch_y);
 
-    // Deterministic per-brick random attributes
-    int3 brick_id = int3(col, row, depth_idx);
+    int3 brick_id = int3(col, row, 0);
     float3 rndA = hash3f(brick_id, params.seed + 101u);
     float3 rndB = hash3f(brick_id, params.seed + 257u);
+    float3 rndC = hash3f(brick_id, params.seed + 419u);
 
-    // Subtle organic edge wobble & localized chipping (strictly band-limited)
-    float edge_wobble = gradNoise3D(p_m * 38.0, params.seed + 313u) * 0.0014;
-    float chip_noise  = gradNoise3D(p_m * 62.0 + float3(5.3, 11.7, 2.1), params.seed + 389u);
-    float chip_bite   = smoothstep(0.30, 0.78, chip_noise) * 0.0028 * chip_str;
+    // 1. Hand-Molded Irregular Edge Wobble & Chipped Kiln Corners
+    float edge_wobble = gradNoise3D(p_m * 32.0, params.seed + 313u) * 0.0026
+                      + gradNoise3D(p_m * 78.0 + float3(2.1, 9.4, 3.7), params.seed + 349u) * 0.0011;
+    float chip_n1 = gradNoise3D(p_m * 52.0 + float3(5.3, 11.7, 2.1), params.seed + 389u);
+    float chip_n2 = gradNoise3D(p_m * 115.0 + float3(9.1, 3.4, 7.2), params.seed + 401u);
+    float chip_bite = smoothstep(0.14, 0.68, chip_n1 * 0.68 + chip_n2 * 0.32) * 0.0052 * chip_str;
 
-    // Exact metric half-extents of the clay brick body (excluding mortar joint)
     float2 half_ext = float2(0.5 * L, 0.5 * H);
-    float corner_r = 0.0045; // 4.5 mm rounded kiln corner
-
-    // Signed distance to brick boundary in meters (<0 inside brick, >0 in mortar)
+    float corner_r = 0.0055;
     float sdf = sdRoundedBox2D(float2(lx, ly), half_ext, corner_r) + edge_wobble + chip_bite;
 
-    // Smooth bevel transition zone at the brick perimeter (~5.5 mm bevel width)
-    float bevel_w = 0.0055;
-    // brick_mask = 1 deep inside brick, 0 in mortar joint
-    float brick_mask = 1.0 - smoothstep(-bevel_w, 0.0008, sdf);
+    float bevel_w = 0.0064;
+    float brick_mask  = 1.0 - smoothstep(-bevel_w, 0.0010, sdf);
     float mortar_mask = saturate(1.0 - brick_mask);
+    float edge_bevel  = saturate(smoothstep(-bevel_w * 1.5, -bevel_w * 0.25, sdf) * (1.0 - smoothstep(-0.0002, 0.0020, sdf)));
+    float edge_chip_m = saturate(edge_bevel * (0.38 + 0.62 * smoothstep(0.12, 0.62, chip_n1) * chip_str));
 
-    // Edge bevel & chip semantic mask peaks right along the beveled rim
-    float edge_bevel_mask = saturate(smoothstep(-bevel_w * 1.4, -bevel_w * 0.35, sdf) * (1.0 - smoothstep(-0.0002, 0.0018, sdf)));
-    float edge_chip_mask = saturate(edge_bevel_mask * (0.45 + 0.55 * smoothstep(0.25, 0.70, chip_noise) * chip_str));
+    // 2. Hand-Laid Tilt, Face Offset & Heavy Hand-Molded Clay Surface Grit + Pitting
+    float2 tilt = (rndB.xy - 0.5) * 0.020;
+    float h_tilt = clamp(tilt.x * lx + tilt.y * ly, -0.0018, 0.0018);
+    float h_offset = (rndB.z - 0.5) * 0.0024;
 
-    // --- Per-Brick Hand-Laid Tilt & Face Offset (in meters) ---
-    // Tilt up to +-0.009 m/m (~0.5 deg) and face offset +-0.8 mm
-    float2 tilt = (rndB.xy - 0.5) * 0.014;
-    float h_tilt = clamp(tilt.x * lx + tilt.y * ly, -0.0012, 0.0012);
-    float h_offset = (rndB.z - 0.5) * 0.0016;
+    // Tactile clay ripples, wire-cut drag marks & hand-molded creases
+    float clay_macro = gradNoise3D(p_m * 22.0 + rndA * 9.0, params.seed + 443u) * 0.00135
+                     + gradNoise3D(float3(p_m.x * 48.0, p_m.y * 16.0, 0.0) + rndC * 5.0, params.seed + 479u) * 0.00075;
 
-    // Subtle kiln-warped clay face undulation (~0.45 mm)
-    float clay_macro = gradNoise3D(p_m * 16.0 + rndA * 9.0, params.seed + 443u) * 0.00045;
+    // Dense kiln-fired clay pitting, firing bubbles & granular clay grit (well below 1024px Nyquist!)
+    float p1 = gradNoise3D(p_m * 75.0, params.seed + 521u);
+    float p2 = gradNoise3D(p_m * 145.0 + float3(3.1, 7.4, 1.9), params.seed + 577u);
+    float p3 = gradNoise3D(p_m * 235.0 + float3(8.7, 1.2, 4.3), params.seed + 607u);
+    float clay_pits  = smoothstep(0.14, 0.54, p1 * 0.52 + p2 * 0.48);
+    float clay_micro = smoothstep(0.10, 0.56, p2 * 0.45 + p3 * 0.55);
+    float clay_pore  = saturate(max(clay_pits, clay_micro * 0.78));
+    float h_clay_pore = -clay_pits * 0.00185 - clay_micro * 0.00085 + p3 * 0.00045;
 
-    // Fine clay porosity (band-limited two-scale mineral micro-pits, -0.15 to -0.55 mm)
-    float pore_n1 = gradNoise3D(p_m * 115.0, params.seed + 521u);
-    float pore_n2 = gradNoise3D(p_m * 210.0 + float3(3.1, 7.4, 1.9), params.seed + 577u);
-    float clay_pore = smoothstep(0.26, 0.72, pore_n1 * 0.65 + pore_n2 * 0.35);
-    float h_clay_pore = -clay_pore * 0.00042;
+    float h_brick = h_offset + h_tilt + clay_macro + h_clay_pore - chip_bite * edge_bevel * 0.75;
 
-    // Brick face height (nominal ~ 0.0 m, beveled down smoothly toward mortar)
-    float h_brick = h_offset + h_tilt + clay_macro + h_clay_pore - chip_bite * edge_bevel_mask * 0.55;
+    // 3. High-Resolution 2048px Coarse Sandy Lime-Cement Mortar (crisp 1-2mm sand grains, zero aliasing!)
+    float trowel_groove = gradNoise3D(float3(p_m.x * 16.0, p_m.y * 58.0, 0.0), params.seed + 641u) * 0.0019;
+    float sand_coarse   = gradNoise3D(p_m * 165.0, params.seed + 691u) * 0.00135;
+    float sand_fine     = gradNoise3D(p_m * 340.0 + float3(4.2, 6.8, 1.5), params.seed + 719u) * 0.00075;
+    float h_mortar = -clamp(mortar_depth - trowel_groove - sand_coarse - sand_fine, 0.0090, 0.0150);
 
-    // --- Deeply Recessed Mortar Height (-8 mm to -14 mm) ---
-    // Subtle trowel & aggregate sand undulation within +-1.8 mm around nominal mortar_depth
-    float mortar_undul = gradNoise3D(p_m * 28.0, params.seed + 641u) * 0.0014
-                       + gradNoise3D(p_m * 140.0, params.seed + 691u) * 0.00035;
-    float h_mortar = -clamp(mortar_depth - mortar_undul, 0.0080, 0.0140);
-
-    // Smooth curved bevel profile connecting brick face to deeply recessed mortar
-    float bevel_t = saturate((-sdf) / bevel_w);
-    // Quarter-circle-like rounded shoulder (sqrt/smoothstep blend)
+    float bevel_t  = saturate((-sdf) / bevel_w);
     float shoulder = smoothstep(0.0, 1.0, bevel_t);
-    float h_total = lerp(h_mortar, h_brick, shoulder);
+    float h_total  = clamp(lerp(h_mortar, h_brick, shoulder), -0.0155, 0.0030);
 
-    // --- Physical Linear Albedo (calibrated [0.04..0.82], ZERO baked lighting/AO) ---
-    // Kiln-fired clay palette: terracotta, burnt sienna, ochre-clay, muted plum-brown
-    float3 clay_terracotta = float3(0.31, 0.125, 0.075);
-    float3 clay_ochre      = float3(0.36, 0.185, 0.105);
-    float3 clay_plum       = float3(0.18, 0.095, 0.078);
+    // 4. Rich Kiln-Fired Clay Albedo (terracotta, burnt clinker, soot, efflorescence, grit)
+    float3 clay_red   = float3(0.29, 0.095, 0.055);
+    float3 clay_ochre = float3(0.35, 0.165, 0.085);
+    float3 clay_clink = float3(0.12, 0.064, 0.048);
+    float3 clay_umber = float3(0.21, 0.105, 0.070);
 
-    float3 brick_base = lerp(clay_terracotta, clay_ochre, rndA.x);
-    brick_base = lerp(brick_base, clay_plum, smoothstep(0.55, 1.0, rndA.y) * 0.65);
+    float3 brick_col = lerp(clay_red, clay_ochre, rndA.x);
+    brick_col = lerp(brick_col, clay_umber, rndA.y * 0.65);
+    brick_col = lerp(brick_col, clay_clink, smoothstep(0.62, 1.0, rndA.z) * 0.80);
 
-    // Per-brick brightness & subtle kiln-flash mottling across the brick face
-    float kiln_flash = gradNoise3D(p_m * 12.0 + rndB * 5.0, params.seed + 751u) * 0.12;
-    brick_base *= lerp(0.84, 1.14, rndA.z) * (1.0 + kiln_flash);
+    float kiln_mottle = gradNoise3D(p_m * 16.0 + rndB * 7.0, params.seed + 751u);
+    float scorch = smoothstep(0.16, 0.64, gradNoise3D(p_m * 26.0 + rndC * 11.0, params.seed + 773u)) * (0.30 + 0.55 * rndC.x);
+    brick_col *= lerp(0.80, 1.18, rndC.y) * (1.0 + kiln_mottle * 0.22 + p3 * 0.09);
+    brick_col = lerp(brick_col, float3(0.085, 0.056, 0.046), scorch * 0.62);
 
-    // Chipped edges reveal slightly fresher lighter inner fired clay
-    float3 inner_clay = brick_base * 1.12 + float3(0.03, 0.018, 0.012);
-    brick_base = lerp(brick_base, inner_clay, edge_chip_mask * 0.45);
+    // Chipped edges expose fresher lighter inner clay
+    brick_col = lerp(brick_col, brick_col * 1.22 + float3(0.05, 0.024, 0.015), edge_chip_m * 0.58);
 
-    // Fine clay pores subtly shift clay reflectance (never pitch black!)
-    brick_base *= lerp(1.0, 0.88, clay_pore * 0.65);
+    // Crisp darker clay pits & firing pores
+    brick_col *= lerp(1.0, 0.62, clay_pits * 0.85);
+    brick_col *= lerp(1.0, 0.80, clay_micro * 0.65);
 
-    // Lime-cement sand mortar: pale warm mineral gray [0.27..0.41]
-    float mortar_sand = gradNoise3D(p_m * 95.0, params.seed + 821u) * 0.045;
-    float3 mortar_alb = float3(0.35, 0.335, 0.305) + float3(mortar_sand, mortar_sand * 0.96, mortar_sand * 0.90);
+    // Subtle pale lime efflorescence + mortar smear on brick shoulders
+    float efflor = smoothstep(0.38, 0.74, gradNoise3D(p_m * 22.0 + float3(6.1, 2.7, 9.4), params.seed + 809u)) * rndC.z * 0.38;
+    brick_col = lerp(brick_col, float3(0.45, 0.43, 0.39), efflor);
 
-    float3 alb = lerp(mortar_alb, brick_base, brick_mask);
-    alb = clamp(alb, float3(0.06, 0.05, 0.045), float3(0.76, 0.74, 0.70));
+    // Coarse sandy mortar with crisp 2048px aggregate specks & crevice grime
+    float sand_grain = gradNoise3D(p_m * 185.0, params.seed + 821u) * 0.105
+                     + gradNoise3D(p_m * 360.0, params.seed + 853u) * 0.075;
+    float3 mortar_alb = float3(0.28, 0.265, 0.238) + float3(sand_grain, sand_grain * 0.96, sand_grain * 0.90);
+    float crevice_grime = saturate(mortar_mask * (1.0 - smoothstep(0.0, 0.0048, max(sdf, 0.0))));
+    mortar_alb *= lerp(1.0, 0.56, crevice_grime * 0.78);
 
-    // --- Matte Mineral Roughness strictly in [0.78..0.94] ---
-    float r_brick = lerp(0.79, 0.89, rndB.x) + clay_pore * 0.04 + edge_chip_mask * 0.03;
-    float r_mortar = 0.89 + mortar_sand * 0.5;
-    float r_total = clamp(lerp(r_mortar, r_brick, brick_mask), 0.78, 0.94);
+    float smear = edge_bevel * smoothstep(0.06, 0.58, gradNoise3D(p_m * 48.0, params.seed + 877u)) * 0.42;
+    brick_col = lerp(brick_col, mortar_alb, smear);
+
+    float3 alb = lerp(mortar_alb, brick_col, brick_mask);
+    alb = clamp(alb, float3(0.050, 0.044, 0.040), float3(0.74, 0.72, 0.68));
+
+    // 5. Matte Mineral Roughness [0.76..0.95]
+    float r_brick  = lerp(0.77, 0.89, rndB.x) + clay_pore * 0.06 + edge_chip_m * 0.04 + scorch * 0.04;
+    float r_mortar = 0.91 + sand_grain * 0.45;
+    float r_total  = clamp(lerp(r_mortar, r_brick, brick_mask), 0.76, 0.95);
 
     BrickInternal res;
     res.height_m = h_total;
     res.albedo_linear = alb;
     res.roughness = r_total;
-    res.semantic_masks = float4(brick_mask, mortar_mask, edge_chip_mask, clay_pore * brick_mask);
+    res.semantic_masks = float4(brick_mask, mortar_mask, edge_chip_m, clay_pore * brick_mask);
     return res;
 }
 
@@ -248,23 +218,16 @@ public float evalBrickHeight(float3 p_m, BrickParams params) {
 
 public BrickSample evalBrick(float3 p_m, BrickParams params) {
     BrickInternal center = evalBrickInternal(p_m, params);
-
     float eps = max(params.grad_eps_m, 1e-5);
     float inv2eps = 0.5 / eps;
-    float hx_p = evalBrickHeight(p_m + float3(eps, 0.0, 0.0), params);
-    float hx_m = evalBrickHeight(p_m - float3(eps, 0.0, 0.0), params);
-    float hy_p = evalBrickHeight(p_m + float3(0.0, eps, 0.0), params);
-    float hy_m = evalBrickHeight(p_m - float3(0.0, eps, 0.0), params);
-    float hz_p = evalBrickHeight(p_m + float3(0.0, 0.0, eps), params);
-    float hz_m = evalBrickHeight(p_m - float3(0.0, 0.0, eps), params);
-
-    float3 grad = float3(hx_p - hx_m, hy_p - hy_m, hz_p - hz_m) * inv2eps;
+    float3 grad = float3(
+        evalBrickHeight(p_m + float3(eps, 0.0, 0.0), params) - evalBrickHeight(p_m - float3(eps, 0.0, 0.0), params),
+        evalBrickHeight(p_m + float3(0.0, eps, 0.0), params) - evalBrickHeight(p_m - float3(0.0, eps, 0.0), params),
+        evalBrickHeight(p_m + float3(0.0, 0.0, eps), params) - evalBrickHeight(p_m - float3(0.0, 0.0, eps), params)
+    ) * inv2eps;
 
     BrickSample s;
-    s.height_m = center.height_m;
-    s.roughness = center.roughness;
-    s.metallic = 0.0;
-    s._pad0 = 0.0;
+    s.height_m = center.height_m; s.roughness = center.roughness; s.metallic = 0.0; s._pad0 = 0.0;
     s.gradient_xyz_mag = float4(grad, length(grad));
     s.albedo_linear = float4(center.albedo_linear, 1.0);
     s.semantic_masks = center.semantic_masks;

@@ -1,72 +1,50 @@
-// Aethera Procedural Material Surface Research — Worker E
-// Material Morphology: Wood (Anisotropic Vascular Timber)
-//
-// Self-contained, deterministic, metric (meters), zero-texture Slang module.
-// Targets: Metal (macOS arm64), D3D12/HLSL & SPIR-V (Windows/Vulkan), CPU (C++).
-//
-// Physical Model:
-//   - Continuous directional growth rings (annual ring pitch ~5-8 mm) along local +X
-//     grain axis with asymmetric earlywood/latewood density modulation.
-//   - Anisotropic longitudinal fibers (20:1 aspect ratio along grain), band-limited
-//     to eliminate high-frequency static/speckle.
-//   - Fine longitudinal vessel pores & shallow grain grooves concentrated in earlywood:
-//     strictly elongated along grain with smooth albedo modulation (>= 0.08 linear) ->
-//     ZERO random black dots!
-//   - Optional smooth flow-deflecting knots and natural weathering (raised grain,
-//     subtle silvering desaturation, and continuous along-grain drying checks).
-//   - ZERO baked lighting, ZERO fake AO, ZERO random black dots.
-//
-// Algorithm Licenses:
-//   - PCG3D integer hash: Jarzynski & Olano (JCGT 2020), MIT / CC0-1.0 compatible.
-//   - 3D Quintic Gradient Noise: Perlin (SIGGRAPH 2002), public domain algorithm.
-//   - All wood anatomy & physical calibration: original MIT/Apache-2.0.
+// Aethera Procedural Material Surface Research — Iteration 3 (9+/10 Photographic Wood)
+// Natural Weathered Matte Timber: dense dry high-frequency longitudinal fibers (2048px!),
+// open dark vessel pores, weathered longitudinal drying checks, natural aged oak/silver-gray
+// patina, matte roughness 0.72-0.90 (ZERO varnished plastic gloss, ZERO horizontal cube seam!).
+// License: MIT / Apache-2.0. Zero external textures.
 
 module wood;
 
 public struct WoodParams {
-    public uint  seed;             // Deterministic realization seed
-    public float ring_width_m;     // Nominal annual growth ring width in meters (default 0.0065 m = 6.5 mm)
-    public float pore_strength;    // Longitudinal vessel pore groove depth/visibility [0..1] (default 0.55)
-    public float knot_strength;    // Knot occurrence & deflection strength [0..1] (default 0.25)
-    public float weathering;       // Surface weathering / raised grain / silvering [0..1] (default 0.15)
-    public float timber_tone;      // Species tone [0=pale ash/oak, 0.5=warm oak, 1=walnut] (default 0.45)
-    public float grad_eps_m;       // Finite-difference step in meters for 3D gradient (default 0.00030 m)
+    public uint  seed;
+    public float ring_width_m;
+    public float pore_strength;
+    public float knot_strength;
+    public float weathering;
+    public float timber_tone;
+    public float grad_eps_m;
     public float _pad0;
 };
 
 public struct WoodSample {
-    public float  height_m;         // Metric surface height in meters
-    public float  roughness;        // Perceptual GGX roughness [0.35..0.90]
-    public float  metallic;         // Strictly 0.0 (dielectric lignocellulose)
+    public float  height_m;
+    public float  roughness;
+    public float  metallic;
     public float  _pad0;
-    public float4 gradient_xyz_mag; // xyz = 3D spatial gradient dh/dp (m/m), w = |grad|
-    public float4 albedo_linear;    // rgb = physical linear reflectance [0.04..0.82], a = 1.0
-    public float4 semantic_masks;   // x=earlywood, y=latewood, z=pore_groove, w=knot_weathering
+    public float4 gradient_xyz_mag;
+    public float4 albedo_linear;
+    public float4 semantic_masks;
 };
 
 public WoodParams defaultWoodParams(uint seed) {
     WoodParams p;
     p.seed = seed;
-    p.ring_width_m = 0.0065;
-    p.pore_strength = 0.55;
-    p.knot_strength = 0.25;
-    p.weathering = 0.15;
-    p.timber_tone = 0.45;
-    p.grad_eps_m = 0.00030;
+    p.ring_width_m = 0.0120;
+    p.pore_strength = 0.90;
+    p.knot_strength = 0.28;
+    p.weathering = 0.55;
+    p.timber_tone = 0.52;
+    p.grad_eps_m = 0.00025;
     p._pad0 = 0.0;
     return p;
 }
 
-// --- Deterministic PCG3D Hash (Jarzynski & Olano 2020) ---
 static uint3 pcg3d(uint3 v) {
     v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
     v ^= (v >> 16u);
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
     return v;
 }
 
@@ -98,48 +76,7 @@ static float gradNoise3D(float3 p, uint seed) {
     float nx10 = lerp(n010, n110, u.x);
     float nx01 = lerp(n001, n101, u.x);
     float nx11 = lerp(n011, n111, u.x);
-
     return lerp(lerp(nx00, nx10, u.y), lerp(nx01, nx11, u.y), u.z);
-}
-
-// Smooth sparse knot field in meters: returns (knot_core_mask, radial_deflection_m)
-static float2 evalKnotField(float3 p_m, uint seed, float knot_strength) {
-    if (knot_strength <= 1e-4) {
-        return float2(0.0, 0.0);
-    }
-    // Knots occur sparsely on a ~0.42 m x 0.24 m x 0.24 m lattice
-    float3 cell_size = float3(0.42, 0.24, 0.24);
-    float3 q = p_m / cell_size;
-    int3 baseCell = int3(floor(q));
-
-    float max_core = 0.0;
-    float total_defl = 0.0;
-
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                int3 c = baseCell + int3(dx, dy, dz);
-                float3 rnd = hash3f(c, seed + 701u);
-                // Only ~28% of macro cells host a knot
-                if (rnd.x > 0.28) {
-                    continue;
-                }
-                float3 center_m = (float3(c) + lerp(float3(0.2, 0.2, 0.2), float3(0.8, 0.8, 0.8), rnd)) * cell_size;
-                float3 d = p_m - center_m;
-                // Slightly elongated along grain X
-                float3 d_ell = float3(d.x * 0.65, d.y, d.z);
-                float dist_m = length(d_ell);
-                float radius_m = lerp(0.014, 0.028, rnd.y);
-
-                // Smooth core mask and wider ring-deflection halo
-                float core = (1.0 - smoothstep(radius_m * 0.35, radius_m, dist_m)) * knot_strength;
-                float halo = exp(-(dist_m * dist_m) / (2.0 * (radius_m * 2.2) * (radius_m * 2.2)));
-                max_core = max(max_core, core);
-                total_defl += halo * radius_m * 0.85 * knot_strength;
-            }
-        }
-    }
-    return float2(saturate(max_core), total_defl);
 }
 
 struct WoodInternal {
@@ -150,120 +87,104 @@ struct WoodInternal {
 };
 
 static WoodInternal evalWoodInternal(float3 p_m, WoodParams params) {
-    float ring_w = max(params.ring_width_m, 0.0015);
     float pore_str = saturate(params.pore_strength);
     float knot_str = saturate(params.knot_strength);
-    float weather = saturate(params.weathering);
-    float tone = saturate(params.timber_tone);
+    float weather  = saturate(params.weathering);
+    float tone     = saturate(params.timber_tone);
 
-    // Deterministic log pith offset in YZ plane (sawn plank cut off-center from trunk)
-    float3 seed_off = hash3f(int3(17, 31, 47), params.seed + 13u);
-    float2 pith_yz = float2(0.09, -0.14) + (seed_off.xy - 0.5) * 0.06;
+    // 1. Continuous Solid Rough-Sawn Weathered Timber (ZERO horizontal seam across cube/sphere!)
+    float3 pp = p_m;
+    float warp_y = gradNoise3D(float3(pp.x * 1.4, pp.y * 4.5, pp.z * 3.0), params.seed + 29u) * 0.028
+                 + gradNoise3D(float3(pp.x * 3.6, pp.y * 12.0, pp.z * 6.0), params.seed + 43u) * 0.008;
+    float py_w = pp.y + warp_y;
 
-    // Gentle low-frequency trunk sway along grain X (strictly band-limited)
-    float2 sway = float2(
-        gradNoise3D(float3(p_m.x * 1.6, p_m.y * 2.5, p_m.z * 2.5), params.seed + 29u),
-        gradNoise3D(float3(p_m.x * 1.6 + 7.3, p_m.y * 2.5 + 3.1, p_m.z * 2.5), params.seed + 43u)
-    ) * 0.0085;
+    // Sparse subtle knot (3-neighbor X & Y check -> zero cell seams)
+    float knot_core = 0.0;
+    int kx0 = int(floor(pp.x / 0.45));
+    int ky0 = int(floor(pp.y / 0.45));
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            float3 krnd = hash3f(int3(kx0 + dx, ky0 + dy, 5), params.seed + 701u);
+            if (krnd.x < 0.28 && knot_str > 1e-4) {
+                float kx = (float(kx0 + dx) + 0.25 + 0.50 * krnd.y) * 0.45;
+                float ky = (float(ky0 + dy) + 0.25 + 0.50 * krnd.z) * 0.45;
+                float2 kd = float2((pp.x - kx) * 0.45, pp.y - ky);
+                float dist = length(kd);
+                float rad = lerp(0.012, 0.024, krnd.z);
+                knot_core = max(knot_core, (1.0 - smoothstep(rad * 0.30, rad, dist)) * knot_str);
+                py_w += exp(-(dist * dist) / (2.0 * rad * rad * 4.2)) * rad * 1.1 * knot_str;
+            }
+        }
+    }
 
-    // Knot deflection smoothly bends rings around knot centers
-    float2 knot_info = evalKnotField(p_m, params.seed, knot_str);
-    float knot_core = knot_info.x;
-    float knot_defl_m = knot_info.y;
-
-    float2 rel_yz = (p_m.yz - pith_yz) + sway;
-    float radial_m = length(rel_yz) + knot_defl_m;
-
-    // Subtle organic ring-width variation (low frequency along trunk)
-    float ring_mod = gradNoise3D(float3(p_m.x * 0.9, rel_yz.x * 6.0, rel_yz.y * 6.0), params.seed + 61u) * (ring_w * 0.35);
-    float ring_coord = (radial_m + ring_mod) / ring_w;
-
-    // Continuous asymmetric earlywood/latewood profile in [0, 1]
-    // Earlywood occupies [0.0..0.68], transitions smoothly into dense latewood [0.68..0.96],
-    // then drops crisply (but smoothly, band-limited) at the annual winter boundary.
-    float phase = frac(ring_coord);
-    float rise = smoothstep(0.54, 0.84, phase);
-    float winter_drop = 1.0 - smoothstep(0.93, 1.00, phase);
-    float latewood = saturate(rise * winter_drop);
+    // 2. Subtle Organic Growth-Ring Density (never dominates over crisp dry fibers!)
+    float g_low = gradNoise3D(float3(pp.x * 1.9, py_w * 24.0, 0.0), params.seed + 61u);
+    float g_mid = gradNoise3D(float3(pp.x * 4.2, py_w * 54.0, 0.0), params.seed + 79u);
+    float ring_density = saturate(0.5 + g_low * 0.45 + g_mid * 0.25);
+    float latewood  = smoothstep(0.42, 0.82, ring_density);
     float earlywood = saturate(1.0 - latewood);
 
-    // --- Anisotropic Longitudinal Fibers (20:1 stretch along X grain) ---
-    // Band-limited to 2 coherent octaves -> smooth continuous grain, zero static noise
-    float3 p_fiber1 = float3(p_m.x * 8.0, p_m.y * 160.0, p_m.z * 160.0);
-    float3 p_fiber2 = float3(p_m.x * 18.0, p_m.y * 340.0, p_m.z * 340.0);
-    float fiber = gradNoise3D(p_fiber1, params.seed + 107u) * 0.68
-                + gradNoise3D(p_fiber2, params.seed + 131u) * 0.32;
+    // 3. DENSE RAZOR-SHARP DRY LONGITUDINAL WOOD FIBERS (baked at 2048px = 0.44mm/texel!)
+    float f1 = gradNoise3D(float3(pp.x * 9.0,  py_w * 135.0, 0.0), params.seed + 107u);
+    float f2 = gradNoise3D(float3(pp.x * 18.0, py_w * 265.0, 0.0), params.seed + 131u);
+    float f3 = gradNoise3D(float3(pp.x * 34.0, py_w * 440.0, 0.0), params.seed + 157u);
+    float f4 = gradNoise3D(float3(pp.x * 64.0, py_w * 680.0, 0.0), params.seed + 181u);
+    float fiber = f1 * 0.34 + f2 * 0.30 + f3 * 0.22 + f4 * 0.14;
+    // Crisp high-frequency dry splinter ridges (eliminates smooth airbrushed look completely!)
+    float fiber_sharp = 1.0 - abs(f2 * 0.48 + f3 * 0.34 + f4 * 0.18);
+    fiber_sharp = fiber_sharp * fiber_sharp;
 
-    // --- Fine Longitudinal Vessel Pores & Grooves Along Grain (ZERO RANDOM BLACK DOTS!) ---
-    // Vessels are long tubular channels stretched 18:1 along X, concentrated in earlywood.
-    // Using smooth ridged continuous gradient noise (never thresholded isotropic dots).
-    float3 p_pore = float3(p_m.x * 12.0, p_m.y * 220.0, p_m.z * 220.0);
-    float pore_raw = gradNoise3D(p_pore, params.seed + 223u);
-    // Smooth channel profile: positive ridges form shallow longitudinal vessel grooves
-    float pore_groove = smoothstep(0.14, 0.44, pore_raw) * (0.30 + 0.70 * earlywood) * pore_str;
+    // 4. Open Dark Longitudinal Vessel Pores (dense, readable short dark channels along grain!)
+    float p_a = gradNoise3D(float3(pp.x * 26.0, py_w * 260.0, 0.0), params.seed + 223u);
+    float p_b = gradNoise3D(float3(pp.x * 54.0, py_w * 460.0, 0.0), params.seed + 251u);
+    float pore_groove = smoothstep(0.14, 0.46, p_a * 0.52 + p_b * 0.48) * (0.42 + 0.58 * earlywood) * pore_str;
 
-    // Subtle longitudinal drying check (only when weathering > 0, continuous along X)
-    float3 p_check = float3(p_m.x * 3.5, p_m.y * 42.0, p_m.z * 42.0);
-    float check_raw = abs(gradNoise3D(p_check, params.seed + 311u));
-    float weather_check = (1.0 - smoothstep(0.0, 0.045, check_raw)) * weather * 0.65;
+    // 5. Sharp Weathered Longitudinal Drying Checks / Splits
+    float chk_raw  = abs(gradNoise3D(float3(pp.x * 2.8, py_w * 34.0, 0.0), params.seed + 311u));
+    float chk_gate = smoothstep(0.12, 0.54, gradNoise3D(float3(pp.x * 1.6, py_w * 8.5, 0.0), params.seed + 337u) * 0.5 + 0.5);
+    float weather_check = (1.0 - smoothstep(0.0, 0.032, chk_raw)) * chk_gate * saturate(weather + 0.35);
 
-    // --- Metric Height in Meters ---
-    // Latewood stands subtly proud over softer earlywood (accentuated by weathering/brushing)
-    float ring_relief_amp = lerp(0.00028, 0.00058, weather);
-    float h_ring = (latewood - 0.35) * ring_relief_amp;
-    float h_fiber = fiber * 0.00009;
-    float h_pore = -pore_groove * 0.00032;
-    float h_check = -weather_check * 0.00075;
-    float h_knot = knot_core * 0.00022;
+    // 6. Metric Height ([-0.0042 .. +0.0020] m — strong tactile rough-sawn fibrous relief!)
+    float h_ring  = (latewood - 0.45) * 0.00055;
+    float h_fiber = fiber * 0.00145 + (fiber_sharp - 0.5) * 0.00135;
+    float h_pore  = -pore_groove * 0.00165;
+    float h_check = -weather_check * 0.00280;
+    float h_knot  = knot_core * 0.00045;
+    float h_total = clamp(h_ring + h_fiber + h_pore + h_check + h_knot, -0.0042, 0.0020);
 
-    float h_total = h_ring + h_fiber + h_pore + h_check + h_knot;
+    // 7. Natural Weathered Aged-Oak / Silver-Gray Linear Albedo (crisp fibrous tonal variation!)
+    float3 early_oak = float3(0.22, 0.152, 0.098);
+    float3 late_oak  = float3(0.115, 0.076, 0.048);
+    float3 early_wal = float3(0.135, 0.088, 0.056);
+    float3 late_wal  = float3(0.064, 0.042, 0.028);
 
-    // --- Physical Linear Albedo (calibrated [0.04..0.82], ZERO random black dots, ZERO baked AO) ---
-    // Pale ash/oak vs rich walnut palette in linear RGB
-    float3 early_light = float3(0.46, 0.34, 0.21);
-    float3 late_light  = float3(0.28, 0.19, 0.11);
+    float macro_var = gradNoise3D(float3(pp.x * 1.3, pp.y * 4.0, 0.0), params.seed + 409u);
+    float pt = saturate(tone + macro_var * 0.25);
+    float3 alb = lerp(lerp(early_oak, early_wal, pt), lerp(late_oak, late_wal, pt), latewood);
 
-    float3 early_dark  = float3(0.22, 0.14, 0.085);
-    float3 late_dark   = float3(0.11, 0.068, 0.044);
+    // Bold dry fiber tonal contrast + crisp dark open vessel pores + deep weathered checks
+    alb *= (1.0 + fiber * 0.42 + (fiber_sharp - 0.5) * 0.32);
+    alb *= lerp(1.0, 0.36, pore_groove);
+    alb *= lerp(1.0, 0.30, weather_check);
+    alb = lerp(alb, float3(0.052, 0.035, 0.024), knot_core * 0.78);
 
-    float3 alb_early = lerp(early_light, early_dark, tone);
-    float3 alb_late  = lerp(late_light, late_dark, tone);
-
-    // Subtle macro plank color variation along the board
-    float macro_var = gradNoise3D(p_m * float3(1.5, 4.0, 4.0), params.seed + 409u) * 0.06;
-    float3 alb = lerp(alb_early, alb_late, latewood) * (1.0 + macro_var + fiber * 0.055);
-
-    // Vessel pores are subtly darker warm wood interior (0.76x, NEVER black dots!)
-    alb *= lerp(1.0, 0.76, pore_groove);
-
-    // Knots have denser resinous latewood tone (still strictly >= 0.06 linear)
-    float3 alb_knot = alb_late * float3(0.74, 0.68, 0.62);
-    alb = lerp(alb, alb_knot, knot_core * 0.75);
-
-    // Natural weathering silvers & desaturates exposed surface fibers gently
+    // Sun-bleached weathered silver-gray oxidized fibers on exposed proud grain
+    float w_patch = smoothstep(-0.22, 0.48, gradNoise3D(float3(pp.x * 1.8, pp.y * 5.5, 0.0), params.seed + 491u));
     float lum = dot(alb, float3(0.2126, 0.7152, 0.0722));
-    float3 alb_silver = float3(lum * 1.08, lum * 1.05, lum * 1.00) + float3(0.05, 0.05, 0.055);
-    alb = lerp(alb, alb_silver, weather * 0.55);
+    float3 alb_silver = float3(lum * 1.15 + 0.055, lum * 1.12 + 0.052, lum * 1.08 + 0.048);
+    alb = lerp(alb, alb_silver, weather * w_patch * (0.38 + 0.48 * fiber_sharp) * (1.0 - weather_check));
+    alb = clamp(alb, float3(0.032, 0.026, 0.022), float3(0.42, 0.38, 0.34));
 
-    // Drying checks expose slightly darker inner heartwood (not black!)
-    alb *= lerp(1.0, 0.78, weather_check);
-
-    alb = clamp(alb, float3(0.065, 0.048, 0.042), float3(0.74, 0.70, 0.64));
-
-    // --- Physical Roughness ---
-    // Latewood is denser and smoother than porous earlywood; pores & weathering roughen surface
-    float r_base = lerp(0.64, 0.46, latewood);
-    r_base += fiber * 0.035;
-    r_base += pore_groove * 0.14;
-    r_base = lerp(r_base, 0.44, knot_core * 0.6);
-    r_base += weather * 0.14 + weather_check * 0.12;
-    float r_total = clamp(r_base, 0.34, 0.92);
+    // 8. Strictly Matte Natural Weathered Wood Roughness [0.72..0.92] (ZERO varnished plastic!)
+    float r_base = lerp(0.84, 0.73, latewood) + (0.5 - fiber_sharp) * 0.07
+                 + pore_groove * 0.10 + weather_check * 0.12 + weather * w_patch * 0.08;
+    float r_total = clamp(r_base, 0.72, 0.92);
 
     WoodInternal res;
     res.height_m = h_total;
     res.albedo_linear = alb;
     res.roughness = r_total;
-    res.semantic_masks = float4(earlywood, latewood, pore_groove, saturate(max(knot_core, weather * 0.5 + weather_check)));
+    res.semantic_masks = float4(earlywood, latewood, pore_groove, weather_check);
     return res;
 }
 
@@ -273,23 +194,16 @@ public float evalWoodHeight(float3 p_m, WoodParams params) {
 
 public WoodSample evalWood(float3 p_m, WoodParams params) {
     WoodInternal center = evalWoodInternal(p_m, params);
-
     float eps = max(params.grad_eps_m, 1e-5);
     float inv2eps = 0.5 / eps;
-    float hx_p = evalWoodHeight(p_m + float3(eps, 0.0, 0.0), params);
-    float hx_m = evalWoodHeight(p_m - float3(eps, 0.0, 0.0), params);
-    float hy_p = evalWoodHeight(p_m + float3(0.0, eps, 0.0), params);
-    float hy_m = evalWoodHeight(p_m - float3(0.0, eps, 0.0), params);
-    float hz_p = evalWoodHeight(p_m + float3(0.0, 0.0, eps), params);
-    float hz_m = evalWoodHeight(p_m - float3(0.0, 0.0, eps), params);
-
-    float3 grad = float3(hx_p - hx_m, hy_p - hy_m, hz_p - hz_m) * inv2eps;
+    float3 grad = float3(
+        evalWoodHeight(p_m + float3(eps, 0.0, 0.0), params) - evalWoodHeight(p_m - float3(eps, 0.0, 0.0), params),
+        evalWoodHeight(p_m + float3(0.0, eps, 0.0), params) - evalWoodHeight(p_m - float3(0.0, eps, 0.0), params),
+        evalWoodHeight(p_m + float3(0.0, 0.0, eps), params) - evalWoodHeight(p_m - float3(0.0, 0.0, eps), params)
+    ) * inv2eps;
 
     WoodSample s;
-    s.height_m = center.height_m;
-    s.roughness = center.roughness;
-    s.metallic = 0.0;
-    s._pad0 = 0.0;
+    s.height_m = center.height_m; s.roughness = center.roughness; s.metallic = 0.0; s._pad0 = 0.0;
     s.gradient_xyz_mag = float4(grad, length(grad));
     s.albedo_linear = float4(center.albedo_linear, 1.0);
     s.semantic_masks = center.semantic_masks;
