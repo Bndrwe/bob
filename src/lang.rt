@@ -2758,10 +2758,24 @@ impl Interp {
                     w.still();
                 }
             }
+            let mut lost = None;
             for x in &it.drops {
                 if !sc.parts.iter().any(|p| sc.shown(&p.0) && named(&p.0, x)) || w.who.len() > 1000 {
-                    return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
+                    lost = Some(x);
                 }
+            }
+            for j in &joints {
+                for k in &j.who {
+                    calm();
+                    // A joint is for one part, not for all copies.
+                    let x = it.drops.get(*k);
+                    if x.is_some_and(|x| sc.place(x).is_none()) {
+                        lost = x;
+                    }
+                }
+            }
+            if let Some(x) = lost {
+                return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
             }
             w.run(&mut joints, &it.drops, end);
             let_go(first);

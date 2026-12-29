@@ -145,7 +145,8 @@ drop(b)
 
     def test_wrong_input_is_told(self):
         for line, want in (("hinge(b)", "hinge, slider: take at="), ("slider(b, limits=(1,2))", "limits=(least, most)"), ('slider("nobody")', "nobody"), ('slider(b, "nobody")', "nobody"),
-                           ("hinge(b, at=(0,0,0), axis=(0,0,0))", "axis must be"), ("hinge(b, at=(0,0,0), sped=2)", "speed"), ("slider()", "no part")):
+                           ("hinge(b, at=(0,0,0), axis=(0,0,0))", "axis must be"), ("hinge(b, at=(0,0,0), sped=2)", "speed"), ("slider()", "no part"),
+                           ('inst(b, name="c", at=[(3,0,0),(6,0,0)])\nhinge("c", at=(3,0,0))', "'c'"), ('inst(b, name="c", at=[(3,0,0),(6,0,0)])\nhinge(b, "c", at=(3,0,0))', "'c'")):
             out = json.loads(bob("b = box(1,1,1)\n" + line + "\n").stdout)
             self.assertFalse(out["ok"], line)
             self.assertIn(want, out["error"], line)

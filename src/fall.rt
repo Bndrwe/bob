@@ -120,7 +120,7 @@ struct Touch {
 #[derive(Drop)]
 pub struct Joint {
     /// The numbers of the names of the part and of what it is joined to, or a number too large, then of their bodies.
-    who: [usize; 2],
+    pub who: [usize; 2],
     slides: bool,
     /// What is far for it to go: the size of the part, or a radian.
     far: Small,
