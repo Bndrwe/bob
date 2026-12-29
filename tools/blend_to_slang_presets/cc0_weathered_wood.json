@@ -1,0 +1,143 @@
+{
+  "schema": "blender.node_tree.v1",
+  "license": "CC0-1.0",
+  "material": "CC0_Weathered_Wood",
+  "nodes": [
+    {
+      "name": "TexCoord",
+      "bl_idname": "ShaderNodeTexCoord",
+      "properties": {},
+      "inputs": {}
+    },
+    {
+      "name": "GrainMapping",
+      "bl_idname": "ShaderNodeMapping",
+      "properties": {},
+      "inputs": {
+        "Location": [0.0, 0.0, 0.0],
+        "Rotation": [0.0, 0.0, 0.0],
+        "Scale": [0.35, 3.2, 0.35]
+      }
+    },
+    {
+      "name": "RingWave",
+      "bl_idname": "ShaderNodeTexWave",
+      "properties": {
+        "wave_type": "RINGS",
+        "bands_direction": "X",
+        "wave_profile": "SIN"
+      },
+      "inputs": {
+        "Scale": 3.5,
+        "Distortion": 6.5,
+        "Detail": 5.0,
+        "Detail Scale": 1.6,
+        "Detail Roughness": 0.55,
+        "Phase Offset": 0.4
+      }
+    },
+    {
+      "name": "FineFiber",
+      "bl_idname": "ShaderNodeTexNoise",
+      "properties": {},
+      "inputs": {
+        "Scale": 28.0,
+        "Detail": 6.0,
+        "Roughness": 0.65,
+        "Lacunarity": 2.0,
+        "Distortion": 0.1
+      }
+    },
+    {
+      "name": "GrainBlend",
+      "bl_idname": "ShaderNodeMix",
+      "properties": {
+        "data_type": "FLOAT",
+        "blend_type": "MIX",
+        "clamp_factor": true
+      },
+      "inputs": {
+        "Factor": 0.28
+      }
+    },
+    {
+      "name": "PoreShaping",
+      "bl_idname": "ShaderNodeMath",
+      "properties": {
+        "operation": "BIAS_GAIN",
+        "use_clamp": true
+      },
+      "inputs": {
+        "Value_001": 0.42,
+        "Value_002": 0.65
+      }
+    },
+    {
+      "name": "WoodRamp",
+      "bl_idname": "ShaderNodeValToRGB",
+      "properties": {
+        "color_ramp": {
+          "elements": [
+            {"position": 0.0, "color": [0.11, 0.07, 0.04, 1.0]},
+            {"position": 0.52, "color": [0.31, 0.20, 0.12, 1.0]},
+            {"position": 1.0, "color": [0.48, 0.36, 0.24, 1.0]}
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "name": "WoodRough",
+      "bl_idname": "ShaderNodeMapRange",
+      "properties": {
+        "clamp": true
+      },
+      "inputs": {
+        "From Min": 0.0,
+        "From Max": 1.0,
+        "To Min": 0.48,
+        "To Max": 0.86
+      }
+    },
+    {
+      "name": "WoodBump",
+      "bl_idname": "ShaderNodeBump",
+      "properties": {
+        "invert": false
+      },
+      "inputs": {
+        "Strength": 0.45,
+        "Distance": 0.025
+      }
+    },
+    {
+      "name": "PrincipledBSDF",
+      "bl_idname": "ShaderNodeBsdfPrincipled",
+      "properties": {},
+      "inputs": {
+        "Metallic": 0.0
+      }
+    },
+    {
+      "name": "MaterialOutput",
+      "bl_idname": "ShaderNodeOutputMaterial",
+      "properties": {},
+      "inputs": {}
+    }
+  ],
+  "links": [
+    {"from_node": "TexCoord", "from_socket": "Object", "to_node": "GrainMapping", "to_socket": "Vector"},
+    {"from_node": "GrainMapping", "from_socket": "Vector", "to_node": "RingWave", "to_socket": "Vector"},
+    {"from_node": "GrainMapping", "from_socket": "Vector", "to_node": "FineFiber", "to_socket": "Vector"},
+    {"from_node": "RingWave", "from_socket": "Fac", "to_node": "GrainBlend", "to_socket": "A"},
+    {"from_node": "FineFiber", "from_socket": "Fac", "to_node": "GrainBlend", "to_socket": "B"},
+    {"from_node": "GrainBlend", "from_socket": "Result", "to_node": "PoreShaping", "to_socket": "Value"},
+    {"from_node": "PoreShaping", "from_socket": "Value", "to_node": "WoodRamp", "to_socket": "Fac"},
+    {"from_node": "PoreShaping", "from_socket": "Value", "to_node": "WoodRough", "to_socket": "Value"},
+    {"from_node": "PoreShaping", "from_socket": "Value", "to_node": "WoodBump", "to_socket": "Height"},
+    {"from_node": "WoodRamp", "from_socket": "Color", "to_node": "PrincipledBSDF", "to_socket": "Base Color"},
+    {"from_node": "WoodRough", "from_socket": "Result", "to_node": "PrincipledBSDF", "to_socket": "Roughness"},
+    {"from_node": "WoodBump", "from_socket": "Normal", "to_node": "PrincipledBSDF", "to_socket": "Normal"},
+    {"from_node": "PrincipledBSDF", "from_socket": "BSDF", "to_node": "MaterialOutput", "to_socket": "Surface"}
+  ]
+}

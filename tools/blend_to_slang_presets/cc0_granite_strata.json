@@ -1,0 +1,127 @@
+{
+  "schema": "blender.node_tree.v1",
+  "license": "CC0-1.0",
+  "material": "CC0_Granite_Strata",
+  "nodes": [
+    {
+      "name": "TexCoord",
+      "bl_idname": "ShaderNodeTexCoord",
+      "properties": {},
+      "inputs": {}
+    },
+    {
+      "name": "Mapping",
+      "bl_idname": "ShaderNodeMapping",
+      "properties": {},
+      "inputs": {
+        "Location": [0.0, 0.0, 0.0],
+        "Rotation": [0.0, 0.0, 0.12],
+        "Scale": [1.0, 1.0, 2.4]
+      }
+    },
+    {
+      "name": "StrataNoise",
+      "bl_idname": "ShaderNodeTexNoise",
+      "properties": {},
+      "inputs": {
+        "Scale": 4.5,
+        "Detail": 8.0,
+        "Roughness": 0.62,
+        "Lacunarity": 2.1,
+        "Distortion": 0.35
+      }
+    },
+    {
+      "name": "CleavageVoronoi",
+      "bl_idname": "ShaderNodeTexVoronoi",
+      "properties": {
+        "feature": "DISTANCE_TO_EDGE",
+        "distance": "EUCLIDEAN"
+      },
+      "inputs": {
+        "Scale": 9.0,
+        "Randomness": 0.85
+      }
+    },
+    {
+      "name": "HeightCombine",
+      "bl_idname": "ShaderNodeMath",
+      "properties": {
+        "operation": "MULTIPLY_ADD",
+        "use_clamp": true
+      },
+      "inputs": {
+        "Value_001": 0.65
+      }
+    },
+    {
+      "name": "AlbedoRamp",
+      "bl_idname": "ShaderNodeValToRGB",
+      "properties": {
+        "color_ramp": {
+          "elements": [
+            {"position": 0.0, "color": [0.09, 0.09, 0.10, 1.0]},
+            {"position": 0.32, "color": [0.24, 0.23, 0.22, 1.0]},
+            {"position": 0.68, "color": [0.46, 0.44, 0.41, 1.0]},
+            {"position": 1.0, "color": [0.68, 0.65, 0.60, 1.0]}
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "name": "RoughRange",
+      "bl_idname": "ShaderNodeMapRange",
+      "properties": {
+        "clamp": true,
+        "interpolation_type": "LINEAR"
+      },
+      "inputs": {
+        "From Min": 0.1,
+        "From Max": 0.9,
+        "To Min": 0.55,
+        "To Max": 0.88
+      }
+    },
+    {
+      "name": "GraniteBump",
+      "bl_idname": "ShaderNodeBump",
+      "properties": {
+        "invert": false
+      },
+      "inputs": {
+        "Strength": 0.72,
+        "Distance": 0.04
+      }
+    },
+    {
+      "name": "PrincipledBSDF",
+      "bl_idname": "ShaderNodeBsdfPrincipled",
+      "properties": {},
+      "inputs": {
+        "Metallic": 0.0,
+        "IOR": 1.52
+      }
+    },
+    {
+      "name": "MaterialOutput",
+      "bl_idname": "ShaderNodeOutputMaterial",
+      "properties": {},
+      "inputs": {}
+    }
+  ],
+  "links": [
+    {"from_node": "TexCoord", "from_socket": "Object", "to_node": "Mapping", "to_socket": "Vector"},
+    {"from_node": "Mapping", "from_socket": "Vector", "to_node": "StrataNoise", "to_socket": "Vector"},
+    {"from_node": "Mapping", "from_socket": "Vector", "to_node": "CleavageVoronoi", "to_socket": "Vector"},
+    {"from_node": "StrataNoise", "from_socket": "Fac", "to_node": "HeightCombine", "to_socket": "Value"},
+    {"from_node": "CleavageVoronoi", "from_socket": "Distance", "to_node": "HeightCombine", "to_socket": "Value_002"},
+    {"from_node": "HeightCombine", "from_socket": "Value", "to_node": "AlbedoRamp", "to_socket": "Fac"},
+    {"from_node": "StrataNoise", "from_socket": "Fac", "to_node": "RoughRange", "to_socket": "Value"},
+    {"from_node": "HeightCombine", "from_socket": "Value", "to_node": "GraniteBump", "to_socket": "Height"},
+    {"from_node": "AlbedoRamp", "from_socket": "Color", "to_node": "PrincipledBSDF", "to_socket": "Base Color"},
+    {"from_node": "RoughRange", "from_socket": "Result", "to_node": "PrincipledBSDF", "to_socket": "Roughness"},
+    {"from_node": "GraniteBump", "from_socket": "Normal", "to_node": "PrincipledBSDF", "to_socket": "Normal"},
+    {"from_node": "PrincipledBSDF", "from_socket": "BSDF", "to_node": "MaterialOutput", "to_socket": "Surface"}
+  ]
+}

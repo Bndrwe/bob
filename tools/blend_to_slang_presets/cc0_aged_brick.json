@@ -1,0 +1,130 @@
+{
+  "schema": "blender.node_tree.v1",
+  "license": "CC0-1.0",
+  "material": "CC0_Aged_Brick",
+  "nodes": [
+    {
+      "name": "TexCoord",
+      "bl_idname": "ShaderNodeTexCoord",
+      "properties": {},
+      "inputs": {}
+    },
+    {
+      "name": "WallMapping",
+      "bl_idname": "ShaderNodeMapping",
+      "properties": {},
+      "inputs": {
+        "Location": [0.0, 0.0, 0.0],
+        "Rotation": [0.0, 0.0, 0.0],
+        "Scale": [1.0, 1.0, 1.0]
+      }
+    },
+    {
+      "name": "BrickPattern",
+      "bl_idname": "ShaderNodeTexBrick",
+      "properties": {
+        "offset": 0.5,
+        "offset_frequency": 2,
+        "squash": 1.0,
+        "squash_frequency": 2
+      },
+      "inputs": {
+        "Color1": [0.54, 0.19, 0.12, 1.0],
+        "Color2": [0.34, 0.13, 0.09, 1.0],
+        "Mortar": [0.38, 0.36, 0.32, 1.0],
+        "Scale": 4.0,
+        "Mortar Size": 0.025,
+        "Mortar Smooth": 0.12,
+        "Bias": -0.15,
+        "Brick Width": 0.5,
+        "Row Height": 0.25
+      }
+    },
+    {
+      "name": "SurfaceGrime",
+      "bl_idname": "ShaderNodeTexNoise",
+      "properties": {},
+      "inputs": {
+        "Scale": 14.0,
+        "Detail": 7.0,
+        "Roughness": 0.68,
+        "Lacunarity": 2.2,
+        "Distortion": 0.2
+      }
+    },
+    {
+      "name": "GrimeMix",
+      "bl_idname": "ShaderNodeMix",
+      "properties": {
+        "data_type": "RGBA",
+        "blend_type": "MULTIPLY",
+        "clamp_factor": true
+      },
+      "inputs": {
+        "Factor": 0.35
+      }
+    },
+    {
+      "name": "RoughRange",
+      "bl_idname": "ShaderNodeMapRange",
+      "properties": {
+        "clamp": true
+      },
+      "inputs": {
+        "From Min": 0.0,
+        "From Max": 1.0,
+        "To Min": 0.62,
+        "To Max": 0.94
+      }
+    },
+    {
+      "name": "BrickHeight",
+      "bl_idname": "ShaderNodeMath",
+      "properties": {
+        "operation": "MULTIPLY",
+        "use_clamp": true
+      },
+      "inputs": {}
+    },
+    {
+      "name": "BrickBump",
+      "bl_idname": "ShaderNodeBump",
+      "properties": {
+        "invert": false
+      },
+      "inputs": {
+        "Strength": 0.85,
+        "Distance": 0.035
+      }
+    },
+    {
+      "name": "PrincipledBSDF",
+      "bl_idname": "ShaderNodeBsdfPrincipled",
+      "properties": {},
+      "inputs": {
+        "Metallic": 0.0
+      }
+    },
+    {
+      "name": "MaterialOutput",
+      "bl_idname": "ShaderNodeOutputMaterial",
+      "properties": {},
+      "inputs": {}
+    }
+  ],
+  "links": [
+    {"from_node": "TexCoord", "from_socket": "UV", "to_node": "WallMapping", "to_socket": "Vector"},
+    {"from_node": "WallMapping", "from_socket": "Vector", "to_node": "BrickPattern", "to_socket": "Vector"},
+    {"from_node": "WallMapping", "from_socket": "Vector", "to_node": "SurfaceGrime", "to_socket": "Vector"},
+    {"from_node": "BrickPattern", "from_socket": "Color", "to_node": "GrimeMix", "to_socket": "A"},
+    {"from_node": "SurfaceGrime", "from_socket": "Color", "to_node": "GrimeMix", "to_socket": "B"},
+    {"from_node": "BrickPattern", "from_socket": "Fac", "to_node": "RoughRange", "to_socket": "Value"},
+    {"from_node": "BrickPattern", "from_socket": "Fac", "to_node": "BrickHeight", "to_socket": "Value"},
+    {"from_node": "SurfaceGrime", "from_socket": "Fac", "to_node": "BrickHeight", "to_socket": "Value_001"},
+    {"from_node": "BrickHeight", "from_socket": "Value", "to_node": "BrickBump", "to_socket": "Height"},
+    {"from_node": "GrimeMix", "from_socket": "Result", "to_node": "PrincipledBSDF", "to_socket": "Base Color"},
+    {"from_node": "RoughRange", "from_socket": "Result", "to_node": "PrincipledBSDF", "to_socket": "Roughness"},
+    {"from_node": "BrickBump", "from_socket": "Normal", "to_node": "PrincipledBSDF", "to_socket": "Normal"},
+    {"from_node": "PrincipledBSDF", "from_socket": "BSDF", "to_node": "MaterialOutput", "to_socket": "Surface"}
+  ]
+}
