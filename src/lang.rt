@@ -2642,8 +2642,6 @@ impl Interp {
     fn joint(&mut self, a: &Args, slides: bool) -> Result<(), Fail> {
         self.shifts = self.shifts || self.timed;
         (self.timed, self.inst) = (true, true);
-        let names = [w!("part"), w!("to")];
-        let names = [0, 1].map(|i| self.name_of(a.get(i, names[i]).unwrap_or(&Value::None)));
         let at = a.vec3(2, w!("at"), V3::splat(rl(if slides { 0.0 } else { 1e30 })));
         let axis = way(a, 3, w!("axis"), "z");
         let limits = a.vec3(99, w!("limits"), v3(rl(-1e30), rl(1e30), rl(0.0)));
@@ -2658,14 +2656,21 @@ impl Interp {
         if !(at.x < most && limits.x <= rl(0.0) && limits.y >= rl(0.0)) {
             return Err(m!("hinge, slider: take at=(x, y, z), a point on the pin of a hinge, and limits=(least, most), as (0, 104) or (-90, 90), where 0 is as it is modelled").fail());
         }
-        let said = cat!(a.fname, ' ', &names[0], if names[1].is_empty() { "" } else { " to " }, &names[1], ':');
-        if !names[1].is_empty() {
-            self.line(&names[1], &PUSHES);
+        // The part, and what it is joined to, or nothing.
+        let mut said = cat!(a.fname, ' ');
+        let mut who = [usize::MAX; 2];
+        for (i, name) in [w!("part"), w!("to")].iter().enumerate() {
+            calm();
+            let v = a.get(i, *name);
+            if i == 0 || v.is_some() {
+                let name = self.name_of(v.unwrap_or(&Value::None));
+                *who.at_mut(i) = self.drops.len();
+                self.line(&name, if i > 0 || self.way(&name).is_some_and(|w| fall::falls(w)) { &PUSHES } else { &FALLS });
+                put!(said, if i > 0 { w!(" to ") } else { w!("") }, &name);
+            }
         }
-        if !self.way(&names[0]).is_some_and(|w| fall::falls(w)) {
-            self.line(&names[0], &FALLS);
-        }
-        self.joints.put(fall::Joint::new(names, slides, said, &[at, axis, limits, v3(speed.abs(), to, force)]));
+        put!(said, ':');
+        self.joints.put(fall::Joint::new(who, slides, said, &[at, axis, limits, v3(speed.abs(), to, force)]));
         Ok(())
     }
 
@@ -2767,7 +2772,7 @@ impl Interp {
                     return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
                 }
             }
-            w.run(&mut joints, end);
+            w.run(&mut joints, &it.drops, end);
             let_go(first);
             self.scene.log.put(cat!(if w.rest { m!("drop: at rest after ") } else { m!("drop: still moving after ") }, Fixed(w.time(), 2), w!(" s")));
             w.report(&mut joints, &mut self.scene.log);

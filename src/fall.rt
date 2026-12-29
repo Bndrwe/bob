@@ -119,8 +119,7 @@ struct Touch {
 /// What joins two parts: a pin about which the first turns, or a rail on which it slides.
 #[derive(Drop)]
 pub struct Joint {
-    /// The part and what it is joined to, or nothing, and the numbers of their bodies.
-    pub names: [String; 2],
+    /// The numbers of the names of the part and of what it is joined to, or a number too large, then of their bodies.
     who: [usize; 2],
     slides: bool,
     /// What is far for it to go: the size of the part, or a radian.
@@ -479,9 +478,9 @@ fn cut(ps: &mut Vec<Lane>, out: &mut Vec<Lane>, p: &Lane, d: &Lane) {
 impl Joint {
     /// See the fields.
     #[inline(never)]
-    pub fn new(names: [String; 2], slides: bool, said: String, at: &[V3; 4]) -> Box<Joint> {
+    pub fn new(who: [usize; 2], slides: bool, said: String, at: &[V3; 4]) -> Box<Joint> {
         let o = [all(O); 4];
-        let mut j = Box::new(Joint { names, who: [0; 2], slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told: Vec::new(), x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, through: 0, said, push: [O; 8] });
+        let mut j = Box::new(Joint { who, slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told: Vec::new(), x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, through: 0, said, push: [O; 8] });
         j.told.put(lanes(at));
         j
     }
@@ -875,7 +874,7 @@ impl Tumble {
 
     /// Works it out up to the time `t`, or until all is at rest, or until it has taken too long.
     #[inline(never)]
-    pub fn run(&mut self, joints: &mut Vec<Box<Joint>>, t: Real) {
+    pub fn run(&mut self, joints: &mut Vec<Box<Joint>>, names: &Vec<String>, t: Real) {
         let z = bare(self.floor);
         self.walls.put([[-1e6, -1e6, z, 1.0], [4e6, -1e6, z, 1.0], [-1e6, 4e6, z, 1.0], [0.0; 4]].map(|x| Lane::from_array(x)));
         self.owners.put(w!("the ground").text());
@@ -886,6 +885,7 @@ impl Tumble {
         }
         for j in joints.iter_mut() {
             calm();
+            j.who = j.who.map(|k| names.get(k).map_or(self.who.len(), |x| self.body(x)));
             self.tie(j);
         }
         self.keep();
@@ -900,7 +900,6 @@ impl Tumble {
     fn tie(&mut self, j: &mut Joint) {
         // Degrees and metres to what is used here.
         let u = small(self.unit);
-        j.who = [self.body(&j.names[0]), self.body(&j.names[1])];
         let light = self.bodies.at(j.who[1]).light;
         let b = self.bodies.at_mut(j.who[0]);
         b.hung = true;
