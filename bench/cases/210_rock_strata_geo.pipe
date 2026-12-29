@@ -1,0 +1,27 @@
+# Showcase 210: Parametric Stratified Rock Outcrop Stdlib (stdlib/geo/rock_strata.pipe)
+# 3 distinct seeds side-by-side demonstrating unique asymmetric blocks, planar cleavage faces,
+# real physical horizontal strata ledges, and loose angular talus stones at the base (WT=ok, lint=0).
+# check: outcrop_s11 outcrop_s47 outcrop_s89
+include("stdlib/geo/rock_strata.pipe")
+include("stdlib/materials/r02_terrain_pbr.pipe")
+
+# 3 distinct geological seeds laid out cleanly at z=0 with r02_stratified_granite PBR+POM
+outcrop_s11 = rock_outcrop(seed=11, strata=3, scale=0.76, talus=8)
+  | move(-1.26, 0.0, 0.0)
+  | r02_stratified_granite(res=512, seed=211, pom=0.018, bump=0.84)
+
+outcrop_s47 = rock_outcrop(seed=47, strata=4, scale=0.80, talus=10)
+  | move(0.0, 0.0, 0.0)
+  | r02_stratified_granite(res=512, seed=247, pom=0.018, bump=0.84)
+
+outcrop_s89 = rock_outcrop(seed=89, strata=3, scale=0.76, talus=8)
+  | move(1.26, 0.0, 0.0)
+  | r02_stratified_granite(res=512, seed=289, pom=0.018, bump=0.84)
+
+# Natural dry dirt/gravel ground + raking warm afternoon sunlight for crisp strata & cleavage contrast
+ground(color=(0.24, 0.19, 0.13), color2=(0.12, 0.09, 0.06), roughness=0.96, shader="noise", scale=30, bump=0.92)
+world(physical=1.8, sun=(-0.80, -0.42, 0.30), strength=0.48, fog=0.014, fog_color=(0.68, 0.71, 0.74), fog_height=18)
+light("area", at=(-2.8, -2.4, 2.0), look=(0.0, 0.0, 0.22), size=(0.75, 0.75), power=175, color="#ffe8c8")
+light("area", at=(2.6, -2.0, 2.4), look=(0.0, 0.0, 0.22), size=(2.0, 1.8), power=55, color="#b8d0f5")
+camera((0.0, -3.10, 1.04), (0.0, 0.0, 0.18), fov=36)
+render(size=(960, 540), spp=32, denoise=true, round=0)

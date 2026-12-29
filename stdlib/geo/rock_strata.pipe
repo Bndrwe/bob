@@ -1,0 +1,217 @@
+# Bob AAA Geological Geometry Stdlib (MIT) — pure `def` macros, zero top-level emitted parts.
+# Parametric stratified rock outcrop with planar cleavage faces, asymmetric blocks per seed,
+# real physical horizontal strata ledges/overhangs, and loose angular talus stones at base.
+# Grounded cleanly at z=0, watertight (WT=ok), zero straight cubes, zero repeated shapes.
+# Usage:
+#   include("stdlib/geo/rock_strata.pipe")
+#   include("stdlib/materials/r02_terrain_pbr.pipe")
+#   rock = rock_outcrop(seed=42, strata=4, scale=1.0, talus=12) | r02_stratified_granite(res=512, seed=42)
+
+# Half-space cleavage plane cutter (planar geological fracture surface).
+def _rs_clip(rx, ry, rz, d, cx=0.0, cy=0.0, cz=0.0, span=6.0) = (
+  box(span, span, span, z0=0)
+    | move(0, 0, d)
+    | rot(rx, ry, rz)
+    | move(cx, cy, cz)
+)
+
+# Single cleaved sedimentary stratum slab: 4 asymmetric planar cleavage cuts (gently dipping top bedding
+# plane + oblique front wall + diagonal corner spall + opposing tapered flank) -> crisp bevel + ridged micro-relief.
+def _rs_slab(wx, wy, wz, dip_x, dip_y, yaw, sd, sc=1.0,
+             _b=max(0.008 * sc, min(min(wx, wy), wz) * 0.055),
+             _s=max(wx, max(wy, wz)) * 4.0) = (
+  box(wx, wy, wz, z0=0)
+    # 1. Planar bedding-plane top cleavage (subtle natural dip 6-16 deg, preserves horizontal strata shelf)
+    | cut(_rs_clip(
+        dip_x + 8.0 * (rand(sd, seed=1) - 0.5),
+        dip_y + 8.0 * (rand(sd, seed=2) - 0.5),
+        yaw + 28.0 * (rand(sd, seed=3) - 0.5),
+        wz * (0.42 + 0.09 * rand(sd, seed=4)),
+        0.0, 0.0, wz * 0.50, _s
+      ))
+    # 2. Oblique side-wall cleavage tilt (eliminates vertical 90-deg box wall)
+    | cut(_rs_clip(
+        64.0 + 18.0 * (rand(sd, seed=5) - 0.5),
+        16.0 * (rand(sd, seed=6) - 0.5),
+        yaw + 360.0 * rand(sd, seed=7),
+        min(wx, wy) * (0.41 + 0.10 * rand(sd, seed=8)),
+        0.0, 0.0, wz * 0.44, _s
+      ))
+    # 3. Diagonal corner fracture spall (breaks cuboid corner silhouette)
+    | cut(_rs_clip(
+        42.0 + 20.0 * (rand(sd, seed=9) - 0.5),
+        24.0 * (rand(sd, seed=10) - 0.5),
+        yaw + 115.0 + 130.0 * rand(sd, seed=11),
+        min(wx, wy) * (0.45 + 0.12 * rand(sd, seed=12)),
+        wx * 0.16 * (rand(sd, seed=13) - 0.5),
+        wy * 0.16 * (rand(sd, seed=14) - 0.5),
+        wz * 0.52, _s
+      ))
+    # 4. Opposing flank cleavage plane (asymmetric polygonal rock prism)
+    | cut(_rs_clip(
+        70.0 + 16.0 * (rand(sd, seed=15) - 0.5),
+        -14.0 * (rand(sd, seed=16) - 0.5),
+        yaw + 200.0 + 120.0 * rand(sd, seed=17),
+        min(wx, wy) * (0.43 + 0.10 * rand(sd, seed=18)),
+        0.0, 0.0, wz * 0.38, _s
+      ))
+    | bevel(all, _b, segs=1)
+    | subdivide(levels=1, smooth=false)
+    | unwrap(38, 0.003)
+    | displace("ridged", amp=0.012 * sc, scale=4.5 / max(sc, 0.1), seed=sd + 19, octaves=3)
+    | displace("noise", amp=0.005 * sc, scale=11.5 / max(sc, 0.1), seed=sd + 73, octaves=2)
+    | smooth(22)
+)
+
+# Stratified rock block: `n_layers` stacked asymmetric horizontal bedding slabs with varied bed
+# thicknesses, real stepped overhangs/recessions, and solid vertical overlap (WT=ok).
+def _rs_block(wx, wy, total_h, n_layers, dip_x, dip_y, yaw, sd, x, y, z_base, sc=1.0,
+              _nl=max(2, min(6, n_layers)),
+              _lh=total_h / max(2, min(6, n_layers))) = (
+  join([
+    _rs_slab(
+      wx * (1.07 - 0.13 * (k / max(1, _nl - 1)) + 0.18 * (rand(sd + k * 37, seed=21) - 0.5)),
+      wy * (1.06 - 0.12 * (k / max(1, _nl - 1)) + 0.18 * (rand(sd + k * 37, seed=22) - 0.5)),
+      _lh * (1.12 + 0.36 * (rand(sd + k * 37, seed=23) - 0.35)),
+      dip_x + 3.5 * (rand(sd + k * 37, seed=24) - 0.5),
+      dip_y + 3.5 * (rand(sd + k * 37, seed=25) - 0.5),
+      yaw + 16.0 * (rand(sd + k * 37, seed=26) - 0.5),
+      sd + k * 53 + 11,
+      sc
+    )
+      | move(
+          wx * 0.14 * (rand(sd + k * 37, seed=27) - 0.5),
+          wy * 0.14 * (rand(sd + k * 37, seed=28) - 0.5),
+          k * _lh * 0.88
+        )
+    for k in range(_nl)
+  ])
+    | rot(dip_x * 0.35, dip_y * 0.35, yaw)
+    | move(x, y, z_base)
+    | align_z0(z_base)
+)
+
+# Single loose angular fractured talus stone/pebble grounded cleanly at z=0 (3 cleavage cuts, zero cubes/spheres).
+def _rs_talus_stone(sx, sy, sz, sd, x, y, rz, sc=1.0,
+                    _b=max(0.002 * sc, min(min(sx, sy), sz) * 0.06),
+                    _s=max(sx, max(sy, sz)) * 4.5) = (
+  box(sx * 1.40, sy * 1.34, sz * 1.20, z0=0)
+    | cut(_rs_clip(
+        22.0 + 18.0 * (rand(sd, seed=31) - 0.5),
+        -16.0 + 16.0 * (rand(sd, seed=32) - 0.5),
+        360.0 * rand(sd, seed=33),
+        sz * (0.45 + 0.10 * rand(sd, seed=34)),
+        0.0, 0.0, sz * 0.48, _s
+      ))
+    | cut(_rs_clip(
+        52.0 + 18.0 * (rand(sd, seed=35) - 0.5),
+        -26.0 + 20.0 * (rand(sd, seed=36) - 0.5),
+        120.0 + 140.0 * rand(sd, seed=37),
+        min(sx, sy) * (0.47 + 0.12 * rand(sd, seed=38)),
+        sx * 0.18 * (rand(sd, seed=39) - 0.5),
+        -sy * 0.18 * (rand(sd, seed=40) - 0.5),
+        sz * 0.46, _s
+      ))
+    | cut(_rs_clip(
+        70.0 + 14.0 * (rand(sd, seed=41) - 0.5),
+        16.0 * (rand(sd, seed=42) - 0.5),
+        230.0 + 120.0 * rand(sd, seed=43),
+        min(sx, sy) * (0.44 + 0.12 * rand(sd, seed=44)),
+        0.0, 0.0, sz * 0.40, _s
+      ))
+    | bevel(all, _b, segs=1)
+    | unwrap(38, 0.002)
+    | displace("ridged", amp=0.09 * sz, scale=7.0 / max(sx, 0.02), seed=sd + 47, octaves=2)
+    | smooth(16)
+    | align_z0(0)
+    | rot(0, 0, rz)
+    | move(x, y, 0.0)
+)
+
+# Loose angular talus skirt ring around the outcrop base (cobbles near skirt, pebbles outward, all z=0).
+def rock_talus_ring(seed=1, count=12, scale=1.0, radius=0.66) = join([
+  _rs_talus_stone(
+    scale * (0.042 + 0.082 * ((1.0 - (i / max(1, count))) ** 1.3) * (0.75 + 0.50 * rand(seed * 97 + i * 13, seed=51))),
+    scale * (0.032 + 0.064 * ((1.0 - (i / max(1, count))) ** 1.3) * (0.75 + 0.50 * rand(seed * 97 + i * 13, seed=52))),
+    scale * (0.020 + 0.046 * ((1.0 - (i / max(1, count))) ** 1.3) * (0.75 + 0.50 * rand(seed * 97 + i * 13, seed=53))),
+    seed * 131 + i * 29 + 7,
+    scale * (radius * (0.74 + 0.52 * (i / max(1, count)) + 0.16 * (rand(seed * 97 + i * 13, seed=54) - 0.5)))
+      * cos(radians((i * 137.508 + 360.0 * rand(seed, seed=55)) % 360.0)),
+    scale * (radius * (0.62 + 0.44 * (i / max(1, count)) + 0.16 * (rand(seed * 97 + i * 13, seed=56) - 0.5)))
+      * sin(radians((i * 137.508 + 360.0 * rand(seed, seed=55)) % 360.0)),
+    360.0 * rand(seed * 97 + i * 13, seed=57),
+    scale
+  )
+  for i in range(max(1, count))
+])
+
+# Primary AAA parametric stratified rock outcrop:
+#   seed   : deterministic geological variation (unique silhouettes, strike, dip, block offsets & talus)
+#   strata : target horizontal bedding layers per main block (clamped 2..6)
+#   scale  : uniform metric scale (default 1.0 ~= 1.35m wide x 0.95m deep x 0.55m high outcrop)
+#   talus  : number of loose angular talus stones & pebbles scattered at the base (0 disables talus)
+def rock_outcrop(seed=1, strata=4, scale=1.0, talus=12,
+                 _st=max(2, min(6, strata)),
+                 _strike=(rand(seed, seed=61) - 0.5) * 64.0,
+                 _dip_x=4.5 + 8.0 * (rand(seed, seed=62) - 0.5),
+                 _dip_y=-4.0 + 8.0 * (rand(seed, seed=63) - 0.5),
+                 _core_blocks=[
+                   # 1. Main crown massif (tallest back-center stratified spine)
+                   _rs_block(
+                     scale * (0.58 + 0.14 * (rand(seed, seed=71) - 0.5)),
+                     scale * (0.46 + 0.12 * (rand(seed, seed=72) - 0.5)),
+                     scale * (0.49 + 0.12 * (rand(seed, seed=73) - 0.5)),
+                     _st, _dip_x, _dip_y, 8.0 * (rand(seed, seed=74) - 0.5),
+                     seed * 19 + 101,
+                     scale * (0.04 + 0.08 * (rand(seed, seed=75) - 0.5)),
+                     scale * (0.14 + 0.06 * (rand(seed, seed=76) - 0.5)),
+                     0.0, scale
+                   ),
+                   # 2. Prominent jutting front-center/left stratified overhang block
+                   _rs_block(
+                     scale * (0.52 + 0.14 * (rand(seed, seed=81) - 0.5)),
+                     scale * (0.40 + 0.10 * (rand(seed, seed=82) - 0.5)),
+                     scale * (0.37 + 0.10 * (rand(seed, seed=83) - 0.5)),
+                     max(2, _st - 1), _dip_x + 2.5, _dip_y - 2.0, -7.0 + 14.0 * (rand(seed, seed=84) - 0.5),
+                     seed * 19 + 203,
+                     scale * (-0.12 + 0.09 * (rand(seed, seed=85) - 0.5)),
+                     scale * (-0.12 + 0.07 * (rand(seed, seed=86) - 0.5)),
+                     0.0, scale
+                   ),
+                   # 3. Right broad stepped shoulder massif (separated by natural diagonal fracture crevice)
+                   _rs_block(
+                     scale * (0.46 + 0.14 * (rand(seed, seed=91) - 0.5)),
+                     scale * (0.42 + 0.10 * (rand(seed, seed=92) - 0.5)),
+                     scale * (0.40 + 0.11 * (rand(seed, seed=93) - 0.5)),
+                     max(2, _st - 1), _dip_x - 2.0, _dip_y + 2.5, 10.0 + 14.0 * (rand(seed, seed=94) - 0.5),
+                     seed * 19 + 307,
+                     scale * (0.37 + 0.08 * (rand(seed, seed=95) - 0.5)),
+                     scale * (0.02 + 0.08 * (rand(seed, seed=96) - 0.5)),
+                     0.0, scale
+                   ),
+                   # 4. Left terraced flank ridge slab (stepped lower horizontal shelf)
+                   _rs_block(
+                     scale * (0.42 + 0.12 * (rand(seed, seed=101) - 0.5)),
+                     scale * (0.36 + 0.10 * (rand(seed, seed=102) - 0.5)),
+                     scale * (0.29 + 0.09 * (rand(seed, seed=103) - 0.5)),
+                     max(2, _st - 2), _dip_x + 1.5, _dip_y + 3.0, -12.0 + 16.0 * (rand(seed, seed=104) - 0.5),
+                     seed * 19 + 409,
+                     scale * (-0.40 + 0.08 * (rand(seed, seed=105) - 0.5)),
+                     scale * (0.06 + 0.08 * (rand(seed, seed=106) - 0.5)),
+                     0.0, scale
+                   ),
+                   # 5. Low foreground jutting corner block (stepped entry terrace)
+                   _rs_block(
+                     scale * (0.38 + 0.10 * (rand(seed, seed=111) - 0.5)),
+                     scale * (0.32 + 0.09 * (rand(seed, seed=112) - 0.5)),
+                     scale * (0.22 + 0.07 * (rand(seed, seed=113) - 0.5)),
+                     max(2, _st - 2), _dip_x + 3.0, _dip_y - 3.0, 14.0 + 18.0 * (rand(seed, seed=114) - 0.5),
+                     seed * 19 + 521,
+                     scale * (-0.22 + 0.08 * (rand(seed, seed=115) - 0.5)),
+                     scale * (-0.31 + 0.06 * (rand(seed, seed=116) - 0.5)),
+                     0.0, scale
+                   ),
+                 ]) = (
+  (join([join(_core_blocks) | rot(0, 0, _strike), rock_talus_ring(seed=seed, count=talus, scale=scale)]) if talus > 0 else (join(_core_blocks) | rot(0, 0, _strike)))
+    | align_z0(0)
+)
