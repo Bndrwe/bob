@@ -1,14 +1,13 @@
-// Agnostic concentric shell-texturing operator `shell_fur()` for downy fuzz & short fur.
+// Agnostic concentric shell-texturing operator `shell_fur()` for 3D procedural downy fuzz & short fur.
 // Extrudes N ultra-thin shells along smooth host vertex normals + quadratic gravity droop, with
-// warm Inner AO in `More::vcol.A`, smooth host normals in `More::nrm`, optional exclusion spheres,
-// and a 4x4 (16-level) sub-millimeter tapered-strand RGBA cutout atlas with coverage-preserving mips.
+// continuous face/exclusion height taper, warm Inner AO in `More::vcol.A`, smooth host normals in
+// `More::nrm`, and 0 static PNGs (uses infinite-resolution 3D shader `SH_DOWN = 14`).
 
 use crate::at::cold::{At, AtMut};
-use crate::conv::{Strict, ToF64, ToU32, ToUsize};
+use crate::conv::{Strict, ToF64, ToU32};
 use crate::math::*;
 use crate::mesh::*;
-use crate::texgen::{box_uv_more, hash2u, init_img, pack_srgb, smoothstep, to_u8, wrap_i};
-use crate::texgen_foliage::{fbm_xy, shrink_alpha_coverage};
+use crate::texgen::{box_uv_more, smoothstep, to_u8};
 use crate::text::Fail;
 
 /// Strict triangle cap for `shell_fur()` output meshes.
@@ -20,6 +19,25 @@ fn in_exclude(p: V3, ex: &[(V3, Real)]) -> bool {
         if p.sub(c).len2() < r * r { return true; }
     }
     false
+}
+
+/// Smooth height taper near exclusion spheres (e.g. eyes/beak): tucks slightly inward inside the
+/// eyeball/beak so shells sit cleanly behind the glossy eye/eyelid, ramping immediately to velvety
+/// ~2.5mm orbital/face down and 100% body fluff with ZERO bald rings!
+#[inline(always)]
+fn height_taper(p: V3, ex: &[(V3, Real)]) -> (Real, Real) {
+    let mut mult = rl(1.0);
+    let mut tuck = rl(0.0);
+    for &(c, r) in ex {
+        let d = p.sub(c).len();
+        let near = smoothstep(r * rl(1.05), r * rl(1.45), d);
+        let far = smoothstep(r * rl(1.45), r * rl(3.8), d);
+        let m = near * (rl(0.30) + rl(0.70) * far);
+        if m < mult { mult = m; }
+        let tk = (rl(1.0) - near) * rl(0.0042);
+        if tk > tuck { tuck = tk; }
+    }
+    (mult, tuck)
 }
 
 #[inline(never)]
@@ -40,83 +58,11 @@ fn host_smooth_normals(vs: &[V3], ts: &[[u32; 3]]) -> Vec<V3> {
     ns
 }
 
-#[inline(always)]
-fn h_unit(cx: i64, cy: i64, cells: usize, seed: u32) -> Real {
-    rl((hash2u(wrap_i(cx, cells), wrap_i(cy, cells), seed) >> 8).f64() * (1.0 / 16777216.0))
-}
-
-/// Bakes a 256x256 4x4 (16-level) shell-height RGBA atlas of fine wispy strands with pow(1-t, 1.4) taper.
-#[inline(never)]
-fn bake_shell_atlas(density: Real, seed: u32) -> Img {
-    let res = 256usize;
-    let mut alb = init_img(res, true, String::new());
-    alb.has_alpha = true;
-    let cells = clamp((density / 12.0).sqrt().round() * 4.0, rl(16.0), rl(40.0)).to_usize();
-    let cf = rl(cells.f64());
-    let inv = rl(1.0) / rl(res.f64());
-    for y in 0..res {
-        calm();
-        let v = rl(1.0) - (rl(y.f64()) + 0.5) * inv;
-        let ty = (v * 4.0).floor().to_usize().min(3);
-        let lv = clamp((v * 4.0 - rl(ty.f64()) - 0.02) / 0.96, rl(0.0), rl(1.0));
-        for x in 0..res {
-            let u = (rl(x.f64()) + 0.5) * inv;
-            let tx = (u * 4.0).floor().to_usize().min(3);
-            let lu = clamp((u * 4.0 - rl(tx.f64()) - 0.02) / 0.96, rl(0.0), rl(1.0));
-            let tile = ty.times(4).plus(tx);
-            let tk = rl((tile.f64() + 0.5) / 16.0);
-
-            let cl = fbm_xy(lu * 6.0, lv * 6.0, 6, 6, 2, seed ^ 0x51A7);
-            let wx = (fbm_xy(lu * 12.0, lv * 12.0, 12, 12, 2, seed ^ 0x2F3B) - 0.5) * 0.40;
-            let wy = (fbm_xy(lu * 12.0, lv * 12.0, 12, 12, 2, seed ^ 0x6D19) - 0.5) * 0.40;
-            let px = lu * cf + wx;
-            let py = lv * cf + wy;
-            let ix = px.floor().to_i64_in();
-            let iy = py.floor().to_i64_in();
-
-            let mut best_a = rl(0.0);
-            let mut best_s = rl(0.90) + rl(0.10) * tk;
-            let mut dy: i64 = -1;
-            while dy <= 1 {
-                let mut dx: i64 = -1;
-                while dx <= 1 {
-                    let cx = ix.wrapping_add(dx);
-                    let cy = iy.wrapping_add(dy);
-                    let r1 = h_unit(cx, cy, cells, seed ^ 0x1B87_3593);
-                    let r2 = h_unit(cx, cy, cells, seed ^ 0x85EB_CA6B);
-                    let r3 = h_unit(cx, cy, cells, seed ^ 0xC2B2_AE35);
-                    let sh = clamp(rl(0.22) + rl(0.78) * r3 + (cl - 0.5) * 0.22, rl(0.14), rl(1.0));
-                    if tk < sh {
-                        let gx = rl(cx as f64) + rl(0.18) + rl(0.64) * r1;
-                        let gy = rl(cy as f64) + rl(0.18) + rl(0.64) * r2;
-                        let ddx = px - gx;
-                        let ddy = py - gy;
-                        let dist = (ddx * ddx + ddy * ddy).sqrt();
-                        let taper = (rl(1.0) - tk / sh).powf(rl(1.4));
-                        let rad = (rl(0.28) + rl(0.16) * r1) * taper;
-                        let a = smoothstep(rad + 0.14, fmax(rad - 0.06, rl(0.0)), dist);
-                        if a > best_a {
-                            best_a = a;
-                            best_s = clamp(rl(0.88) + rl(0.12) * tk + (r2 - 0.5) * 0.08, rl(0.72), rl(1.0));
-                        }
-                    }
-                    dx = dx.wrapping_add(1);
-                }
-                dy = dy.wrapping_add(1);
-            }
-            let c = V3::splat(best_s);
-            alb.raw.push(pack_srgb(c) | (to_u8(best_a) << 24));
-        }
-    }
-    shrink_alpha_coverage(&mut alb, rl(0.5));
-    alb
-}
-
 /// Extrudes `shells` concentric thin layers out of `host` along smooth vertex normals + quadratic
 /// gravity droop (`-droop * t^2`), storing smooth host normals in `More::nrm` and warm Inner AO
-/// (`0.54 + 0.46 * t`) in `More::vcol.A`, with optional exclusion spheres and a 4x4 strand atlas.
+/// (`0.54 + 0.46 * t`) in `More::vcol.A`, wired to procedural 3D `SH_DOWN` (0 PNG atlas!).
 #[inline(never)]
-pub fn shell_fur(host: &Mesh, shells: usize, height: Real, droop: Real, density: Real, seed: Real, exclude: &[(V3, Real)]) -> Result<(BoxMesh, Img, bool), Fail> {
+pub fn shell_fur(host: &Mesh, shells: usize, height: Real, droop: Real, density: Real, _seed: Real, exclude: &[(V3, Real)]) -> Result<(BoxMesh, bool), Fail> {
     if host.verts.is_empty() || host.faces.is_empty() {
         return Err(m!("shell_fur: host must be a non-empty mesh").fail());
     }
@@ -129,9 +75,8 @@ pub fn shell_fur(host: &Mesh, shells: usize, height: Real, droop: Real, density:
     let mut keep: Vec<usize> = room(host_tris);
     for (ti, tr) in hts.iter().enumerate() {
         let (a, b, c) = (*hvs.at(tr[0] as usize), *hvs.at(tr[1] as usize), *hvs.at(tr[2] as usize));
-        if exclude.is_empty() || (!in_exclude(a, exclude) && !in_exclude(b, exclude) && !in_exclude(c, exclude)
-            && !in_exclude(a.add(b).add(c).mul(rl(1.0 / 3.0)), exclude))
-        {
+        let ctr = a.add(b).add(c).mul(rl(1.0 / 3.0));
+        if exclude.is_empty() || !(in_exclude(a, exclude) && in_exclude(b, exclude) && in_exclude(c, exclude)) {
             keep.put(ti);
         }
     }
@@ -162,11 +107,15 @@ pub fn shell_fur(host: &Mesh, shells: usize, height: Real, droop: Real, density:
     let mut out = Mesh::new();
     out.look_of(host);
     out.mat.set_inst(None);
-    out.mat.set_shader("");
+    out.mat.ti = [0; 5];
+    out.mat.set_shader("down");
+    out.mat.shader_scale = density;
+    out.mat.bump = height;
+    out.mat.snow = droop;
     out.mat.roughness = rl(0.86);
     out.mat.alpha_cutoff = rl(0.5);
     out.mat.double_sided = true;
-    out.mat.sss = rl(0.38);
+    out.mat.sss = rl(0.45);
 
     let mut out_nrm: Vec<V3> = room(n_shells.times(nv));
     let mut out_vcol: Vec<[u8; 4]> = room(n_shells.times(nv));
@@ -186,7 +135,9 @@ pub fn shell_fur(host: &Mesh, shells: usize, height: Real, droop: Real, density:
         let mut vi = 0usize;
         while vi < nv {
             let n = *hnrm.at(vi);
-            let p = hvs.at(vi).add(n.mul(height * t)).add(v3(rl(0.0), rl(0.0), -droop * t * t));
+            let v0 = *hvs.at(vi);
+            let (hm, tuck) = if exclude.is_empty() { (rl(1.0), rl(0.0)) } else { height_taper(v0, exclude) };
+            let p = v0.add(n.mul(height * hm * t - tuck)).add(v3(rl(0.0), rl(0.0), -droop * hm * t * t));
             out.verts.put(p);
             out_nrm.put(n);
             out_vcol.put([255, 255, 255, ao_b]);
@@ -229,9 +180,6 @@ pub fn shell_fur(host: &Mesh, shells: usize, height: Real, droop: Real, density:
 
     out.mat.set(None, out_uv);
     out.mat.set_attr(Some(out_vcol), Some(out_nrm));
-    let sbits = (seed + 0.0).get().to_bits();
-    let seed_u = hash32((sbits as u32) ^ ((sbits >> 32) as u32));
-    let alb = bake_shell_atlas(density, seed_u);
     free!(hvs, hts, keep, hnrm, hsoup);
-    Ok((out, alb, capped))
+    Ok((out, capped))
 }

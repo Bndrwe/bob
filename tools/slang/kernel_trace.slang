@@ -114,7 +114,7 @@ bool path_shade(Config c, inout Path path, inout Hit s, inout Rng rng) {
     float fp = path.travel * c.params.z * (1.0f + 300.0f * path.blur);
     uint most = c.frame.w;
     PomInfo pom = empty_pom();
-    Mat m = material_at(vertices, attrs, edges, info, pixels, raw, s.p, n, s.tri, path.d, fp, path.travel * c.params.z, pom);
+    Mat m = material_at(vertices, attrs, edges, info, pixels, raw, s.p, n, s.tri, path.d, fp, path.travel * c.params.z, pom, s.ao);
     m.base *= s.vcol * s.ao;
     if (path.blur > 0.0f && m.transmission <= 0.0f) {
         m.rough = max(m.rough, path.blur);

@@ -280,44 +280,62 @@ def mat_chick_down_tuft(m, res=256, seed=61) = m | pbr_graph(
   res=res, seed=seed, rough=0.88, bump=0.34, alpha_cutoff=0.5, double_sided=true
 ) | mat(subsurface=0.45, sss_color=(1.0, 0.88, 0.48))
 
-# Directional 256px micro-feather body base (pbr_graph v2 barb + slope_blur + curvature + POM, ZERO flat grey mannequin!).
+# 3D Procedural Slang micro-feather / downy body base (SH_PLUMAGE=13 / SH_DOWN=14, 0 static PNGs, infinite resolution in pos_bind!).
 # Zones: rooster_neck, rooster_breast, rooster_wing, rooster_tail, hen_body, hen_wing, hen_tail, chick_down.
-def mat_avian_body_base(m, a=1.0, r=0.0, res=256, seed=101, zone="hen_body", pom=0.014) = m | pbr_graph(
-  "r0=fbm(10,16,3);r1=fbm(14,10,3);warp(r0,r1,0.014);r2=barb(152,0.50,0.008,1);r3=voronoi(18,26,3,1);warp();"
-  + "r4=fbm(48,140,3);r5=slope_blur(r2,r4,4,0.008,0);r6=mix(r5,r3,0.38);r6=mix(r6,r4,0.26);"
-  + "r7=remap(r6,0.12,0.88,0.0,1.0);r8=remap(r3,0.08,0.64,0.52,1.0);r9=remap(r2,0.18,0.86,0.74,1.0);r8=mul(r8,r9);"
-  + ("c0=ramp(r7,#421202,#9c3806,#e08218);r10=remap(r7,0.12,0.88,0.74,0.50);" if zone == "rooster_neck" else
-     ("c0=ramp(r7,#10140f,#261c14,#4e2812);r10=remap(r7,0.12,0.88,0.82,0.58);" if zone == "rooster_breast" else
-      ("c0=ramp(r7,#2c0c04,#6e200a,#a83a14);r10=remap(r7,0.12,0.88,0.78,0.54);" if zone == "rooster_wing" else
-       ("c0=ramp(r7,#030b09,#08261e,#124a3a);r10=remap(r7,0.12,0.88,0.56,0.34);" if zone == "rooster_tail" else
-        ("c0=ramp(r7,#d8a238,#f4d072,#ffeca8);r10=remap(r7,0.12,0.88,0.92,0.78);" if zone == "chick_down" else
-         ("c0=ramp(r7,#1e100a,#442012,#7e3c1c);r10=remap(r7,0.12,0.88,0.86,0.64);" if zone == "hen_tail" else
-          ("c0=ramp(r7,#3a1608,#7c3513,#b65b26);r10=remap(r7,0.12,0.88,0.86,0.64);" if zone == "hen_wing" else
-           ("c0=ramp(r7,#6c3818,#b6763a,#e0ac68);r10=remap(r7,0.12,0.88,0.88,0.68);" if a < 0.70 else
-            "c0=ramp(r7,#441a08,#8c3e16,#c6662c);r10=remap(r7,0.12,0.88,0.86,0.64);"))))))))
-  + "h=r7;ao=r8;rough=r10;rgb=c0",
-  res=res, seed=seed, rough=0.78, bump=0.60, pom=pom
-) | mat(
-  subsurface=(0.36 if zone == "chick_down" else 0.18),
-  sss_color=((1.0, 0.86, 0.46) if zone == "chick_down" else ((0.90, 0.42, 0.12) if zone == "rooster_neck" else (0.78, 0.36, 0.16)))
+def mat_avian_body_base(m, a=1.0, r=0.0, res=256, seed=101, zone="hen_body", pom=0.014) = (
+  m | mat(
+    shader="down",
+    color=(0.99, 0.85, 0.42),
+    color2=(0.82, 0.56, 0.16),
+    scale=480.0,
+    roughness=0.90,
+    sheen=0.22,
+    subsurface=0.45,
+    sss_color=(1.0, 0.88, 0.48)
+  ) if zone == "chick_down" else
+  m | mat(
+    shader="plumage",
+    color=((0.025, 0.030, 0.038) if zone == "rooster_breast" else
+           ((0.28, 0.07, 0.018) if zone == "rooster_wing" else
+            ((0.012, 0.048, 0.036) if zone == "rooster_tail" else
+             ((0.24, 0.06, 0.010) if zone == "rooster_neck" else
+              ((0.10, 0.04, 0.015) if zone == "hen_tail" else
+               ((0.16, 0.055, 0.016) if zone == "hen_wing" else
+                ((0.28, 0.12, 0.04) if a < 0.70 else (0.18, 0.06, 0.018)))))))),
+    color2=((0.74, 0.34, 0.04) if zone == "rooster_breast" else
+            ((0.58, 0.18, 0.04) if zone == "rooster_wing" else
+             ((0.04, 0.18, 0.14) if zone == "rooster_tail" else
+              ((0.86, 0.44, 0.06) if zone == "rooster_neck" else
+               ((0.36, 0.14, 0.04) if zone == "hen_tail" else
+                ((0.54, 0.22, 0.06) if zone == "hen_wing" else
+                 ((0.68, 0.38, 0.14) if a < 0.70 else (0.56, 0.24, 0.07)))))))),
+    scale=(44.0 if (zone == "rooster_breast" or zone == "hen_body") else 52.0),
+    bump=0.88,
+    snow=(1.0 if zone == "rooster_breast" else (2.0 if zone == "hen_body" else 0.0)),
+    roughness=(0.44 if zone == "rooster_tail" else (0.64 if (zone == "rooster_neck" or zone == "rooster_breast") else 0.74)),
+    sheen=(0.24 if zone == "rooster_tail" else 0.18),
+    metallic=(0.18 if zone == "rooster_tail" else 0.0),
+    subsurface=(0.22 if zone == "rooster_neck" else 0.18),
+    sss_color=((0.90, 0.42, 0.12) if zone == "rooster_neck" else (0.78, 0.36, 0.16))
+  )
 )
 
 # 3-5 Feather Cluster Card alpha-cutout recipe with silky wispy barbed edges & internal inter-feather AO (ZERO wood chips!).
 def mat_feather_cluster(m, a=1.0, res=256, seed=71, tone="contour") = m | pbr_graph(
   "r0=fbm(5,7,2);r1=fbm(7,5,2);warp(r0,r1,0.014);"
-  + ("r2=radial(0.22,0.44,0.16,0.45);r3=radial(0.78,0.44,0.16,0.45);r4=radial(0.50,0.50,0.19,0.49);"
-     + "r5=radial(0.36,0.34,0.15,0.35);r6=radial(0.64,0.34,0.15,0.35);r7=barb(210,0.40,0.004,1);warp();"
+  + ("r2=radial(0.22,0.44,0.14,0.45);r3=radial(0.78,0.44,0.14,0.45);r4=radial(0.50,0.50,0.16,0.49);"
+     + "r5=radial(0.36,0.34,0.13,0.35);r6=radial(0.64,0.34,0.13,0.35);r7=barb(240,0.38,0.0035,1);warp();"
      if (tone == "rooster_hackle" or tone == "rooster_saddle" or tone == "rooster_crown" or tone == "hackle") else
      "r2=radial(0.24,0.44,0.23,0.43);r3=radial(0.76,0.44,0.23,0.43);r4=radial(0.50,0.52,0.27,0.46);"
      + "r5=radial(0.36,0.26,0.20,0.25);r6=radial(0.64,0.26,0.20,0.25);r7=barb(186,0.44,0.005,1);warp();")
   + "r8=max(r2,r3);r9=max(r5,r6);r8=max(r8,r9);r10=max(r8,r4);"
-  + "r11=fbm(56,18,3);r12=mix(r10,r7,0.36);r12=mix(r12,r11,0.22);r12=remap(r12,0.24,0.50,0.0,1.0);"
+  + "r11=fbm(56,18,3);r12=mix(r10,r7,0.46);r12=mix(r12,r11,0.24);r12=remap(r12,0.26,0.52,0.0,1.0);"
   + "r13=grad(1,1,0);r14=remap(r13,0.86,1.0,1.0,0.0);r12=mul(r12,r14);"
   + "r15=mul(r8,0.76);r15=max(r15,r4);r15=mix(r15,r7,0.36);"
-  + "r0=remap(r4,0.16,0.44,0.54,1.0);r1=remap(r8,0.20,0.60,0.72,1.0);r0=min(r0,r1);r1=remap(r7,0.16,0.82,0.68,1.0);r0=mul(r0,r1);"
+  + "r0=remap(r4,0.16,0.44,0.68,1.0);r1=remap(r8,0.20,0.60,0.78,1.0);r0=min(r0,r1);r1=remap(r7,0.16,0.82,0.76,1.0);r0=mul(r0,r1);"
   + "r1=fbm(10,18,3);r2=remap(r13,0.06,0.92,1.0,0.0);"
-  + ("r3=mix(r1,r2,0.56);r3=remap(r3,0.10,0.88,0.0,1.0);r5=remap(r7,0.66,0.86,0.0,0.26);"
-     + "c0=ramp(r3,#3e1002,#9e3806,#e68a1a);c1=ramp(r13,#641d04,#f0a42c);c2=mix(c0,c1,r5);r6=remap(r15,0.16,0.86,0.70,0.46);"
+  + ("r3=mix(r1,r2,0.56);r3=remap(r3,0.10,0.88,0.0,1.0);r5=remap(r7,0.66,0.86,0.0,0.22);"
+     + "c0=ramp(r3,#360d02,#8e3005,#d07014);c1=ramp(r13,#5a1904,#dc8820);c2=mix(c0,c1,r5);r6=remap(r15,0.16,0.86,0.72,0.48);"
      if (tone == "rooster_hackle" or tone == "rooster_saddle") else
      ("r3=mix(r1,r2,0.52);r3=remap(r3,0.10,0.88,0.0,1.0);"
       + "c2=ramp(r3,#360d02,#842c06,#cc6416);r6=remap(r15,0.16,0.86,0.72,0.48);"
@@ -342,6 +360,10 @@ def mat_feather_cluster(m, a=1.0, res=256, seed=71, tone="contour") = m | pbr_gr
   rough=(0.56 if (tone == "rooster_hackle" or tone == "rooster_saddle" or tone == "rooster_crown") else 0.76),
   bump=0.30, alpha_cutoff=0.5, double_sided=true
 ) | mat(
+  shader="plumage",
+  scale=62.0,
+  bump=0.55,
+  sheen=0.18,
   subsurface=(0.36 if (tone == "rooster_hackle" or tone == "rooster_saddle" or tone == "hackle") else 0.30),
   sss_color=((0.94, 0.48, 0.14) if (tone == "rooster_hackle" or tone == "rooster_saddle" or tone == "rooster_crown") else (0.86, 0.44, 0.20))
 )

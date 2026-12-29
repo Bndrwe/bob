@@ -30,10 +30,10 @@ def _hd_eyeball(a, side, r=0.0, seed=1, er=_hd_eye_r(a, r),
   | move(_hd_eye_x(a, side, r), _hd_eye_y(a, r), _hd_eye_z(a, r))
 )
 
-# Sculpted fleshy eyelid ring hugging the eyeball cleanly all 360 deg (0 gap, seamless into skull).
+# Sculpted fleshy eyelid ring hugging the eyeball cleanly all 360 deg (0 gap, thin discreet rim on chick).
 def _hd_lid_ring(a, side, r=0.0, er=_hd_eye_r(a, r),
-  rm=(_hd_eye_r(a, r) * (0.98 + 0.03 * a)),
-  rt=(0.00080 + 0.00085 * a) * (1.0 + 0.18 * r)) = (
+  rm=(_hd_eye_r(a, r) * (0.97 + 0.04 * a)),
+  rt=(0.00042 + 0.00123 * a) * (1.0 + 0.18 * r)) = (
   loft(
     [[
       (
@@ -50,10 +50,10 @@ def _hd_lid_ring(a, side, r=0.0, er=_hd_eye_r(a, r),
   | move(_hd_eye_x(a, side, r), _hd_eye_y(a, r), _hd_eye_z(a, r))
 )
 
-# Shared fleshy crimson SSS material (adult) vs soft flat chick lid/nub material (0 extra PNGs on chick).
+# Shared fleshy crimson SSS material (adult) vs subtle dark-taupe chick lid rim (0 extra PNGs on chick).
 def _hd_flesh_mat(m, a, seed) = (
   (m | mat_avian_comb_sss(a, res=64, seed=seed + 43, pom=0.008, bump=0.62)) if a > 0.12
-  else (m | mat("chick_lid", color=(0.74, 0.63, 0.52), roughness=0.64))
+  else (m | mat("chick_lid", color=(0.22, 0.17, 0.13), roughness=0.58))
 )
 
 # Public macro: avian_eyes(age=1.0, sex="hen", seed=1) -> [eyes_iris, eyes_lids] (both WT=ok).

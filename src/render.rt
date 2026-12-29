@@ -1090,12 +1090,18 @@ fn grain(x: V3, up: V3) -> [V3; 3] {
 
 /// `tex` = (part centre, half height): patterns live in object space so
 /// they stick to the part, and the gradient spans the part's height.
-fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs: &Vec<Img>, uv: &[V3; 3]) -> (Mat, V3, crate::pom::PomInfo) {
+fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs: &Vec<Img>, uv: &[V3; 3], hit_ao: Real) -> (Mat, V3, crate::pom::PomInfo) {
     let mut base = m.color;
     let mut rough = m.roughness;
     let mut metallic = m.metallic;
     let mut emit = m.emissive.mul(m.emission_strength);
     let mut nn = n;
+    let mut sheen = clamp(m.sheen, rl(0.0), rl(1.0));
+    let mut asp = if m.aniso <= rl(0.0) { rl(1.0) } else { (1.0 - 0.9 * clamp(m.aniso, rl(0.0), rl(1.0))).sqrt() };
+    let mut bt = {
+        let r = v3(pw.x - tex.0.x, pw.y - tex.0.y, rl(0.0));
+        if m.brush == 1 { r } else if m.brush == 2 { vf(0.0, 0.0, 1.0).cross(r) } else { V3::zero() }
+    };
     // How much of the surface is a window pane.
     let mut gloss = rl(0.0);
     if m.sk >= SH_PROC_GRANITE && m.sk <= SH_PROC_MEADOW_TURF {
@@ -1103,6 +1109,22 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
         base = v3(alb.x * m.color.x, alb.y * m.color.y, alb.z * m.color.z);
         rough = rgh;
         nn = n_out;
+    } else if m.sk == SH_PLUMAGE {
+        let po = crate::proc_plumage::eval_plumage_3d(m, pw.sub(tex.0), nn, tex.1, fp, uv);
+        base = po.base;
+        rough = po.rough;
+        sheen = po.sheen;
+        asp = po.asp;
+        bt = po.bt;
+        nn = po.n;
+    } else if m.sk == SH_DOWN {
+        let po = crate::proc_plumage::eval_down_3d(m, pw.sub(tex.0), nn, fp, hit_ao);
+        base = po.base;
+        rough = po.rough;
+        sheen = po.sheen;
+        asp = po.asp;
+        bt = po.bt;
+        nn = po.n;
     } else if m.sk != 0 {
         let k = m.sk;
         let (mut far, mut lean) = (rl(0.0), V3::zero());
@@ -1228,16 +1250,13 @@ fn eval_material(m: &Material, pw: V3, n: V3, tex: &Place, d: V3, fp: Real, imgs
             // Coated glass mirrors more than plain, by how light it is.
             f0: head_on(m.ior) + gloss * 0.6 * m.color2.lum(),
             clearcoat: clamp(coat, rl(0.0), rl(1.0)),
-            sheen: clamp(m.sheen, rl(0.0), rl(1.0)),
+            sheen,
             emit,
             cc_a: rl(0.0025),
             edge: m.edge,
-            asp: if m.aniso <= rl(0.0) { rl(1.0) } else { (1.0 - 0.9 * clamp(m.aniso, rl(0.0), rl(1.0))).sqrt() },
+            asp,
             // Spun (grooves round the part's vertical axis) or sunburst (grooves out from it).
-            bt: {
-                let r = v3(pw.x - tex.0.x, pw.y - tex.0.y, rl(0.0));
-                if m.brush == 1 { r } else if m.brush == 2 { vf(0.0, 0.0, 1.0).cross(r) } else { V3::zero() }
-            },
+            bt,
             lam: 0,
         },
         nn,
@@ -2085,14 +2104,23 @@ fn eval_opaque(m: &Mat, n: V3, wo: V3, wi: V3) -> (V3, (V3, Real)) {
     }
     // Transmission is chosen stochastically before this lobe is evaluated,
     // so it must not scale the diffuse weight again.
-    let kd = V3::splat(rl(1.0)).sub(f).mul(1.0 - m.metallic);
-    let mut diff = m.base.hadamard(kd).mul(1.0 / PI);
-    if m.sheen > rl(0.0) {
+    let mut kd = V3::splat(rl(1.0)).sub(f).mul(1.0 - m.metallic);
+    let mut sheen_term = V3::zero();
+    if m.sheen < rl(0.0) {
+        let (tf, _) = brush_frame(n, m.bt);
+        let ts = tf.add(n.mul(rl(0.12))).norm_in();
+        let th = ts.dot(h);
+        let sin_th = fmax(rl(1.0) - th * th, rl(0.0)).sqrt();
+        let kk = (-m.sheen) * sin_th.powf(rl(20.0)) * (rl(0.28) + rl(0.72) * (rl(1.0) - nv).pow5()) * (rl(1.0) - m.metallic);
+        kd = kd.mul(rl(1.0) - fmin(kk * rl(0.30), rl(0.30)));
+        sheen_term = m.base.mul(rl(1.45)).add(m.base.hadamard(m.base).mul(rl(0.35))).mul(kk);
+    } else if m.sheen > rl(0.0) {
         // Fuzz (Estevez and Kulla's distribution, alpha 0.5): fibres that stand off the cloth catch
         // light from behind and at its edge.
-        let s = (1.0 - nh * nh) / (PI * (nl + nv - nl * nv));
-        diff = diff.add(m.base.lerp(V3::splat(rl(1.0)), rl(0.1)).mul(s * m.sheen * 0.45));
+        let s = (1.0 - nh * nh) / (nl + nv - nl * nv);
+        sheen_term = m.base.lerp(V3::splat(rl(1.0)), rl(0.1)).mul(s * m.sheen * 0.45);
     }
+    let diff = m.base.hadamard(kd).add(sheen_term).mul(1.0 / PI);
     let mut out = diff.add(spec).mul(nl);
     if m.clearcoat > rl(0.0) {
         let ac = m.cc_a;
@@ -2778,6 +2806,28 @@ impl<'a> Ctx<'a> {
                 a = a * clamp(ta, rl(0.0), rl(1.0));
             }
         }
+        if raw.sk == SH_DOWN && raw.alpha_cutoff > rl(0.0) {
+            let at = self.bvh.attrs.at(on.0);
+            let aop = at.ao;
+            let bw = rl(1.0) - on.1 - on.2;
+            let hit_ao = if aop != 0x00ff_ffff {
+                (rl((aop & 255).f64()) * bw + rl(((aop >> 8) & 255).f64()) * on.1 + rl(((aop >> 16) & 255).f64()) * on.2) * (1.0 / 255.0)
+            } else {
+                rl(1.0)
+            };
+            let mut n_eval = at.n0.mul(bw).add(at.n1.mul(on.1)).add(at.n2.mul(on.2)).norm_in();
+            let mut p_eval = p;
+            if raw.rest > 0 {
+                let t = self.bvh.tris.at(on.0);
+                let [ra, rb, rc] = three(self.edges, (at.edge as usize).times(3).plus(raw.rest as usize));
+                let (e1, e2) = (rb.sub(ra), rc.sub(ra));
+                let (from, to) = (frame(t.e1, t.e2), frame(e1, e2));
+                n_eval = turned(n_eval, &from, &to);
+                p_eval = ra.add(e1.mul(on.1)).add(e2.mul(on.2));
+            }
+            let tex = self.tex.at(mat);
+            a = a * clamp(crate::proc_plumage::eval_down_alpha(raw, p_eval.sub(tex.0), n_eval, hit_ao), rl(0.0), rl(1.0));
+        }
         a
     }
 
@@ -2786,18 +2836,18 @@ impl<'a> Ctx<'a> {
     /// directions turn with the triangle, there and back.
     #[inline(never)]
     fn material(&self, mat: usize, p: V3, n: V3, on: (usize, Real, Real), d: V3, fp: Real, pix: Real) -> (Mat, V3) {
-        let (x, n, _) = self.material_pom(mat, p, n, on, d, fp, pix);
+        let (x, n, _) = self.material_pom(mat, p, n, on, d, fp, pix, rl(1.0));
         (x, n)
     }
 
     #[inline(never)]
-    fn material_pom(&self, mat: usize, p: V3, n: V3, on: (usize, Real, Real), d: V3, fp: Real, pix: Real) -> (Mat, V3, crate::pom::PomInfo) {
+    fn material_pom(&self, mat: usize, p: V3, n: V3, on: (usize, Real, Real), d: V3, fp: Real, pix: Real, hit_ao: Real) -> (Mat, V3, crate::pom::PomInfo) {
         let (m, tex, mut uv) = (self.mats.at(mat), self.tex.at(mat), self.uv(mat, on, pix));
         if uv[0].z <= rl(0.0) && fp > pix * 2.0 {
             uv[0].z = rl(-1.0);
         }
         if m.rest == 0 {
-            return eval_material(m, p, n, tex, d, fp, self.imgs, &uv);
+            return eval_material(m, p, n, tex, d, fp, self.imgs, &uv, hit_ao);
         }
         let t = self.bvh.tris.at(on.0);
         let [a, b, c] = three(self.edges, (self.bvh.attrs.at(on.0).edge as usize).times(3).plus(m.rest as usize));
@@ -2808,7 +2858,7 @@ impl<'a> Ctx<'a> {
             *x = turned(*x, &from, &to);
         }
         (uv[1], uv[2]) = (v[2], v[3]);
-        let (mut x, n, mut pom_info) = eval_material(m, a.add(e1.mul(on.1)).add(e2.mul(on.2)), v[0], tex, v[1], fp, self.imgs, &uv);
+        let (mut x, n, mut pom_info) = eval_material(m, a.add(e1.mul(on.1)).add(e2.mul(on.2)), v[0], tex, v[1], fp, self.imgs, &uv, hit_ao);
         x.bt = turned(x.bt, &to, &from);
         if pom_info.img > 0 {
             pom_info.t = turned(pom_info.t, &to, &from);
@@ -3275,20 +3325,23 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         if bounce == 0 {
             far = travel;
         }
-        let (mut m, n, mut pom_info) = if s.on.0 < STRAND { c.material_pom(s.mat, s.p, s.n, s.on, d, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix) } else { (c.hair(&s), s.n, crate::pom::PomInfo::none()) };
         let mut hit_ao = rl(1.0);
+        let mut hit_vcol = V3::splat(rl(1.0));
         if s.on.0 < STRAND && c.ground.map_or(true, |(_, gm)| s.mat != gm) {
             let at = c.bvh.attrs.at(s.on.0);
             let aop = at.ao;
             if aop != 0x00ff_ffff {
                 let bw = 1.0 - s.on.1 - s.on.2;
                 hit_ao = (rl((aop & 255).f64()) * bw + rl(((aop >> 8) & 255).f64()) * s.on.1 + rl(((aop >> 16) & 255).f64()) * s.on.2) * (1.0 / 255.0);
-                m.base = m.base.mul(hit_ao);
                 if (aop & (1u32 << 24)) != 0 && at.edge != u32::MAX {
                     let [c0, c1, c2] = three(c.edges, (at.edge as usize).times(3));
-                    m.base = m.base.hadamard(c0.mul(bw).add(c1.mul(s.on.1)).add(c2.mul(s.on.2)));
+                    hit_vcol = c0.mul(bw).add(c1.mul(s.on.1)).add(c2.mul(s.on.2));
                 }
             }
+        }
+        let (mut m, n, mut pom_info) = if s.on.0 < STRAND { c.material_pom(s.mat, s.p, s.n, s.on, d, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix, hit_ao) } else { (c.hair(&s), s.n, crate::pom::PomInfo::none()) };
+        if s.on.0 < STRAND && c.ground.map_or(true, |(_, gm)| s.mat != gm) {
+            m.base = m.base.hadamard(hit_vcol).mul(hit_ao);
         }
         let n = if c.air.wet > rl(0.0) && m.lam == 0 { wet(&c.air, &mut m, s.p, n) } else { n };
         // Light reaches a strand from all round.

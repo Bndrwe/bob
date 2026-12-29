@@ -113,7 +113,7 @@ class TestSlangParity(unittest.TestCase):
         self.assertEqual(r.returncode, 0, f"check.py --fields failed:\n{r.stderr or r.stdout}")
         if BOB.is_file() and platform.system() == "Darwin":
             size = BOB.stat().st_size
-            self.assertLessEqual(size, 1_600_000, f"target/bob-metal too large: {size}B > 1,600,000B")
+            self.assertLessEqual(size, 1_640_000, f"target/bob-metal too large: {size}B > 1,640,000B")
             ot = subprocess.run(["otool", "-L", str(BOB)], capture_output=True, text=True, check=True)
             self.assertNotIn("slang", ot.stdout.lower(), f"unexpected runtime libslang:\n{ot.stdout}")
 

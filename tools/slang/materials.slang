@@ -3,6 +3,7 @@ module materials;
 
 import shared;
 import proc_layers;
+import proc_plumage;
 
 public static const uint SH_CHECKER = 1u;
 public static const uint SH_NOISE = 2u;
@@ -294,7 +295,7 @@ static float3 look_tex(uint idx, float3 offset, bool laid, StructuredBuffer<Imag
 
 public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp,
                          StructuredBuffer<ImageInfo> info, StructuredBuffer<float4> pixels,
-                         Sheet sheet, out PomInfo pom_out) {
+                         Sheet sheet, out PomInfo pom_out, float hit_ao = 1.0f) {
     Mat o_mat;
     o_mat.base = m.color.xyz;
     o_mat.emit = m.emission.xyz;
@@ -303,11 +304,17 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     uint kind = uint(m.pattern.x);
     float bump = m.pattern.y, gloss = 0.0f;
     float3 local = pw - m.tex.xyz;
+    float proc_alpha = 1.0f;
+    bool proc_feather = (kind == SH_PLUMAGE || kind == SH_DOWN);
     if (kind >= SH_PROC_GRANITE && kind <= SH_PROC_MEADOW_TURF) {
         Proc3DOut pr = eval_proc3d_layer(kind, local, n, d, m.pattern.z, m.secondary.w, m.pattern.y, fp);
         o_mat.base = pr.albedo * m.color.xyz;
         o_mat.rough = pr.roughness;
         n = pr.normal;
+    } else if (kind == SH_PLUMAGE) {
+        eval_plumage_3d(m, local, n, fp, sheet, o_mat);
+    } else if (kind == SH_DOWN) {
+        eval_down_3d(m, local, n, fp, hit_ao, o_mat, proc_alpha);
     } else if (kind != 0u) {
         float3 p = local;
         float scale = m.secondary.w;
@@ -454,16 +461,18 @@ public Mat eval_material(RawMat m, float3 pw, inout float3 n, float3 d, float fp
     o_mat.ior = max(m.pbr.w, 1.0001f);
     float r = (max(m.pbr.w, 1.0f) - 1.0f) / (max(m.pbr.w, 1.0f) + 1.0f);
     o_mat.f0 = max(min(1.186f * r * r, 0.04f), r * r) + gloss * 0.6f * lum(m.secondary.xyz);
-    o_mat.sheen = saturate(m.finish.y);
+    o_mat.sheen = proc_feather ? o_mat.sheen : saturate(m.finish.y);
     uint cutoff_u8 = (m.images.w >> 8u) & 255u;
     bool ds = (m.images.w & 4u) != 0u;
-    o_mat.alpha = saturate(m.color.w) * ((cutoff_u8 > 0u || m.color.w < 1.0f) ? tex_alpha : 1.0f);
+    o_mat.alpha = saturate(m.color.w) * ((cutoff_u8 > 0u || m.color.w < 1.0f) ? (tex_alpha * proc_alpha) : 1.0f);
     o_mat.cc_a = 0.0025f;
     o_mat.edge = m.edge.xyz;
-    o_mat.asp = sqrt(1.0f - 0.9f * saturate(m.finish.z));
+    o_mat.asp = proc_feather ? o_mat.asp : sqrt(1.0f - 0.9f * saturate(m.finish.z));
     uint brush = m.images.w & 3u;
-    o_mat.bt = brush == 1u ? float3(local.x, local.y, 0.0f) :
-               (brush == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f));
+    if (!proc_feather) {
+        o_mat.bt = brush == 1u ? float3(local.x, local.y, 0.0f) :
+                   (brush == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f));
+    }
     if (ds && cutoff_u8 > 0u && m.fx.w > 0.0f) {
         o_mat.sheen = -max(o_mat.sheen, clamp(m.fx.w * 0.45f, 0.08f, 0.22f));
         if (brush == 0u && laid) o_mat.bt = sheet.v;

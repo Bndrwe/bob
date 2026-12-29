@@ -149,7 +149,9 @@ fn material(m: &Material, tex: Place) -> RawMat {
     } else {
         0
     };
-    let flags = (m.brush as u32 & 3) | ((m.double_sided as u32) << 2) | (cutoff << 8) | (pom_u16 << 16);
+    let proc_card = if m.sk == crate::mesh::SH_PLUMAGE && m.double_sided && m.alpha_cutoff > super::rl(0.0) { 8u32 } else { 0u32 };
+    let proc_down = if m.sk == crate::mesh::SH_DOWN && m.alpha_cutoff > super::rl(0.0) { 16u32 } else { 0u32 };
+    let flags = (m.brush as u32 & 3) | ((m.double_sided as u32) << 2) | proc_card | proc_down | (cutoff << 8) | (pom_u16 << 16);
     RawMat {
         fields: [
             xyz(m.color, m.alpha.to_f32()),

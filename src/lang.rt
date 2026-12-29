@@ -4483,19 +4483,7 @@ impl Interp {
                 {
                     return Err(m!("shell_fur: shells 1..=32, height > 0, droop >= 0, density 1..=2000, finite args").fail());
                 }
-                if self.scene.tex.len().plus(1) > 255 {
-                    return Err(m!("shell_fur: at most 255 textures per scene").fail());
-                }
-                let (mut out, alb, capped) = crate::shell_fur::shell_fur(&m, sh_f.to_usize(), height, droop, density, seed, &exclude)?;
-                while self.scene.images.len() < self.scene.tex.len() {
-                    self.scene.images.put(Img::new(String::new()));
-                }
-                let base = self.scene.tex.len();
-                self.scene.tex.put(cat!(w!("@fur_"), base, w!("_c")));
-                self.scene.images.put(alb);
-                out.mat.ti[0] = base.plus(1) as u8;
-                out.mat.ti[1] = 0;
-                out.mat.ti[4] = 0;
+                let (out, capped) = crate::shell_fur::shell_fur(&m, sh_f.to_usize(), height, droop, density, seed, &exclude)?;
                 if capped {
                     self.note(words!(m!("shell_fur clamped shells to stay within 120000 tris")));
                 }
@@ -4758,19 +4746,7 @@ impl Interp {
                 {
                     return Err(m!("shell_fur: shells 1..=32, height > 0, droop >= 0, density 1..=2000, finite args").fail());
                 }
-                if self.scene.tex.len().plus(1) > 255 {
-                    return Err(m!("shell_fur: at most 255 textures per scene").fail());
-                }
-                let (mut out, alb, capped) = crate::shell_fur::shell_fur(&m, sh_f.to_usize(), height, droop, density, seed, &exclude)?;
-                while self.scene.images.len() < self.scene.tex.len() {
-                    self.scene.images.put(Img::new(String::new()));
-                }
-                let base = self.scene.tex.len();
-                self.scene.tex.put(cat!(w!("@fur_"), base, w!("_c")));
-                self.scene.images.put(alb);
-                out.mat.ti[0] = base.plus(1) as u8;
-                out.mat.ti[1] = 0;
-                out.mat.ti[4] = 0;
+                let (out, capped) = crate::shell_fur::shell_fur(&m, sh_f.to_usize(), height, droop, density, seed, &exclude)?;
                 if capped {
                     self.note(words!(m!("shell_fur clamped shells to stay within 120000 tris")));
                 }

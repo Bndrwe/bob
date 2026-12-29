@@ -4,6 +4,7 @@ module intersect;
 import shared;
 import bsdf;
 import materials;
+import proc_plumage;
 
 public struct Hit {
     public float3 p;
@@ -140,6 +141,25 @@ public float3 passes(StructuredBuffer<float4> vertices,
             tex_a = saturate(mat_photo4(info[m.images.x - 1u], pixels, p, float3(0.0f), geometric_normal(vertices, tri), tile).w);
         }
         alpha *= tex_a;
+    }
+    if ((m.images.w & FLAG_PROC_DOWN_SHELL) != 0u) {
+        float3 bary = float3(1.0f - bary_uv.x - bary_uv.y, bary_uv.x, bary_uv.y);
+        uint aop = asuint(at.n2.w);
+        float hit_ao = dot(float3(float(aop & 255u), float((aop >> 8u) & 255u), float((aop >> 16u) & 255u)), bary) * (1.0f / 255.0f);
+        float3 n_hit = unit(at.n0.xyz * bary.x + at.n1.xyz * bary.y + at.n2.xyz * bary.z);
+        float3 p_eval = p;
+        uint rest = asuint(m.sssRadius.w);
+        if (rest > 0u) {
+            uint vb = 3u * tri;
+            float3 v0 = vertices[vb].xyz;
+            float3 e1 = vertices[vb + 1u].xyz - v0, e2 = vertices[vb + 2u].xyz - v0;
+            uint rb = 3u * asuint(at.n1.w) + rest;
+            float3 a = edges[rb].xyz, r1 = edges[rb + 1u].xyz - a, r2 = edges[rb + 2u].xyz - a;
+            Mat3 from_f = triangle_frame(e1, e2), to_f = triangle_frame(r1, r2);
+            n_hit = mat3_mul(to_f, mat3_tmul(from_f, n_hit));
+            p_eval = a + r1 * bary_uv.x + r2 * bary_uv.y;
+        }
+        alpha *= eval_down_alpha(m, p_eval - m.tex.xyz, n_hit, hit_ao);
     }
     if (cutoff_u8 > 0u) {
         alpha = alpha < float(cutoff_u8) * (1.0f / 255.0f) ? 0.0f : 1.0f;

@@ -326,7 +326,10 @@ pub const SH_PROC_GRANITE: u8 = 13;
 pub const SH_PROC_SOIL_GRAVEL: u8 = 14;
 pub const SH_PROC_GRANITE_MOSS: u8 = 15;
 pub const SH_PROC_MEADOW_TURF: u8 = 16;
-pub const SH_OTHER: u8 = 17;
+// Slots 17..=23 reserved for terrain/surface proc3d layers.
+pub const SH_PLUMAGE: u8 = 24;
+pub const SH_DOWN: u8 = 25;
+pub const SH_OTHER: u8 = 26;
 
 /// The name of shader kind `k` (SH_CHECKER..=SH_RIPPLE): the one copy of each name.
 #[inline(never)]
@@ -348,6 +351,8 @@ pub fn shader_name(k: u8) -> &'static str {
         SH_PROC_SOIL_GRAVEL => "soil_gravel",
         SH_PROC_GRANITE_MOSS => "granite_moss",
         SH_PROC_MEADOW_TURF => "meadow_turf",
+        SH_PLUMAGE => "plumage",
+        SH_DOWN => "down",
         _ => "",
     }
 }
@@ -502,7 +507,7 @@ impl Material {
     /// on the part with it.
     #[inline(never)]
     pub fn turns(&self) -> bool {
-        self.fur().is_some() || self.ti == [0; 5] && match self.sk {
+        self.fur().is_some() || matches!(self.sk, SH_PLUMAGE | SH_DOWN) || self.ti == [0; 5] && match self.sk {
             0 => self.fin > FN_NONE || self.brush > 0 || self.fx.y > rl(0.0) || self.rough_var > rl(0.0),
             SH_BRICK | SH_WINDOWS => self.axes()[2].z == rl(1.0),
             SH_GRADIENT | SH_ALPINE | SH_RIPPLE => false,
@@ -523,7 +528,7 @@ impl Material {
         let s = fmax(size * unit, rl(1e-9));
         if self.shader_scale < rl(0.0) {
             let k = self.sk;
-            let real = matches!(k, SH_NOISE | SH_BRICK | SH_ALPINE | SH_WINDOWS | SH_RIPPLE);
+            let real = matches!(k, SH_NOISE | SH_BRICK | SH_ALPINE | SH_WINDOWS | SH_RIPPLE | SH_PLUMAGE | SH_DOWN);
             let f = unit * fmax(0.6 / s, rl(1.0)) * if real { rl(1.0) } else { fmin(4.0 / s, rl(1.0)) };
             self.shader_scale = -self.shader_scale * f;
             // The slopes stay as they were.

@@ -123,6 +123,7 @@ if bob_bin != "" {
         ["relief_pom", "bench/test_relief_pom.py"],
         ["chicken_anatomy", "bench/test_chicken_anatomy.py"],
         ["plumage_aaa", "bench/test_plumage_aaa.py"],
+        ["proc_plumage", "bench/test_proc_plumage.py"],
         ["slang_parity", "bench/test_slang_parity.py"],
         ["fuzz_cases", "bench/fuzz.py check --expect pass bench/cases/182_displace.pipe bench/cases/183_remesh_hi.pipe bench/cases/184_branch.pipe bench/cases/185_lint_aaa.pipe bench/cases/186_cc0_attach.pipe bench/cases/187_game_export.pipe bench/cases/188_nedo_cloth.pipe bench/cases/189_nedo_organic.pipe bench/cases/190_sdf_organic_hi.pipe bench/cases/191_organic_retopo.pipe bench/cases/192_art_to_3d.pipe bench/cases/193_organic_sculpt.pipe bench/cases/194_organic_stdlib.pipe bench/cases/195_pbr_texgen.pipe bench/cases/196_organic_coat.pipe bench/cases/197_chicken_lifecycle.pipe bench/cases/198_foliage_aaa.pipe bench/cases/199_alpha_sprig_bark.pipe bench/cases/200_tree_bark_winter.pipe bench/cases/201_oak_canopy_real.pipe bench/cases/202_foliage_biome_3species.pipe bench/cases/203_texgraph_materials.pipe bench/cases/204_relief_masonry_wall.pipe bench/cases/205_relief_tarsus_rock.pipe bench/cases/206_chicken_anatomy_base.pipe bench/cases/207_chicken_rooster_flock.pipe"],
     ];
