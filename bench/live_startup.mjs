@@ -12,12 +12,17 @@ new Uint32Array(model, 0, 5).set([0x46546c67, 2, model.byteLength, json.length, 
 new Uint8Array(model, 20).set(json);
 const noop = () => {};
 
-function page({parallel = true, broken = false, offline = false} = {}) {
+function page({parallel = true, broken = false, offline = false, renderer = ''} = {}) {
   const queue = [], programs = [], errors = [], deleted = new Set(), canvas = new EventTarget();
-  let checks = 0, shaders = 0, lost = false, now = 0, connections = 0;
+  let checks = 0, shaders = 0, lost = false, now = 0, connections = 0, flushes = 0;
   const gl = new Proxy({
     LINK_STATUS: 1, ACTIVE_UNIFORMS: 2, isContextLost: () => lost,
-    getExtension: name => parallel && name === 'KHR_parallel_shader_compile' ? {COMPLETION_STATUS_KHR: 3} : null,
+    getExtension(name) {
+      if (renderer && name === 'WEBGL_debug_renderer_info') return {UNMASKED_RENDERER_WEBGL: 4};
+      return parallel && name === 'KHR_parallel_shader_compile' ? {COMPLETION_STATUS_KHR: 3} : null;
+    },
+    getParameter(key) { assert.equal(key, 4); return renderer; },
+    flush() { flushes++; },
     createShader: () => ({}), compileShader() { shaders++; }, deleteShader: s => deleted.add(s),
     createProgram: () => ({shaders: []}), attachShader: (p, s) => p.shaders.push(s), linkProgram: p => programs.push(p),
     getShaderParameter() { assert.fail('synchronous compile query'); },
@@ -32,7 +37,11 @@ function page({parallel = true, broken = false, offline = false} = {}) {
     getAttachedShaders: p => p.shaders, getShaderInfoLog: () => 'shader log', getProgramInfoLog: () => 'link log',
     useProgram(p) { assert.equal(p.u.example[0], 7); assert(!p.stale); },
   }, {get: (o, k) => o[k] ?? noop});
-  canvas.getContext = () => { assert.equal(connections, offline ? 0 : 1); return gl; };
+  canvas.getContext = () => {
+    assert.equal(connections, offline ? 0 : 1);
+    assert.deepEqual([canvas.width, canvas.height], [640, 480]);
+    return gl;
+  };
   canvas.clientWidth = 640; canvas.clientHeight = 480;
   const saved = offline ? {textContent: JSON.stringify({state: {name: 'empty'}, model: gzipSync(new Uint8Array(model)).toString('base64')})} : null;
   const elements = {view: canvas, parts: {hidden: true}};
@@ -63,7 +72,8 @@ function page({parallel = true, broken = false, offline = false} = {}) {
       lost = true; programs.forEach(p => p.stale = true);
       assert(!canvas.dispatchEvent(new Event('webglcontextlost', {cancelable: true})));
     },
-    restore() { lost = false; canvas.dispatchEvent(new Event('webglcontextrestored')); },
+    restore(device = renderer) { renderer = device; lost = false; canvas.dispatchEvent(new Event('webglcontextrestored')); },
+    canvas, get flushes() { return flushes; },
     get checks() { return checks; }, live: ctx.bobLive, programs, errors, queue, opened,
   };
 }
@@ -74,9 +84,21 @@ online.show(1); online.tick(); assert.equal(online.checks, 0); assert.equal(onli
 online.show(2); online.ready(); online.tick(); assert.equal(online.live.rev, 2); assert.equal(online.live.frames, 1);
 const checks = online.checks;
 online.live.draw(); online.tick(); assert.equal(online.checks, checks);
+assert.equal(online.flushes, 1); // only the initial link batch without renderer info
 online.lose(); online.show(3); online.tick(); online.restore(); online.tick();
 assert.equal(online.programs.length, 8); assert.equal(online.checks, checks);
 online.ready(); online.tick(); assert.equal(online.live.frames, 3); assert.deepEqual(online.errors, []);
+
+const software = page({renderer: 'ANGLE (Google, SwiftShader Device)'});
+software.show(1); software.ready(); software.tick();
+assert.equal(software.flushes, 2); // one link batch and one rendered frame
+// A width-only resize must not reset the height, even to its existing value.
+Object.defineProperty(software.canvas, 'height', {value: 480, writable: false});
+software.canvas.clientWidth = 432;
+software.live.draw(); software.tick();
+assert.equal(software.canvas.width, 432); assert.equal(software.flushes, 3);
+software.lose(); software.restore('ANGLE (Intel, D3D11)'); software.ready(); software.tick();
+assert.equal(software.live.frames, 3); assert.equal(software.flushes, 4); // only the new link batch
 
 const fallback = page({parallel: false});
 fallback.show(1); fallback.tick(); assert.equal(fallback.live.frames, 1);
