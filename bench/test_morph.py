@@ -227,6 +227,39 @@ class Morph(unittest.TestCase):
             self.assertIn("face: the GLB has it without its shapes", told, op)
             self.assertNotIn("targets", g.mesh("face")["primitives"][0])
 
+    def test_beside_cloth_soft_bodies_and_leaves(self):
+        src = "render(frames=9, fps=24)\n" + FACE + """face = morph(_face, jaw=t, smile=0.5)
+scarf = plane(1,1,z0=1.1,t=0) | cloth(every=0.1)
+jelly = soft(box(0.4,0.4,0.4,at=(1.5,0,0.3)) | leaves("box",size=0.1,count=5), stiffness=0.1)
+chin = soft(morph(_face, jaw=t) | move(3,0,0.1), stiffness=0.2, every=0.09)
+bush = box(1,1,1,at=(5,0,0.5)) | leaves("ivy",size=0.3,count=5)
+floor = box(20,20,0.1,at=(0,0,-0.05))
+"""
+        g, told = self.glb(src)
+        self.assertNotIn("still", told.replace("still moves", "").replace("still moving", ""))
+        self.assertNotIn("without its shapes", told)
+        self.assertEqual(g.mesh("face")["extras"]["targetNames"], ["jaw", "smile"])
+        for name in ("scarf", "jelly", "chin", "leaves-jelly"):
+            self.assertEqual(len(g.mesh(name)["primitives"][0]["targets"]), 10, name)
+            self.assertEqual(sum(g.weights(name, 5 / 24)), 1, name)
+        for name in ("bush", "leaves-bush", "floor"):
+            self.assertNotIn("weights", g.mesh(name))
+        raw, r = self.run_bob(src, "obj")
+        for name in ("face", "scarf", "jelly", "chin", "bush"):
+            self.assertLess(apart(g.points(name, 0), obj(raw.decode(), name)), 1e-5, name)
+        alone = "\n".join(src.splitlines()[:4])
+        self.assertLess(apart(g.points("face", 6 / 24), self.at(alone, "face", 6 / 24)), 1e-6)
+        for name, off in (("jelly", 0.1), ("chin", 0.1)):
+            # It falls as far as the floor and lies on it.
+            low = [min(p[2] for p in g.points(name, f / 24)) for f in range(9)]
+            self.assertAlmostEqual(low[0], off, 4)
+            self.assertAlmostEqual(low[8], 0, delta=0.03)
+        # The leaves stay on what they grow on.
+        mean = lambda ps: sum(p[2] for p in ps) / len(ps)
+        gap = [mean(g.points("leaves-jelly", t)) - mean(g.points("jelly", t)) for t in (0, 8 / 24)]
+        self.assertAlmostEqual(*gap, delta=0.03)
+        self.assertLess(mean(g.points("leaves-jelly", 8 / 24)), mean(g.points("leaves-jelly", 0)) - 0.03)
+
     def test_errors(self):
         for line, text in (
                 ("face = morph(_face)", "morph: takes a function"),

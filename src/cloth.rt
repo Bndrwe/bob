@@ -370,16 +370,43 @@ impl Cloth {
             m.verts.put(thin(mad(a, *self.path.get(i.plus(n)).unwrap_or(&a) - a, x)));
         }
         m.faces = self.mesh.faces.clone();
-        m.mat.set(None, copied(self.mesh.mat.uv()));
+        if let Some(o) = m.mat.own() {
+            // The shapes of morph() are in what its points do now.
+            renew(&mut o.uv, copied(self.mesh.mat.uv()));
+            renew(&mut o.shapes, None);
+        }
         m.mat.thin = m.mat.thin.max((self.full == O) as u8);
         if m.smooth == rl(0.0) {
             m.smooth = rl(if self.full == O { 180.0 } else { 50.0 });
         }
-        // Its patterns stay on it as on what bind() bends. For the GLB the pose is where its points are.
-        let mut now = Mesh::new();
-        now.verts = copied(&m.verts);
-        m.drape(Some(Arc::new(Bind { key: 0, rest: self.rest.clone(), rig: Value::Mesh(Arc::new(now)), mark: mark(&m.verts, 0) })));
+        if let Some(k) = self.mesh.mat.kid() {
+            // Its leaves go with the point that is nearest to each of theirs.
+            let mut k = k.dup();
+            let mut rest = Vec::new();
+            for p in k.verts.iter_mut() {
+                rest.put(Rest::still(*p));
+                let (mut least, mut by) = (rl(1e300), V3::zero());
+                for (a, b) in self.mesh.verts.iter().zip(&m.verts) {
+                    let d = a.sub(*p).len2();
+                    if d < least {
+                        (least, by) = (d, b.sub(*a));
+                    }
+                }
+                *p = p.add(by);
+            }
+            bent(&mut k, Arc::new(rest));
+            m.mat.wear(Arc::new(k));
+        }
+        bent(m, self.rest.clone());
     }
+}
+
+/// The patterns of `m` stay on it as on what bind() bends, from its points `rest`. For the GLB the pose is where its points are.
+#[inline(never)]
+fn bent(m: &mut Mesh, rest: Arc<Vec<Rest>>) {
+    let mut now = Mesh::new();
+    now.verts = copied(&m.verts);
+    m.drape(Some(Arc::new(Bind { key: 0, rest, rig: Value::Mesh(Arc::new(now)), mark: mark(&m.verts, 0) })));
 }
 
 impl Tumble {
