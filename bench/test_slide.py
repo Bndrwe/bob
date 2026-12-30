@@ -128,6 +128,35 @@ assert slide_hit(c,d,dir=-x) == -1
 assert slide_clear(c,d,dir=-x) > 0
 """)
 
+    def test_small_gap_far_from_origin(self):
+        for x in (0, 1e12, -1e12):
+            self.evaluate(f"""a = box(1,at=({x},0,0))
+b = box(1,at=({x + 1.000244140625},0,0))
+assert slide_hit(a,b,dir=-x) == -1
+assert slide_hit(a,b,dir=y) == -1
+assert slide_hit(a,b,dist=0) == -1
+assert slide_hit(a,b) == .000244140625
+assert slide_clear(a,b,dir=-x,steps=1) > 0
+""")
+
+    def test_extension_preserves_thin_solids(self):
+        self.evaluate(THIN + """
+assert slide_clear(a,b,steps=1,tol=1e16) == 0
+assert slide_clear(b,a,steps=1,tol=1e16) == 0
+assert slide_clear(a,b,dist=-1,steps=1,tol=1e16) == 0
+assert slide_clear(a,b,dist=0,steps=1,tol=1e16) == 0
+assert slide_clear(a,b,dir=y,steps=1,tol=1e16) > 0
+""")
+
+    def test_direction_magnitude_does_not_change_the_slide(self):
+        for scale in ("2e-162", "1e-300", "1e300"):
+            self.evaluate(f"""a = box(1)
+b = box(1,at=(2,0,0))
+assert slide_hit(a,b,dir=({scale},0,0)) == 1
+assert slide_clear(a,b,dir=({scale},0,0)) == 0
+assert slide_hit(b,a,dir=(-{scale},0,0)) == 1
+""")
+
     def test_invalid_inputs(self):
         for args, error in [("a,b,dir=(0,0,0)", "dir"), ("a,b,dir=q", "dir"),
                             ("a,b,dist=1e309", "finite"), ("a,b,steps=4", "steps"),

@@ -5489,8 +5489,13 @@ fn way(a: &Args, i: usize, name: Word, dflt: &str) -> V3 {
     let v = a.get(i, name);
     let k = which(v.map_or(dflt, word), "x y z -x -y -z");
     let d = if k < 6 { AXES[k % 3].mul_far(rl(if k > 2 { -1.0 } else { 1.0 })) } else { v.and_then(to_v3).unwrap_or(V3::zero()) };
-    let length2 = d.len2();
-    if length2 > rl(0.0) && length2.is_finite() { d.norm() } else { a.fail(words!(a.fname, w!(": "), name, m!(" must be x, y, z, -x, -y, -z or a vector")), AXES[2]) }
+    // Scale before squaring. Divide directly: the reciprocal of a tiny scale can overflow.
+    let scale = d.max(d.neg()).max_comp();
+    if scale > rl(0.0) && d.x.is_finite() && d.y.is_finite() && d.z.is_finite() {
+        v3(d.x / scale, d.y / scale, d.z / scale).norm()
+    } else {
+        a.fail(words!(a.fname, w!(": "), name, m!(" must be x, y, z, -x, -y, -z or a vector")), AXES[2])
+    }
 }
 
 /// The checks that take a part and return a number or a yes.
@@ -5560,7 +5565,7 @@ fn about(name: &str, a: &Args, log: &mut Vec<String>) -> Result<Option<Value>, F
             let end = a.num(i.plus(1), if turns { w!("deg") } else { w!("dist") }, rl(if turns { 90.0 } else { 1.0 }));
             let (steps, tol) = (whole(a, i.plus(2), w!("steps"), 24, 1, 512), a.num(i.plus(3), w!("tol"), rl(0.0)));
             let mut g = rl(0.0);
-            if end.is_finite() && tol >= rl(0.0) && tol.is_finite() && (turns || (end.abs() + 2.0 * tol).is_finite()) {
+            if end.is_finite() && tol >= rl(0.0) && tol.is_finite() && (turns || (end.abs() + tol).is_finite()) {
                 let at;
                 (g, at) = if turns {
                     gap_on_way(&m, &b, end, steps, tol, &|p: V3, t: Real| o.add(rig::Quat::about(d, t).turn(p.sub(o))))

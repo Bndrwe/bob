@@ -63,7 +63,7 @@ pub fn gap_on_way(a: &Mesh, b: &Mesh, end: Real, steps: usize, more: Real, to: &
     let more = if end < rl(0.0) { -more } else { more };
     let mut best = (rl(1e300), rl(0.0));
     for i in 0..steps.plus(3) {
-        let t = if i == 0 { -more } else if i > steps.up() { end + more } else { end * i.minus(1).f64() / steps.f64() };
+        let t = if i == 0 { -more } else if i > steps.up() { end + more } else { end * (i.minus(1).f64() / steps.f64()) };
         let mut m = a.dup();
         for p in m.verts.iter_mut() {
             calm();
@@ -84,7 +84,7 @@ pub fn gap_on_way(a: &Mesh, b: &Mesh, end: Real, steps: usize, more: Real, to: &
 /// Intersect the time interval with the times when the two triangles overlap
 /// on this axis. Orient it so the moving interval always travels to the right.
 #[inline(never)]
-fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, span: &mut (Real, Real, Real)) -> bool {
+fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, start: Real, span: &mut (Real, Real, Real)) -> bool {
     // Bound the sum of absolute axis components below one so even a
     // finite translation near the floating-point limit can be projected.
     let scale = axis.max(axis.neg()).max_comp();
@@ -99,32 +99,32 @@ fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, span: &mut (
     let ((l, r), (u, v)) = (range(a), range(b));
     let (enter, leave) = (u - r, v - l);
     let pad = eps.dot(axis.max(axis.neg()));
-    if enter > speed + pad || leave < -pad {
+    if enter > speed + pad || leave < start * speed - pad {
         return false;
     }
     // A stationary projection (including a zero cross product) needs no division.
-    if enter > pad {
+    if speed > rl(0.0) && enter > start * speed + pad {
         // Keep the unpadded entry for the reported contact fraction.
         // Only the overlap test needs the projection error on both sides.
         span.0 = fmax(span.0, fmin(enter / speed, rl(1.0)));
         span.1 = fmax(span.1, (enter - pad) / speed);
     }
-    if leave < speed - pad {
+    if speed > rl(0.0) && leave < speed - pad {
         span.2 = fmin(span.2, (leave + pad) / speed);
     }
     // Relative slack: extending a slide must not turn an early near miss
     // into a hit just because both fractions became small.
-    span.1 <= span.2 + span.1 * 1e-15
+    span.1 <= span.2 + span.1.abs() * 1e-15
 }
 
 /// First contact as a fraction of a straight translation. With no rotation
 /// the separating axes stay fixed, so each one gives a single interval.
 #[inline(never)]
-fn triangle_hit(a: [V3; 3], b: [V3; 3], travel: V3) -> Option<Real> {
+fn triangle_hit(a: [V3; 3], b: [V3; 3], travel: V3, start: Real) -> Option<Real> {
     let edges = |p: &[V3; 3]| [p[1].sub(p[0]), p[2].sub(p[1]), p[0].sub(p[2])];
     let (e, f) = (edges(&a), edges(&b));
     let (n, m) = (e[0].cross(e[1]), f[0].cross(f[1]));
-    // Work in local coordinates, allowing a few ulps for positions that
+    // Work in local coordinates, allowing for rounding of positions that
     // were already rounded in world space. Keep the axes independent.
     let origin = a[0];
     let world = origin.max(origin.neg()).max(b[0]).max(b[0].neg());
@@ -133,9 +133,9 @@ fn triangle_hit(a: [V3; 3], b: [V3; 3], travel: V3) -> Option<Real> {
         let (lo, hi) = tri_box(p[0], p[1], p[2]);
         hi.sub(lo)
     };
-    let eps = size(&a).add(size(&b)).mul(rl(1e-15)).add(world.mul(rl(4e-16)));
-    let mut span = (rl(0.0), rl(0.0), rl(1.0));
-    let test = |axis: V3, span: &mut (Real, Real, Real)| on_axis(&a, &b, travel, axis, eps, span);
+    let eps = size(&a).add(size(&b)).mul(rl(1e-15)).add(world.mul(rl(1e-16)));
+    let mut span = (start, start, rl(1.0));
+    let test = |axis: V3, span: &mut (Real, Real, Real)| on_axis(&a, &b, travel, axis, eps, start, span);
     if !test(n, &mut span) || !test(m, &mut span) {
         return None;
     }
@@ -208,7 +208,7 @@ fn inside(p: V3, (vs, ts): &Surface, grid: &mut Grid, x: Real, near: &mut Vec<u3
 
 /// With disjoint surfaces, a single vertex per connected component suffices.
 #[inline(never)]
-fn enclosed((vs, ts): &Surface, other: &Surface, grid: &mut Grid) -> bool {
+fn enclosed((vs, ts): &Surface, other: &Surface, grid: &mut Grid, offset: V3) -> bool {
     let (lo, hi) = extent(&other.0);
     let mut parent = iota32(vs.len().u32());
     for t in ts {
@@ -222,7 +222,7 @@ fn enclosed((vs, ts): &Surface, other: &Surface, grid: &mut Grid) -> bool {
         let k = find(&mut parent, t[0] as usize);
         if !*seen.at(k) {
             *seen.at_mut(k) = true;
-            let p = *vs.at(k);
+            let p = vs.at(k).add(offset);
             if boxes_overlap(p, p, lo, hi, rl(0.0)) && inside(p, other, grid, hi.x, &mut near) {
                 return true;
             }
@@ -232,30 +232,39 @@ fn enclosed((vs, ts): &Surface, other: &Surface, grid: &mut Grid) -> bool {
 }
 
 #[inline(never)]
-fn first_surface_hit(a: &Surface, b: &Surface, grid: &mut Grid, travel: V3, pad: Real) -> Real {
+fn first_surface_hit(a: &Surface, b: &Surface, grid: &mut Grid, travel: V3, start: Real, pad: Real) -> Real {
     let mut near = Vec::new();
     let mut best = rl(2.0);
+    let offset = travel.mul(start);
     for t in &a.1 {
         calm();
         let p = tri_points(&a.0, t);
         let (lo, hi) = tri_box(p[0], p[1], p[2]);
         // A closer contact shortens the remaining swept boxes.
         let d = travel.mul(fmin(best, rl(1.0)));
-        grid.candidates(lo.min(lo.add(d)), hi.max(hi.add(d)), pad, &mut near);
+        grid.candidates(lo.add(offset.min(d)), hi.add(offset.max(d)), pad, &mut near);
         for i in &near {
             let q = tri_points(&b.0, b.1.at(*i as usize));
-            if let Some(f) = triangle_hit(p, q, travel) {
+            if let Some(f) = triangle_hit(p, q, travel, start) {
                 best = fmin(best, f);
-                if best == rl(0.0) { return best; }
+                if best == start { return best; }
             }
         }
     }
-    if best > rl(1.0) { rl(-1.0) } else { best }
+    best
 }
 
 /// None for an invalid solid, -1 for a miss, 0..1 for first contact.
 #[inline(never)]
 pub fn slide_hit(a: &Mesh, b: &Mesh, travel: V3) -> Option<Real> {
+    sweep(a, b, travel, rl(0.0)).map(|t| if t > rl(1.0) { rl(-1.0) } else { t })
+}
+
+/// Sweep over [start, 1]. Negative times cover the extension before the
+/// original position. Keep the vertices local even for very large extensions.
+/// A time above 1 means no contact.
+#[inline(never)]
+fn sweep(a: &Mesh, b: &Mesh, travel: V3, start: Real) -> Option<Real> {
     let (p, q) = (a.tri_mesh(), b.tri_mesh());
     if !solid(&p) || !solid(&q) {
         return None;
@@ -263,14 +272,15 @@ pub fn slide_hit(a: &Mesh, b: &Mesh, travel: V3) -> Option<Real> {
     let ((al, ah), (bl, bh)) = (a.bbox(), b.bbox());
     let world = ah.max(al.neg()).max(bh).max(bl.neg());
     let pad = (al.to(ah) + bl.to(bh)) * 1e-13 + world.max_comp() * 4e-16;
-    if !boxes_overlap(al.min(al.add(travel)), ah.max(ah.add(travel)), bl, bh, pad) {
-        return Some(rl(-1.0));
+    let offset = travel.mul(start);
+    if !boxes_overlap(al.add(offset.min(travel)), ah.add(offset.max(travel)), bl, bh, pad) {
+        return Some(rl(2.0));
     }
     let mut grid = triangle_grid(&q);
-    let first = first_surface_hit(&p, &q, &mut grid, travel, pad);
-    if first != rl(0.0) && boxes_overlap(al, ah, bl, bh, rl(0.0)) {
-        if enclosed(&p, &q, &mut grid) || enclosed(&q, &p, &mut triangle_grid(&p)) {
-            return Some(rl(0.0));
+    let first = first_surface_hit(&p, &q, &mut grid, travel, start, pad);
+    if first != start && boxes_overlap(al.add(offset), ah.add(offset), bl, bh, rl(0.0)) {
+        if enclosed(&p, &q, &mut grid, offset) || enclosed(&q, &p, &mut triangle_grid(&p), offset.neg()) {
+            return Some(start);
         }
     }
     Some(first)
@@ -281,17 +291,11 @@ pub fn slide_hit(a: &Mesh, b: &Mesh, travel: V3) -> Option<Real> {
 #[inline(never)]
 pub fn slide_gap(a: &Mesh, b: &Mesh, dir: V3, end: Real, steps: usize, tol: Real) -> (Real, Real) {
     let more = if end < rl(0.0) { -tol } else { tol };
-    let length = end + 2.0 * more;
-    let travel = dir.mul(length);
-    let hit = if tol == rl(0.0) {
-        slide_hit(a, b, travel)
-    } else {
-        let start = a.transformed(&Mat::translate(dir.mul(-more)));
-        slide_hit(&start, b, travel)
-    };
-    if let Some(t) = hit {
-        if t >= rl(0.0) {
-            return (rl(0.0), length * t - more);
+    let length = end + more;
+    let start = if tol == rl(0.0) { rl(0.0) } else { -tol / length.abs() };
+    if let Some(t) = sweep(a, b, dir.mul(length), start) {
+        if t <= rl(1.0) {
+            return (rl(0.0), length * t);
         }
     }
     gap_on_way(a, b, end, steps, tol, &|p: V3, t: Real| p.add(dir.mul(t)))
