@@ -141,10 +141,16 @@ static float4 sb_vnoise3d_grad(float3 p, uint seed) {
     float3 u  = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
     float3 du = 30.0f * f * f * (f * (f - 2.0f) + 1.0f);
 
-    float a = sb_hash31(ci + int3(0, 0, 0), seed), b = sb_hash31(ci + int3(1, 0, 0), seed);
-    float c = sb_hash31(ci + int3(0, 1, 0), seed), d = sb_hash31(ci + int3(1, 1, 0), seed);
-    float e = sb_hash31(ci + int3(0, 0, 1), seed), g = sb_hash31(ci + int3(1, 0, 1), seed);
-    float h = sb_hash31(ci + int3(0, 1, 1), seed), k = sb_hash31(ci + int3(1, 1, 1), seed);
+    uint hz0 = sb_pcg(asuint(ci.z) ^ seed), hz1 = sb_pcg(asuint(ci.z + 1) ^ seed);
+    uint hy00 = sb_pcg(asuint(ci.y) ^ hz0), hy10 = sb_pcg(asuint(ci.y + 1) ^ hz0);
+    uint hy01 = sb_pcg(asuint(ci.y) ^ hz1), hy11 = sb_pcg(asuint(ci.y + 1) ^ hz1);
+    uint ux0 = asuint(ci.x), ux1 = asuint(ci.x + 1);
+    const float inv24 = 1.0f / 16777216.0f;
+
+    float a = float(sb_pcg(ux0 ^ hy00) & 0x00FFFFFFu) * inv24, b = float(sb_pcg(ux1 ^ hy00) & 0x00FFFFFFu) * inv24;
+    float c = float(sb_pcg(ux0 ^ hy10) & 0x00FFFFFFu) * inv24, d = float(sb_pcg(ux1 ^ hy10) & 0x00FFFFFFu) * inv24;
+    float e = float(sb_pcg(ux0 ^ hy01) & 0x00FFFFFFu) * inv24, g = float(sb_pcg(ux1 ^ hy01) & 0x00FFFFFFu) * inv24;
+    float h = float(sb_pcg(ux0 ^ hy11) & 0x00FFFFFFu) * inv24, k = float(sb_pcg(ux1 ^ hy11) & 0x00FFFFFFu) * inv24;
 
     float k0 = a, k1 = b - a, k2 = c - a, k3 = e - a;
     float k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g;
@@ -165,10 +171,16 @@ static float sb_vnoise3d_val(float3 p, uint seed) {
     int3 ci = int3(int(i.x), int(i.y), int(i.z));
     float3 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
 
-    float a = sb_hash31(ci + int3(0, 0, 0), seed), b = sb_hash31(ci + int3(1, 0, 0), seed);
-    float c = sb_hash31(ci + int3(0, 1, 0), seed), d = sb_hash31(ci + int3(1, 1, 0), seed);
-    float e = sb_hash31(ci + int3(0, 0, 1), seed), g = sb_hash31(ci + int3(1, 0, 1), seed);
-    float h = sb_hash31(ci + int3(0, 1, 1), seed), k = sb_hash31(ci + int3(1, 1, 1), seed);
+    uint hz0 = sb_pcg(asuint(ci.z) ^ seed), hz1 = sb_pcg(asuint(ci.z + 1) ^ seed);
+    uint hy00 = sb_pcg(asuint(ci.y) ^ hz0), hy10 = sb_pcg(asuint(ci.y + 1) ^ hz0);
+    uint hy01 = sb_pcg(asuint(ci.y) ^ hz1), hy11 = sb_pcg(asuint(ci.y + 1) ^ hz1);
+    uint ux0 = asuint(ci.x), ux1 = asuint(ci.x + 1);
+    const float inv24 = 1.0f / 16777216.0f;
+
+    float a = float(sb_pcg(ux0 ^ hy00) & 0x00FFFFFFu) * inv24, b = float(sb_pcg(ux1 ^ hy00) & 0x00FFFFFFu) * inv24;
+    float c = float(sb_pcg(ux0 ^ hy10) & 0x00FFFFFFu) * inv24, d = float(sb_pcg(ux1 ^ hy10) & 0x00FFFFFFu) * inv24;
+    float e = float(sb_pcg(ux0 ^ hy01) & 0x00FFFFFFu) * inv24, g = float(sb_pcg(ux1 ^ hy01) & 0x00FFFFFFu) * inv24;
+    float h = float(sb_pcg(ux0 ^ hy11) & 0x00FFFFFFu) * inv24, k = float(sb_pcg(ux1 ^ hy11) & 0x00FFFFFFu) * inv24;
 
     return lerp(lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y),
                 lerp(lerp(e, g, u.x), lerp(h, k, u.x), u.y), u.z);
@@ -235,7 +247,7 @@ public WorldMaskResult sb_world_mask(BlendContext ctx, BlendMaskParams p) {
     r.slope_factor = smoothstep(s_lo, s_hi, Nn.y);
 
     float concav = saturate(ctx.base_cavity + max(-ctx.base_curvature, 0.0f) * 0.65f + (1.0f - saturate(ctx.base_height01)) * 0.25f);
-    r.cavity_factor = pow(concav, max(p.cavity_power, 0.25f));
+    r.cavity_factor = (concav <= 1e-6f) ? 0.0f : exp2(log2(max(concav, 1e-6f)) * max(p.cavity_power, 0.25f));
 
     float h_span = p.height_max_m - p.height_min_m;
     if (abs(h_span) > 1e-5f) {
@@ -270,7 +282,8 @@ public ContactRimResult sb_contact_rim(float wB, float mask_raw, ContactRimParam
     float w = saturate(wB);
     float rw = clamp(rp.rim_width, 0.04f, 0.50f);
 
-    o.edge_band = pow(saturate(4.0f * w * (1.0f - w)), 1.0f / max(rw * 4.0f, 0.25f));
+    float eb_base = saturate(4.0f * w * (1.0f - w));
+    o.edge_band = (eb_base <= 1e-6f) ? 0.0f : exp2(log2(max(eb_base, 1e-6f)) / max(rw * 4.0f, 0.25f));
 
     float outer = smoothstep(0.01f, 0.18f, w) * (1.0f - smoothstep(0.28f, 0.62f, w));
     float prox  = smoothstep(0.5f - rw, 0.5f, mask_raw) * (1.0f - smoothstep(0.45f, 0.72f, w));
@@ -313,7 +326,7 @@ public float3 sb_blend_surface_grad(
     float edge_len2 = dot(g_edge, g_edge);
     const float max_edge_g = 2.6f;
     if (edge_len2 > max_edge_g * max_edge_g) {
-        g_edge *= max_edge_g * rsqrt(edge_len2);
+        g_edge *= max_edge_g * rsqrt(max(edge_len2, 1e-12f));
     }
     return sg_combine2(sg_base, 1.0f, g_edge, 1.0f);
 }

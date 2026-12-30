@@ -57,7 +57,8 @@ public struct LodTestOutput {
 
 public float3 lod_linear_to_srgb(float3 c) {
     float3 x = max(c, float3(0.0f));
-    return saturate(select(x <= 0.0031308f, x * 12.92f, 1.055f * pow(x, float3(1.0f / 2.4f)) - 0.055f));
+    float3 hi = 1.055f * exp2(log2(max(x, float3(1e-6f))) * (1.0f / 2.4f)) - 0.055f;
+    return saturate(select(x <= 0.0031308f, x * 12.92f, hi));
 }
 
 public half3 lod_srgb_to_linear_h(half3 c) {
@@ -142,8 +143,8 @@ public half lod_micro_shadow_2tap(
     half rem_h = 1.0h - cur_h01 - 0.02h;
     if (rem_h <= 0.01h) return 1.0h;
     float2 lratio = light_ts.xy / max(light_ts.z, 0.16f);
-    float  llen   = length(lratio);
-    if (llen > 3.6f) lratio *= (3.6f / llen);
+    float  llen2  = dot(lratio, lratio);
+    lratio *= min(1.0f, 3.6f * rsqrt(max(llen2, 1e-8f)));
     float2 sspan = lratio * ((h_span_m / max(tile_m, 1e-4f)) * float(rem_h));
     half h1 = half(tex0.SampleGrad(aniso_samp, uv01 + sspan * 0.34f, duv_dx, duv_dy).a);
     half h2 = half(tex0.SampleGrad(aniso_samp, uv01 + sspan * 0.76f, duv_dx, duv_dy).a);
@@ -195,7 +196,9 @@ public LodSurfaceSampleH lod_sample_packed_5tier(
         half4 m1 = half4(tex0.SampleLevel(linear_samp, uv_r1, mip_t2));
         half4 m2 = half4(tex0.SampleLevel(linear_samp, uv_r2, mip_t2 + 1.2f));
         o.tex_fetches = 2u;
-        half wave = half(0.5f + 0.5f * sin(uv01.x * 0.29f + cos(uv01.y * 0.23f) * 1.7f));
+        half2 wp = frac(half2(uv01) * half2(0.04615h, 0.03661h));
+        half2 tri = abs(wp * 2.0h - 1.0h);
+        half wave = saturate(tri.x * 0.65h + tri.y * 0.35h);
         o.albedo_lin = lerp(lod_srgb_to_linear_h(m1.rgb), lod_srgb_to_linear_h(m2.rgb), lerp(0.35h, 0.65h, wave));
         o.height01 = lerp(m1.a, m2.a, 0.5h); o.grad_xy = half2(0.0h, 0.0h);
         o.roughness = half(sp.macro_roughness); o.horizon_ao = 0.84h; o.micro_vis = 0.92h;
@@ -265,32 +268,35 @@ public LodSurfaceSampleH lod_sample_packed_5tier(
 // --- 5. FP16 (`half`) Mikkelsen SG, Toksvig AA, EON/GGX PBR, Sky, Aerial, AgX ---
 
 public half3 lod_sg_resolve_h(half3 N_geo, half3 V, half3 sg_world, half strength) {
-    half3 N = normalize(N_geo);
-    half3 cand = normalize(N - (sg_world - dot(sg_world, N) * N) * strength);
+    half3 N = N_geo * rsqrt(max(dot(N_geo, N_geo), 1e-4h));
+    half3 raw = N - (sg_world - dot(sg_world, N) * N) * strength;
+    half3 cand = raw * rsqrt(max(dot(raw, raw), 1e-4h));
     half ndv = dot(cand, V);
-    if (ndv < 0.05h) cand = normalize(lerp(cand, N, saturate((0.05h - ndv) * 4.0h)));
-    return cand;
+    half blend = saturate((0.05h - ndv) * 4.0h);
+    half3 fixed_n = lerp(cand, N, blend);
+    return fixed_n * rsqrt(max(dot(fixed_n, fixed_n), 1e-4h));
 }
 
 public half lod_toksvig_aa_h(half roughness, half2 grad_xy, half fp_m, half dist_m) {
     half var_n = dot(grad_xy, grad_xy) * 0.075h * (saturate(fp_m * 22.0h) + saturate(dist_m * 0.014h) * 0.85h);
-    return clamp(sqrt(saturate(roughness * roughness + var_n)), 0.04h, 0.98h);
+    return clamp(sqrt(max(saturate(roughness * roughness + var_n), 1e-4h)), 0.04h, 0.98h);
 }
 
 public half lod_kaplanyan_aa_h(half roughness, half3 dNdx, half3 dNdy) {
     half var_n = min(0.35h * (dot(dNdx, dNdx) + dot(dNdy, dNdy)), 0.22h);
-    return clamp(sqrt(saturate(roughness * roughness + var_n)), 0.04h, 0.98h);
+    return clamp(sqrt(max(saturate(roughness * roughness + var_n), 1e-4h)), 0.04h, 0.98h);
 }
 
 public half3 lod_eon_diffuse_h(half3 albedo, half roughness, half NdotL, half NdotV, half LdotV) {
     half r = saturate(roughness);
     half s = LdotV - NdotL * NdotV;
-    half t = (s > 0.0h) ? max(NdotL, NdotV) : 1.0h;
+    half t = (s > 0.0h) ? max(max(NdotL, NdotV), 0.20h) : 1.0h;
     half inv_pi = half(LOD_INV_PI);
     half A = 1.0h / (1.0h + (0.5h - 0.6666667h * inv_pi) * r);
-    half f_ss = A + (r * A) * (s / max(t, 1e-3h));
-    half3 f_ms = albedo * (0.18h * r) * 0.85h;
-    return albedo * inv_pi * max(f_ss, 0.0h) + f_ms * inv_pi;
+    half f_ss = A + (r * A) * (s / t);
+    half3 alb = saturate(albedo);
+    half3 f_ms = alb * (0.153h * r) * saturate(0.25h + 0.75h * NdotV);
+    return (alb * max(f_ss, 0.0h) + f_ms) * inv_pi;
 }
 
 public half3 lod_ggx_specular_h(half NdotH, half NdotV, half NdotL, half VdotH, half roughness, half3 F0) {
@@ -298,8 +304,9 @@ public half3 lod_ggx_specular_h(half NdotH, half NdotV, half NdotL, half VdotH, 
     half a2 = a * a;
     half dd = (NdotH * NdotH) * (a2 - 1.0h) + 1.0h;
     half D  = a2 / max(half(LOD_PI) * dd * dd, 1e-4h);
-    half Vis = 0.5h / max(NdotL * sqrt(NdotV * NdotV * (1.0h - a2) + a2)
-                        + NdotV * sqrt(NdotL * NdotL * (1.0h - a2) + a2), 1e-4h);
+    half v_term = NdotL * sqrt(max(NdotV * NdotV * (1.0h - a2) + a2, 1e-4h))
+                + NdotV * sqrt(max(NdotL * NdotL * (1.0h - a2) + a2, 1e-4h));
+    half Vis = 0.5h / max(v_term, 1e-4h);
     half omv = saturate(1.0h - VdotH); half omv2 = omv * omv;
     return (F0 + (1.0h - F0) * (omv2 * omv2 * omv)) * (D * Vis);
 }
@@ -308,18 +315,20 @@ public half3 lod_sky_eval_h(half3 d, half3 sun_dir) {
     half y = d.y;
     half cg = clamp(dot(d, sun_dir), -1.0h, 1.0h);
     half day = smoothstep(-0.12h, 0.0h, sun_dir.y);
-    half3 rayleigh = lerp(half3(0.58h, 0.72h, 0.90h), half3(0.18h, 0.38h, 0.78h), sqrt(saturate(y)));
+    half3 rayleigh = lerp(half3(0.58h, 0.72h, 0.90h), half3(0.18h, 0.38h, 0.78h), sqrt(max(saturate(y), 0.0h)));
     half hg = max(1.5776h - 1.52h * cg, 0.02h);
-    half mie = 0.018h / (hg * sqrt(hg));
+    half inv_shg = rsqrt(hg);
+    half mie = 0.018h * inv_shg * inv_shg * inv_shg;
     half3 sky_col = (rayleigh * 0.95h + half3(1.00h, 0.88h, 0.72h) * min(mie, 1.6h)) * day;
-    return (y < 0.0h) ? lerp(sky_col, half3(0.28h, 0.23h, 0.18h) * day, sqrt(saturate(-y))) : sky_col;
+    return (y < 0.0h) ? lerp(sky_col, half3(0.28h, 0.23h, 0.18h) * day, sqrt(max(saturate(-y), 0.0h))) : sky_col;
 }
 
 public half3 lod_aerial_perspective_h(half3 radiance, float dist_m, half3 view_ray, half3 sun_dir, half aerial_density) {
     float d_eff = max(dist_m - 18.0f, 0.0f);
     if (d_eff <= 0.1f) return radiance;
-    half3 tr = exp(-half(d_eff) * half3(0.68h, 0.92h, 1.32h) * aerial_density);
-    half3 rd_h = normalize(half3(view_ray.x, max(view_ray.y, 0.02h), view_ray.z));
+    half3 tr = exp2(-half(d_eff) * half3(0.9810h, 1.3273h, 1.9044h) * aerial_density);
+    half3 rd_raw = half3(view_ray.x, max(view_ray.y, 0.02h), view_ray.z);
+    half3 rd_h = rd_raw * rsqrt(max(dot(rd_raw, rd_raw), 1e-4h));
     half3 inscat = lod_sky_eval_h(rd_h, sun_dir) * 0.88h;
     tr *= (1.0h - half(smoothstep(240.0f, 420.0f, dist_m)) * 0.88h);
     return radiance * tr + inscat * (1.0h - tr);
@@ -335,7 +344,7 @@ public half3 lod_agx_h(half3 c) {
     half3 o = saturate(half3(dot(q, half3( 1.1969h, -0.0980h, -0.0990h)),
                              dot(q, half3(-0.0529h,  1.1519h, -0.0990h)),
                              dot(q, half3(-0.0530h, -0.0980h,  1.1511h))));
-    o = pow(max(o, half3(1e-4h)), half3(1.16h));
+    o = exp2(log2(max(o, half3(1e-4h))) * 1.16h);
     half luma = dot(o, half3(0.2126h, 0.7152h, 0.0722h));
     return saturate(half3(luma) + (o - half3(luma)) * 1.12h);
 }
@@ -344,7 +353,8 @@ public half3 lod_shade_pixel_h(
     LodSurfaceSampleH surf, half3 N_geo, half3 T_geo, half3 B_geo, half3 V,
     half fp_m, float dist_m, half macro_vis, LodShadeParams sp
 ) {
-    half3 L = normalize(half3(sp.light_dir));
+    half3 Lraw = half3(sp.light_dir);
+    half3 L = Lraw * rsqrt(max(dot(Lraw, Lraw), 1e-4h));
     if (dist_m >= 30.0f) {
         half  NdotL = saturate(dot(N_geo, L));
         half3 env_d = lerp(half3(0.32h, 0.25h, 0.18h), half3(0.30h, 0.48h, 0.78h), saturate(N_geo.y * 0.5h + 0.5h));
@@ -358,11 +368,15 @@ public half3 lod_shade_pixel_h(
 
     half3 N = lod_sg_resolve_h(N_geo, V, T_geo * surf.grad_xy.x + B_geo * surf.grad_xy.y, 1.0h);
     half  rough = lod_toksvig_aa_h(surf.roughness, surf.grad_xy, fp_m, half(dist_m));
-    half3 H = normalize(V + L);
+    half3 Hraw = V + L;
+    half3 H = Hraw * rsqrt(max(dot(Hraw, Hraw), 1e-4h));
     half  NdotL = saturate(dot(N, L)), NdotV = max(dot(N, V), 0.05h);
     half  NdotH = saturate(dot(N, H)), VdotH = saturate(dot(V, H));
     half3 F0 = half3(0.04h);
-    half3 direct = (lod_eon_diffuse_h(surf.albedo_lin, rough, NdotL, NdotV, dot(L, V))
+    half  omvh = saturate(1.0h - VdotH); half omvh2 = omvh * omvh;
+    half3 F_dir = F0 + (1.0h - F0) * (omvh2 * omvh2 * omvh);
+    half3 kD_dir = 1.0h - F_dir;
+    half3 direct = (kD_dir * lod_eon_diffuse_h(surf.albedo_lin, rough, NdotL, NdotV, dot(L, V))
                   + lod_ggx_specular_h(NdotH, NdotV, NdotL, VdotH, rough, F0))
                   * half3(sp.light_color) * (half(sp.sun_intensity) * NdotL * macro_vis * surf.micro_vis);
 
@@ -373,7 +387,8 @@ public half3 lod_shade_pixel_h(
     half3 ambient = ((1.0h - F_ibl) * surf.albedo_lin * env_d + F_ibl * env_s)
                   * (surf.horizon_ao * half(sp.ambient_intensity));
 
-    half3 rad = lod_aerial_perspective_h(direct + ambient, dist_m, -V, L, half(sp.aerial_density));
+    half3 rad = direct + ambient;
+    if (dist_m > 18.1f) rad = lod_aerial_perspective_h(rad, dist_m, -V, L, half(sp.aerial_density));
     return lod_agx_h(rad * half(sp.exposure));
 }
 
@@ -407,7 +422,8 @@ public void evalLodLadderBatch(
     surf.micro_vis   = lerp(0.55h, 1.0h, surf.horizon_ao);
     surf.tex_fetches = (w.tier_id == 4u) ? 0u : ((w.tier_id == 3u) ? 1u : ((w.tier_id == 0u) ? 5u : 2u));
 
-    half3 V = normalize(half3(inp.view_fp.xyz));
+    half3 Vraw = half3(inp.view_fp.xyz);
+    half3 V = Vraw * rsqrt(max(dot(Vraw, Vraw), 1e-4h));
     half  fp_m = half(inp.view_fp.w);
     half  tok_r = lod_toksvig_aa_h(surf.roughness, surf.grad_xy, fp_m, half(dist_m));
     half3 col   = lod_shade_pixel_h(surf, half3(0.0h, 1.0h, 0.0h), half3(1.0h, 0.0h, 0.0h), half3(0.0h, 0.0h, 1.0h), V, fp_m, dist_m, 1.0h, sp);

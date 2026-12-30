@@ -86,6 +86,12 @@ int2 mk_wrap_i2(int2 c, int2 period) {
     return int2(mk_wrap_i(c.x, period.x), mk_wrap_i(c.y, period.y));
 }
 
+// Fast branchless periodic wrap for c in [-1, period] (0 integer modulo ops).
+static int2 mk_wrap_step1_i2(int2 c, int2 per) {
+    int2 w = select(c < int2(0, 0), c + per, select(c >= per, c - per, c));
+    return select(per <= int2(1, 1), int2(0, 0), w);
+}
+
 float mk_hash21(int2 p, uint seed) {
     uint h = mk_pcg(asuint(p.x) ^ mk_pcg(asuint(p.y) ^ (seed * 0x9E3779B9u)));
     return float(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
@@ -106,32 +112,69 @@ float2 mk_quintic2(float2 t) {
     return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
 }
 
+float2 mk_quintic2_deriv(float2 t) {
+    return 30.0f * t * t * (t * (t - 2.0f) + 1.0f);
+}
+
 float2 mk_rot2(float2 v, float rad) {
-    float s = sin(rad), c = cos(rad);
+    float s, c;
+    sincos(rad, s, c);
     return float2(c * v.x - s * v.y, s * v.x + c * v.y);
 }
 
 // -----------------------------------------------------------------------------
-// Exact-Periodic Tileable Noise, FBM, Ridged & Domain Warp in [0, 1)^2
+// Exact-Periodic Tileable Noise, Analytic Gradient, FBM, Ridged & Domain Warp
 // -----------------------------------------------------------------------------
 
 float mk_vnoise_tile(float2 uv01, int2 period, uint seed) {
     int2 per = max(period, int2(1, 1));
     float2 q = frac(uv01) * float2(per);
-    int2 i0 = int2(floor(q));
+    int2 i0 = clamp(int2(floor(q)), int2(0, 0), per - int2(1, 1));
     float2 f = q - float2(i0);
     float2 u = mk_quintic2(f);
 
-    int2 c00 = mk_wrap_i2(i0 + int2(0, 0), per);
-    int2 c10 = mk_wrap_i2(i0 + int2(1, 0), per);
-    int2 c01 = mk_wrap_i2(i0 + int2(0, 1), per);
-    int2 c11 = mk_wrap_i2(i0 + int2(1, 1), per);
+    int2 i1 = select(i0 + int2(1, 1) >= per, int2(0, 0), i0 + int2(1, 1));
+    uint sm = seed * 0x9E3779B9u;
+    uint hy0 = mk_pcg(asuint(i0.y) ^ sm);
+    uint hy1 = mk_pcg(asuint(i1.y) ^ sm);
+    uint ux0 = asuint(i0.x), ux1 = asuint(i1.x);
 
-    float v00 = mk_hash21(c00, seed);
-    float v10 = mk_hash21(c10, seed);
-    float v01 = mk_hash21(c01, seed);
-    float v11 = mk_hash21(c11, seed);
+    const float inv24 = 1.0f / 16777216.0f;
+    float v00 = float(mk_pcg(ux0 ^ hy0) & 0x00FFFFFFu) * inv24;
+    float v10 = float(mk_pcg(ux1 ^ hy0) & 0x00FFFFFFu) * inv24;
+    float v01 = float(mk_pcg(ux0 ^ hy1) & 0x00FFFFFFu) * inv24;
+    float v11 = float(mk_pcg(ux1 ^ hy1) & 0x00FFFFFFu) * inv24;
     return lerp(lerp(v00, v10, u.x), lerp(v01, v11, u.x), u.y);
+}
+
+// Single-pass tileable value noise + analytic UV gradient: float3(val, dval/du, dval/dv).
+float3 mk_vnoise_tile_grad(float2 uv01, int2 period, uint seed) {
+    int2 per = max(period, int2(1, 1));
+    float2 fper = float2(per);
+    float2 q = frac(uv01) * fper;
+    int2 i0 = clamp(int2(floor(q)), int2(0, 0), per - int2(1, 1));
+    float2 f = q - float2(i0);
+    float2 u  = mk_quintic2(f);
+    float2 du = mk_quintic2_deriv(f);
+
+    int2 i1 = select(i0 + int2(1, 1) >= per, int2(0, 0), i0 + int2(1, 1));
+    uint sm = seed * 0x9E3779B9u;
+    uint hy0 = mk_pcg(asuint(i0.y) ^ sm);
+    uint hy1 = mk_pcg(asuint(i1.y) ^ sm);
+    uint ux0 = asuint(i0.x), ux1 = asuint(i1.x);
+
+    const float inv24 = 1.0f / 16777216.0f;
+    float v00 = float(mk_pcg(ux0 ^ hy0) & 0x00FFFFFFu) * inv24;
+    float v10 = float(mk_pcg(ux1 ^ hy0) & 0x00FFFFFFu) * inv24;
+    float v01 = float(mk_pcg(ux0 ^ hy1) & 0x00FFFFFFu) * inv24;
+    float v11 = float(mk_pcg(ux1 ^ hy1) & 0x00FFFFFFu) * inv24;
+
+    float k1 = v10 - v00;
+    float k2 = v01 - v00;
+    float k3 = v00 - v10 - v01 + v11;
+    float val = v00 + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
+    float2 grad = du * float2(k1 + k3 * u.y, k2 + k3 * u.x) * fper;
+    return float3(val, grad);
 }
 
 float mk_fbm_tile(float2 uv01, int2 base_period, int octaves, float gain, uint seed) {
@@ -191,7 +234,7 @@ MkVoronoiResult mk_voronoi_tile(float2 uv01, int2 period, float jitter, uint see
     int2 per = max(period, int2(1, 1));
     float jit = saturate(jitter);
     float2 q = frac(uv01) * float2(per);
-    int2 base = int2(floor(q));
+    int2 base = clamp(int2(floor(q)), int2(0, 0), per - int2(1, 1));
     float2 f = q - float2(base);
 
     float d1 = 1e9f, d2 = 1e9f;
@@ -200,7 +243,7 @@ MkVoronoiResult mk_voronoi_tile(float2 uv01, int2 period, float jitter, uint see
 
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
-            int2 cell = mk_wrap_i2(base + int2(dx, dy), per);
+            int2 cell = mk_wrap_step1_i2(base + int2(dx, dy), per);
             float2 rnd = mk_hash22(cell, seed);
             float2 pt = float2(float(dx), float(dy)) + lerp(float2(0.5f, 0.5f), rnd, jit);
             float2 diff = f - pt;
@@ -242,7 +285,7 @@ struct MkCushionResult {
 static float mk_gaussian_mound_layer(float2 uv01, int2 period, uint seed, out float out_var) {
     int2 per = max(period, int2(1, 1));
     float2 q = frac(uv01) * float2(per);
-    int2 base = int2(floor(q));
+    int2 base = clamp(int2(floor(q)), int2(0, 0), per - int2(1, 1));
     float2 f = q - float2(base);
 
     float h_acc = 0.0f;
@@ -251,7 +294,7 @@ static float mk_gaussian_mound_layer(float2 uv01, int2 period, uint seed, out fl
 
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
-            int2 cell = mk_wrap_i2(base + int2(dx, dy), per);
+            int2 cell = mk_wrap_step1_i2(base + int2(dx, dy), per);
             float2 rnd = mk_hash22(cell, seed);
             float  rnd_h = mk_hash21(cell, seed + 131u);
             float2 center = float2(float(dx), float(dy)) + lerp(float2(0.18f, 0.18f), float2(0.82f, 0.82f), rnd);
@@ -259,12 +302,12 @@ static float mk_gaussian_mound_layer(float2 uv01, int2 period, uint seed, out fl
             // Mild organic anisotropy per mound
             float ang = rnd.x * MK_TAU;
             float2 loc = mk_rot2(diff, ang);
-            float sx = lerp(0.82f, 1.25f, rnd.y);
-            loc.x /= sx;
+            float inv_sx = rcp(max(lerp(0.82f, 1.25f, rnd.y), 1e-4f));
+            loc.x *= inv_sx;
 
             float r2 = dot(loc, loc);
             float sigma2 = lerp(0.24f, 0.48f, rnd_h);
-            float g = exp(-r2 / sigma2);
+            float g = exp2(-r2 * (1.44269504f / max(sigma2, 1e-4f)));
             float amp = lerp(0.55f, 1.0f, rnd_h);
 
             h_acc += g * amp;
@@ -275,7 +318,7 @@ static float mk_gaussian_mound_layer(float2 uv01, int2 period, uint seed, out fl
 
     out_var = (w_acc > 1e-5f) ? (v_acc / w_acc) : 0.5f;
     // Soft saturation prevents flat clipping while keeping smooth valleys
-    return 1.0f - exp(-h_acc * 1.15f);
+    return 1.0f - exp2(-h_acc * 1.6590993f);
 }
 
 MkCushionResult mk_cushion_mounds_tile(float2 uv01, int2 base_period, uint seed) {
@@ -321,8 +364,8 @@ void mk_apply_porosity(inout MaterialEvalOut m, float wetness) {
     float w = saturate(mk_finite_safe(wetness, 0.0f));
     float p = saturate(mk_finite_safe(m.porosity, 0.5f));
     float wet_eff = w * (0.30f + 0.70f * p);
-    // Porous darkening (exponent 1.0 -> 1.85 on linear albedo)
-    float3 darkened = pow(max(m.albedo, float3(1e-4f)), float3(1.0f + 0.85f * wet_eff));
+    // Porous darkening (exponent 1.0 -> 1.85 on linear albedo, fast-math safe via exp2/log2)
+    float3 darkened = exp2(log2(max(m.albedo, float3(1e-4f))) * (1.0f + 0.85f * wet_eff));
     m.albedo = lerp(m.albedo, darkened * lerp(1.0f, 0.58f, wet_eff), wet_eff);
     // Wet film reduces roughness smoothly without turning matte dirt into chrome
     float target_r = lerp(0.14f, 0.07f, w);

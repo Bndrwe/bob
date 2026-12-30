@@ -18,7 +18,6 @@ static const uint SOLE_HORSESHOE   = 2u;
 static const uint SOLE_WAGON_WHEEL = 3u;
 static const uint SOLE_AVIAN_CLAW  = 4u;
 
-// Canonical 48-byte aligned dynamic stamp shared with Foliage (ground_interaction.slang).
 struct ContactStamp {
     float3 world_pos;         // world-space XZ center (meters)
     uint   sole_type;         // SOLE_BOOT_LUGGED..SOLE_AVIAN_CLAW
@@ -32,26 +31,13 @@ struct ContactStamp {
     float  _pad2;
 };
 
-struct ContactLoad {
-    float mass_kg;
-    float contact_area_cm2;
-    float impact_factor;
-    uint  sole_profile;
-};
+struct ContactLoad { float mass_kg, contact_area_cm2, impact_factor; uint sole_profile; };
 
 struct DeformParams {
     uint  regime;              // 0=rigid, 1=elastic, 2=granular, 3=cohesive
-    float yield_stress_kpa;    // dry yield limit (kPa)
-    float stiffness_kpa;       // Bekker-Wong modulus (kPa)
-    float plasticity;          // [0, 1]
-    float recovery_rate;       // [0, 1] temporal rebound/erosion rate
-    float max_indent_mm;       // physical indentation cap (mm)
-    float rim_volume_ratio;    // [0, 1] displaced volume conservation
-    float compact_darken;      // [0.35, 1.0] compacted trough albedo mult
-    float angle_of_repose_deg; // [20, 90] sand~33, snow~40, cohesive mud~72
-    float wetness;             // [0, 1]
-    float porosity;            // [0, 1]
-    uint  stamp_mode;          // 0=none, 1=boot, 2=horseshoe, 3=wagon, 4=avian, 10=boot_compare, 11=mud_showcase, 12=sand_repose
+    float yield_stress_kpa, stiffness_kpa, plasticity, recovery_rate, max_indent_mm;
+    float rim_volume_ratio, compact_darken, angle_of_repose_deg, wetness, porosity;
+    uint  stamp_mode;          // 0=none, 1=boot, 2=horseshoe, 3=wagon, 4=avian, 10..12=presets
     float track_gauge;
     uint  seed;
 };
@@ -66,12 +52,14 @@ DeformParams ds_default_params(uint seed) {
 }
 
 float ds_compute_pressure_kpa(ContactLoad load) {
-    float area_m2 = max(load.contact_area_cm2, 1.0f) * 1e-4f;
-    return (max(load.mass_kg, 0.0f) * 9.81f * max(load.impact_factor, 0.0f)) / area_m2 / 1000.0f;
+    float area_m2 = max(mk_finite_safe(load.contact_area_cm2, 1.0f), 1.0f) * 1e-4f;
+    float mass    = max(mk_finite_safe(load.mass_kg, 0.0f), 0.0f);
+    float impact  = max(mk_finite_safe(load.impact_factor, 0.0f), 0.0f);
+    return (mass * 9.81f * impact) / area_m2 * 0.001f;
 }
 
 float ds_temporal_decay(float age_s, float recovery_rate) {
-    return exp(-max(age_s, 0.0f) * max(recovery_rate, 0.0f) * 0.25f);
+    return exp2(-max(age_s, 0.0f) * max(recovery_rate, 0.0f) * 0.36067376f);
 }
 
 // Slump factor [0..1] from physical angle of repose: 72deg mud -> ~0.0, 40deg snow -> ~0.58, 33deg sand -> ~0.95.
@@ -91,7 +79,8 @@ float ds_compute_sinkage_mm(DeformParams p, ContactLoad load, out float out_rim_
     float eff_stiff = max(p.stiffness_kpa * (porous_soil ? max(1.0f - 0.60f * wp, 0.28f) : 1.0f), 1.0f);
     if (p_kpa <= eff_yield) return 0.0f;
     float n_exp = (p.regime == DS_REGIME_GRANULAR) ? 0.92f : ((p.regime == DS_REGIME_ELASTIC) ? 0.72f : 0.85f);
-    float raw_mm = 19.0f * pow((p_kpa - eff_yield) / eff_stiff, n_exp) * saturate(p.plasticity);
+    float ratio = max((p_kpa - eff_yield) / eff_stiff, 1e-6f);
+    float raw_mm = 19.0f * exp2(log2(ratio) * n_exp) * saturate(p.plasticity);
     float sink = min(p.max_indent_mm, raw_mm);
     out_rim_mm = sink * clamp(p.rim_volume_ratio, 0.0f, 0.65f);
     return sink;
@@ -121,7 +110,8 @@ static float ds_rim_clods(float2 uv01, float2 q, uint seed) {
     float2 rad_uv = float2(frac(ang * (3.0f / MK_TAU) + c1 * 0.22f), frac(length(q) * 7.5f + c2 * 0.15f));
     float fissure = smoothstep(0.24f, 0.48f, mk_vnoise_tile(rad_uv, int2(24, 16), seed + 751u));
     float raw = saturate(c1 * 0.44f + c2 * 0.36f + c3 * 0.20f);
-    return pow(raw, 1.95f) * (0.20f + 0.80f * fissure);
+    float p_raw = (raw <= 1e-6f) ? 0.0f : exp2(log2(max(raw, 1e-6f)) * 1.95f);
+    return p_raw * (0.20f + 0.80f * fissure);
 }
 
 // High-frequency torn substrate micro-grain (2048px resolution: never smooth/waxy on walls or floors).
@@ -135,6 +125,7 @@ static float ds_micro_grain(float2 uv01, uint seed) {
 // 1. SOLE_BOOT_LUGGED: real anatomical outsole (perimeter edge teeth + staggered center lugs
 //    + suction tear + toe drag + asymmetric heel-strike/toe-off fractured clods, ZERO donut).
 static float3 ds_eval_boot_lugged(float2 q, float slump, float2 uv01, uint seed) {
+    if (abs(q.x) > 0.12f || abs(q.y) > 0.17f) return float3(0.0f, 0.0f, 0.0f);
     float w1 = mk_fbm_tile(uv01, int2(26, 26), 2, 0.56f, seed + 733u) - 0.5f;
     float w2 = mk_vnoise_tile(uv01, int2(76, 76), seed + 761u) - 0.5f;
     float edge_jit = w1 * lerp(0.0055f, 0.0115f, slump) + w2 * lerp(0.0028f, 0.0050f, slump);
@@ -155,7 +146,8 @@ static float3 ds_eval_boot_lugged(float2 q, float slump, float2 uv01, uint seed)
     float arch_m = smoothstep(bevel, -bevel, d_arch);
 
     float lateral_bias = saturate(0.88f + 0.16f * smoothstep(-0.025f, 0.025f, -q.x));
-    float ball_press = 0.92f + 0.08f * exp(-pow((q.y - 0.032f) / 0.032f, 2.0f));
+    float by = (q.y - 0.032f) * 31.25f;
+    float ball_press = 0.92f + 0.08f * exp2(-by * by * 1.44269504f);
     float heel_press = 0.94f + 0.08f * smoothstep(-0.038f, -0.074f, q.y);
     float base_depth = max(max(fore_m * ball_press * lateral_bias, heel_m * heel_press * lateral_bias),
                            arch_m * lerp(0.20f, 0.44f, slump));
@@ -194,9 +186,9 @@ static float3 ds_eval_boot_lugged(float2 q, float slump, float2 uv01, uint seed)
     float dir_mask  = saturate(max(heel_push * 0.95f, toe_push * 0.85f) + side_tiny);
     float rim_c = lerp(0.0075f, 0.016f, slump);
     float rim_w = lerp(0.0065f, 0.013f, slump);
-    float rx = (d_sole - rim_c) / rim_w;
-    float clods = ds_rim_clods(uv01, q, seed);
-    float rim = exp(-rx * rx) * smoothstep(-0.001f, 0.0055f + slump * 0.004f, d_sole) * dir_mask * clods * 1.45f;
+    float rx = (d_sole - rim_c) / rim_w, rx2 = rx * rx, rim = 0.0f;
+    if (dir_mask > 1e-4f && rx2 < 12.0f && d_sole > -0.001f)
+        rim = exp2(-rx2 * 1.44269504f) * smoothstep(-0.001f, 0.0055f + slump * 0.004f, d_sole) * dir_mask * ds_rim_clods(uv01, q, seed) * 1.45f;
 
     float wall_band = saturate(4.0f * base_depth * (1.0f - base_depth));
     return float3(saturate(trough), saturate(rim), wall_band);
@@ -204,6 +196,7 @@ static float3 ds_eval_boot_lugged(float2 q, float slump, float2 uv01, uint seed)
 
 // 2. SOLE_HORSESHOE: thin broken organic rim (ZERO fat donut), hoof slip marks, torn mud frog/sole.
 static float3 ds_eval_horseshoe(float2 q, float slump, float2 uv01, uint seed) {
+    if (dot(q, q) > 0.016f) return float3(0.0f, 0.0f, 0.0f);
     float w1 = mk_fbm_tile(uv01, int2(34, 34), 2, 0.56f, seed + 811u) - 0.5f;
     float w2 = mk_vnoise_tile(uv01, int2(88, 88), seed + 823u) - 0.5f;
     float edge_jit = w1 * lerp(0.004f, 0.009f, slump) + w2 * 0.0025f;
@@ -225,18 +218,21 @@ static float3 ds_eval_horseshoe(float2 q, float slump, float2 uv01, uint seed) {
     float sole_depth = hoof_in * saturate(lerp(0.68f, 0.46f, frog_m) + (tear_in - 0.5f) * 0.22f + slip_groove);
 
     float ang = atan2(q.y, q.x);
-    float nail = pow(saturate(cos(ang * 6.0f)), 10.0f) * smoothstep(0.003f, -0.003f, abs(r - 0.043f) - 0.003f) * step(-0.026f, q.y);
+    float nc = saturate(cos(ang * 6.0f));
+    float nc2 = nc * nc; float nc4 = nc2 * nc2;
+    float nail = (nc4 * nc4 * nc2) * smoothstep(0.003f, -0.003f, abs(r - 0.043f) - 0.003f) * step(-0.026f, q.y);
     float trough = max(sole_depth, u_rim * (0.92f + 0.08f * nail * (1.0f - slump)));
 
     float dir_h = saturate(smoothstep(-0.005f, 0.048f, q.y) * 0.90f + smoothstep(-0.010f, -0.044f, q.y) * 0.65f + 0.08f);
-    float rx = (d_hoof - lerp(0.0065f, 0.013f, slump)) / lerp(0.0055f, 0.0105f, slump);
-    float clods = ds_rim_clods(uv01, q, seed + 41u);
-    float rim = exp(-rx * rx) * smoothstep(-0.001f, 0.0045f, d_hoof) * dir_h * clods * 1.35f;
+    float rx = (d_hoof - lerp(0.0065f, 0.013f, slump)) / lerp(0.0055f, 0.0105f, slump), rx2 = rx * rx, rim = 0.0f;
+    if (rx2 < 12.0f && d_hoof > -0.001f)
+        rim = exp2(-rx2 * 1.44269504f) * smoothstep(-0.001f, 0.0045f, d_hoof) * dir_h * ds_rim_clods(uv01, q, seed + 41u) * 1.35f;
     return float3(saturate(trough), saturate(rim), saturate(4.0f * hoof_in * (1.0f - hoof_in)));
 }
 
 // 3. SOLE_AVIAN_CLAW: 3 diverging front toes + 1 rear hallux toe + plantar pad.
 static float3 ds_eval_avian_claw(float2 q, float slump) {
+    if (dot(q, q) > 0.010f) return float3(0.0f, 0.0f, 0.0f);
     float d1 = ds_sd_seg(q, float2(0.0f, 0.0f), float2( 0.000f,  0.044f)) - 0.0042f;
     float d2 = ds_sd_seg(q, float2(0.0f, 0.0f), float2(-0.024f,  0.034f)) - 0.0038f;
     float d3 = ds_sd_seg(q, float2(0.0f, 0.0f), float2( 0.024f,  0.034f)) - 0.0038f;
@@ -245,7 +241,7 @@ static float3 ds_eval_avian_claw(float2 q, float slump) {
     float bevel = lerp(0.0035f, 0.010f, slump);
     float trough = smoothstep(bevel, -bevel, d);
     float rx = (d - 0.0065f) / 0.0055f;
-    float rim = exp(-rx * rx) * smoothstep(-0.001f, 0.0035f, d) * 0.45f;
+    float rim = exp2(-rx * rx * 1.44269504f) * smoothstep(-0.001f, 0.0035f, d) * 0.45f;
     return float3(saturate(trough), saturate(rim), saturate(4.0f * trough * (1.0f - trough)));
 }
 
@@ -262,38 +258,26 @@ void ds_slope_shear_breakup(inout MaterialEvalOut m, float2 uv01, float wall_slo
     bool is_sand = (p.regime == DS_REGIME_GRANULAR) || (!is_snow && luma > 0.34f);
 
     if (is_snow) {
-        // NEVER smooth snow! Inject crisp crystalline snow micro-sparkle on walls, floor, and crumbled edges
         float crumb = mk_fbm_tile(uv01, int2(54, 54), 2, 0.58f, p.seed + 929u);
-        float crystal = (micro - 0.5f) * 1.85f * active + (crumb - 0.5f) * 1.25f * saturate(wall_slope + rim_mask);
-        m.height_mm += crystal;
-        // Subtle icy-blue subsurface shadow tint inside deep compacted snow trough (matches real snow photos)
-        float3 cool_tint = float3(0.89f, 0.935f, 0.995f);
-        m.albedo = clamp(m.albedo * lerp(float3(1.0f), cool_tint, trough_mask * 0.62f) * lerp(0.95f, 1.04f, micro), float3(0.02f), float3(0.98f));
+        m.height_mm += (micro - 0.5f) * 1.85f * active + (crumb - 0.5f) * 1.25f * saturate(wall_slope + rim_mask);
+        m.albedo = clamp(m.albedo * lerp(float3(1.0f), float3(0.89f, 0.935f, 0.995f), trough_mask * 0.62f) * lerp(0.95f, 1.04f, micro), float3(0.02f), float3(0.98f));
         m.roughness = clamp(max(m.roughness, 0.44f) + (0.5f - micro) * 0.12f * active, 0.36f, 0.98f);
         return;
     }
-
     if (is_sand) {
-        // NEVER turn sand (dry or wet beach) into smooth waxy clay! Preserve 100% of fine quartz sand grains
-        float grain = (micro - 0.5f) * 1.65f * active;
-        m.height_mm += grain;
+        m.height_mm += (micro - 0.5f) * 1.65f * active;
         m.albedo = clamp(m.albedo * lerp(0.92f, 1.06f, micro), float3(0.02f), float3(0.96f));
         m.roughness = clamp(max(m.roughness * (1.0f - p.wetness * 0.18f * trough_mask), 0.38f) + (0.5f - micro) * 0.10f, 0.34f, 0.98f);
         return;
     }
-
     float pebble_suppress = saturate(smoothstep(0.25f, 0.68f, wall_slope) * 0.94f + smoothstep(0.22f, 0.75f, trough_mask) * 0.86f);
     if (pebble_suppress > 1e-4f) {
         float torn_macro = mk_fbm_tile(uv01, int2(37, 31), 3, 0.58f, p.seed + 919u);
         float3 mud_col = lerp(m.albedo, float3(0.160f, 0.120f, 0.082f), 0.62f) * lerp(0.74f, 1.18f, torn_macro * 0.52f + micro * 0.48f);
         m.albedo    = clamp(lerp(m.albedo, mud_col, pebble_suppress * 0.88f), float3(0.015f), float3(0.95f));
         m.roughness = clamp(lerp(m.roughness, lerp(0.40f, 0.82f, 1.0f - p.wetness * 0.55f), pebble_suppress * 0.72f) + (0.5f - micro) * 0.12f, 0.08f, 1.0f);
-        // Press large pebbles into the mud while keeping high-frequency torn clay micro-relief!
-        m.height_mm = lerp(m.height_mm, m.height_mm * 0.18f, pebble_suppress)
-                    + (torn_macro - 0.5f) * 2.2f * pebble_suppress
-                    + (micro - 0.5f) * 1.7f * active;
+        m.height_mm = lerp(m.height_mm, m.height_mm * 0.18f, pebble_suppress) + (torn_macro - 0.5f) * 2.2f * pebble_suppress + (micro - 0.5f) * 1.7f * active;
     } else {
-        // Outer rim clods keep full natural soil/gravel micro-grain
         m.height_mm += (micro - 0.5f) * 1.3f * rim_mask;
     }
 }
@@ -307,9 +291,12 @@ static void ds_apply_depth(inout MaterialEvalOut m, float2 uv01, float trough, f
 
     ds_slope_shear_breakup(m, uv01, wall_slope, tr, rm, sink_mm, p);
 
-    float micro = ds_micro_grain(uv01, p.seed + 37u);
-    float rim_scale = lerp(0.55f, 0.32f, slump);
-    float clod_h = rm * rim_mm * rim_scale + (micro - 0.48f) * 1.85f * rm * saturate(rim_mm / 6.0f);
+    float clod_h = 0.0f;
+    if (rm > 1e-4f) {
+        float micro = ds_micro_grain(uv01, p.seed + 37u);
+        float rim_scale = lerp(0.55f, 0.32f, slump);
+        clod_h = rm * rim_mm * rim_scale + (micro - 0.48f) * 1.85f * rm * saturate(rim_mm * (1.0f / 6.0f));
+    }
     m.height_mm += clod_h - tr * sink_mm;
 
     float darken = lerp(1.0f, clamp(p.compact_darken, 0.35f, 1.0f), tr * (0.35f + 0.65f * depth_norm));
@@ -336,9 +323,9 @@ void ds_apply_wagon_rut(inout MaterialEvalOut m, float2 uv01, DeformParams p, Co
     float strake = 0.88f + 0.12f * sin(uv.y * MK_TAU * 14.0f + mk_fbm_tile(uv, int2(6, 14), 2, 0.55f, p.seed + 313u) * 3.5f);
     float trough = (1.0f - smoothstep(half_w * 0.42f, half_w * (1.08f + slump * 0.28f), d)) * strake;
 
-    float rx = (d - half_w * 1.16f) / (half_w * 0.26f);
-    float clods = ds_rim_clods(uv01, float2(d * 2.0f, uv.y - 0.5f), p.seed + 19u);
-    float rim = exp(-rx * rx) * smoothstep(half_w * 0.78f, half_w * 1.02f, d) * clods * 1.15f;
+    float rx = (d - half_w * 1.16f) / (half_w * 0.26f), rx2 = rx * rx, rim = 0.0f;
+    if (rx2 < 12.0f && d > half_w * 0.78f)
+        rim = exp2(-rx2 * 1.44269504f) * smoothstep(half_w * 0.78f, half_w * 1.02f, d) * ds_rim_clods(uv01, float2(d * 2.0f, uv.y - 0.5f), p.seed + 19u) * 1.15f;
     ds_apply_depth(m, uv01, trough, rim, saturate(4.0f * trough * (1.0f - trough)), min(sink_mm, 24.0f), min(rim_mm, 5.5f), p);
 }
 

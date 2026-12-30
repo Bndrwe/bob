@@ -92,11 +92,14 @@ static float2 sw_rain_ripple_grad(float2 xz_m, float rain_time, float strength) 
             float t = frac(rain_time * 0.72f + rnd.z);
             float2 c = float2(dx, dy) + lerp(float2(0.18f, 0.18f), float2(0.82f, 0.82f), rnd.xy);
             float2 dvec = fq - c;
-            float dist = length(dvec);
+            float dist2 = dot(dvec, dvec);
+            float inv_d = rsqrt(max(dist2, 1e-12f));
+            float dist = dist2 * inv_d;
             float ring_r = t * 0.72f;
-            float env = exp(-28.0f * (dist - ring_r) * (dist - ring_r)) * (1.0f - t) * smoothstep(0.0f, 0.08f, t);
-            float wave = cos((dist - ring_r) * 38.0f) * env;
-            float2 dir = (dist > 1e-4f) ? (dvec / dist) : float2(0.0f, 0.0f);
+            float dr = dist - ring_r;
+            float env = exp2(-40.39546f * dr * dr) * (1.0f - t) * smoothstep(0.0f, 0.08f, t);
+            float wave = cos(dr * 38.0f) * env;
+            float2 dir = (dist2 > 1e-8f) ? (dvec * inv_d) : float2(0.0f, 0.0f);
             g_acc += dir * wave;
         }
     }
@@ -133,8 +136,8 @@ public float4 sw_porosity_darken(float3 albedo, float roughness, float porosity,
 // Returns float2(puddle_mask, wet_margin_mask).
 // Vertical/steep surfaces (N_geo.y <= slope_puddle_min) ALWAYS return puddle_mask == 0.0!
 public float2 sw_puddle_mask(float height_mm, float3 N_geo, float puddle_level_mm, float slope_puddle_min) {
-    float nlen = length(N_geo);
-    float ny = (nlen > SW_EPS) ? (N_geo.y / nlen) : 0.0f;
+    float nlen2 = dot(N_geo, N_geo);
+    float ny = (nlen2 > 1e-12f) ? (N_geo.y * rsqrt(max(nlen2, 1e-12f))) : 0.0f;
     float smin = clamp(slope_puddle_min, 0.0f, 0.99f);
     if (ny <= smin || puddle_level_mm <= SW_EPS) {
         return float2(0.0f, 0.0f);
@@ -191,19 +194,22 @@ public void sw_apply_wetness_puddle(inout WetnessSample s, WetnessParams p, floa
     float3 alb_damp = damp.rgb;
     float  r_damp   = damp.a;
 
-    // Gravity-leveled water normal (0, 1, 0) + optional rain/wind micro-ripples
+    // Gravity-leveled water normal (0, 1, 0) + optional rain/wind micro-ripples (fast-math safe rsqrt)
     float2 rgrad = sw_rain_ripple_grad(world_pos.xz, p.rain_time, p.ripple_strength * smoothstep(0.0f, 0.8f, depth_mm));
-    float3 n_water = normalize(float3(-rgrad.x, 1.0f, -rgrad.y));
-    float3 n_base  = (length(s.normal_world) > SW_EPS) ? normalize(s.normal_world) : float3(0.0f, 1.0f, 0.0f);
-    float3 n_out   = normalize(lerp(n_base, n_water, puddle));
+    float rg2 = dot(rgrad, rgrad);
+    float3 n_water = float3(-rgrad.x, 1.0f, -rgrad.y) * rsqrt(max(rg2 + 1.0f, 1e-12f));
+    float nb2 = dot(s.normal_world, s.normal_world);
+    float3 n_base = (nb2 > 1e-12f) ? (s.normal_world * rsqrt(max(nb2, 1e-12f))) : float3(0.0f, 1.0f, 0.0f);
+    float3 n_mix = lerp(n_base, n_water, puddle);
+    float nm2 = dot(n_mix, n_mix);
+    float3 n_out = (nm2 > 1e-12f) ? (n_mix * rsqrt(max(nm2, 1e-12f))) : float3(0.0f, 1.0f, 0.0f);
 
     // Mirror-smooth dielectric puddle roughness strictly in [0.04, 0.12]
-    float r_puddle = clamp(lerp(0.112f, 0.045f, smoothstep(0.0f, 2.2f, depth_mm)) + length(rgrad) * 0.35f, 0.04f, 0.12f);
+    float r_puddle = clamp(lerp(0.112f, 0.045f, smoothstep(0.0f, 2.2f, depth_mm)) + sqrt(max(rg2, 0.0f)) * 0.35f, 0.04f, 0.12f);
     float r_out    = lerp(r_damp, r_puddle, puddle);
 
     // Simplified Beer-Lambert shallow turbid water absorption over the underlying wet material albedo
-    float3 sigma_mm  = float3(0.095f, 0.125f, 0.165f);
-    float3 trans     = exp(-depth_mm * sigma_mm);
+    float3 trans     = exp2(-depth_mm * float3(0.137056f, 0.180337f, 0.238045f));
     float3 murky_bed = float3(0.015f, 0.014f, 0.012f);
     float3 alb_pud   = lerp(murky_bed, alb_damp * 0.74f, trans);
     float3 alb_out   = lerp(alb_damp, alb_pud, puddle);
