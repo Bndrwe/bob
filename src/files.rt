@@ -1,7 +1,7 @@
 // The file formats beside GLB, OBJ, STL and 3MF. What is fixed of each is a pattern in files.txt, which
 // `fill` goes through; the solids of a STEP file are made here.
 
-use crate::at::cold::{At, AtMut, StrSpan};
+use crate::at::cold::{At, AtMut, Span, StrSpan};
 use crate::conv::{Shift, Strict, ToF64, ToU32};
 use crate::csg::Grid;
 use crate::export::{mean_color, part_pivot, put_channel, put_hex, shade, solid, unit_mm, weld, yup, zip, Shaded, Xml};
@@ -29,21 +29,28 @@ const MF3: usize = 3;
 const PLY: usize = 23;
 // The head of a drawing, then a view and a measure of it.
 const DRAWING: usize = 30;
-// The end of a STEP file.
+// The end of a STEP file; then a point, a direction, what is round about the two directions and the point
+// before it, and the edge along it.
 const END: usize = 33;
+const POINT: usize = 34;
+const WAY: usize = 35;
+const ABOUT: usize = 36;
+const ARC: usize = 38;
 
 // The lists in `Fill::known`. For each side of the triangles, 3 to one: the side that runs back along it, or
 // `usize::MAX`; the group in one plane that it is in, `ns` has their normals; and the number of the edge
 // that runs back along it, or `usize::MAX` once it is in an outline.
 const TWIN: usize = 0;
 const FLAT: usize = 1;
-const EDGES: usize = 6;
+const EDGES: usize = 7;
 // For each vertex: its piece, as `find` has it; its number in the file; and how many outlines leave it.
 const PIECE: usize = 2;
-const MADE: usize = 4;
-const LEAVE: usize = 5;
+const MADE: usize = 5;
+const LEAVE: usize = 6;
 // For each group: a side of it.
 const FIRST: usize = 3;
+// And which round side it is a strip of.
+const STRIP: usize = 4;
 
 /// What a pattern is filled with.
 #[derive(Drop)]
@@ -89,6 +96,9 @@ struct Fill<'a> {
     mid: V3,
     /// What a number is rounded to, as in `Dot`.
     fine: Real,
+    /// How far off a point may be, and the round sides that the part may have.
+    tol: Real,
+    walls: Vec<Wall>,
 }
 
 /// A text in quotes for STEP: letters outside ASCII are written by their numbers.
@@ -134,7 +144,7 @@ impl<'a> Fill<'a> {
     fn new(parts: &'a Vec<(&'a str, &'a Mesh)>, to: usize) -> Box<Fill<'a>> {
         // The texts are unpacked from the first on, and 3MF is an early one.
         let end = if to == 3 { MF3.plus(1) } else { STARTS.len().minus(1) };
-        Box::new(Fill { texts: inflate(DATA, *STARTS.at(end) as usize), out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: Shaded::none(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9) })
+        Box::new(Fill { texts: inflate(DATA, *STARTS.at(end) as usize), out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: Shaded::none(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9), tol: rl(0.0), walls: Vec::new() })
     }
 
     /// Adds pattern `k`.
@@ -407,7 +417,7 @@ impl<'a> Fill<'a> {
             keys.put(ekey(a, b));
         }
         self.wide = keys.len().max(self.sh.pos.len());
-        renew(&mut self.known, filled(self.wide.times(7), usize::MAX));
+        renew(&mut self.known, filled(self.wide.times(8), usize::MAX));
         let mut ord = sort_order(&keys);
         for i in 1..ord.len() {
             calm();
@@ -427,11 +437,12 @@ impl<'a> Fill<'a> {
         }
         let (lo, hi) = extent(&self.sh.pos);
         let tol = hi.sub_far(&lo).len() * 2e-8;
+        self.tol = tol;
         self.sh.nrm.clear();
         for t in &sort_order(&keys) {
             let s = t.times(3);
             self.along = self.across(s).norm();
-            self.at = self.corner(s);
+            self.at = *self.corner(s);
             self.list.put(s);
             let g = self.sh.nrm.len();
             while let Some(s) = self.list.pop() {
@@ -471,14 +482,14 @@ impl<'a> Fill<'a> {
     }
 
     #[inline(never)]
-    fn corner(&self, s: usize) -> V3 {
-        *self.sh.pos.at(self.start(s))
+    fn corner(&self, s: usize) -> &V3 {
+        self.sh.pos.at(self.start(s))
     }
 
     /// The way along side `s`.
     #[inline(never)]
     fn way(&self, s: usize) -> V3 {
-        self.corner(after(s)).sub_far(&self.corner(s))
+        self.corner(after(s)).sub_far(self.corner(s))
     }
 
     /// The normal of the triangle of side `s`, as long as twice its area.
@@ -491,6 +502,352 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn rim(&self, s: usize) -> bool {
         self.of(FLAT, self.of(TWIN, s)) != self.of(FLAT, s)
+    }
+}
+
+// ------------------------------------------------------------------ round sides
+
+/// A cylinder: the middle of one end, the way from there to the other, the radius, how far the middle of a
+/// strip is from the axis, of 1 (below 0 for a hole).
+#[derive(Clone, Copy)]
+struct Wall {
+    at: V3,
+    up: V3,
+    r: Real,
+    flat: Real,
+}
+
+/// How far two of the points are apart.
+#[inline(never)]
+fn apart(ps: &Vec<V3>, i: usize, k: usize) -> Real {
+    ps.at(i).sub_far(ps.at(k)).len()
+}
+
+impl Wall {
+    /// The way from the axis to `p`.
+    #[inline(never)]
+    fn off(&self, p: &V3) -> V3 {
+        let q = p.sub_far(&self.at);
+        q.sub_far(&self.up.mul_far(q.dot_far(&self.up)))
+    }
+
+    /// How far `p` is outside, across the axis.
+    #[inline(never)]
+    fn beside(&self, p: &V3) -> Real {
+        self.off(p).len() - self.r
+    }
+
+    /// The way out at `p`.
+    #[inline(never)]
+    fn way(&self, p: &V3) -> V3 {
+        self.off(p).norm()
+    }
+
+    /// How far the middle of a strip is from it.
+    fn sag(&self) -> Real {
+        self.r * (1.0 - self.flat.abs())
+    }
+}
+
+impl<'a> Fill<'a> {
+    /// The round side that the face with side `s` is on.
+    #[inline(never)]
+    fn wall(&self, s: usize) -> Option<&Wall> {
+        self.walls.get(self.part_of(s)).filter(|w| w.r > rl(0.0))
+    }
+
+    /// Which that is.
+    #[inline(never)]
+    fn part_of(&self, s: usize) -> usize {
+        self.of(STRIP, self.of(FLAT, s))
+    }
+
+    #[inline(never)]
+    fn normal(&self, s: usize) -> &V3 {
+        self.sh.nrm.at(self.of(FLAT, s))
+    }
+
+    /// Whether the face with side `s` can be a strip of `w`, by that corner of it.
+    #[inline(never)]
+    fn fits(&self, s: usize, w: &Wall) -> bool {
+        let (p, n) = (self.corner(s), self.normal(s));
+        (w.off(p).dot_far(n) - w.flat * w.r).abs() < self.tol && w.beside(p) < self.tol
+    }
+
+    /// How the faces on both sides of `s` meet: 0 in a line, 1 in a circle or an ellipse, 2 in neither.
+    #[inline(never)]
+    fn meet(&self, s: usize) -> usize {
+        let mid = self.mid(s);
+        let mut e = s;
+        for _ in 0..count(2) {
+            let o = self.of(TWIN, e);
+            if let Some(w) = self.wall(e) {
+                // However short it is: all of an outline has to say the same.
+                let kind = if let Some(o) = self.wall(o) {
+                    (o.off(&mid).sub_far(&w.off(&mid)).len() < self.tol && self.way(s).dot_far(&w.up).abs() < self.tol) as usize
+                } else {
+                    let n = self.normal(o);
+                    // Too slanted is as good as along the axis.
+                    if n.dot_far(&w.up).abs() < rl(1e-3) { 0 } else { 1 + (n.dot_far(&w.way(&mid)).abs() > rl(0.94)) as usize }
+                };
+                if kind > 0 || w.beside(&mid).abs() > self.tol {
+                    return if kind > 0 { kind } else { 2 };
+                }
+            }
+            e = o;
+        }
+        0
+    }
+
+    /// Whether the vertex that side `s` starts from is on face `g`.
+    #[inline(never)]
+    fn touches(&self, s: usize, g: usize) -> bool {
+        let mut t = s;
+        loop {
+            if self.of(FLAT, t) == g {
+                return true;
+            }
+            t = after(self.of(TWIN, t));
+            if t == s {
+                return false;
+            }
+        }
+    }
+
+    /// Puts the vertex that side `s` starts from, which was at `from`, where it is on all its faces.
+    #[inline(never)]
+    fn settle(&mut self, s: usize, from: &V3) {
+        let Some(w) = self.wall(s) else { return };
+        let most = w.sag() * 20.0;
+        let (v, mut t, mut far, mut left) = (self.start(s), s, rl(0.0), 9999);
+        while left > 0 {
+            left = left.minus(1);
+            let p = self.sh.pos.at(v);
+            let (mut way, mut by) = (*self.normal(t), rl(0.0));
+            if let Some(w) = self.wall(t) {
+                way = w.way(p);
+                by = -w.beside(p);
+            } else {
+                by = way.dot_far(from) - way.dot_far(p);
+            }
+            self.sh.pos.at_mut(v).go(&way, by);
+            far = fmax(far, by.abs());
+            t = after(self.of(TWIN, t));
+            if t == s {
+                if far < self.tol * 1e-4 {
+                    break;
+                }
+                far = rl(0.0);
+            }
+        }
+        if left == 0 || self.corner(s).sub_far(from).len() > most {
+            self.fails(s);
+        }
+    }
+
+    /// Whether edge `e` is between the strip that the triangle of side `s` is of and its round side.
+    #[inline(never)]
+    fn blocks(&self, e: usize, s: usize) -> bool {
+        let Some(w) = self.wall(s) else { return false };
+        let round = self.wall(e);
+        let more = self.tol + w.sag() + round.map_or(rl(0.0), |o| o.sag());
+        // Where the edge is closest, unless all that is left of it is far.
+        let (mut p, mut d) = (*self.corner(e), self.way(e));
+        for _ in 0..count(30) {
+            d = d.mul_far(rl(0.5));
+            let q = p.add_far(&d);
+            if w.beside(&q).abs() > more + d.len() {
+                return false;
+            }
+            if w.way(&q).dot_far(&d) < rl(0.0) {
+                p = q;
+            }
+        }
+        let gap = w.beside(&p);
+        let (f, o) = (self.of(FLAT, s), after(e));
+        let (a, b) = (self.touches(e, f), self.touches(o, f));
+        if a == b {
+            return !a;
+        }
+        // It starts on the round side: not one that goes in and comes out again, or goes on as wide.
+        let free = w.beside(self.corner(if a { o } else { e }));
+        free > -self.tol && (gap < -self.tol || free < self.tol && round.is_some())
+    }
+
+    /// The middle of side `s`.
+    #[inline(never)]
+    fn mid(&self, s: usize) -> V3 {
+        self.corner(s).add_far(&self.way(s).mul_far(rl(0.5)))
+    }
+
+    /// Whether the start of edge `e` is between edge `s` and an arc over it: the way over it is not much
+    /// longer than the edge.
+    #[inline(never)]
+    fn crowds(&self, e: usize, s: usize, far: Real) -> bool {
+        let (p, a, b) = (self.start(e), self.start(s), self.start(after(s)));
+        let ps = &self.sh.pos;
+        let (x, y, long) = (apart(ps, p, a), apart(ps, p, b), apart(ps, a, b));
+        (x + y - long) * (x + y + long) < x * y * far
+    }
+
+    /// The round face with side `s` goes back to strips, and with it the other side of a pipe: with one round
+    /// and the other not, a thin wall would be much too thick or too thin.
+    #[inline(never)]
+    fn fails(&mut self, s: usize) {
+        if let Some(w) = self.wall(s) {
+            let (at, r) = (w.at, w.r);
+            for w in &mut self.walls {
+                if w.r != r && w.at.to(at) == rl(0.0) {
+                    w.r = rl(0.0);
+                }
+            }
+            self.set(STRIP, self.of(FLAT, s), usize::MAX);
+            self.work = 1;
+        }
+    }
+
+    /// The box of the first `n` corners of the triangle of side `s`, from there on.
+    #[inline(never)]
+    fn around(&self, s: usize, n: usize) -> (V3, V3) {
+        let mut ps = Vec::new();
+        let mut s = s;
+        for _ in 0..count(n) {
+            ps.put(*self.corner(s));
+            s = after(s);
+        }
+        extent(&ps)
+    }
+
+    /// Makes one face of the strips of each round side of `m` that is still there, with its corners moved
+    /// onto it. One stays in strips where another part of the surface would be in the way, or where it ends
+    /// in a line that is no circle or ellipse.
+    #[inline(never)]
+    fn curve(&mut self, m: &Mesh) {
+        self.walls.clear();
+        // Those with 11 strips or more: they look round, unless the part is flat().
+        let ps = &m.round;
+        for k in 0..ps.len() / 2 {
+            let i = (k / 2).times(4);
+            let r = apart(ps, i, i.plus(2));
+            let flat = apart(ps, i, i.plus(3)) / r;
+            if flat > rl(0.9537) {
+                self.walls.put(Wall { at: ps.at(i).mul_far(self.size), up: ps.at(i.plus(1)).sub_far(ps.at(i)).norm(), r: r * self.size, flat: if k % 2 == 0 { flat } else { -flat } });
+            }
+        }
+        // What each group is a strip of, all its corners asked.
+        let (none, ns) = (self.walls.len(), self.sh.idx.len());
+        for nth in 0..count(2) {
+            for s in 0..ns {
+                let g = self.of(FLAT, s);
+                let k = self.of(STRIP, g);
+                let k = if k > none { 0 } else { k };
+                let end = if nth == 0 { none } else { k.up() };
+                self.set(STRIP, g, (k..end).find(|j| self.walls.get(*j).is_some_and(|w| self.fits(s, w))).unwrap_or(none));
+                self.set(LEAVE, s, g);
+                if none == 0 || m.smooth < rl(0.0) || self.of(TWIN, s) == usize::MAX {
+                    self.walls.clear();
+                    return;
+                }
+            }
+        }
+        let old = copied(&self.sh.pos);
+        // The edges between flat groups, and a grid of their boxes.
+        let (mut edges, mut boxes) = (Vec::new(), Vec::new());
+        for s in 0..ns {
+            if self.rim(s) {
+                edges.put(s);
+                boxes.put(self.around(s, 2));
+            }
+        }
+        let mut grid = Grid::new(boxes);
+        let mut near = Vec::new();
+        self.work = 1;
+        while self.work > 0 {
+            self.work = 0;
+            for s in 0..ns {
+                if self.wall(s).is_none() {
+                    self.set(STRIP, self.of(LEAVE, s), none);
+                }
+                let v = self.start(s);
+                *self.sh.pos.at_mut(v) = *old.at(v);
+            }
+            // The strips of one round side that lie side by side are a face.
+            let mut face = iota32(self.sh.nrm.len().u32());
+            for s in 0..ns {
+                let (a, b) = (self.of(LEAVE, s), self.of(LEAVE, self.of(TWIN, s)));
+                let k = self.of(STRIP, a);
+                if k < none && k == self.of(STRIP, b) {
+                    unite(&mut face, a, b);
+                }
+            }
+            for s in 0..ns {
+                let g = find(&mut face, self.of(LEAVE, s));
+                self.set(FLAT, s, g);
+            }
+            free!(face);
+            for s in 0..ns {
+                if self.rim(s) {
+                    self.settle(s, old.at(self.start(s)));
+                }
+            }
+            // An edge must not turn round, and the later of two round ones gives way. That can go on and on.
+            let mut stay = false;
+            while !stay {
+                stay = true;
+                for s in 0..ns {
+                    if self.wall(s).is_some() && self.rim(s) {
+                        let o = self.part_of(self.of(TWIN, s));
+                        if old.at(self.start(after(s))).sub_far(old.at(self.start(s))).dot_far(&self.way(s)) <= rl(0.0) || self.meet(s) == 2 && (o == none || o < self.part_of(s)) {
+                            self.fails(s);
+                            stay = false;
+                        }
+                    }
+                }
+            }
+            if self.work == 0 {
+                // Nothing may be between a strip and its round side.
+                for s in 0..ns {
+                    let Some(w) = self.wall(s) else { continue };
+                    // A slanted edge goes off its line along the surface, by up to three times as far as it is inside.
+                    let far = if self.rim(s) { w.beside(&self.mid(s)) / self.way(s).len() } else { rl(0.0) };
+                    let far = far * far * 144.0;
+                    let most = w.sag() * 3.0 + self.tol;
+                    let (lo, hi) = self.around(s, 3);
+                    grid.candidates(lo, hi, most, &mut near);
+                    for t in &near {
+                        let e = *edges.at(*t as usize);
+                        if self.crowds(e, s, far) || self.crowds(s, e, far) || self.crowds(after(s), e, far) || s % 3 == 0 && self.blocks(e, s) {
+                            self.fails(s);
+                        }
+                    }
+                }
+            }
+        }
+        let_go(grid);
+    }
+
+    /// Adds pattern `k` with the numbers of `v`.
+    #[inline(never)]
+    fn spot(&mut self, k: usize, v: V3) {
+        self.at = v;
+        self.add(k);
+    }
+
+    /// Adds the point `at`, the way `up` and what is round about them: `word` with the number `a`, or
+    /// with `a`, `b` and the way `to` if that is not 0.
+    #[inline(never)]
+    fn about(&mut self, at: V3, up: V3, to: V3, word: &'static str, a: Real, b: Real) -> usize {
+        self.spot(POINT, at);
+        // An ellipse can be long, and a little off is much at its end.
+        self.fine = rl(1e14);
+        self.spot(WAY, up);
+        if b != rl(0.0) {
+            self.spot(WAY, to);
+        }
+        self.fine = rl(1e9);
+        self.at = v3(a, b, rl(0.0));
+        self.word = word;
+        self.put(if b == rl(0.0) { ABOUT } else { ABOUT + 1 }, 0)
     }
 }
 
@@ -545,7 +902,7 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn bends(&self, s: usize, t: usize) -> bool {
         let (a, b) = (self.way(s), self.way(t));
-        self.of(LEAVE, self.start(t)) != 2 || a.dot(b) <= rl(0.0) || a.cross(b).len() > 1e-6 * a.len() * b.len()
+        self.of(LEAVE, self.start(t)) != 2 || self.meet(s) != 1 && (a.dot(b) <= rl(0.0) || a.cross(b).len() > 1e-6 * a.len() * b.len())
     }
 
     /// Adds the edge that goes from side `s` to the vertex that side `t` starts from.
@@ -553,7 +910,23 @@ impl<'a> Fill<'a> {
         let a = self.vertex(self.start(s));
         self.ids[2] = self.vertex(self.start(t));
         self.ids[1] = a;
-        self.at = self.corner(t).sub(self.corner(s)).norm();
+        if self.meet(s) == 1 {
+            let e = if self.wall(s).is_some() { s } else { self.of(TWIN, s) };
+            let Some(w) = self.wall(e) else { return 0 };
+            let e = self.of(TWIN, e);
+            let n = if self.wall(e).is_some() { &w.up } else { self.normal(e) };
+            let (p, c) = (self.corner(s), n.dot_far(&w.up));
+            let z = p.sub_far(&w.at).dot_far(n) / c;
+            let r = w.r;
+            // The mesh goes round that way.
+            let up = n.mul_far(w.off(p).cross_far(&self.way(s)).dot_far(&w.up) * c).norm();
+            let mid = w.at.add_far(&w.up.mul_far(z));
+            let (to, long) = (w.up, r / c.abs());
+            let (word, r) = if c.abs() > rl(1.0 - 1e-10) { ("CIRCLE", rl(0.0)) } else { ("ELLIPSE", r) };
+            self.about(mid, up, to, word, long, r);
+            return self.put(ARC, 0);
+        }
+        self.at = self.corner(t).sub_far(self.corner(s)).norm();
         self.put(EDGE, a.minus(1))
     }
 
@@ -561,13 +934,14 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn outline(&mut self, from: usize) {
         let g = self.of(FLAT, from);
+        self.set(LEAVE, self.start(from), 3);
         let (mut s, mut sum) = (from, V3::zero());
         loop {
             let mut e = self.of(EDGES, s);
             let first = s;
             loop {
                 self.set(EDGES, s, usize::MAX);
-                sum = sum.add(self.corner(s).cross(self.way(s)));
+                sum = sum.add_far(&self.corner(s).cross_far(&self.way(s)));
                 let t = self.on(s);
                 let last = s;
                 s = t;
@@ -589,9 +963,27 @@ impl<'a> Fill<'a> {
             }
         }
         self.set(FIRST, g, from);
-        self.word = if sum.dot(*self.sh.nrm.at(g)) > rl(0.0) { "OUTER_" } else { "" };
+        // None is the outer one of a face all round.
+        self.word = if self.wall(from).is_none() && sum.dot(*self.sh.nrm.at(g)) > rl(0.0) { "OUTER_" } else { "" };
         let k = self.put(LOOP, 0);
         self.lots.at_mut(g).put(k);
+    }
+
+    /// Adds the outlines, or with `smooth` those left: they go round without a bend and get a vertex
+    /// somewhere.
+    #[inline(never)]
+    fn outlines(&mut self, smooth: bool) {
+        for s in 0..self.sh.idx.len() {
+            if self.rim(s) {
+                let t = self.on(s);
+                if self.of(EDGES, t) != usize::MAX && (smooth || self.bends(s, t)) {
+                    self.outline(t);
+                    if smooth {
+                        self.outline(self.of(TWIN, s));
+                    }
+                }
+            }
+        }
     }
 
     /// Adds a face for each group, and lists those of each piece in `lots`, by the root of the piece
@@ -612,21 +1004,28 @@ impl<'a> Fill<'a> {
         while self.lots.len() < g.plus(n) {
             self.lots.put(Vec::new());
         }
-        for s in 0..m {
-            if self.rim(s) {
-                let t = self.on(s);
-                if self.of(EDGES, t) != usize::MAX && self.bends(s, t) {
-                    self.outline(t);
-                }
-            }
-        }
+        self.outlines(false);
+        self.outlines(true);
         for i in 0..g {
             let s = self.of(FIRST, i);
+            if s == usize::MAX {
+                continue;
+            }
             self.at = *self.sh.nrm.at(i);
             let v = self.start(s);
             let k = self.vertex(v).minus(1);
             self.open(i);
-            let k = self.put(PLANE, k);
+            let mut word = "T";
+            let k = if let Some(w) = self.wall(s) {
+                if w.flat < rl(0.0) {
+                    word = "F";
+                }
+                let (at, up, r) = (w.at, w.up, w.r);
+                self.about(at, up, up, "CYLINDRICAL_SURFACE", r, rl(0.0))
+            } else {
+                self.put(PLANE, k)
+            };
+            self.word = word;
             let k = self.put(FACE, k);
             let r = self.of(PIECE, v);
             self.lots.at_mut(g.plus(r)).put(k);
@@ -665,7 +1064,7 @@ impl<'a> Fill<'a> {
         for s in 0..self.sh.idx.len() {
             let v = self.start(s);
             let r = self.of(PIECE, v);
-            let p = self.corner(s);
+            let p = *self.corner(s);
             self.widen(r.times(2), p);
             if s % 3 == 0 {
                 *size.at_mut(r) += p.dot(self.across(s));
@@ -712,8 +1111,8 @@ impl<'a> Fill<'a> {
         free!(size, roots);
     }
 
-    /// STEP (ISO 10303-21, AP214) in millimetres, Z up: a solid of plane faces for each piece of a part,
-    /// with the name and the colour of the part. Several parts are an assembly.
+    /// STEP (ISO 10303-21, AP214) in millimetres, Z up: a solid for each piece of a part, with the
+    /// name and the colour of the part. Its faces are planes, and the cylinders of `curve`. Several parts are an assembly.
     fn step(&mut self) {
         self.add(STEP);
         self.base = 20;
@@ -732,6 +1131,7 @@ impl<'a> Fill<'a> {
                 *p = p.mul(self.size);
             }
             self.flats();
+            self.curve(m);
             self.solids();
             self.add(STEP + 2);
             if !one {
@@ -863,7 +1263,8 @@ impl<'a> Fill<'a> {
                 }
             }
             free!(three);
-            let mut w = Box::new(View { pos, boxes: Grid::new(boxes), near: Vec::new(), a: V3::zero(), way: V3::zero(), off: V3::zero() });
+            let boxes = Grid::new(boxes);
+            let mut w = Box::new(View { pos, boxes, near: Vec::new(), a: V3::zero(), way: V3::zero(), off: V3::zero() });
             self.fresh();
             for s in 0..self.sh.idx.len() {
                 let t = self.of(TWIN, s);

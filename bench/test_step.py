@@ -56,40 +56,94 @@ def dot(a, b):
     return sum(x * y for x, y in zip(a, b))
 
 
+def plus(p, *terms):
+    return tuple(p[i] + sum(k * v[i] for k, v in terms) for i in range(3))
+
+
+def frame(s, n):
+    """The middle, the axis and two ways across it of a placement."""
+    _, at, up, ref = s[n][1]
+    at, up = s.point(at), s.point(up)
+    assert abs(dot(up, up) - 1) < 1e-6
+    if ref == "$":
+        x = cross(up, (1, 0, 0) if abs(up[0]) < 0.7 else (0, 1, 0))
+        ref = tuple(k / math.hypot(*x) for k in x)
+        return at, up, ref, cross(up, ref)
+    ref = s.point(ref)
+    assert abs(dot(ref, ref) - 1) < 1e-6 and abs(dot(ref, up)) < 0.999
+    # Only its part across the axis counts.
+    ref = plus(ref, (-dot(ref, up), up))
+    ref = tuple(k / math.hypot(*ref) for k in ref)
+    return at, up, ref, cross(up, ref)
+
+
+def walk(s, edge, parts=64):
+    """Points along an edge, each with the way to the next times its part of the edge, for Simpson's rule."""
+    _, v0, v1, curve, same = s[edge][1]
+    assert same == ".T."
+    p, q, (kind, a) = s.point(v0), s.point(v1), s[curve]
+    if kind == "LINE":
+        way = s.point(s[a[2]][1][1])
+        length = math.dist(p, q)
+        assert math.dist(plus(p, (length, way)), q) < 1e-5 * max(1, length)
+        at = lambda t: (plus(p, (length * t, way)), tuple(length * x for x in way))
+    else:
+        c, _, x, y = frame(s, a[1])
+        r, h = float(a[2]), float(a[2 if kind == "CIRCLE" else 3])
+        turn = lambda v: math.atan2(dot(plus(v, (-1, c)), y) / h, dot(plus(v, (-1, c)), x) / r)
+        first = turn(p)
+        round_ = math.tau if v0 == v1 else (turn(q) - first) % math.tau
+        def at(t):
+            k = first + round_ * t
+            return plus(c, (r * math.cos(k), x), (h * math.sin(k), y)), plus((0, 0, 0), (-r * round_ * math.sin(k), x), (h * round_ * math.cos(k), y))
+        assert max(math.dist(at(0)[0], p), math.dist(at(1)[0], q)) < 1e-5 * max(1, r), (kind, p, q)
+    out = []
+    for i in range(parts + 1):
+        v, d = at(i / parts)
+        k = (1 if i in (0, parts) else 4 if i % 2 else 2) / parts / 3
+        out.append((v, tuple(k * x for x in d)))
+    return out
+
+
 def shell_volume(s, shell):
-    """The volume in a closed shell, whose faces must fit together and lie in their planes."""
-    used, six = {}, 0
+    """The volume in a closed shell, whose faces must fit together and whose edges must lie on them."""
+    used, volume = {}, 0
     for face in s[shell][1][1]:
-        _, bounds, plane, same = s[face][1]
-        assert same == ".T."
-        _, at, normal, along = s[s[plane][1][1]][1]
-        at, normal = s.point(at), s.point(normal)
-        assert along == "$" and abs(dot(normal, normal) - 1) < 1e-6
-        bounds = sorted(bounds, key=lambda b: s[b][0], reverse=True)
-        assert [s[b][0] for b in bounds] == ["FACE_OUTER_BOUND"] + ["FACE_BOUND"] * (len(bounds) - 1)
-        for k, b in enumerate(bounds):
-            ps, last = [], None
+        _, bounds, surface, same = s[face][1]
+        kind, a = s[surface]
+        at, up, x, y = frame(s, a[1])
+        r = float(a[2]) if len(a) > 2 else 0
+        outer = [s[b][0] for b in bounds].count("FACE_OUTER_BOUND")
+        assert outer == (kind == "PLANE")
+        turned = 0
+        for b in bounds:
+            ends, area = [], 0
             for o in s[s[b][1][1]][1][1]:
                 edge, way = s[o][1][3], s[o][1][4]
                 assert (edge, way) not in used
                 used[edge, way] = True
-                _, v0, v1, line, _ = s[edge][1]
-                p, q = s.point(v0), s.point(v1)
-                direction = s.point(s[s[line][1][2]][1][1])
-                length = math.dist(p, q)
-                assert all(abs(p[i] + direction[i] * length - q[i]) < 1e-5 * max(1, length) for i in range(3))
-                if way == ".F.":
-                    p, q = q, p
-                assert last in (None, p), (last, p)
-                last = q
-                ps.append(p)
-                assert abs(dot([a - b for a, b in zip(p, at)], normal)) < 1e-3
-            assert ps[0] == last
-            area = [sum(cross(p, q)[i] for p, q in zip(ps, ps[1:] + ps[:1])) for i in range(3)]
-            assert (dot(area, normal) > 0) == (k == 0)
-            six += dot(ps[0], area)
+                back = -1 if way == ".F." else 1
+                ends.append(s[edge][1][1:3][::back])
+                for p, d in walk(s, edge):
+                    v = plus(p, (-1, at))
+                    z = dot(v, up)
+                    if kind == "PLANE":
+                        assert abs(z) < 1e-3
+                        area += back * dot(cross(v, d), up) / 2
+                        continue
+                    # On a cylinder: what is under the line.
+                    cx, cy = dot(v, x), dot(v, y)
+                    assert abs(math.hypot(cx, cy) - r) < 1e-5 * max(1, r)
+                    angle = back * (cx * dot(d, y) - cy * dot(d, x)) / r ** 2
+                    volume -= angle * z * r * (r + (cx * dot(at, x) + cy * dot(at, y)) / r) / 3
+                    turned -= angle * z
+            assert all(a[1] == b[0] for a, b in zip(ends, ends[1:] + ends[:1]))
+            if kind == "PLANE":
+                assert (area > 0) == (s[b][0] == "FACE_OUTER_BOUND")
+                volume += area * dot(at, up) / 3
+        assert (turned >= 0) == (same == ".T.")
     assert all((e, ".F." if w == ".T." else ".T.") in used for e, w in used)
-    return six / 6
+    return volume
 
 
 class StepExport(unittest.TestCase):
@@ -133,7 +187,7 @@ class StepExport(unittest.TestCase):
         self.assertFalse(s.of("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
 
     def test_holes_are_bounds_of_their_faces(self):
-        s = self.export('units("mm"); p = box(20,20,4) | cut(cyl(r=2,h=9,segs=16), at=[(-5,0,0),(5,0,0)])')
+        s = self.export('units("mm"); p = box(20,20,4) | cut(polygon(16,2,9), at=[(-5,0,0),(5,0,0)])')
         self.assertEqual(sorted(len(a[1]) for a in s.of("ADVANCED_FACE").values()), [1] * 36 + [3, 3])
         hole = 16 / 2 * 4 * math.sin(math.tau / 16) * 4
         self.assertAlmostEqual(self.solids(s)["p"][0][0], 1600 - 2 * hole, places=5)
@@ -162,6 +216,81 @@ class StepExport(unittest.TestCase):
     def test_curved_parts_close(self):
         s = self.export('units("mm"); a = torus(10,3) | cut(box(9,9,9,at=(10,0,0))); b = sphere(4,at=(0,0,20)) | add(cyl(r=1,h=12,at=(0,0,20)))')
         self.assertEqual({len(x) for x in self.solids(s).values()}, {1})
+
+    def surfaces(self, s):
+        """The kind, radius, axis (a point on it and its way) of each round face."""
+        out = []
+        for face in s.of("ADVANCED_FACE").values():
+            kind, a = s[face[2]]
+            if kind != "PLANE":
+                out.append((kind, float(a[2]), *frame(s, a[1])[:2]))
+        return out
+
+    def round(self, script, volume, *radii, faces=None):
+        s = self.export('units("mm"); p = ' + script)
+        (solid,), = self.solids(s).values()
+        if volume:
+            self.assertAlmostEqual(solid[0] / volume, 1, places=7, msg=script)
+        found = self.surfaces(s)
+        self.assertEqual(sorted(r for kind, r, _, _ in found if kind == "CYLINDRICAL_SURFACE"), sorted(radii), script)
+        if faces:
+            self.assertEqual(len(s.of("ADVANCED_FACE")), faces, script)
+        return s, found
+
+    def test_cylinders_are_round(self):
+        pi = math.pi
+        self.round("cyl(10,20)", 2000 * pi, 10, faces=3)
+        self.round("cyl(10,20,segs=12)", 2000 * pi, 10, faces=3)
+        self.round("pipe(10,8,20)", 720 * pi, 8, 10, faces=4)
+        self.round("cyl(10,20,z0=0) | add(cyl(6,21,z0=19)) | add(cyl(4,11,z0=39))", (2000 + 720 + 160) * pi, 4, 6, 10, faces=7)
+        self.round("cyl(0.01,0.02)", 2e-6 * pi, .01, faces=3)
+        self.round("cyl(100000,200000) | cut(cyl(30000,300000))", 1.82e15 * pi, 30000, 100000, faces=4)
+        self.round("pipe(3,2,5) | scale(2) | rot(0,90,0)", 200 * pi, 4, 6, faces=4)
+        self.round("cyl(30,5) | cut(cyl(3,9,at=(20,0,0)) | radial(6))", (4500 - 270) * pi, 30, *[3] * 6, faces=9)
+
+    def test_parts_of_cylinders_are_round(self):
+        pi = math.pi
+        s, _ = self.round("box(20,20,5) | cut(cyl(3,9,at=(10,10,0)))", 2000 - 45 * pi / 4, 3, faces=7)
+        self.assertEqual(len(s.of("CIRCLE")), 2)
+        self.round("cyl(5,20) | bisect(normal=(1,0,0),offset=0)", 250 * pi, 5, faces=4)
+        self.round("cyl(5,20) | intersect(box(10,10,30,at=(5,5,0)))", 125 * pi, 5, faces=5)
+        self.round("box(40,20,5) | cut(cyl(3,9,at=(-6,0,0)) + cyl(3,9,at=(6,0,0)) + box(12,6,9))", 4000 - 45 * pi - 360, 3, 3)
+        s, _ = self.round("box(20,20,5) | cut(cyl(3,30) | rot(0,20,0))", 2000 - 45 * pi / math.cos(math.radians(20)), 3, faces=7)
+        self.assertEqual(len(s.of("ELLIPSE")), 2)
+
+    def test_radius_and_axis_of_a_moved_hole(self):
+        _, found = self.round("box(40,30,5) | cut(cyl(3,9,at=(7,-4,0))) | rot(90,0,0) | move(100,-50,7)", 6000 - 45 * math.pi, 3, faces=7)
+        (_, _, at, up), = found
+        self.assertAlmostEqual(abs(up[1]), 1, places=12)
+        self.assertAlmostEqual(at[0], 107, places=8)
+        self.assertAlmostEqual(at[2], 3, places=8)
+
+    def test_crossing_cylinders_are_closed(self):
+        for script, r in (("cyl(10,40) | cut(cyl(4,40,axis=x))", 10), ("cyl(5,30) + cyl(3,20,axis=x,at=(10,0,0))", 5)):
+            s, _ = self.round(script, None, r)
+            self.assertGreater(len(s.of("ADVANCED_FACE")), 30)
+
+    def test_chamfered_cylinder_is_round(self):
+        self.round("cyl(5,10) | bevel(all,1)", None, 5)
+
+    def test_a_pipe_is_round_on_both_sides_or_none(self):
+        """With one side round and the other in strips its wall would be much too thick."""
+        s, found = self.round("pipe(12,11.4,9,segs=16)", None)
+        self.assertEqual(found, [])
+        (solid,), = self.solids(s).values()
+        self.assertAlmostEqual(solid[0] / (16 / 2 * math.sin(math.tau / 16) * (144 - 11.4 ** 2) * 9), 1, places=6)
+
+    def test_edges_too_close_to_an_arc(self):
+        """An arc between two corners must not run over another edge: these stay strips."""
+        self.round("pipe(5,2.5,12,axis=x) | add((cyl(5,17.558,axis=y,at=(0,-8,0)) | rot(0,15,45)))", None)
+        self.round("cone(12,6,10,axis=y) | cut(cyl(1.565,10,axis=x,at=(10,2,4),segs=12))", None)
+
+    def test_prisms_stay_prisms(self):
+        area = lambda n, r: n / 2 * r * r * math.sin(math.tau / n)
+        for script in ("polygon(12,5,10)", "cyl(5,10,segs=12) | flat()", "extrude2d(regpoly2d(12,5),0,10)"):
+            self.round(script, area(12, 5) * 10, faces=14)
+        self.round("cyl(5,10,segs=6)", area(6, 5) * 10, faces=8)
+        self.round("polygon(12,8,10) | cut(cyl(3,20))", area(12, 8) * 10 - 90 * math.pi, 3, faces=15)
 
     def test_open_parts_are_errors(self):
         with TemporaryDirectory() as folder:

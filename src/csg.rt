@@ -1044,6 +1044,7 @@ pub fn boolean_in(mut a: BoxMesh, b: &Mesh, op: Op) -> BoxMesh {
             return if is_watertight(&o) && o.volume().abs() > rl(1e-9) * o.area() { o } else { a };
         }
     }
+    a.rounds_of(b);
     let r = near_or_moved(&mut a, b, op);
     if r.is_ok() {
         return a;
@@ -1057,6 +1058,7 @@ pub fn boolean_in(mut a: BoxMesh, b: &Mesh, op: Op) -> BoxMesh {
             replace_by(&mut o, clean);
         }
     }
+    std::mem::swap(&mut o.round, &mut a.round);
     let_go(a);
     drop_unused(&mut o);
     o
@@ -3237,6 +3239,10 @@ pub fn at_once(m: &Mesh, steps: &Vec<Step>) -> Option<BoxMesh> {
         }
     }
     free!(ops);
+    renew(&mut r.round, copied(&m.round));
+    for t in &tools {
+        r.rounds_of(t.1);
+    }
     Some(r)
 }
 

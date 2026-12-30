@@ -320,7 +320,10 @@ lights and the camera; `--scene` only makes it carry every part instead of the l
 3D printing. OBJ is the plain mesh. 3MF is for 3D printing too: it keeps each part's name and base
 colour, and its size in millimetres, converted from `units()` (metres unless the script says
 otherwise). Every part in it must be watertight. STEP is for CAD programs, with the same names, colours,
-units and rule: its faces are planes, so a cylinder is a prism with many sides.
+units and rule. The sides of `cyl` and `pipe`, upright sides of `revolve` and holes cut with them are true
+cylinders there, so a CAD program can measure a hole. A prism stays one: `polygon`, an extruded outline,
+`flat()`, or a `cyl` with 10 segments or fewer. What is curved in another way has many plane faces: cones,
+spheres, rounded edges, a cylinder scaled to an oval, and one of two cylinders that cross.
 USDZ opens on an iPhone or iPad, USDA is the same as text; they have names, plain materials and metres.
 The rest is for programs that ask for them.
 
