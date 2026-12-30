@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Bob Procedural Biome Generation (Onda 3B: 0->200m Anti-Pop-In + GPU Physics) 1080p Metal Benchmark & Visual Gate CLI.
+"""Bob Procedural Biome Generation (Onda 4: BiomeRecipe 256B + Alpine Biome #2 + ContactStamp 48B) CLI.
 
-Compiles biome_field.slang + ground_interaction.slang + grass_gpu.slang + groundcover_props_gpu.slang
-across Metal/SPIR-V/HLSL, builds metallibs, renders 5x 1080p proof shots, benchmarks 60 frames on M4 Pro,
-and optionally runs vps-visual-judge. License: MIT / Apache-2.0. Zero external Python dependencies.
+Compiles biome_recipe + biome_field + ground_interaction + grass_gpu + groundcover_props_gpu + biome_props_shading
+across Metal/SPIR-V/HLSL, builds metallibs, renders 1080p proof shots for --biome forest|alpine,
+benchmarks 60 frames on M4 Pro, and optionally runs vps-visual-judge. License: MIT / Apache-2.0.
 """
 from __future__ import annotations
 
@@ -21,13 +21,18 @@ BIOME_DIR = Path(__file__).resolve().parent
 SURFACE_DIR = BIOME_DIR.parent
 ARENA_DIR = SURFACE_DIR / "arena"
 MAT_DIR = SURFACE_DIR / "materials"
+MAT_PIPE_DIR = SURFACE_DIR / "mat_pipe"
 CACHE_DIR = Path.home() / ".cache" / "bob-biome-bench"
 HOST_BIN = CACHE_DIR / "biome_host"
 HOST_HASH_FILE = CACHE_DIR / "biome_host.sha256"
 HOST_SRC = BIOME_DIR / "biome_host.mm"
-HOST_MATH_HDR = BIOME_DIR / "biome_host_math.hpp"
-PROPS_HDR = BIOME_DIR / "biome_props_mesh.hpp"
-NATURAL_HDR = BIOME_DIR / "biome_natural_mesh.hpp"
+HOST_HDRS = (
+    BIOME_DIR / "biome_recipe.hpp",
+    BIOME_DIR / "biome_host_math.hpp",
+    BIOME_DIR / "biome_props_mesh.hpp",
+    BIOME_DIR / "biome_natural_mesh.hpp",
+    ARENA_DIR / "arena_image.hpp",
+)
 DEFAULT_REF = Path.home() / ".cache" / "bob-refs" / "biome-north-star" / "layer4_biome_complete.jpg"
 
 
@@ -38,7 +43,7 @@ def _slangc() -> str:
 def ensure_biome_host() -> bool:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     h = hashlib.sha256(HOST_SRC.read_bytes())
-    for hdr in (HOST_MATH_HDR, PROPS_HDR, NATURAL_HDR, ARENA_DIR / "arena_image.hpp"):
+    for hdr in HOST_HDRS:
         if hdr.is_file():
             h.update(hdr.read_bytes())
     want = h.hexdigest()
@@ -65,7 +70,7 @@ def ensure_biome_host() -> bool:
 def compile_slang_and_metallibs(build_dir: Path, verify_cross_api: bool = True) -> tuple[Path, Path, Path, Path, Path]:
     build_dir.mkdir(parents=True, exist_ok=True)
     sc = _slangc()
-    inc = ["-I", str(SURFACE_DIR), "-I", str(MAT_DIR), "-I", str(BIOME_DIR)]
+    inc = ["-I", str(SURFACE_DIR), "-I", str(MAT_DIR), "-I", str(MAT_PIPE_DIR), "-I", str(BIOME_DIR)]
     mods = ["biome_field", "ground_interaction", "grass_gpu", "groundcover_props_gpu", "biome_props_shading"]
     libs: list[Path] = []
     cmds: list[list[str]] = []
@@ -98,6 +103,8 @@ def compile_slang_and_metallibs(build_dir: Path, verify_cross_api: bool = True) 
             ("grass_gpu", "fs_grass_blade", "fragment"),
             ("grass_gpu", "vs_ground", "vertex"),
             ("grass_gpu", "fs_ground", "fragment"),
+            ("grass_gpu", "vs_sky", "vertex"),
+            ("grass_gpu", "fs_sky", "fragment"),
             ("groundcover_props_gpu", "cs_clear_props_indirect", "compute"),
             ("groundcover_props_gpu", "cs_scatter_props", "compute"),
             ("groundcover_props_gpu", "vs_prop_shadow", "vertex"),
@@ -142,8 +149,9 @@ def run_vps_judge(image_path: Path, prompt: str, reference: Path | None = None) 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Bob Biome GPU Onda 3C 1080p Metal Benchmark")
-    ap.add_argument("--out", type=Path, default=Path("/tmp/bob-runs/biome-w3c/final"))
+    ap = argparse.ArgumentParser(description="Bob Biome GPU Onda 4 1080p Metal Benchmark (Data-Driven BiomeRecipe)")
+    ap.add_argument("--biome", choices=["forest", "alpine"], default="forest")
+    ap.add_argument("--out", type=Path, default=Path("/tmp/bob-runs/biome-w4/final"))
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--wetness", type=float, default=0.62)
     ap.add_argument("--puddle", type=float, default=0.42)
@@ -162,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     r_host = subprocess.run(
         [
             str(HOST_BIN),
+            "--biome", args.biome,
             "--field-lib", str(field_lib),
             "--grass-lib", str(grass_lib),
             "--props-lib", str(props_lib),
@@ -177,22 +186,37 @@ def main(argv: list[str] | None = None) -> int:
     if r_host.returncode != 0:
         raise RuntimeError(f"biome_host failed:\n{r_host.stderr}\n{r_host.stdout}")
 
-    metrics = json.loads((args.out / "biome_metrics.json").read_text(encoding="utf-8"))
-    shots = {
-        "pass_f_biome_complete_oblique": str((args.out / "pass_f_biome_complete_oblique.png").resolve()),
-        "pass_f_closeup_log_mushrooms": str((args.out / "pass_f_closeup_log_mushrooms.png").resolve()),
-        "pass_f_closeup_boulder_flowers": str((args.out / "pass_f_closeup_boulder_flowers.png").resolve()),
-        "pass_f_panorama_200m": str((args.out / "pass_f_panorama_200m.png").resolve()),
-    }
+    metrics = json.loads((args.out / f"biome_metrics_{args.biome}.json").read_text(encoding="utf-8"))
+    if args.biome == "alpine":
+        shots = {
+            "pass_g_alpine_oblique": str((args.out / "pass_g_alpine_oblique.png").resolve()),
+            "pass_g_alpine_panorama_200m": str((args.out / "pass_g_alpine_panorama_200m.png").resolve()),
+        }
+        vps_targets = {
+            "pass_g_alpine_oblique": (
+                "Photorealistic high-altitude alpine mountain ridge trail with exposed cleaved gray granite rock faces, wind-sculpted alpine snow accumulating only on horizontal ledges and boulder tops (never on vertical cliffs), rocky dirt-gravel trail with meltwater edges, sparse golden dry alpine grass tufts growing only on exposed soil/gravel (never piercing rock or snow), snow-capped granite boulders, weathered dry branches, and crisp boot footprints stamped in the snow under clear alpine daylight",
+                None,
+            ),
+        }
+    else:
+        shots = {
+            "pass_g_forest_recipe": str((args.out / "pass_g_forest_recipe.png").resolve()),
+            "pass_g_forest_panorama_200m": str((args.out / "pass_g_forest_panorama_200m.png").resolve()),
+        }
+        vps_targets = {
+            "pass_g_forest_recipe": (
+                "Photorealistic medieval forest cobblestone trail biome with moss-topped fallen logs, cleaved granite boulders with lichen and moss, 3-profile grass tufts with golden dry stalks, lanceolate olive forest ferns with dry outer fronds, V-folded clover mats, campanulate mushrooms near logs, sunlit wildflower clusters, and golden-hour forest light",
+                args.reference,
+            ),
+        }
+
     vps: dict[str, Any] = {}
     if args.run_vps:
-        prompts = {
-            "pass_f_biome_complete_oblique": "Photorealistic medieval forest cobblestone trail biome with moss-topped fallen logs, cleaved granite boulders with lichen and moss, 3-profile grass tufts with golden dry stalks, lanceolate olive forest ferns with dry outer fronds, V-folded clover mats, campanulate mushrooms near logs, sunlit wildflower clusters, and golden-hour forest light",
-        }
-        for k, prompt in prompts.items():
-            vps[k] = run_vps_judge(Path(shots[k]), prompt, reference=args.reference)
+        for k, (prompt, ref) in vps_targets.items():
+            vps[k] = run_vps_judge(Path(shots[k]), prompt, reference=ref)
 
     out = {
+        "biome": args.biome,
         "wall_time_s": round(time.perf_counter() - t0, 3),
         "compile_time_s": round(compile_s, 3),
         "host_rebuilt": host_rebuilt,

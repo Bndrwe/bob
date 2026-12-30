@@ -2,6 +2,7 @@
 // Extracted from biome_host.mm to keep every module cleanly <= 450 LOC. MIT/Apache-2.0.
 #pragma once
 
+#include "biome_recipe.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -20,7 +21,7 @@ static constexpr uint32_t kLeafCount = 4096, kMaxImpulses = 16;
 
 struct ClipmapBakeParams {
     simd::float2 origin_xz; float span_m;
-    uint32_t tex_size, seed; float wetness, puddle_level, _pad0;
+    uint32_t tex_size, seed; float wetness, puddle_level; uint32_t stamp_count;
 };
 
 struct PropMatBakeParams { uint32_t tex_size, seed, mat_id, _pad0; };
@@ -45,12 +46,6 @@ struct PropScatterConfig {
     simd::float4 grid_origin_cell;
     simd::uint4  prop_cfg;
     simd::float4 dist_range;
-};
-
-struct InteractionImpulse {
-    simd::float4 pos_radius;   // xyz = world_pos, w = radius
-    simd::float4 vel_kind;     // xyz = velocity,  w = kind (0=step/body, 1=gust, 2=strike)
-    simd::float4 strength_age; // x = strength, y = age_s, z = active, w = pad
 };
 
 struct LeafFrameUniforms {
@@ -108,10 +103,11 @@ static inline float approx_trail_x(float z) {
 
 static inline GrassFrameUniforms make_frame_uniforms(
     simd::float3 eye, simd::float3 target, float fov_deg, float wind_t, uint32_t seed,
+    const BiomeRecipe& recipe,
     simd::float2 clip_orig, float clip_span,
     simd::float2 near_orig, float near_span,
     simd::float2 far_orig,  float far_span,
-    simd::float3 player_pos, uint32_t impulse_count, float fog_density = 0.0085f
+    simd::float3 player_pos, uint32_t stamp_count, float fog_override = -1.0f
 ) {
     simd::float3 r, u, f;
     float aspect = (float)kWidth / (float)kHeight;
@@ -124,27 +120,33 @@ static inline GrassFrameUniforms make_frame_uniforms(
     };
     simd::float4 r0 = row(0), r1 = row(1), r3 = row(3);
 
-    simd::float3 sun_d = simd::normalize(simd::make_float3(0.56f, 0.28f, -0.78f));
+    float snow_f = recipe.particle_col_snow.w;
+    simd::float3 sun_d = simd::normalize(simd::make_float3(0.56f, 0.28f, -0.78f) * (1.0f - snow_f) +
+                                         simd::make_float3(0.62f, 0.38f, -0.68f) * snow_f);
     simd::float3 shd_ctr = simd::make_float3(eye.x * 0.35f, eye.y * 0.25f, eye.z - 4.5f);
     simd::float3 lr, lu, lf;
     simd::float4x4 LV = make_look_at(shd_ctr + sun_d * 18.0f, shd_ctr, simd::make_float3(0, 1, 0), lr, lu, lf);
     simd::float4x4 LP = make_ortho(-9.0f, 9.0f, -9.0f, 9.0f, 1.0f, 42.0f);
 
+    float fog_d = (fog_override >= 0.0f) ? fog_override : recipe.fog_col_density.w;
+    float exp_v = 1.32f * (1.0f - snow_f) + 1.05f * snow_f;
+    float amb_v = 0.44f * (1.0f - snow_f) + 0.56f * snow_f;
+
     GrassFrameUniforms g = {};
     g.view_proj        = VP;
     g.light_view_proj  = simd_mul(LP, LV);
-    g.camera_pos_exp   = simd::make_float4(eye.x, eye.y, eye.z, 1.32f);
+    g.camera_pos_exp   = simd::make_float4(eye.x, eye.y, eye.z, exp_v);
     g.camera_fwd_time  = simd::make_float4(f.x, f.y, f.z, wind_t);
-    g.light_dir_sun    = simd::make_float4(sun_d.x, sun_d.y, sun_d.z, 7.8f);
-    g.light_col_amb    = simd::make_float4(1.00f, 0.70f, 0.36f, 0.44f);
+    g.light_dir_sun    = simd::make_float4(sun_d.x, sun_d.y, sun_d.z, recipe.sun_col_intensity.w);
+    g.light_col_amb    = simd::make_float4(recipe.sun_col_intensity.x, recipe.sun_col_intensity.y, recipe.sun_col_intensity.z, amb_v);
     g.clip_origin_span = simd::make_float4(clip_orig.x, clip_orig.y, clip_span, 1.0f / clip_span);
     g.near_origin_span = simd::make_float4(near_orig.x, near_orig.y, near_span, 1.0f / near_span);
     g.far_origin_span  = simd::make_float4(far_orig.x, far_orig.y, far_span, 1.0f / far_span);
-    g.player_pos_imp   = simd::make_float4(player_pos.x, player_pos.y, player_pos.z, (float)impulse_count);
+    g.player_pos_imp   = simd::make_float4(player_pos.x, player_pos.y, player_pos.z, (float)stamp_count);
     g.sky_right_aspect = simd::make_float4(r.x, r.y, r.z, aspect);
     g.sky_up_tanfov    = simd::make_float4(u.x, u.y, u.z, std::tan(fov_deg * 0.5f * 3.1415926535f / 180.0f));
     g.grid_cfg         = simd::make_uint4(0u, 0u, kMaxPerTier, seed);
-    g.wind_fog_cfg     = simd::make_float4(0.85f, 0.52f, 0.24f, fog_density);
+    g.wind_fog_cfg     = simd::make_float4(0.85f, 0.52f, 0.24f, fog_d);
     g.frustum_planes[0] = norm_plane(r3 + r0);
     g.frustum_planes[1] = norm_plane(r3 - r0);
     g.frustum_planes[2] = norm_plane(r3 + r1);
@@ -178,25 +180,7 @@ static inline GrassCascadeParams make_grass_cascade(simd::float3 eye, simd::floa
     return { simd::make_int4(bx, bz, (int32_t)gw, (int32_t)gh), simd::make_float4(cell_m, dmin, dmax, (float)tier) };
 }
 
-// Populates active player footstep + persistent 2-4s footstep trail + wind gust impulses
-static inline uint32_t build_walk_impulses(simd::float3 player_pos, float side_offset, InteractionImpulse* out) {
-    for (uint32_t i = 0; i < kMaxImpulses; ++i) out[i] = {};
-    float px = player_pos.x + side_offset, py = player_pos.y, pz = player_pos.z;
-    // 0: active player footstep / body
-    out[0] = { simd::make_float4(px, py, pz, 0.95f), simd::make_float4(0.15f, 0.25f, -1.6f, 0.0f), simd::make_float4(1.85f, 0.0f, 1.0f, 0.0f) };
-    // 1..4: persistent decaying footstep trail behind player (0.3s .. 2.4s)
-    const float dzs[4] = { 0.65f, 1.35f, 2.05f, 2.80f };
-    const float dxs[4] = { -0.18f, 0.16f, -0.15f, 0.14f };
-    const float ages[4] = { 0.25f, 0.85f, 1.55f, 2.35f };
-    for (int i = 0; i < 4; ++i) {
-        float sz = pz + dzs[i];
-        float sx = approx_trail_x(sz) + side_offset + dxs[i];
-        out[1 + i] = { simd::make_float4(sx, py, sz, 0.78f), simd::make_float4(0.0f, 0.0f, -0.9f, 0.0f), simd::make_float4(1.65f, ages[i], 1.0f, 0.0f) };
-    }
-    // 5: active golden-hour wind gust sweeping across the trail shoulder & waking dry leaves
-    out[5] = { simd::make_float4(px - 0.35f, py, pz - 0.85f, 2.35f), simd::make_float4(1.45f, 0.55f, -1.25f, 1.0f), simd::make_float4(1.45f, 0.0f, 1.0f, 0.0f) };
-    return 6u;
-}
+// Populates biome_metrics.json with GPU timings, species counts, and active biome recipe name.
 
 static inline double percentile(std::vector<double> v, double p) {
     if (v.empty()) return 0.0;
@@ -234,6 +218,7 @@ static inline bool find_hero_prop(const simd::float4* prop_insts, const uint32_t
 
 struct BiomeBenchResult {
     const char* gpu_name;
+    std::string biome_name;
     double bake_ms;
     std::vector<double> gnd, shd, gcs, gdrw, pcs, pdrw, lphys, tot;
     uint32_t blades_lod0, blades_lod1, blades_lod2, props_total, near_phys_props, vis_leaves;
@@ -244,6 +229,7 @@ static inline void write_biome_metrics_json(const std::string& path, const Biome
     std::ofstream(path) << std::fixed << std::setprecision(4)
         << "{\n"
         << "  \"gpu_device\": \"" << r.gpu_name << "\",\n"
+        << "  \"biome\": \"" << r.biome_name << "\",\n"
         << "  \"resolution\": \"1920x1080\",\n"
         << "  \"clipmap_bake_ms\": " << r.bake_ms << ",\n"
         << "  \"ground_avg_ms\": " << mean_vec(r.gnd) << ", \"ground_p95_ms\": " << percentile(r.gnd, 95.0) << ",\n"

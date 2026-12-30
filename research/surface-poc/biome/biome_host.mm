@@ -1,5 +1,5 @@
-// Bob Procedural Biome Generation — Metal Host Onda 3C (Natural Props + AAA Botanical Polish)
-// Compiles once into ~/.cache/bob-biome-bench/biome_host. MIT/Apache-2.0.
+// Bob Procedural Biome Generation — Metal Host Onda 4 (Data-Driven BiomeRecipe + ContactStamp 48B)
+// Compiles once into ~/.cache/bob-biome-bench/biome_host. Supports --biome forest|alpine. MIT/Apache-2.0.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "arena_image.hpp"
@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 
 int main(int argc, const char** argv) {
 @autoreleasepool {
-    std::string fieldLibPath, grassLibPath, propsLibPath, leavesLibPath, propMatLibPath, outDir;
+    std::string fieldLibPath, grassLibPath, propsLibPath, leavesLibPath, propMatLibPath, outDir, biomeName = "forest";
     uint32_t seed = 42u;
     float wetness = 0.62f, puddle = 0.42f;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -30,6 +30,7 @@ int main(int argc, const char** argv) {
         else if (a == "--leaves-lib") leavesLibPath = argv[i + 1];
         else if (a == "--prop-mat-lib") propMatLibPath = argv[i + 1];
         else if (a == "--out") outDir = argv[i + 1];
+        else if (a == "--biome") biomeName = argv[i + 1];
         else if (a == "--seed") seed = (uint32_t)std::stoul(argv[i + 1]);
         else if (a == "--wetness") wetness = std::stof(argv[i + 1]);
         else if (a == "--puddle") puddle = std::stof(argv[i + 1]);
@@ -37,6 +38,7 @@ int main(int argc, const char** argv) {
     if (fieldLibPath.empty() || grassLibPath.empty() || propsLibPath.empty() || leavesLibPath.empty() || propMatLibPath.empty() || outDir.empty()) return 2;
     fs::create_directories(outDir);
 
+    BiomeRecipe recipe = make_biome_recipe(biomeName);
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) return 1;
     NSError* err = nil;
@@ -108,12 +110,12 @@ int main(int argc, const char** argv) {
     id<MTLTexture> barkT1 = mkT(MTLPixelFormatRGBA8Unorm, kPropMatSize, kPropMatSize, YES, rw, MTLStorageModePrivate);
     id<MTLTexture> granT0 = mkT(MTLPixelFormatRGBA8Unorm, kPropMatSize, kPropMatSize, YES, rw, MTLStorageModePrivate);
     id<MTLTexture> granT1 = mkT(MTLPixelFormatRGBA8Unorm, kPropMatSize, kPropMatSize, YES, rw, MTLStorageModePrivate);
-    id<MTLTexture> mossT0 = mkT(MTLPixelFormatRGBA8Unorm, kPropMatSize, kPropMatSize, YES, rw, MTLStorageModePrivate);
-    id<MTLTexture> mossT1 = mkT(MTLPixelFormatRGBA8Unorm, kPropMatSize, kPropMatSize, YES, rw, MTLStorageModePrivate);
+    id<MTLTexture> topT0  = mkT(MTLPixelFormatRGBA8Unorm, kPropMatSize, kPropMatSize, YES, rw, MTLStorageModePrivate);
+    id<MTLTexture> topT1  = mkT(MTLPixelFormatRGBA8Unorm, kPropMatSize, kPropMatSize, YES, rw, MTLStorageModePrivate);
 
     id<MTLBuffer> instBuf = [dev newBufferWithLength:(size_t)kMaxPerTier * 3 * 64 options:MTLResourceStorageModePrivate];
     id<MTLBuffer> argsBuf = [dev newBufferWithLength:sizeof(DrawIndirectArgs) * 3 options:MTLResourceStorageModeShared];
-    id<MTLBuffer> impBuf = [dev newBufferWithLength:sizeof(InteractionImpulse) * kMaxImpulses options:MTLResourceStorageModeShared];
+    id<MTLBuffer> stampBuf = [dev newBufferWithLength:sizeof(ContactStamp) * kMaxContactStamps options:MTLResourceStorageModeShared];
     id<MTLBuffer> leafBuf = [dev newBufferWithLength:(size_t)kLeafCount * 64 options:MTLResourceStorageModePrivate];
     id<MTLBuffer> leafVisBuf = [dev newBufferWithLength:(size_t)kLeafCount * sizeof(uint32_t) options:MTLResourceStorageModePrivate];
     id<MTLBuffer> leafArgsBuf = [dev newBufferWithLength:sizeof(DrawIndirectArgs) options:MTLResourceStorageModeShared];
@@ -128,30 +130,38 @@ int main(int argc, const char** argv) {
     simd::float2 clipOrig = simd::make_float2(-18.0f, -32.0f), nearOrig = simd::make_float2(-4.0f, -6.5f), farOrig = simd::make_float2(-120.0f, -215.0f);
     float clipSpan = 36.0f, nearSpan = 8.0f, farSpan = 240.0f;
 
-    // 1. Bake 3-Cascade Surface Clipmap + 3 Procedural Prop Material LUTs (tree_bark, granite, moss) ONCE at startup
+    // Populate unified 48B ContactStamp buffer BEFORE clipmap bake so ground deformation, foliage bend,
+    // and loose leaf/debris wake all read the exact same player footstep trail!
+    simd::float3 heroPlayer = (biomeName == "alpine") ? simd::make_float3(0.42f, 0.25f, -0.55f) : simd::make_float3(0.45f, 0.25f, -0.50f);
+    float heroSide = (biomeName == "alpine") ? 0.52f : 0.75f;
+    uint32_t initStampCnt = build_contact_stamps(heroPlayer, heroSide, (ContactStamp*)stampBuf.contents);
+
+    // 1. Bake 3-Cascade Surface Clipmap (with ContactStamp 48B!) + 3 Prop Material LUTs (bark, granite, recipe.slot2 top-coat)
     double bake_ms = 0.0;
     {
         id<MTLCommandBuffer> cb = [q commandBuffer];
         id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
         [ce setComputePipelineState:psoBake];
-        auto bakeOne = [&](simd::float2 org, float sp, uint32_t sz, id<MTLTexture> t0, id<MTLTexture> t1) {
-            ClipmapBakeParams bp = { org, sp, sz, seed, wetness, puddle, 0.0f };
+        [ce setBytes:&recipe length:sizeof(recipe) atIndex:3];
+        [ce setBuffer:stampBuf offset:0 atIndex:4];
+        auto bakeOne = [&](simd::float2 org, float sp, uint32_t sz, id<MTLTexture> t0, id<MTLTexture> t1, uint32_t st_n) {
+            ClipmapBakeParams bp = { org, sp, sz, seed, wetness, puddle, st_n };
             [ce setBytes:&bp length:sizeof(bp) atIndex:2]; [ce setTexture:t0 atIndex:0]; [ce setTexture:t1 atIndex:1];
             [ce dispatchThreads:MTLSizeMake(sz, sz, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         };
-        bakeOne(clipOrig, clipSpan, kClipSize, clipTex0, clipTex1);
-        bakeOne(nearOrig, nearSpan, kClipSize, nearTex0, nearTex1);
-        bakeOne(farOrig,  farSpan,  kFarClipSize, farTex0, farTex1);
+        bakeOne(clipOrig, clipSpan, kClipSize, clipTex0, clipTex1, initStampCnt);
+        bakeOne(nearOrig, nearSpan, kClipSize, nearTex0, nearTex1, initStampCnt);
+        bakeOne(farOrig,  farSpan,  kFarClipSize, farTex0, farTex1, 0u);
         [ce setComputePipelineState:psoBakeMat];
         auto bakeMat = [&](uint32_t mid, id<MTLTexture> t0, id<MTLTexture> t1) {
             PropMatBakeParams mp = { kPropMatSize, seed, mid, 0u };
             [ce setBytes:&mp length:sizeof(mp) atIndex:2]; [ce setTexture:t0 atIndex:0]; [ce setTexture:t1 atIndex:1];
             [ce dispatchThreads:MTLSizeMake(kPropMatSize, kPropMatSize, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         };
-        bakeMat(0u, barkT0, barkT1); bakeMat(1u, granT0, granT1); bakeMat(2u, mossT0, mossT1);
+        bakeMat(0u, barkT0, barkT1); bakeMat(1u, granT0, granT1); bakeMat(recipe.slot_mat_ids.z, topT0, topT1);
         [ce endEncoding];
         id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-        for (id<MTLTexture> t in @[clipTex0, clipTex1, nearTex0, nearTex1, farTex0, farTex1, barkT0, barkT1, granT0, granT1, mossT0, mossT1])
+        for (id<MTLTexture> t in @[clipTex0, clipTex1, nearTex0, nearTex1, farTex0, farTex1, barkT0, barkT1, granT0, granT1, topT0, topT1])
             [be generateMipmapsForTexture:t];
         [be endEncoding]; [cb commit]; [cb waitUntilCompleted];
         bake_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
@@ -174,7 +184,8 @@ int main(int argc, const char** argv) {
         [ce setComputePipelineState:psoClear]; [ce setBuffer:argsBuf offset:0 atIndex:2];
         [ce dispatchThreads:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(3, 1, 1)];
         [ce setComputePipelineState:psoScatter]; [ce setBytes:&u length:sizeof(u) atIndex:3];
-        [ce setBuffer:instBuf offset:0 atIndex:5]; [ce setBuffer:argsBuf offset:0 atIndex:6];
+        [ce setBytes:&recipe length:sizeof(recipe) atIndex:5];
+        [ce setBuffer:instBuf offset:0 atIndex:6]; [ce setBuffer:argsBuf offset:0 atIndex:7];
         [ce setTexture:clipTex0 atIndex:0]; [ce setTexture:clipTex1 atIndex:1]; [ce setTexture:farTex0 atIndex:2]; [ce setTexture:farTex1 atIndex:3];
         [ce setSamplerState:linSamp atIndex:0];
         for (const GrassCascadeParams& cc : { c0, c1, c2 }) {
@@ -204,7 +215,8 @@ int main(int argc, const char** argv) {
         [ce setComputePipelineState:psoPropClear]; [ce setBuffer:propRangeBuf offset:0 atIndex:2]; [ce setBuffer:propArgsBuf offset:0 atIndex:3];
         [ce dispatchThreads:MTLSizeMake(kNumPropBuckets, 1, 1) threadsPerThreadgroup:MTLSizeMake(kNumPropBuckets, 1, 1)];
         [ce setComputePipelineState:psoPropScatter]; [ce setBytes:&u length:sizeof(u) atIndex:4];
-        [ce setBuffer:propInstBuf offset:0 atIndex:6]; [ce setBuffer:propArgsBuf offset:0 atIndex:7];
+        [ce setBytes:&recipe length:sizeof(recipe) atIndex:6];
+        [ce setBuffer:propInstBuf offset:0 atIndex:7]; [ce setBuffer:propArgsBuf offset:0 atIndex:8];
         [ce setTexture:clipTex0 atIndex:0]; [ce setTexture:clipTex1 atIndex:1]; [ce setTexture:farTex0 atIndex:2]; [ce setTexture:farTex1 atIndex:3];
         [ce setSamplerState:linSamp atIndex:0];
         for (const PropScatterConfig& pc : { pcNear, pcFar }) {
@@ -220,7 +232,7 @@ int main(int argc, const char** argv) {
         [ce setComputePipelineState:psoLeafClear]; [ce setBuffer:leafArgsBuf offset:0 atIndex:2];
         [ce dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
         [ce setComputePipelineState:psoLeafUpdate]; [ce setBytes:&lu length:sizeof(lu) atIndex:5];
-        [ce setBuffer:impBuf offset:0 atIndex:6]; [ce setBuffer:leafBuf offset:0 atIndex:7];
+        [ce setBuffer:stampBuf offset:0 atIndex:6]; [ce setBuffer:leafBuf offset:0 atIndex:7];
         [ce setBuffer:leafVisBuf offset:0 atIndex:8]; [ce setBuffer:leafArgsBuf offset:0 atIndex:9];
         [ce setTexture:clipTex1 atIndex:2]; [ce setTexture:farTex1 atIndex:3]; [ce setSamplerState:linSamp atIndex:1];
         [ce dispatchThreads:MTLSizeMake(kLeafCount, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
@@ -236,21 +248,21 @@ int main(int argc, const char** argv) {
         id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:sp];
         [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
         [re setRenderPipelineState:psoGndShd]; uint32_t mres = kMeshResNear;
-        [re setVertexBytes:&mres length:sizeof(mres) atIndex:16]; [re setVertexBytes:&u length:sizeof(u) atIndex:17];
+        [re setVertexBytes:&mres length:sizeof(mres) atIndex:18]; [re setVertexBytes:&u length:sizeof(u) atIndex:19];
         [re setVertexTexture:clipTex1 atIndex:5]; [re setVertexSamplerState:linSamp atIndex:2];
         [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:kMeshResNear * kMeshResNear * 6];
-        [re setRenderPipelineState:psoGrsShd]; [re setVertexBytes:&u length:sizeof(u) atIndex:8];
-        [re setVertexBuffer:instBuf offset:0 atIndex:9]; [re setVertexBuffer:impBuf offset:0 atIndex:10];
+        [re setRenderPipelineState:psoGrsShd]; [re setVertexBytes:&u length:sizeof(u) atIndex:9];
+        [re setVertexBuffer:instBuf offset:0 atIndex:10]; [re setVertexBuffer:stampBuf offset:0 atIndex:11];
         for (uint32_t t = 0; t < 2; ++t) {
-            [re setVertexBytes:&t length:sizeof(t) atIndex:7];
+            [re setVertexBytes:&t length:sizeof(t) atIndex:8];
             [re drawPrimitives:MTLPrimitiveTypeTriangleStrip indirectBuffer:argsBuf indirectBufferOffset:t * sizeof(DrawIndirectArgs)];
         }
-        [re setRenderPipelineState:psoPropShd]; [re setVertexBytes:&u length:sizeof(u) atIndex:9];
-        [re setVertexBytes:&lastPropCfg length:sizeof(lastPropCfg) atIndex:10];
-        [re setVertexBuffer:propVertBuf offset:0 atIndex:11]; [re setVertexBuffer:propInstBuf offset:0 atIndex:12];
-        [re setVertexBuffer:impBuf offset:0 atIndex:13];
+        [re setRenderPipelineState:psoPropShd]; [re setVertexBytes:&u length:sizeof(u) atIndex:10];
+        [re setVertexBytes:&lastPropCfg length:sizeof(lastPropCfg) atIndex:11];
+        [re setVertexBuffer:propVertBuf offset:0 atIndex:12]; [re setVertexBuffer:propInstBuf offset:0 atIndex:13];
+        [re setVertexBuffer:stampBuf offset:0 atIndex:14];
         for (uint32_t b = 0; b < kNumPropBuckets; ++b) {
-            [re setVertexBytes:&b length:sizeof(b) atIndex:8];
+            [re setVertexBytes:&b length:sizeof(b) atIndex:9];
             [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt32
                           indexBuffer:propIdxBuf indexBufferOffset:0
                        indirectBuffer:propArgsBuf indirectBufferOffset:b * sizeof(DrawIndexedIndirectArgs)];
@@ -271,19 +283,19 @@ int main(int argc, const char** argv) {
         rp.depthAttachment.storeAction = MTLStoreActionStore; rp.depthAttachment.clearDepth = 1.0;
         id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
         [re setRenderPipelineState:psoGround]; [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
-        [re setVertexBytes:&u length:sizeof(u) atIndex:19]; [re setVertexSamplerState:linSamp atIndex:3];
-        [re setFragmentBytes:&u length:sizeof(u) atIndex:20];
+        [re setVertexBytes:&u length:sizeof(u) atIndex:21]; [re setVertexSamplerState:linSamp atIndex:3];
+        [re setFragmentBytes:&u length:sizeof(u) atIndex:22]; [re setFragmentBytes:&recipe length:sizeof(recipe) atIndex:23];
         [re setFragmentTexture:clipTex0 atIndex:7]; [re setFragmentTexture:clipTex1 atIndex:8];
         [re setFragmentTexture:nearTex0 atIndex:9]; [re setFragmentTexture:nearTex1 atIndex:10];
         [re setFragmentTexture:farTex0 atIndex:11]; [re setFragmentTexture:farTex1 atIndex:12]; [re setFragmentTexture:shdTex atIndex:13];
         [re setFragmentSamplerState:anisoSamp atIndex:4]; [re setFragmentSamplerState:shdSamp atIndex:5];
         GroundEntryParams epN = { kMeshResNear, 0u }, epF = { kMeshResFar, 1u };
-        [re setVertexBytes:&epN length:sizeof(epN) atIndex:18]; [re setVertexTexture:clipTex1 atIndex:6];
+        [re setVertexBytes:&epN length:sizeof(epN) atIndex:20]; [re setVertexTexture:clipTex1 atIndex:6];
         [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:kMeshResNear * kMeshResNear * 6];
-        [re setVertexBytes:&epF length:sizeof(epF) atIndex:18]; [re setVertexTexture:farTex1 atIndex:6];
+        [re setVertexBytes:&epF length:sizeof(epF) atIndex:20]; [re setVertexTexture:farTex1 atIndex:6];
         [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:kMeshResFar * kMeshResFar * 6];
         [re setRenderPipelineState:psoSky]; [re setDepthStencilState:dsOff];
-        [re setFragmentBytes:&u length:sizeof(u) atIndex:21];
+        [re setFragmentBytes:&u length:sizeof(u) atIndex:24]; [re setFragmentBytes:&recipe length:sizeof(recipe) atIndex:25];
         [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [re endEncoding]; [cb commit]; [cb waitUntilCompleted];
         return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
@@ -296,10 +308,11 @@ int main(int argc, const char** argv) {
         rp.depthAttachment.texture = depTex; rp.depthAttachment.loadAction = MTLLoadActionLoad; rp.depthAttachment.storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
         [re setRenderPipelineState:psoGrass]; [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
-        [re setVertexBytes:&u length:sizeof(u) atIndex:12]; [re setVertexBuffer:instBuf offset:0 atIndex:13]; [re setVertexBuffer:impBuf offset:0 atIndex:14];
-        [re setFragmentBytes:&u length:sizeof(u) atIndex:15]; [re setFragmentTexture:shdTex atIndex:4]; [re setFragmentSamplerState:shdSamp atIndex:1];
+        [re setVertexBytes:&u length:sizeof(u) atIndex:13]; [re setVertexBuffer:instBuf offset:0 atIndex:14]; [re setVertexBuffer:stampBuf offset:0 atIndex:15];
+        [re setFragmentBytes:&u length:sizeof(u) atIndex:16]; [re setFragmentBytes:&recipe length:sizeof(recipe) atIndex:17];
+        [re setFragmentTexture:shdTex atIndex:4]; [re setFragmentSamplerState:shdSamp atIndex:1];
         for (uint32_t t = 0; t < 3; ++t) {
-            [re setVertexBytes:&t length:sizeof(t) atIndex:11];
+            [re setVertexBytes:&t length:sizeof(t) atIndex:12];
             [re drawPrimitives:MTLPrimitiveTypeTriangleStrip indirectBuffer:argsBuf indirectBufferOffset:t * sizeof(DrawIndirectArgs)];
         }
         [re endEncoding]; [cb commit]; [cb waitUntilCompleted];
@@ -313,16 +326,16 @@ int main(int argc, const char** argv) {
         rp.depthAttachment.texture = depTex; rp.depthAttachment.loadAction = MTLLoadActionLoad; rp.depthAttachment.storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
         [re setRenderPipelineState:psoProps]; [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
-        [re setVertexBytes:&u length:sizeof(u) atIndex:15]; [re setVertexBytes:&lastPropCfg length:sizeof(lastPropCfg) atIndex:16];
-        [re setVertexBuffer:propVertBuf offset:0 atIndex:17]; [re setVertexBuffer:propInstBuf offset:0 atIndex:18]; [re setVertexBuffer:impBuf offset:0 atIndex:19];
-        [re setFragmentBytes:&u length:sizeof(u) atIndex:20];
+        [re setVertexBytes:&u length:sizeof(u) atIndex:16]; [re setVertexBytes:&lastPropCfg length:sizeof(lastPropCfg) atIndex:17];
+        [re setVertexBuffer:propVertBuf offset:0 atIndex:18]; [re setVertexBuffer:propInstBuf offset:0 atIndex:19]; [re setVertexBuffer:stampBuf offset:0 atIndex:20];
+        [re setFragmentBytes:&u length:sizeof(u) atIndex:21]; [re setFragmentBytes:&recipe length:sizeof(recipe) atIndex:22];
         [re setFragmentTexture:shdTex atIndex:4]; [re setFragmentSamplerState:shdSamp atIndex:1];
         [re setFragmentTexture:barkT0 atIndex:5]; [re setFragmentTexture:barkT1 atIndex:6];
         [re setFragmentTexture:granT0 atIndex:7]; [re setFragmentTexture:granT1 atIndex:8];
-        [re setFragmentTexture:mossT0 atIndex:9]; [re setFragmentTexture:mossT1 atIndex:10];
+        [re setFragmentTexture:topT0  atIndex:9]; [re setFragmentTexture:topT1  atIndex:10];
         [re setFragmentSamplerState:repSamp atIndex:2];
         for (uint32_t b = 0; b < kNumPropBuckets; ++b) {
-            [re setVertexBytes:&b length:sizeof(b) atIndex:14];
+            [re setVertexBytes:&b length:sizeof(b) atIndex:15];
             [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt32
                           indexBuffer:propIdxBuf indexBufferOffset:0
                        indirectBuffer:propArgsBuf indirectBufferOffset:b * sizeof(DrawIndexedIndirectArgs)];
@@ -337,7 +350,8 @@ int main(int argc, const char** argv) {
         id<MTLRenderCommandEncoder> re2 = [cb2 renderCommandEncoderWithDescriptor:rp2];
         [re2 setRenderPipelineState:psoLeaves]; [re2 setDepthStencilState:dsOn]; [re2 setCullMode:MTLCullModeNone];
         [re2 setVertexBytes:&lu length:sizeof(lu) atIndex:13]; [re2 setVertexBuffer:leafBuf offset:0 atIndex:14]; [re2 setVertexBuffer:leafVisBuf offset:0 atIndex:15];
-        [re2 setFragmentBytes:&lu length:sizeof(lu) atIndex:16]; [re2 setFragmentTexture:shdTex atIndex:4]; [re2 setFragmentSamplerState:shdSamp atIndex:2];
+        [re2 setFragmentBytes:&lu length:sizeof(lu) atIndex:16]; [re2 setFragmentBytes:&recipe length:sizeof(recipe) atIndex:17];
+        [re2 setFragmentTexture:shdTex atIndex:4]; [re2 setFragmentSamplerState:shdSamp atIndex:2];
         [re2 drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:leafArgsBuf indirectBufferOffset:0];
         [re2 endEncoding]; [cb2 commit]; [cb2 waitUntilCompleted];
         out_leaf_draw_ms = (cb2.GPUEndTime - cb2.GPUStartTime) * 1000.0;
@@ -348,9 +362,9 @@ int main(int argc, const char** argv) {
     auto render_scene = [&](simd::float3 eye, simd::float3 target, float fov, float wind_t,
                             simd::float3 player_pos, float imp_side, float fog_d, int leaf_steps,
                             const std::string& png_name, GrassFrameUniforms* out_u = nullptr, LeafFrameUniforms* out_lu = nullptr) {
-        uint32_t n_imp = build_walk_impulses(player_pos, imp_side, (InteractionImpulse*)impBuf.contents);
-        GrassFrameUniforms u = make_frame_uniforms(eye, target, fov, wind_t, seed, clipOrig, clipSpan, nearOrig, nearSpan, farOrig, farSpan, player_pos, n_imp, fog_d);
-        LeafFrameUniforms lu = make_leaf_uniforms(u, player_pos, 0.022f, n_imp, seed);
+        uint32_t n_st = build_contact_stamps(player_pos, imp_side, (ContactStamp*)stampBuf.contents);
+        GrassFrameUniforms u = make_frame_uniforms(eye, target, fov, wind_t, seed, recipe, clipOrig, clipSpan, nearOrig, nearSpan, farOrig, farSpan, player_pos, n_st, fog_d);
+        LeafFrameUniforms lu = make_leaf_uniforms(u, player_pos, 0.022f, n_st, seed);
         init_leaves(lu);
         for (int s = 0; s < leaf_steps; ++s) { lu.camera_fwd_time.w = wind_t + (float)s * 0.022f; run_leaves_physics(lu); }
         run_grass_compute(u); run_props_compute(u); run_shadow(u, lu); run_ground(u); run_grass_draw(u);
@@ -361,52 +375,41 @@ int main(int argc, const char** argv) {
         if (out_lu) *out_lu = lu;
     };
 
-    // Shot 1: Complete Biome Oblique Trail (rich forest floor + valley ridge, zero bare-sky horizon band)
     GrassFrameUniforms u_bench = {}; LeafFrameUniforms lu_bench = {};
-    render_scene(simd::make_float3(-0.52f, 1.92f, 3.25f), simd::make_float3(0.35f, -1.05f, -6.50f),
-                 42.0f, 1.35f, simd::make_float3(0.45f, 0.25f, -0.5f), 0.75f, 0.0068f, 16,
-                 "pass_f_biome_complete_oblique.png", &u_bench, &lu_bench);
+    if (biomeName == "alpine") {
+        // Alpine Shot 1: Diagonal-curved Alpine Ridge (granite cliffs + snow N.y>0.65 + gravel trail + dry tufts + snow-topped boulders + ContactStamp boot trail)
+        render_scene(simd::make_float3(-1.32f, 2.02f, 3.22f), simd::make_float3(0.52f, -0.78f, -7.80f),
+                     43.0f, 1.35f, heroPlayer, heroSide, 0.0038f, 14, "pass_g_alpine_oblique.png", &u_bench, &lu_bench);
+        // Alpine Shot 2: 0 -> 200m Panorama proving Anti-Pop-In + 0 bald ring in Biome #2
+        render_scene(simd::make_float3(1.85f, 5.60f, 5.60f), simd::make_float3(-0.35f, -2.80f, -22.0f),
+                     45.0f, 1.35f, heroPlayer, heroSide, 0.0034f, 14, "pass_g_alpine_panorama_200m.png");
+    } else {
+        // Forest Shot 1: Complete Biome #1 via BiomeRecipe + ContactStamp 48B (0 regression vs PR #83)
+        render_scene(simd::make_float3(-0.52f, 1.92f, 3.25f), simd::make_float3(0.35f, -1.05f, -6.50f),
+                     42.0f, 1.35f, heroPlayer, heroSide, 0.0068f, 16, "pass_g_forest_recipe.png", &u_bench, &lu_bench);
+        // Forest Shot 2: Panorama 0 -> 200m
+        render_scene(simd::make_float3(1.55f, 4.95f, 5.20f), simd::make_float3(-0.25f, -3.45f, -18.0f),
+                     44.0f, 1.35f, heroPlayer, heroSide, 0.0052f, 16, "pass_g_forest_panorama_200m.png");
+    }
 
     auto* ga = (DrawIndirectArgs*)argsBuf.contents;
     uint32_t blades_lod0 = ga[0].instanceCount, blades_lod1 = ga[1].instanceCount, blades_lod2 = ga[2].instanceCount;
     auto* pa = (DrawIndexedIndirectArgs*)propArgsBuf.contents;
-    uint32_t total_props = 0u, bucket_counts[kNumPropBuckets] = {}, props_by_arch[8] = {};
-    for (uint32_t b = 0; b < kNumPropBuckets; ++b) {
-        bucket_counts[b] = pa[b].instanceCount; total_props += pa[b].instanceCount; props_by_arch[b / kNumPropLods] += pa[b].instanceCount;
-    }
-    uint32_t vis_leaves = ((DrawIndirectArgs*)leafArgsBuf.contents)[0].instanceCount;
-
-    // Locate sunlit left-bank hero fallen log & hero boulder for crisp golden-hour close-ups
+    uint32_t total_props = 0u, props_by_arch[8] = {}, near_phys_props = 0u;
     auto* pinst = (simd::float4*)propInstBuf.contents;
-    simd::float3 log_p = simd::make_float3(-1.8f, 0.45f, -2.8f), bld_p = simd::make_float3(-1.6f, 0.45f, -1.6f);
-    float log_sc = 1.0f, log_yaw = 0.4f, bld_sc = 1.0f, bld_yaw = 0.0f;
-    find_hero_prop(pinst, bucket_counts, 6u, simd::make_float3(-1.8f, 0.45f, -3.2f), log_p, log_sc, log_yaw);
-    find_hero_prop(pinst, bucket_counts, 7u, simd::make_float3(-1.6f, 0.45f, -1.6f), bld_p, bld_sc, bld_yaw);
-
-    // Shot 2: Extreme Close-Up on Fallen Log + Top Moss + Base Mushrooms + Ferns + V-Clovers + 3-Profile Grass
-    simd::float3 log_dir = simd::normalize(simd::make_float3(approx_trail_x(log_p.z) - log_p.x + 0.35f, 0.0f, 0.92f));
-    render_scene(log_p + log_dir * 1.42f + simd::make_float3(0.0f, 0.58f, 0.0f), log_p + simd::make_float3(0.0f, 0.08f, 0.0f),
-                 38.0f, 1.40f, log_p + simd::make_float3(0.0f, 0.0f, 2.5f), 0.2f, 0.0082f, 14, "pass_f_closeup_log_mushrooms.png");
-
-    // Shot 3: Close-Up on Sunlit Cleaved Granite Boulder + Lichen/Moss + Wildflowers + Flagstone Edge
-    simd::float3 bld_dir = simd::normalize(simd::make_float3(approx_trail_x(bld_p.z) - bld_p.x + 0.55f, 0.0f, 0.95f));
-    render_scene(bld_p + bld_dir * 1.45f + simd::make_float3(0.0f, 0.62f, 0.0f), bld_p + simd::make_float3(0.18f, 0.06f, 0.0f),
-                 40.0f, 1.45f, bld_p + simd::make_float3(0.0f, 0.0f, 2.5f), 0.2f, 0.0082f, 14, "pass_f_closeup_boulder_flowers.png");
-
-    // Shot 4: Panorama 0 -> 200m+ proving Anti-Pop-In 0-170m remains 100% intact (0 bald ring)
-    render_scene(simd::make_float3(1.55f, 4.95f, 5.20f), simd::make_float3(-0.25f, -3.45f, -18.0f),
-                 44.0f, 1.35f, simd::make_float3(0.45f, 0.25f, -0.5f), 0.75f, 0.0052f, 16, "pass_f_panorama_200m.png");
-
-    uint32_t near_phys_props = 0u;
-    for (uint32_t a = 4; a <= 5; ++a)
-        for (uint32_t l = 0; l < kNumPropLods; ++l) {
-            uint32_t b = a * kNumPropLods + l, cnt = std::min(pa[b].instanceCount, kMaxPerPropBucket);
+    for (uint32_t b = 0; b < kNumPropBuckets; ++b) {
+        total_props += pa[b].instanceCount; props_by_arch[b / kNumPropLods] += pa[b].instanceCount;
+        uint32_t a = b / kNumPropLods;
+        if (a == 4u || a == 5u) {
+            uint32_t cnt = std::min(pa[b].instanceCount, kMaxPerPropBucket);
             for (uint32_t k = 0; k < cnt; ++k)
                 if ((uint32_t)(pinst[(b * kMaxPerPropBucket + k) * 4 + 3].x + 0.5f) >= 16u) ++near_phys_props;
         }
+    }
+    uint32_t vis_leaves = ((DrawIndirectArgs*)leafArgsBuf.contents)[0].instanceCount;
 
-    // Benchmark 60 frames @ 100% 1080p (10 warmup + 60 timed, full Onda 3C oblique biome)
-    build_walk_impulses(simd::make_float3(0.45f, 0.25f, -0.5f), 0.75f, (InteractionImpulse*)impBuf.contents);
+    // Benchmark 60 frames @ 100% 1080p (10 warmup + 60 timed)
+    build_contact_stamps(heroPlayer, heroSide, (ContactStamp*)stampBuf.contents);
     init_leaves(lu_bench);
     for (int w = 0; w < 10; ++w) {
         double ld = 0.0;
@@ -414,7 +417,7 @@ int main(int argc, const char** argv) {
         run_shadow(u_bench, lu_bench); run_ground(u_bench); run_grass_draw(u_bench);
         run_props_and_leaves_draw(u_bench, lu_bench, ld);
     }
-    BiomeBenchResult br = { dev.name.UTF8String, bake_ms, {}, {}, {}, {}, {}, {}, {}, {},
+    BiomeBenchResult br = { dev.name.UTF8String, biomeName, bake_ms, {}, {}, {}, {}, {}, {}, {}, {},
                             blades_lod0, blades_lod1, blades_lod2, total_props, near_phys_props, vis_leaves, {} };
     for (int i = 0; i < 8; ++i) br.props_by_arch[i] = props_by_arch[i];
     for (int f = 0; f < 60; ++f) {
@@ -427,7 +430,7 @@ int main(int argc, const char** argv) {
         br.pcs.push_back(mpc); br.pdrw.push_back(mpd); br.lphys.push_back(mleaf);
         br.tot.push_back(mg + ms + mgc + mgd + mpc + mpd + mleaf);
     }
-    write_biome_metrics_json(outDir + "/biome_metrics.json", br);
+    write_biome_metrics_json(outDir + "/biome_metrics_" + biomeName + ".json", br);
 }
 return 0;
 }
