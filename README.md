@@ -221,6 +221,10 @@ More scenes are in [examples/](examples).
 - **Sketches and blends:** flat shapes with rounded corners, holes and offsets (`rect2d`, `circle2d`, `fillet2d`,
   `cut2d` and more) to extrude or sweep, and `smooth_add`, `smooth_cut` and `smooth_intersect` for shapes that flow
   into each other ([sketch_hinge.pipe](examples/sketch_hinge.pipe)).
+- **Sculpting:** `sculpt([("dig", point, radius, height), ...], mirror=x)` makes brush strokes on a solid: draw, clay, dig,
+  crease, ridge, pinch, pull, inflate, flatten, fill and smooth, at a point or along a path. Triangles are added where a
+  stroke needs them, and the part stays closed ([sculpted_bust.pipe](examples/sculpted_bust.pipe),
+  [sculpted_dragon.pipe](examples/sculpted_dragon.pipe)).
 - **Checks in the script:** `assert clearance(lid, box) >= 0.2` stops with a message when parts do not fit; also
   `connected`, `grounded`, `swing_clear`, `slide_clear` and sizes, volumes and sections.
 - **UVs:** `unwrap()` lays a part flat for picture textures; the GLB carries the UVs.

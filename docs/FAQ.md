@@ -249,6 +249,7 @@ Yes, as polygon meshes. Useful tools:
 - `loft` through cross-sections, `sweep` of a 2D profile along a 3D path, `tube` with a radius list
 - `revolve` of an `(r, z)` outline, `sheet` for cloth or leaves
 - `deform(bend|twist|taper|curve|lattice)` and `subsurf` to smooth a coarse cage
+- `smooth_add` for the big forms and `sculpt` for the details
 - `join` to keep overlapping pieces as one part without a boolean
 
 Characters in the examples are built from those parts: tubes and spheres for limbs, a revolved
@@ -256,7 +257,11 @@ or lofted torso, an icosphere or assembled skull for the head, spheres for eyes.
 [examples/character.pipe](../examples/character.pipe) is low-poly;
 [examples/character_real.pipe](../examples/character_real.pipe) is a lofted vinyl-toy figure with
 skin subsurface scattering. [examples/face.pipe](../examples/face.pipe) is a toy creature whose
-eyes, mouth, brows, cheeks and ears move by `morph()`. There is no sculpt brush, and no ready-made head or face rig.
+eyes, mouth, brows, cheeks and ears move by `morph()`. `sculpt()` makes brush strokes, written as
+text, on such a shape: brows, eye sockets, lips, horns or folds
+([examples/sculpted_bust.pipe](../examples/sculpted_bust.pipe),
+[examples/sculpted_dragon.pipe](../examples/sculpted_dragon.pipe)). There is no ready-made head or
+face rig, and no dedicated face topology: a sculpted face is triangles, small where the strokes were.
 
 ## Does Bob run on Windows and macOS?
 

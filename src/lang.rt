@@ -19,6 +19,7 @@ use crate::mend::*;
 use crate::unwrap::unwrap;
 use crate::ops;
 use crate::rig::{self, Rig};
+use crate::sculpt::*;
 use std::sync::Arc;
 use crate::num::parse_f64;
 use crate::packed;
@@ -3942,6 +3943,53 @@ impl Interp {
         }
     }
 
+    /// Makes the strokes in the second argument on m, one after another. `_sculpt` in anim.txt knows the brushes.
+    #[inline(never)]
+    fn sculpt(&mut self, m: &mut BoxMesh, a: &mut Args) -> Result<(), Fail> {
+        // Without detail the points and faces stay the ones they are.
+        let keep = a.num(99, w!("detail"), rl(1.0)) <= rl(0.0);
+        let v = self.own("_sculpt", a).unwrap_or(Value::None);
+        let mut n = 0;
+        while matches!(items(&v).get(n), Some(Value::List(_))) {
+            calm();
+            n = n.up();
+        }
+        if n == 0 || n < items(&v).len() || m.faces.is_empty() {
+            self.err_at = None;
+            return Err(words!(m!("sculpt: stroke "), n.up(), if items(&v).is_empty() { m!(" or a later one ") } else { m!(" ") }, m!("is not (brush, point or [points], radius, height), or for pull (dx, dy, dz) as the height; brushes: draw clay dig crease ridge pinch pull inflate flatten fill smooth; mirror=x, y or z")));
+        }
+        let mut c = Clay::new(if keep { m.tri_mesh() } else { m.even_mesh() });
+        let mut round = if c.crossed(false).is_none() { 0 } else { 4 };
+        let (from, (lo, hi)) = (c.m.1.len(), m.bbox());
+        for (i, s) in items(&v).iter().enumerate() {
+            let off = c.stroke(to_pts3(s).unwrap_or(Vec::new()));
+            if off < rl(0.0) || off > lo.to(hi) * 0.1 {
+                self.note(words!(m!("sculpt: stroke "), i.up(), m!(" is off the surface by "), Fixed(off.abs(), 3), if off < rl(0.0) { m!(" and moved nothing") } else { m!(" and went to the nearest place") }));
+            }
+        }
+        if c.m.1.len() >= MOST { self.note(words!(m!("sculpt: over 600000 triangles, so the last strokes got no detail (detail=0.5 needs fewer)"))); }
+        while round < 4 {
+            round = round.up();
+            let p = c.crossed(round < 4);
+            if p.is_none() { break; }
+            if round == 4 { self.note(words!(m!("sculpt: the surface passes through itself near "), show(&v3val(p.unwrap_or(lo))), m!(" (less height, or remesh() after)"))); }
+        }
+        self.scene.log.put(cat!(m!("sculpt: "), n, m!(" strokes, triangles "), from, w!(" to "), c.m.1.len()));
+        if keep {
+            m.hold();
+            c.m.0.truncate(m.verts.len());
+        } else {
+            empty(&mut m.faces);
+            for [a, b, c] in &c.m.1 { m.tri(*a, *b, *c); }
+        }
+        std::mem::swap(&mut m.verts, &mut c.m.0);
+        if keep { m.drape(None); }
+        if m.smooth == rl(0.0) { m.smooth = rl(60.0); }
+        empty(&mut m.round);
+        let_go(c);
+        Ok(())
+    }
+
     /// A part bound to a skeleton loses faces at rest, the same ones in every pose, and is bent again.
     #[inline(never)]
     fn decimate(&mut self, m: &mut Mesh, a: &Args) -> Result<(), Fail> {
@@ -4547,7 +4595,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag wear");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag wear sculpt");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4754,6 +4802,10 @@ impl Interp {
                 if !tag(&mut m.mat, a) {
                     return Err(m!("tag: takes node= and material=, lists of up to 128 (\"key\", value): keys of 1 to 64 bytes that do not start with bob_, and numbers or text of up to 1024 bytes").fail());
                 }
+                m
+            }
+            /* sculpt */ 47 => {
+                self.sculpt(&mut m, a)?;
                 m
             }
             /* repair */ 39 => {
@@ -5583,45 +5635,50 @@ pub fn clearance(a: &(Vec<V3>, Vec<[u32; 3]>), b: &(Vec<V3>, Vec<[u32; 3]>), cap
 }
 
 pub fn point_tri_dist(p: V3, a: V3, b: V3, c: V3) -> Real {
+    p.sub(on_tri(p, a, b, c)).len()
+}
+
+/// The point of triangle a b c nearest to p.
+pub fn on_tri(p: V3, a: V3, b: V3, c: V3) -> V3 {
     let ab = b.sub(a);
     let ac = c.sub(a);
     let ap = p.sub(a);
     let d1 = ab.dot(ap);
     let d2 = ac.dot(ap);
     if d1 <= rl(0.0) && d2 <= rl(0.0) {
-        return ap.len();
+        return a;
     }
     let bp = p.sub(b);
     let d3 = ab.dot(bp);
     let d4 = ac.dot(bp);
     if d3 >= rl(0.0) && d4 <= d3 {
-        return bp.len();
+        return b;
     }
     let vc = d1 * d4 - d3 * d2;
     if vc <= rl(0.0) && d1 >= rl(0.0) && d3 <= rl(0.0) {
         let v = d1 / (d1 - d3);
-        return p.sub(a.add(ab.mul(v))).len();
+        return a.add(ab.mul(v));
     }
     let cp = p.sub(c);
     let d5 = ab.dot(cp);
     let d6 = ac.dot(cp);
     if d6 >= rl(0.0) && d5 <= d6 {
-        return cp.len();
+        return c;
     }
     let vb = d5 * d2 - d1 * d6;
     if vb <= rl(0.0) && d2 >= rl(0.0) && d6 <= rl(0.0) {
         let w = d2 / (d2 - d6);
-        return p.sub(a.add(ac.mul(w))).len();
+        return a.add(ac.mul(w));
     }
     let va = d3 * d6 - d5 * d4;
     if va <= rl(0.0) && (d4 - d3) >= rl(0.0) && (d5 - d6) >= rl(0.0) {
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return p.sub(b.add(c.sub(b).mul(w))).len();
+        return b.add(c.sub(b).mul(w));
     }
     let denom = 1.0 / (va + vb + vc);
     let v = vb * denom;
     let w = vc * denom;
-    p.sub(a.add(ab.mul(v)).add(ac.mul(w))).len()
+    a.add(ab.mul(v)).add(ac.mul(w))
 }
 
 fn binop(op: u8, mut a: Value, mut b: Value) -> Result<Value, Fail> {

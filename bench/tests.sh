@@ -64,6 +64,9 @@ if ! python3 bench/test_unwrap.py; then status=1; fi
 echo "== smooth blends (bench/test_blend.py)"
 if ! python3 bench/test_blend.py; then status=1; fi
 
+echo "== brush strokes (bench/test_sculpt.py)"
+if ! python3 bench/test_sculpt.py; then status=1; fi
+
 echo "== shear, noise, scatter, caps, repair (bench/test_deform_more.py)"
 if ! python3 bench/test_deform_more.py; then status=1; fi
 
