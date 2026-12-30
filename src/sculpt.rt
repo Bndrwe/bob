@@ -8,11 +8,12 @@
 use crate::at::cold::{At, AtMut};
 use crate::at;
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
-use crate::csg::{crossings, tris_near};
+use crate::csg::{crossings, tris_near, Grid};
 use crate::lang::on_tri;
 use crate::math::*;
 use crate::mesh::*;
 use crate::real::{rl, Real};
+use crate::uv::{three, three_more, Near};
 
 /// No more triangles than this are made.
 pub const MOST: usize = 600_000;
@@ -114,24 +115,17 @@ impl Clay {
     /// go to any side. Gives how far the nearest of them was from it.
     #[inline(never)]
     fn stick(&mut self, times: usize) -> Real {
-        let mut on = filled(self.n, V3::splat(rl(1e100)));
-        for t in &self.m.1 {
-            let [a, b, c] = tri_points(&self.m.0, t);
-            let r = fmax(a.sub(b).len2(), a.sub(c).len2()).sqrt();
-            for k in 0..self.n {
-                calm();
-                let p = *at::At::at(&self.s, k.plus(3));
-                let d = p.to(*at::At::at(&on, k));
-                if p.to(a) < d + r {
-                    let s = on_tri(p, a, b, c);
-                    if p.to(s) < d { *on.at_mut(k) = s; }
-                }
-            }
-        }
+        let mut on = filled(self.n, V3::zero());
+        let mut s = Vec::new();
+        for t in &self.m.1 { three_more(&mut s, tri_points(&self.m.0, t)); }
+        let mut g = Grid::new(Vec::new());
+        let mut near = Near { s: &s, step: 3, g: &mut g, eps: rl(0.0) };
         let mut least = rl(1e100);
         for k in 0..self.n {
+            let p = *self.at(0, k);
+            let [a, b, c] = three(&s, near.at(p));
             let d = on.at_mut(k);
-            d.go(self.at(0, k), rl(-1.0));
+            *d = on_tri(p, a, b, c).sub_far(&p);
             least = fmin_far(least, d.dot_far(d).sqrt());
         }
         for i in 0..self.n.times(times) {
@@ -143,7 +137,8 @@ impl Clay {
             }
         }
         for k in 0..self.n { self.at(0, k).go(on.at(k), rl(1.0)); }
-        free!(on);
+        let_go(g);
+        free!(on, s);
         least
     }
 
