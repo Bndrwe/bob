@@ -1,0 +1,38 @@
+# Bob AAA Rooster 360 Audit Showcase (MIT, Solid 3D Sculpted Feather Locks + SH_PLUMAGE Iridescence)
+# Grounded z=0 on packed dirt + 3D meadow grass aligned to Naturalist Medieval PBR North Star.
+# check: rooster_body rooster_leg_core rooster_leg_claws rooster_head_comb_wattles rooster_plumage_body rooster_plumage_tail
+include("stdlib/fauna_aaa.pipe")
+
+_roo = avian_base(age=1.0, sex="rooster", seed=17)
+rooster_body              = _roo[0]
+rooster_wings             = _roo[1]
+rooster_tail              = _roo[2]
+rooster_leg_core          = _roo[3]
+rooster_leg_scutes        = _roo[4]
+rooster_leg_lips          = _roo[5]
+rooster_leg_creases       = _roo[6]
+rooster_leg_claws         = _roo[7]
+rooster_head_eyes         = _roo[8]
+rooster_head_eyelids      = _roo[9]
+rooster_head_beak         = _roo[10]
+rooster_head_comb_wattles = _roo[11]
+rooster_plumage_body      = _roo[12]
+rooster_plumage_neck_head = _roo[13]
+rooster_plumage_wings     = _roo[14]
+rooster_plumage_tail      = _roo[15]
+
+# Naturalist packed dirt & sparse farmyard grass tufts framing z=0 without obstructing feet
+grass_back = grass_patch(w=2.4, d=1.0, blades=900, h=0.20, width=0.009, bend=0.46, clump=0.56,
+                         c_root=(0.05, 0.10, 0.025), c_tip=(0.24, 0.36, 0.09), seed=71) | move(0.0, 0.92, 0.0)
+grass_left = grass_patch(w=0.65, d=0.65, blades=280, h=0.13, width=0.008, bend=0.48, clump=0.60,
+                         c_root=(0.05, 0.10, 0.025), c_tip=(0.23, 0.34, 0.09), seed=72) | move(-0.78, 0.18, 0.0)
+grass_right = grass_patch(w=0.65, d=0.65, blades=280, h=0.13, width=0.008, bend=0.48, clump=0.60,
+                          c_root=(0.05, 0.10, 0.025), c_tip=(0.22, 0.33, 0.08), seed=73) | move(0.78, 0.18, 0.0)
+
+ground(color=(0.26, 0.19, 0.13), color2=(0.14, 0.095, 0.06), roughness=0.95, shader="noise", scale=42, bump=0.90)
+world(physical=2.2, sun=(-0.72, -0.48, 0.50), strength=0.72, fog=0.018, fog_color=(0.74, 0.76, 0.72), fog_height=18)
+light("area", at=(-1.35, -0.85, 1.10), look=(0.0, 0.0, 0.24), size=(0.55, 0.55), power=135, color="#ffebd0")
+light("area", at=(1.35, -0.75, 1.25), look=(0.0, 0.0, 0.24), size=(1.4, 1.2), power=42, color="#c8ddff")
+light("area", at=(0.25, 1.45, 1.15), look=(0.0, 0.0, 0.24), size=(1.2, 1.0), power=75, color="#ffe4c4")
+camera((-0.78, -0.34, 0.28), (0.0, 0.02, 0.24), fov=34)
+render(size=(1280, 1280), spp=48, denoise=true, round=0)
