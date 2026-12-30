@@ -1130,16 +1130,84 @@ def load_objects(glb):
     return gl, [o for o in bpy.data.objects if o not in before]
 
 
-def bake_maps(objs, size=1024):
+def pick_gpu():
+    """Point Cycles at a graphics card. Gives its name ("" if there is none) and what undoes the choice.
+
+    A card chosen in Blender's preferences is used as it is. Otherwise the first kind that has one.
+    """
+    addon = bpy.context.preferences.addons.get("cycles")
+    prefs = addon.preferences if addon else None
+    if not prefs:
+        return "", lambda: None
+    chosen = prefs.compute_device_type
+    for kind in [chosen] if chosen != "NONE" else ["OPTIX", "CUDA", "METAL", "HIP", "ONEAPI"]:
+        try:
+            prefs.compute_device_type = kind
+            found = prefs.get_devices_for_type(kind)
+        except (TypeError, ValueError):  # Not a kind this build of Blender knows.
+            continue
+        was = [(d, d.use) for d in found]
+        cards = [d for d in found if d.type != "CPU"]
+        if chosen != "NONE":
+            cards = [d for d in cards if d.use]
+        if cards:
+            def undo():
+                for d, use in was:
+                    d.use = use
+                prefs.compute_device_type = chosen
+            if chosen == "NONE":
+                for d in found:
+                    d.use = d == cards[0]
+            return cards[0].name, undo
+    prefs.compute_device_type = chosen
+    return "", lambda: None
+
+
+def bake_maps(objs, size=1024, report=None):
     """Bake rebuilt Bob materials to image maps, as Blender's bake would.
 
     Other tools then see colour, roughness and normals without Bob's node trees.
+    It runs on the graphics card if there is one; what the card cannot do, the CPU does.
     """
     scene = bpy.context.scene
-    prev_engine = scene.render.engine
-    scene.render.engine = "CYCLES"
-    scene.cycles.samples = 1
     size = max(64, min(int(size or 1024), 4096))
+    before = scene.render.engine, scene.cycles.samples, scene.cycles.device, scene.world
+    hidden = [(ob, ob.hide_render) for ob in scene.objects]
+    card, undo = pick_gpu()
+    try:
+        scene.render.engine = "CYCLES"
+        scene.cycles.samples = 1
+        scene.cycles.device = "GPU" if card else "CPU"
+        # These maps depend on nothing but the part itself. Without this, Blender loads the
+        # whole scene and its sky into the card again for each map.
+        scene.world = None
+        for ob, _ in hidden:
+            ob.hide_render = True
+        baked = bake_parts(objs, size)
+        if report and baked:
+            on = card if scene.cycles.device == "GPU" else "the CPU"
+            report({"INFO"}, "Bob: %d materials baked on %s" % (baked, on))
+        return baked
+    finally:
+        for ob, hide in hidden:
+            ob.hide_render = hide
+        scene.render.engine, scene.cycles.samples, scene.cycles.device, scene.world = before
+        undo()
+
+
+def bake_one(**how):
+    """One map. If the card fails, as when its memory is full, this map and the rest are for the CPU."""
+    cycles = bpy.context.scene.cycles
+    try:
+        bpy.ops.object.bake(**how)
+    except RuntimeError:
+        if cycles.device != "GPU":
+            raise
+        cycles.device = "CPU"
+        bpy.ops.object.bake(**how)
+
+
+def bake_parts(objs, size):
     baked = 0
     for ob in objs:
         if ob.type != "MESH" or not ob.data.materials or not ob.data.materials[0]:
@@ -1162,6 +1230,7 @@ def bake_maps(objs, size=1024):
             if ob.mode != "OBJECT":
                 bpy.ops.object.mode_set(mode="OBJECT")
             continue
+        ob.hide_render = False
         nt = mat.node_tree
         images = {}
         for kind, bake_type, colorspace in (
@@ -1179,7 +1248,7 @@ def bake_maps(objs, size=1024):
             if bake_type == "DIFFUSE":
                 bake_kw["pass_filter"] = {"COLOR"}
             try:
-                bpy.ops.object.bake(**bake_kw)
+                bake_one(**bake_kw)
             except RuntimeError:
                 nt.nodes.remove(node)
                 bpy.data.images.remove(img)
@@ -1187,12 +1256,12 @@ def bake_maps(objs, size=1024):
             img.pack()
             images[kind] = img
             nt.nodes.remove(node)
+        ob.hide_render = True
         if "color" not in images:
             continue
         # Replace the rebuilt tree with the baked maps.
         build_baked_material(mat, images)
         baked += 1
-    scene.render.engine = prev_engine
     return baked
 
 
@@ -1386,7 +1455,7 @@ def import_bob(context, filepath, rebuild_materials=True, use_camera=True, impor
         except TypeError:
             pass
         scene.view_settings.exposure = float(r.get("exposure", 0.0))
-    n_baked = bake_maps(objs, bake_size) if bake and rebuild_materials else 0
+    n_baked = bake_maps(objs, bake_size, report) if bake and rebuild_materials else 0
     report({"INFO"}, "Bob: %d objects, %d materials rebuilt%s%s" % (
         len(objs), n_rebuilt, " (with .pipe hints)" if hints else "",
         ", %d baked" % n_baked if n_baked else ""))
