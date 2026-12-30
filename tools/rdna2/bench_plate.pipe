@@ -1,0 +1,17 @@
+# Synthetic through-hole benchmark. Run the first two statements for CSG only.
+_holes = [(0.247*(i+0.5*(j%2)),0.214*j,0) for i in range(-15,16) for j in range(-17,18) if (0.247*(i+0.5*(j%2)))**2+(0.214*j)**2<2.763**2]
+plate = cyl(2.946,0.073,segs=128) | cut(cyl(0.084,0.25,segs=12),at=_holes)
+
+# Studio
+ground_plane = box(36,36,0.1,at=(0,0,-0.4)) | mat(color=(0.22,0.26,0.29),roughness=0.8)
+world(color=(0.9,0.88,0.85),strength=0.2)
+light("area",at=(-4,-6,7),look=(0,0,0),size=4,power=540,color=(1,0.95,0.88))
+light("area",at=(5,-4,5),look=(0,0,0),size=3,power=310,color=(0.75,0.9,1))
+light("area",at=(-4,3,4),look=(0,0,0),size=2.8,power=410,color=(1,0.8,0.65))
+light("area",at=(4,5,5),look=(0,0,0),size=2.6,power=300,color=(0.65,0.84,1))
+light("area",at=(-1,-1,6),look=(0,0,0),size=3.5,power=205,color=(1,1,1))
+light("area",at=(-6,1,2),look=(0,0,0),size=2,power=120,color=(0.65,0.86,1))
+light("area",at=(5,0,2),look=(0,0,0),size=1.5,power=105,color=(1,0.8,0.6))
+light("area",at=(0,4,2),look=(0,0,0),size=3,power=180,color=(1,0.98,0.83))
+camera((3,-8,7),(0,0,0),fov=32)
+render(size=(1920,1080),spp=24,bounces=6,studio=false,ground=false,denoise=false,tonemap=agx,bloom=0,seed=41)
