@@ -438,7 +438,7 @@ pub struct Mesh {
     pub pivot: Option<Box<Pivot>>,
     /// The round sides that the script asked for, here or in what the part was made of: a STEP file has
     /// each as one that is still there. Of a cylinder or cone made of flat strips the middle of its wider
-    /// end, that of the other, a corner of each and the middle of a strip at the wider end.
+    /// end, that of the other, a point of each and how far the middle of a strip is off at the wider end.
     pub round: Vec<V3>,
 }
 
@@ -1533,18 +1533,21 @@ fn cap_ring(m: &mut Mesh, (from, step): (u32, u32), segs: usize, first: bool) {
 }
 
 impl Mesh {
-    /// Adds the round side about z whose ends are the rings `a` and `b`, given by their first vertex and how
-    /// far on the next is.
+    /// Adds the round side about z whose ends have the radii and heights `a` and `b`.
     #[inline(never)]
-    fn round_side(&mut self, a: (u32, u32), b: (u32, u32)) {
-        let at = |i: u32| *self.verts.at(i as usize);
-        let (a, b) = if at(a.0).x < at(b.0).x { (b, a) } else { (a, b) };
-        let (p, q, next) = (at(a.0), at(b.0), at(a.0.plus(a.1)));
-        self.round.put(v3(rl(0.0), rl(0.0), p.z));
-        self.round.put(v3(rl(0.0), rl(0.0), q.z));
-        self.round.put(p);
-        self.round.put(q);
-        self.round.put(p.lerp(next, rl(0.5)));
+    fn round_side(&mut self, a: (Real, Real), b: (Real, Real), segs: usize) {
+        let (a, b) = if a.0 < b.0 { (b, a) } else { (a, b) };
+        self.spot(rl(0.0), a.1);
+        self.spot(rl(0.0), b.1);
+        self.spot(a.0, a.1);
+        self.spot(b.0, b.1);
+        self.spot(a.0 * (PI / segs.f64()).cos(), a.1);
+    }
+
+    /// Adds a point of a round side.
+    #[inline(never)]
+    fn spot(&mut self, r: Real, z: Real) {
+        self.round.put(v3(r, rl(0.0), z));
     }
 }
 
@@ -1574,8 +1577,9 @@ pub fn revolve(profile: &Vec<(Real, Real)>, segs: usize, phase: Real) -> BoxMesh
         rings.put((base, !point as u32));
     }
     for i in 0..if closed { n } else { n - 1 } {
-        let (a, b) = (*rings.at(i), *rings.at(i.plus(1) % n));
-        m.round_side(a, b);
+        let k = i.plus(1) % n;
+        let (a, b) = (*rings.at(i), *rings.at(k));
+        m.round_side(*profile.at(i), *profile.at(k), segs);
         for j in 0..segs.u32() {
             let k = (j as usize + 1).modulo(segs).u32();
             let (p, q, r, s) = (a.0.plus(a.1.times(j)), a.0.plus(a.1.times(k)), b.0.plus(b.1.times(k)), b.0.plus(b.1.times(j)));
@@ -1667,8 +1671,8 @@ pub fn make_pipe(ro: Real, ri: Real, h: Real, segs: usize) -> BoxMesh {
         m.add_vert(v3(ri * c, ri * s, -hz));
         m.add_vert(v3(ri * c, ri * s, hz));
     }
-    m.round_side((0, 4), (1, 4));
-    m.round_side((2, 4), (3, 4));
+    m.round_side((ro, -hz), (ro, hz), segs);
+    m.round_side((ri, -hz), (ri, hz), segs);
     let mut j = 0;
     while j < segs {
         crate::math::calm();
