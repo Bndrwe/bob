@@ -556,12 +556,6 @@ impl Wall {
     fn sag(&self) -> Real {
         self.r * (1.0 - self.flat)
     }
-
-    /// Whether both go round one axis.
-    #[inline(never)]
-    fn with(&self, o: &Wall, tol: Real) -> bool {
-        self.off(&o.at).len() + self.off(&o.at.add_far(&o.up.mul_far(o.r))).len() < tol
-    }
 }
 
 impl<'a> Fill<'a> {
@@ -598,7 +592,7 @@ impl<'a> Fill<'a> {
         for _ in 0..count(2) {
             let o = self.of(TWIN, e);
             if let Some(w) = self.wall(e) {
-                if self.wall(o).map_or(self.normal(o).dot_far(&w.up).abs() > rl(if w.k == rl(0.0) { 1e-3 } else { 1.0 - 1e-10 }), |o| o.with(w, self.tol)) {
+                if self.wall(o).map_or(self.normal(o).dot_far(&w.up).abs() > rl(if w.k == rl(0.0) { 1e-3 } else { 1.0 - 1e-10 }), |o| o.off(&mid).sub_far(&w.off(&mid)).len() < self.tol) {
                     return 1;
                 }
                 if w.beside(&mid).abs() > self.tol * 0.01 {
@@ -628,11 +622,12 @@ impl<'a> Fill<'a> {
     /// Puts the vertex that side `s` starts from, which was at `from`, where it is on all its faces.
     #[inline(never)]
     fn settle(&mut self, s: usize, from: V3) {
-        let (mut p, mut t, mut most) = (from, s, rl(1e300));
-        let (mut far, mut left) = (rl(0.0), 9999);
-        loop {
+        let Some(w) = self.wall(s) else { return };
+        let most = w.sag() * 20.0;
+        let (mut p, mut t, mut far, mut left) = (from, s, rl(0.0), 9999);
+        while left > 0 {
+            left = left.minus(1);
             let way = if let Some(w) = self.wall(t) {
-                most = fmin(most, w.sag() * 20.0);
                 w.way(&p).mul_far(-w.beside(&p) / (1.0 + w.k * w.k))
             } else {
                 let n = self.normal(t);
@@ -640,20 +635,15 @@ impl<'a> Fill<'a> {
             };
             p = p.add_far(&way);
             far = fmax(far, way.len());
-            left = left.minus(1);
             t = after(self.of(TWIN, t));
             if t == s {
                 if far < self.tol * 1e-4 {
                     break;
                 }
-                if left < 99 {
-                    most = rl(0.0);
-                    break;
-                }
                 far = rl(0.0);
             }
         }
-        if p.to(from) < most {
+        if left > 0 && p.to(from) < most {
             let v = self.start(s);
             *self.sh.pos.at_mut(v) = p;
         } else {
@@ -772,7 +762,7 @@ impl<'a> Fill<'a> {
             }
             free!(face);
             for s in 0..ns {
-                if self.rim(s) && self.wall(s).is_some() {
+                if self.rim(s) {
                     // Each corner goes to its place.
                     self.settle(s, *old.at(self.start(s)));
                 }
@@ -810,13 +800,15 @@ impl<'a> Fill<'a> {
         self.add(k);
     }
 
-    /// Adds the point `at`, the way `up` and one across it that is most along `to`, and what is round
-    /// about them: `word` with the numbers `a` and `b`, that if it is not 0.
+    /// Adds the point `at`, the way `up` and what is round about them: `word` with the number `a`, or
+    /// with `a`, `b` and the way `to` if that is not 0.
     #[inline(never)]
     fn about(&mut self, at: V3, up: V3, to: V3, word: &'static str, a: Real, b: Real) -> usize {
         self.spot(POINT, at);
         self.spot(WAY, up);
-        self.spot(WAY, to);
+        if b != rl(0.0) {
+            self.spot(WAY, to);
+        }
         self.at = v3(a, b, rl(0.0));
         self.word = word;
         self.put(if b == rl(0.0) { ABOUT } else { ABOUT + 1 }, 0)
@@ -894,7 +886,7 @@ impl<'a> Fill<'a> {
             let up = n.mul_far(w.off(p).cross_far(&self.way(s)).dot_far(&w.up) * c).norm();
             let mid = w.at.add_far(&w.up.mul_far(z));
             if c.abs() > rl(1.0 - 1e-10) {
-                self.about(mid, up, perp(up), "CIRCLE", r, rl(0.0));
+                self.about(mid, up, up, "CIRCLE", r, rl(0.0));
             } else {
                 self.about(mid, up, w.up, "ELLIPSE", r / c.abs(), r);
             }
