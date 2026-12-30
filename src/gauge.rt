@@ -84,7 +84,11 @@ pub fn gap_on_way(a: &Mesh, b: &Mesh, end: Real, steps: usize, more: Real, to: &
 /// Intersect the time interval with the times when the two triangles overlap
 /// on this axis. Orient it so the moving interval always travels to the right.
 #[inline(never)]
-fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, span: &mut (Real, Real)) -> bool {
+fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, span: &mut (Real, Real, Real)) -> bool {
+    // Bound the sum of absolute axis components below one so even a
+    // finite translation near the floating-point limit can be projected.
+    let scale = axis.max(axis.neg()).max_comp();
+    let axis = if scale > rl(0.25) { axis.mul(rl(0.25) / scale) } else { axis };
     let speed = travel.dot(axis);
     let axis = if speed < rl(0.0) { axis.neg() } else { axis };
     let speed = speed.abs();
@@ -100,14 +104,17 @@ fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, span: &mut (
     }
     // A stationary projection (including a zero cross product) needs no division.
     if enter > pad {
+        // Keep the unpadded entry for the reported contact fraction.
+        // Only the overlap test needs the projection error on both sides.
         span.0 = fmax(span.0, fmin(enter / speed, rl(1.0)));
+        span.1 = fmax(span.1, (enter - pad) / speed);
     }
     if leave < speed - pad {
-        span.1 = fmin(span.1, fmax(leave / speed, rl(0.0)));
+        span.2 = fmin(span.2, (leave + pad) / speed);
     }
     // Relative slack: extending a slide must not turn an early near miss
     // into a hit just because both fractions became small.
-    span.0 <= span.1 + span.0 * 1e-13
+    span.1 <= span.2 + span.1 * 1e-13
 }
 
 /// First contact as a fraction of a straight translation. With no rotation
@@ -127,8 +134,8 @@ fn triangle_hit(a: [V3; 3], b: [V3; 3], travel: V3) -> Option<Real> {
         hi.sub(lo)
     };
     let eps = size(&a).add(size(&b)).mul(rl(1e-13)).add(world.mul(rl(4e-16)));
-    let mut span = (rl(0.0), rl(1.0));
-    let test = |axis: V3, span: &mut (Real, Real)| on_axis(&a, &b, travel, axis, eps, span);
+    let mut span = (rl(0.0), rl(0.0), rl(1.0));
+    let test = |axis: V3, span: &mut (Real, Real, Real)| on_axis(&a, &b, travel, axis, eps, span);
     if !test(n, &mut span) || !test(m, &mut span) {
         return None;
     }

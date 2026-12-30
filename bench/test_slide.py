@@ -100,6 +100,24 @@ assert slide_hit(box(1),box(1,at=(1,3.01,0)),dir=(1,1,0),dist=1e12) == -1
 assert slide_hit(box(5000,1,1),box(1,5000,1,at=(0,0,.9))) == 0
 """)
 
+    def test_translated_grazing_contact(self):
+        for x in (0, 10000, -10000):
+            script = f"""a = box(1,at=({x},0,0))
+b = box(1,at=({x + 1.2},-.8,0))
+print(slide_hit(a,b,dir=(1,1,0)))
+assert slide_clear(a,b,dir=(1,1,0),steps=1) == 0
+assert slide_hit(a,box(1,at=({x + 1.2},-.800001,0)),dir=(1,1,0)) == -1
+"""
+            self.assertAlmostEqual(float(self.evaluate(script)["log"][0]), math.sqrt(2) * .2, delta=1e-10)
+
+    def test_finite_travel_with_large_face_normals(self):
+        self.evaluate("""a = box(10)
+b = box(10,at=(20,50,0))
+assert slide_hit(a,b,dir=(1,1,0),dist=1e308) == -1
+assert slide_clear(a,b,dir=(1,1,0),dist=1e308,steps=1) > 0
+assert slide_hit(a,box(10,at=(20,20,0)),dir=(1,1,0),dist=1e308) > 0
+""")
+
     def test_invalid_inputs(self):
         for args, error in [("a,b,dir=(0,0,0)", "dir"), ("a,b,dir=q", "dir"),
                             ("a,b,dist=1e309", "finite"), ("a,b,steps=4", "steps"),
