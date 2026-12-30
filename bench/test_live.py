@@ -543,6 +543,13 @@ class Reading(unittest.TestCase):
 class Browser(Case):
     """The page in a real browser, with bench/live_view.js."""
 
+    def test_start(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("needs node")
+        r = subprocess.run([node, str(ROOT / "bench" / "live_startup.mjs")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_page(self):
         node = shutil.which("node")
         if not node or subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode:

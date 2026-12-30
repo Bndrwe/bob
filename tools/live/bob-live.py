@@ -360,9 +360,6 @@ class Preview:
             if len(at) != 3 or len(look) != 3:
                 raise ValueError("at and look are three numbers")
             fov = min(170.0, max(1.0, finite(view["fov"])))
-            num = lambda x: "%.9f" % x
-            extra = "\ncamera((%s), (%s), fov=%s, aperture=0, ortho=false)\n" % (
-                ", ".join(map(num, at)), ", ".join(map(num, look)), num(fov))
         long = 1100 if fine else 560
         w, h = (long, round(long / aspect)) if aspect >= 1 else (round(long * aspect), long)
         with self.cond:
@@ -370,7 +367,12 @@ class Preview:
                 raise ValueError("there is no model yet")
             if self.shot or self.closing:
                 return
-            self.shot, src, rev = Run(), self.good, self.state["rev"]
+            self.shot, src, model, rev = Run(), self.good, self.model, self.state["rev"]
+        if view is not None:
+            unit = model_unit(model)
+            num = lambda x: "%.9f" % x
+            extra = "\ncamera((%s), (%s), fov=%s, aperture=0, ortho=false)\n" % (
+                ", ".join(num(x / unit) for x in at), ", ".join(num(x / unit) for x in look), num(fov))
         what = "%s, %d x %d" % ("this view" if view else "the script's camera", w, h)
         old = self.state.get("render", {})
         self.put(render=dict(old, status="busy"))
@@ -422,13 +424,38 @@ def inline_hashes(page):
 # --page: the view as one file, with the model in it. It holds the model, never the script.
 
 
+def glb_json(glb):
+    try:
+        n = int.from_bytes(glb[12:16], "little")
+        doc = json.loads(glb[20 : 20 + n].decode("utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (ValueError, KeyError, IndexError, TypeError):
+        return {}
+
+
 def camera_aspect(glb):
     """Width over height of the first camera in a GLB, or 1.5."""
     try:
-        n = int.from_bytes(glb[12:16], "little")
-        return finite(json.loads(glb[20 : 20 + n].decode("utf-8"))["cameras"][0]["perspective"]["aspectRatio"])
+        return finite(glb_json(glb)["cameras"][0]["perspective"]["aspectRatio"])
     except (ValueError, KeyError, IndexError, TypeError):
         return 1.5
+
+
+def model_unit(glb):
+    """Metres in one unit of the script, from Bob's root 'units' node, or 1.0."""
+    try:
+        doc = glb_json(glb)
+        roots = [i for s in doc.get("scenes", []) for i in s.get("nodes", [])]
+        if len(roots) != 1:
+            return 1.0
+        root = doc["nodes"][roots[0]]
+        if root.get("name") == "units" and "mesh" not in root and "scale" in root:
+            s = finite(root["scale"][0])
+            if s > 0:
+                return s
+    except (AttributeError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    return 1.0
 
 
 def standalone(page, name, state, model, picture):

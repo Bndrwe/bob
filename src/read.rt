@@ -35,6 +35,8 @@ pub struct Loaded {
     pub bad: bool,
     /// What is wrong with it, if there is more to say.
     pub why: String,
+    /// What each of the parts was before its corners were joined, for bob inspect: how many points and faces, and how near is one place.
+    pub was: Vec<V3>,
     /// How much may still be made of it: a small file can name a mesh again and again.
     pub left: usize,
     /// What the file was like, see `path_key`; 0 if others belong to it.

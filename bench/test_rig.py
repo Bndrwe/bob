@@ -413,6 +413,27 @@ group("set", ["floor", "one"], pivot=(0,0,1))
         self.assertEqual(len(g.doc["skins"]), 2)
         self.assertNotIn("skin", g.node("floor"))
 
+    def test_skin_identity(self):
+        # Identical pose samples, but only root is free to end away from the first key.
+        root = 'bind(pose(skeleton([("root",(0,0,0),(0,0,1))]),root=(0,0,.1*t)))'
+        hips = 'bind(skeleton([("hips",(0,0,0),(0,0,1))],names="mixamo"))'
+        for x, y, names in ((root, root.replace("root", "arm"), ("root", "arm")),
+                            (hips, hips.replace("mixamo", "unreal"), ("mixamorig:Hips", "pelvis"))):
+            a, b = f"a = box(1) | {x}\n", f"b = box(1) | {y}\n"
+            for parts in (a + b, b + a):
+                with self.subTest(parts=parts):
+                    g = Glb("clips(spin=1)\n" + parts + f"c = box(1) | {x}\n", "--scene", "--fps", "2")
+                    self.assertEqual(g.errors, [])
+                    self.assertEqual(g.node("a")["skin"], g.node("c")["skin"])
+                    nodes = g.nodes(1)
+                    for part, name in zip("ab", names):
+                        joints = g.doc["skins"][g.node(part)["skin"]]["joints"]
+                        self.assertEqual([nodes[j]["name"] for j in joints], [name, name + "_half"])
+                        if x == root:
+                            for j, angle in zip(joints, (.1, .05)):
+                                end = math.sin(math.radians(angle) / 2) if name == "root" else 0
+                                self.assertAlmostEqual(nodes[j]["rotation"][1], end)
+
     def test_changed_after_bind_is_a_still(self):
         g = Glb(ARM + "arm = _arm | bind(pose(rig, lower=90)) | move(0,0,3)\n")
         self.assertNotIn("skins", g.doc)

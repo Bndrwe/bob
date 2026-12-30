@@ -166,6 +166,8 @@ pub struct More {
     /// Where rot() took the axes since the part was made, so that patterns turn with it.
     pub axes: [V3; 3],
     pub fur: Option<Arc<Fur>>,
+    /// What tag() has for the extras of a GLB: sorted lines of n (its node) or m (its material) and `"key":value`.
+    pub tags: String,
 }
 
 /// A coat of hair, grass or pile, as fur() was told of it. `render` makes the strands.
@@ -286,7 +288,21 @@ impl Material {
         let bind = bind.or(self.bind().cloned());
         let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| copied(&m.uv)));
         let fur = fur.or(self.fur().cloned());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur })));
+        let tags = st(self.tags());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, tags })));
+    }
+
+    #[inline(never)]
+    pub fn tags(&self) -> &str {
+        self.more.as_ref().map_or("", |m| &m.tags)
+    }
+
+    #[inline(never)]
+    pub fn set_tags(&mut self, t: String) {
+        self.keep(None, None, self.axes(), None);
+        if let Some(m) = self.more.as_mut().and_then(Arc::get_mut) {
+            renew(&mut m.tags, t);
+        }
     }
 
     #[inline(never)]

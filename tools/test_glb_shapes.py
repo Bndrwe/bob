@@ -89,6 +89,19 @@ def glb(parts, sharp=False):
     return doc, binary
 
 
+def quantized(names, right=127):
+    """Triangles with a normalized signed byte per coordinate and one padding byte per vertex."""
+    doc, binary = glb([(name, [(-1, 0, 0), (1, 0, 0), (0, 1, 0)]) for name in names])
+    doc['extensionsUsed'] = doc['extensionsRequired'] = ['KHR_mesh_quantization']
+    for mesh in doc['meshes']:
+        pos = doc['accessors'][mesh['primitives'][0]['attributes']['POSITION']]
+        pos.update(componentType=5120, normalized=True, min=[-128, 0, 0], max=[right, 127, 0])
+        view = doc['bufferViews'][pos['bufferView']]
+        view.update(byteStride=4, byteLength=12)
+        struct.pack_into('<12b', binary, view['byteOffset'], -128, 0, 0, 0, right, 0, 0, 0, 0, 127, 0, 0)
+    return doc, binary
+
+
 def shown(doc, binary, mesh, weights):
     """Where each corner is drawn with the shapes at these weights, and its normal."""
     prim = doc['meshes'][mesh]['primitives'][0]
@@ -142,6 +155,21 @@ class Shapes(unittest.TestCase):
     def near(self, got, want, tol=1e-5):
         self.assertEqual(len(got), len(want))
         self.assertLess(max(math.dist(a, b) for a, b in zip(got, want)), tol)
+
+    def test_normalized_shape_keeps_the_base_and_moves_one_vertex(self):
+        doc, binary = quantized(['a'])
+        add_shapes(doc, binary, [('short', *quantized(['a'], 0))])
+        prim = doc['meshes'][0]['primitives'][0]
+        self.assertEqual(numbers(doc, binary, prim['targets'][0]['POSITION']), [(0, 0, 0), (-1, 0, 0), (0, 0, 0)])
+        pos = doc['accessors'][prim['attributes']['POSITION']]
+        self.assertEqual(doc['bufferViews'][pos['bufferView']]['byteStride'], 4)
+        self.assertEqual(numbers(doc, binary, prim['attributes']['POSITION']), [(-1, 0, 0), (1, 0, 0), (0, 1, 0)])
+
+    def test_packed_normalized_colours(self):
+        doc, binary = quantized(['a'])
+        index = doc['meshes'][0]['primitives'][0]['attributes']['COLOR_0']
+        self.assertEqual(numbers(doc, binary, index)[1], (1 / 255, 0, 7 / 255, 1))
+        self.assertEqual(items(doc, binary, index)[1], bytes((1, 0, 7, 255)))
 
     def test_partners_follow_the_other_diagonal(self):
         (base, grid), (new, other) = sheet(flat), sheet(wave)
