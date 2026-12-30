@@ -1,0 +1,875 @@
+// What fluid() makes of a part: many small drops that keep their distance, and one skin around them.
+//
+// Each drop feels those up to two spacings away (smoothed particles, with a kernel of Wendland). How hard they push each other
+// is found by passes over all of them, from what it was in the last step on (as in IISPH, Ihmsen 2014), so water that stands
+// keeps its volume at any depth. A wall counts as if there was water behind it, by its nearest point, and no drop may pass the
+// plane there that is square to the way to that point: a triangle lies on one side of it, so walls of any thinness hold.
+//
+// All lengths here are in spacings. In a pass each drop reads what the one before left, so the threads change nothing.
+
+use crate::at::{At, AtMut, Span, SpanMut};
+use crate::cli::G;
+use crate::conv::{Strict, ToF64, ToU32, ToUsize};
+use crate::csg::{buckets, RayGrid};
+use crate::fall::*;
+use crate::math::*;
+use crate::mesh::*;
+use crate::ops::{grid_point, separate_cells, surface_net};
+use crate::text::Fixed;
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::{simd_swizzle, Select, StdFloat};
+use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
+
+/// How many drops a thread takes at once.
+const JOB: usize = 256;
+
+/// How much denser they may be about to get, in the mean, when the passes of a step end.
+const LOOSE: Small = 0.01;
+
+/// How much farther than the drops feel each other the skin looks.
+const WIDE: Small = 0.68;
+
+/// Lanes for the first three numbers.
+#[inline(always)]
+fn flat() -> Lane {
+    Lane::from_array([1.0, 1.0, 1.0, 0.0])
+}
+
+/// Where each drop is, by its number, and each mover, after a step.
+#[derive(Drop)]
+struct Shot {
+    drops: Vec<Lane>,
+    movers: Vec<Four>,
+}
+
+/// Which drops are where.
+#[derive(Drop)]
+struct Cells {
+    /// Of four drops at a time: x, y, z and the number of each, then the same of their speeds and pushes.
+    packs: Vec<[Four; 2]>,
+    /// The corner of the first cell, how many cells there are along x and in a layer, and where the drops of each start.
+    from: Lane,
+    row: usize,
+    layer: usize,
+    start: Vec<usize>,
+}
+
+#[derive(Drop)]
+pub struct Fluid {
+    pub name: String,
+    /// The length of a spacing in units, and the mass of a drop.
+    s: Small,
+    mass: Small,
+    /// The box in which it is worked out, gravity, how thick it is, and until when the part comes again after each `every` seconds.
+    lo: Lane,
+    hi: Lane,
+    g: Small,
+    thick: Small,
+    flow: Real,
+    every: Real,
+    /// Of each drop, in the order of their cells: where it is, with its number; how fast it goes, with how much harder it pushes
+    /// since the last pass; what the walls do to it along each axis, and how hard it pushed; then how dense it is, how much less
+    /// so for a push, and how hard it pushes.
+    drops: Vec<Four>,
+    /// As it is modelled.
+    seeds: Vec<Four>,
+    /// How many there were so far, how many steps they made, and where they were at the last look.
+    count: usize,
+    steps: usize,
+    mark: Vec<Lane>,
+    cells: Cells,
+    /// The walls near the drops of each job: see `feel`.
+    hits: Vec<Mutex<Vec<Four>>>,
+    /// How hard the drops push and turn each body.
+    push: Vec<[Lane; 2]>,
+    path: Vec<Shot>,
+    pub calm: bool,
+    /// Whether all steps are wanted.
+    pub film: bool,
+    pub threads: usize,
+}
+
+#[inline(always)]
+fn lane(x: Small, y: Small, z: Small, w: Small) -> Lane {
+    Lane::from_array([bare(x), bare(y), bare(z), bare(w)])
+}
+
+/// `v` with `x` in the last lane.
+#[inline(always)]
+fn with(mut v: Lane, x: Small) -> Lane {
+    v.as_mut_array()[3] = bare(x);
+    v
+}
+
+/// The last lane of `v`.
+#[inline(always)]
+fn last(v: Lane) -> Small {
+    parts(v)[3]
+}
+
+/// `x` rounded down, of a number from 0 on.
+#[inline(never)]
+fn whole(x: Small) -> usize {
+    bare(x) as usize
+}
+
+#[inline(never)]
+fn num(x: usize) -> Small {
+    Small::new(x as f32)
+}
+
+#[inline(always)]
+fn real(x: Small) -> Real {
+    rl(f64::from(bare(x)))
+}
+
+/// Makes rows of the columns of `m`.
+#[inline(never)]
+fn flip(m: &mut Four) {
+    let [a, b, c, d] = *m;
+    let (e, f) = (simd_swizzle!(a, b, [0, 4, 1, 5]), simd_swizzle!(a, b, [2, 6, 3, 7]));
+    let (g, h) = (simd_swizzle!(c, d, [0, 4, 1, 5]), simd_swizzle!(c, d, [2, 6, 3, 7]));
+    *m = [simd_swizzle!(e, g, [0, 1, 4, 5]), simd_swizzle!(e, g, [2, 3, 6, 7]), simd_swizzle!(f, h, [0, 1, 4, 5]), simd_swizzle!(f, h, [2, 3, 6, 7])];
+}
+
+/// Where the movers of `w` are.
+#[inline(never)]
+fn poses(w: &Tumble) -> Vec<Four> {
+    let (mut all, own) = (Vec::new(), w.who.len());
+    for k in 0..w.movers.len() {
+        calm();
+        let b = w.bodies.at(own.plus(k));
+        all.put(if b.real < own { w.bodies.at(b.real).out } else if k > 0 { b.free } else { b.out });
+    }
+    all
+}
+
+/// The box round `ps`.
+#[inline(never)]
+fn round(ps: &Vec<Four>) -> [Lane; 2] {
+    let mut b = [all(I * 1e9), all(O - 1e9)];
+    for p in ps {
+        calm();
+        b = [p[0].simd_lt(b[0]).select(p[0], b[0]), p[0].simd_gt(b[1]).select(p[0], b[1])];
+    }
+    b
+}
+
+/// The point of the triangle `t` nearest to `p`.
+#[inline(never)]
+fn nearest(t: &Four, p: Lane) -> Lane {
+    let (ab, ac, ap) = (t[1] - t[0], t[2] - t[0], p - t[0]);
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    let (d3, d4) = (d1 - dot(ab, ab), d2 - dot(ab, ac));
+    let (d5, d6) = (d1 - dot(ab, ac), d2 - dot(ac, ac));
+    let (va, vb, vc) = (d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2);
+    let at = |x: Small| low(high(x, O), I);
+    let (v, w) = if vc <= O && d1 >= O && d3 <= O || d3 >= O && d4 <= d3 || d1 <= O && d2 <= O {
+        (at(d1 / (d1 - d3)), O)
+    } else if vb <= O && d2 >= O && d6 <= O || d6 >= O && d5 <= d6 {
+        (O, at(d2 / (d2 - d6)))
+    } else if va <= O && d4 >= d3 && d5 >= d6 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        (I - w, w)
+    } else {
+        let k = I / (va + vb + vc);
+        (vb * k, vc * k)
+    };
+    mad(mad(t[0], ab, v), ac, w)
+}
+
+/// `p` put at those of the walls `hits` that are nearer than `near`, not behind others and on this side of the water, then out of
+/// all, but for a little.
+#[inline(never)]
+fn clip(hits: &Vec<Four>, mut p: Lane, mut near: Small) -> Lane {
+    for _ in 0..count(2) {
+        for h in hits {
+            calm();
+            let g = dot(h[0], p) - last(h[0]) + 0.1;
+            if last(h[1]) < 1.8 && g < near && (g < 0.0 || last(h[2]) > 0.3 && g < last(h[1]) * 0.9) {
+                p = less(p, h[0] * flat(), g);
+            }
+        }
+        near = O;
+    }
+    p
+}
+
+impl Cells {
+    #[inline(never)]
+    fn new() -> Cells {
+        Cells { packs: Vec::new(), from: all(O), row: 0, layer: 0, start: Vec::new() }
+    }
+
+    /// The numbers of the cell where `p` is.
+    #[inline(never)]
+    fn cell(&self, p: &Lane) -> (usize, usize, usize) {
+        let [x, y, z, _] = parts((*p - self.from) * all(I * 0.5));
+        (whole(x), whole(y), whole(z))
+    }
+
+    /// Sorts `ds` by their cells.
+    #[inline(never)]
+    fn sort(&mut self, ds: &mut Vec<Four>) {
+        let [lo, hi] = round(ds);
+        self.from = lo - all(I * 5.0);
+        let (x, y, z) = self.cell(&(hi + all(I * 7.0)));
+        let mut cells = Vec::new();
+        for d in &*ds {
+            calm();
+            let c = self.cell(&d[0]);
+            cells.put((c, c));
+        }
+        (self.row, self.layer) = (x, x.times(y));
+        let (start, order) = buckets((x, y), self.layer.times(z), &cells);
+        self.start = start;
+        let old = std::mem::take(ds);
+        for i in &order {
+            calm();
+            ds.put(*old.at(*i as usize));
+        }
+        self.pack(ds);
+    }
+
+    /// Makes the packs.
+    #[inline(never)]
+    fn pack(&mut self, ds: &Vec<Four>) {
+        self.packs.clear();
+        for d in ds.chunks(4) {
+            calm();
+            let mut p = [[all(I * 1e6); 4]; 2];
+            for (i, d) in d.iter().enumerate() {
+                calm();
+                (p[0][i % 4], p[1][i % 4]) = (d[0], d[1]);
+            }
+            flip(&mut p[0]);
+            flip(&mut p[1]);
+            self.packs.put(p);
+        }
+    }
+
+    /// Sums over the drops near `d`, by how much it feels each: the ways from them and how dense they make it; those times how hard
+    /// both push, and the squares of the first ones; how much faster they go and how fast all come nearer.
+    #[inline(never)]
+    fn sums(&self, d: &Four) -> [Lane; 3] {
+        let (x, y, z) = self.cell(&d[0]);
+        let c = x.plus(y.times(self.row)).plus(z.times(self.layer)).minus(self.layer).minus(self.row).minus(1);
+        let (p, v) = (each(d[0]), each(d[1]));
+        let mut sum = [[all(O); 4]; 3];
+        let mut next = 0;
+        for i in 0..count(9) {
+            let c = c.plus((i / 3).times(self.layer)).plus((i % 3).times(self.row));
+            let (a, b) = (*self.start.at(c), *self.start.at(c.plus(3)));
+            if a == b {
+                continue;
+            }
+            // Each pack once, whatever cells it has drops of: those too far away count nothing.
+            next = next.max(a / 4);
+            while next.wrapping_mul(4) < b {
+                calm();
+                let Some([o, u]) = self.packs.get(next) else { break };
+                next = next.wrapping_add(1);
+                let way = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+                let r2 = way[0] * way[0] + way[1] * way[1] + way[2] * way[2];
+                let near = r2.simd_lt(all(I * 4.0));
+                if near.to_bitmask() == 0 {
+                    continue;
+                }
+                let t = all(I) - near.select(r2, all(I * 4.0)).sqrt() * all(I * 0.5);
+                let f = t * t * t * all(I * 2.0889);
+                let w = f * t * (all(I) - t * all(I * 0.8));
+                let (m, mut come) = (u[3] + v[3], all(O));
+                for i in 0..3 {
+                    let (x, e) = (way[i] * f, u[i] - v[i]);
+                    sum[0][i] += x;
+                    sum[1][i] += x * m;
+                    sum[2][i] += w * e;
+                    come += x * e;
+                }
+                sum[0][3] += w;
+                sum[1][3] += f * f * r2;
+                sum[2][3] += come;
+            }
+        }
+        sum.map(|mut s| {
+            flip(&mut s);
+            s[0] + s[1] + s[2] + s[3]
+        })
+    }
+}
+
+impl Fluid {
+    /// The fluid in `m`: `told` is its speed, then (viscosity, spacing, seconds of flow), then (gravity, density). A unit is `unit` metres.
+    /// Where another part is, one of `solid`, there is none.
+    #[inline(never)]
+    pub fn new(name: &str, m: &Mesh, told: &Four, unit: Real, solid: &Vec<Box<RayGrid>>) -> Option<Box<Fluid>> {
+        let (lo, hi) = m.bbox();
+        let (vs, ts) = m.tri_mesh();
+        let vol = tri_volume(&vs, &ts).abs();
+        let third = rl(1.0 / 3.0);
+        let [go, one, two] = [told[0], told[1], told[2]].map(thin);
+        let grid = RayGrid::new(m, lo, hi);
+        let span = hi.sub(lo);
+        let mut go = go;
+        if one.z > rl(0.0) && !(go.len() > rl(0.0)) {
+            go.z = rl(-1.0);
+        }
+        // The next lot comes when this one has gone its length.
+        let every = fmin(span.x / fmax(go.x.abs(), rl(1e-9)), fmin(span.y / fmax(go.y.abs(), rl(1e-9)), span.z / fmax(go.z.abs(), rl(1e-9)))) * unit;
+        let all_in = vol * fmax((one.z / every).ceil(), rl(1.0));
+        let mut s = one.y;
+        if !(s > rl(0.0)) {
+            s = (all_in / 8000.0).powf(third);
+        }
+        let mut n = [0; 3];
+        let mut step = V3::zero();
+        for i in 0..3 {
+            calm();
+            let x = span.axis(i);
+            n[i] = (x / s).round().to_usize().max(1);
+            step = crate::ops::put(step, i, x / n[i].f64());
+        }
+        if !(all_in / (s * s * s) < rl(1e6)) || n[0].times(n[1]).times(n[2]) > 100_000_000 {
+            return None;
+        }
+        // So many are in the part, a little off their places: in rows they would stand still.
+        let (mut ps, mut inside, mut r) = (Vec::new(), 0usize, 1u32);
+        for i in 0..n[0].times(n[1]).times(n[2]) {
+            calm();
+            r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+            let j = grid_point((r >> 22) as usize, (r >> 12 & 1023) as usize, (r >> 2 & 1023) as usize).mul(rl(1e-4));
+            let p = lo.add(grid_point(i.modulo(n[0]), i.over(n[0]).modulo(n[1]), i.over(n[0].times(n[1]))).add(V3::splat(rl(0.45))).add(j).hadamard(step));
+            if grid.inside(p) {
+                inside = inside.up();
+                if !solid.iter().any(|g| g.inside(p)) {
+                    ps.put(p);
+                }
+            }
+        }
+        if ps.is_empty() {
+            return None;
+        }
+        s = (vol / inside.f64()).powf(third);
+        let u = small(unit * s);
+        let mut seeds = Vec::new();
+        let k = all(small(rl(1.0) / s));
+        for p in &ps {
+            calm();
+            seeds.put([with(wide(p) * k, num(seeds.len())), wide(&go) * flat() * all(I / u), all(O), all(O)]);
+        }
+        let far = V3::splat(fmax(span.max_comp(), all_in.powf(third)) * 4.0);
+        Some(Box::new(Fluid {
+            name: crate::text::st(name), s: small(s), mass: small(two.y) * u * u * u, lo: wide(&lo.sub(far)) * k, hi: wide(&hi.add(far)) * k, g: small(two.x) / u, thick: small(one.x / two.y) / (u * u), flow: one.z, every,
+            drops: Vec::new(), seeds, count: 0, steps: 0, mark: Vec::new(), cells: Cells::new(), hits: Vec::new(), push: Vec::new(), path: Vec::new(), calm: false, film: false, threads: 1,
+        }))
+    }
+
+    /// Finds the walls up to two spacings from `p`, while the movers go from `was` to `now`, and puts them in `out`: the way from each to
+    /// `p` and how far along that it is, its nearest point and how far `p` is from that, how that point moves and how much of the water
+    /// behind that wall is behind no nearer one, then the number of the drop, which is the last lane of `p`, that of the body, and whether it is the ground.
+    #[inline(never)]
+    fn feel(&self, w: &Tumble, was: &[Four], now: &[Four], p: &Lane, out: &mut Vec<Four>) {
+        let first = out.len();
+        let mut near = Vec::new();
+        for (k, (was, now)) in was.iter().zip(now).enumerate() {
+            calm();
+            let mut q = *p * all(self.s) - was[3];
+            unturn(was, &mut q);
+            let y = w.bodies.at(w.who.len().plus(k));
+            let r = all(self.s * 2.0);
+            near.clear();
+            w.movers.at(k).near(thin(q - r), thin(q + r), &mut near);
+            if k == 0 {
+                near.put(w.walls.len().minus(1).u32());
+            }
+            for i in &near {
+                calm();
+                let i = y.touch.plus(*i as usize);
+                let ground = i.up() == w.walls.len();
+                // The ground is so large that only its plane is exact.
+                let c = if ground { mad(q * lane(I, I, O, O), lane(O, O, I, O), w.floor) } else { nearest(w.walls.at(i), q) };
+                let mut n = q - c;
+                let d = len(&n) / self.s;
+                if !(d < 2.0 && d > 1e-6) {
+                    continue;
+                }
+                unit(&mut n);
+                let (mut a, mut b) = (c, c);
+                bend(was, &mut a);
+                bend(now, &mut b);
+                bend(now, &mut n);
+                let k = all(I / self.s);
+                let at = (b + now[3]) * k;
+                // One that is nearer in the same way says it all.
+                let mut free = I;
+                let mut j = first;
+                while let Some(h) = out.get(j) {
+                    calm();
+                    if dot(h[0], n) > 0.99 {
+                        if last(h[1]) <= d {
+                            free = O;
+                            break;
+                        }
+                        out.swap_remove(j);
+                    } else {
+                        j = j.up();
+                    }
+                }
+                if free > O {
+                    out.put([with(n, dot(n, at)), with(at, d), with(at - (a + was[3]) * k, I), lane(last(*p), num(y.real.min(9999)), O, num(usize::from(ground)))]);
+                }
+            }
+        }
+        for i in first..out.len() {
+            calm();
+            let h = *out.at(i);
+            let mut k = I;
+            for o in out.iter().skip(first) {
+                calm();
+                if last(o[1]) < last(h[1]) {
+                    k *= I - high(dot(o[0], h[0]), O);
+                }
+            }
+            let g = &mut out.at_mut(i)[2];
+            *g = with(*g, k);
+        }
+    }
+
+    /// Part `pass` of a step of `h` for the drops `ds`: 0 how dense they are, the walls, their weight and what sticks,
+    /// 1 how hard they have to push, 2 what the pushes do, 3 where they get, which the walls bound.
+    #[inline(never)]
+    fn work(&self, w: &Tumble, was: &[Four], now: &[Four], pass: usize, h: Small, ds: &mut [Four], hits: &mut Vec<Four>) {
+        let mut hit = 0;
+        if pass == 0 {
+            hits.clear();
+        }
+        let rub = low((self.thick * 7.5 + self.g.sqrt()) * h, I);
+        for d in ds {
+            calm();
+            let mut v = d[1];
+            let [much, ease, push, _] = parts(d[3]);
+            if pass < 3 {
+                let s = self.cells.sums(d);
+                if pass == 0 {
+                    let first = hits.len();
+                    self.feel(w, was, now, &d[0], hits);
+                    // What no push moves far must not get hard ones: that between walls, say.
+                    let (mut wall, mut more, mut ease) = (all(O), last(s[0]), last(s[1]) + 0.05);
+                    for x in hits.iter_mut().skip(first) {
+                        calm();
+                        let t = I - last(x[1]) * 0.5;
+                        let t5 = t * t * t * t * t * last(x[2]);
+                        // How that grows with the way.
+                        let f = -t5 * (I * 10.5 + t * (t * 6.0 - 15.75));
+                        more += t5 * t * (I * 3.5 + t * (t * 1.5 - 4.5)) - dot(x[0], x[2]) * f * 2.0;
+                        wall = mad(wall, x[0] * flat(), f * 2.0);
+                        ease += f * f;
+                        // It sticks to the wall as to itself.
+                        v = mad(v, x[2] * all(I / h) - v, rub * last(x[2]) * t);
+                        x[2] = with(x[2], f);
+                    }
+                    let grad = s[0] * flat();
+                    let push = push * h;
+                    // It starts with the pushes of the last step.
+                    v = (mad(v, s[2], rub) + less(s[1], wall, last(d[1])) * all(h) - lane(O, O, self.g * h, O)) * flat();
+                    d[2] = with(wall, push);
+                    d[3] = lane(more, dot(wall - grad, wall - grad) + ease, push, O);
+                } else if pass == 1 {
+                    let e = (much - 1.0) * 0.2 + (last(s[2]) + dot(d[2], v)) * h;
+                    let new = high(push + e * 0.5 / (h * ease), O);
+                    v = with(v, new - push);
+                    d[3] = lane(much, ease, new, high(e, O));
+                } else {
+                    v = less(v + s[1], d[2], last(v)) * flat();
+                }
+                d[1] = v;
+                continue;
+            }
+            let first = hit;
+            while hits.get(hit).is_some_and(|x| parts(x[3])[0] == last(d[0])) {
+                calm();
+                hit = hit.up();
+            }
+            // Not farther than the walls are known.
+            v *= flat() * all(low(I / high(len(&v) * h, 1e-9), I));
+            let mut to = d[0];
+            for i in 0..count(8) {
+                for x in hits.span_mut(first, hit) {
+                    calm();
+                    let gap = last(x[1]);
+                    if i == 0 {
+                        // How hard it hits there.
+                        x[3] -= lane(O, O, last(x[2]) * push * 2.0, O);
+                    }
+                    // In the end it is half a spacing away, or as far as it was, and then a little farther.
+                    let far = dot(x[0], to) + dot(x[0], v) * h - last(x[0]);
+                    let least = low(gap, I * 0.5) - far;
+                    if i == 7 {
+                        if far < 0.02 {
+                            // Nowhere to go: it moves with the wall.
+                            v = x[2] * flat() * all(I / h);
+                        }
+                    } else if least > O {
+                        v = mad(v, x[0] * flat(), least / h);
+                        x[3] += lane(O, O, least / h, O);
+                    }
+                }
+            }
+            to = mad(to, v, h);
+            for x in hits.span_mut(first, hit) {
+                calm();
+                to = mad(to, x[0] * flat(), high(I * 0.5 - last(x[1]), O) * 0.1);
+            }
+            let old = last(d[2]);
+            // It keeps most of how hard it pushed: that finds the depth in time, and does not swing.
+            let push = (old + (push - old) * 0.05) / h;
+            *d = [to, with(v, push), d[2], lane(O, O, push, O)];
+        }
+    }
+
+    /// Lets the threads do part `pass` of a step.
+    #[inline(never)]
+    fn pass(&mut self, w: &Tumble, was: &[Four], now: &[Four], pass: usize, h: Small) {
+        let mut ds = std::mem::take(&mut self.drops);
+        while self.hits.len() <= ds.len() / JOB {
+            calm();
+            self.hits.put(Mutex::new(Vec::new()));
+        }
+        let jobs: Vec<_> = ds.chunks_mut(JOB).map(Mutex::new).collect();
+        let me = &*self;
+        let next = AtomicUsize::new(0);
+        let run = || loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(k) else { break };
+            me.work(w, was, now, pass, h, &mut job.lock(), &mut me.hits.at(k).lock());
+        };
+        let run = &run;
+        std::thread::scope(|scope| {
+            for _ in 1..self.threads.min(jobs.len()) {
+                calm();
+                scope.spawn_with_stack(1 << 18, run);
+            }
+            run();
+        });
+        let_go(jobs);
+        self.cells.pack(&ds);
+        self.drops = ds;
+    }
+
+    /// Notes where all is before the first step.
+    #[inline(never)]
+    pub fn start(&mut self, w: &Tumble) {
+        let mut drops = Vec::new();
+        for d in &self.seeds {
+            calm();
+            drops.put(d[0]);
+        }
+        self.path.put(Shot { drops, movers: poses(w) });
+    }
+
+    /// One step, after that of the solids.
+    #[inline(never)]
+    pub fn step(&mut self, w: &mut Tumble) {
+        let h = w.h;
+        let t = w.time() - real(h);
+        while self.count == 0 || t < self.flow {
+            calm();
+            let late = t - self.every * (self.count / self.seeds.len()).f64();
+            if late < rl(0.0) {
+                break;
+            }
+            for d in &self.seeds {
+                calm();
+                let mut d = *d;
+                d[0] = mad(d[0], d[1], small(late)) + lane(O, O, O, num(self.count));
+                self.drops.put(d);
+            }
+            self.count = self.count.plus(self.seeds.len());
+        }
+        // Where the movers get, and how fast anything goes.
+        let own = w.who.len();
+        let new = poses(w);
+        let old = copied(&self.path.at(self.path.len().minus(1)).movers);
+        let mut most = O;
+        for d in &self.drops {
+            calm();
+            most = high(most, len(&d[1]));
+        }
+        for (k, (a, b)) in old.iter().zip(&new).enumerate() {
+            calm();
+            most = high(most, (len(&(b[3] - a[3])) + (len(&(b[0] - a[0])) + len(&(b[1] - a[1]))) * w.bodies.at(own.plus(k)).size) / (h * self.s));
+        }
+        let n = whole(high(low(self.thick * h * 7.5, I * 20.0), high((most + self.g * h) * h * 1.25, h * self.g.sqrt() * 5.0))).min(63).up();
+        let dt = h / num(n);
+        let mut was = copied(&old);
+        let mut sums = filled(own, [all(O); 2]);
+        while self.push.len() < own {
+            calm();
+            self.push.put([all(O); 2]);
+        }
+        for k in 1..n.up() {
+            calm();
+            let mut now = copied(&new);
+            for (i, f) in now.iter_mut().enumerate() {
+                calm();
+                between(old.at(i), new.at(i), num(k) / num(n), f);
+            }
+            let (lo, hi) = (self.lo, self.hi);
+            // What gets too far away is gone.
+            for d in std::mem::take(&mut self.drops).iter() {
+                calm();
+                if (d[0].simd_lt(lo).to_bitmask() | d[0].simd_gt(hi).to_bitmask()) & 7 == 0 {
+                    self.drops.put(*d);
+                }
+            }
+            if self.drops.is_empty() {
+                break;
+            }
+            self.cells.sort(&mut self.drops);
+            self.pass(w, &was, &now, 0, dt);
+            for i in 0..60 {
+                calm();
+                self.pass(w, &was, &now, 1, dt);
+                self.pass(w, &was, &now, 2, dt);
+                // Until they come hardly nearer to each other.
+                let mut e = O;
+                for d in &self.drops {
+                    calm();
+                    e += last(d[3]);
+                }
+                if i > 0 && e < num(self.drops.len()) * LOOSE {
+                    break;
+                }
+            }
+            self.pass(w, &was, &now, 3, dt);
+            // What falls gets what the drops got from it.
+            for x in &self.hits {
+                calm();
+                for x in x.lock().iter() {
+                    calm();
+                    let [_, i, k, _] = parts(x[3]);
+                    if let Some([f, c]) = sums.get_mut(whole(i)) {
+                        let d = x[0] * flat() * all(-k * self.mass * self.s);
+                        *f += d;
+                        *c += cross(x[1] * all(self.s) - w.bodies.at(whole(i)).out[3], d);
+                    }
+                }
+            }
+            was = now;
+        }
+        // It feels that little by little, else what is light would jump ever higher.
+        for (i, f) in sums.iter().enumerate() {
+            calm();
+            let [a, b] = self.push.at_mut(i);
+            *a = mad(*a, f[0] - *a, 0.3) * flat();
+            *b = mad(*b, f[1] - *b, 0.3) * flat();
+            w.bodies.at_mut(i).wash(a, b);
+        }
+        let mut ps = filled(self.count, all(I * 1e9));
+        for d in &self.drops {
+            calm();
+            *ps.at_mut(whole(last(d[0]))) = d[0];
+        }
+        // It lies when in thirty steps they get nowhere, but for some trembling.
+        self.steps = self.steps.up();
+        if self.steps % 30 == 0 {
+            let (mut most, mut sum) = (O, O);
+            for (a, b) in ps.iter().zip(&self.mark) {
+                calm();
+                let x = len(&(*a - *b));
+                (most, sum) = (high(most, x), sum + x);
+            }
+            self.calm = !(t < self.flow) && self.mark.len() == ps.len() && most < 5.0 && sum < num(ps.len()) * 0.8;
+            self.mark = copied(&ps);
+        }
+        if !self.film {
+            self.path.clear();
+        }
+        self.path.put(Shot { drops: ps, movers: new });
+    }
+
+    /// What came of it.
+    #[inline(never)]
+    pub fn told(&self, w: &Tumble, m: &Mesh) -> String {
+        let shot = self.path.at(self.path.len().minus(1));
+        let (vs, ts) = self.skin(m, w, rl(1e9)).tri_mesh();
+        let (mut hits, mut wet) = (Vec::new(), 0usize);
+        for d in &self.drops {
+            calm();
+            hits.clear();
+            self.feel(w, &shot.movers, &shot.movers, &d[0], &mut hits);
+            wet = wet.plus(usize::from(hits.iter().any(|x| last(x[3]) > O && last(x[1]) < 1.0)));
+        }
+        let s = real(self.s);
+        let part = |x: Real, n: usize| Fixed(x * 100.0 / fmax(rl(n.f64()), rl(1.0)), 0);
+        cat!(&self.name, w!(": "), self.count, t!(" drops, size "), G(s, false), t!(", volume "), part(tri_volume(&vs, &ts).abs() / (s * s * s), self.drops.len()), t!(" %, on the ground "), part(rl(wet.f64()), self.count), t!(" %, left the scene "), part(rl(self.count.minus(self.drops.len()).f64()), self.count), if self.calm { t!(" %, at rest after ") } else { t!(" %, still moving after ") }, Fixed(w.time(), 2), w!(" s"))
+    }
+
+    /// The skin around the drops at the time `t`, with the look of `m`.
+    #[inline(never)]
+    pub fn skin(&self, m: &Mesh, w: &Tumble, t: Real) -> BoxMesh {
+        let x = t / real(w.h);
+        let i = x.to_usize().min(self.path.len().minus(1));
+        let shot = self.path.at(i);
+        let next = self.path.get(i.up()).unwrap_or(shot);
+        let x = small(x - x.floor());
+        let mut movers = copied(&shot.movers);
+        for (i, f) in movers.iter_mut().enumerate() {
+            calm();
+            between(shot.movers.at(i), next.movers.at(i), x, f);
+        }
+        let mut ps = Vec::new();
+        for (i, p) in shot.drops.iter().enumerate() {
+            calm();
+            let to = *next.drops.at(i);
+            if parts(*p)[0] < 1e8 {
+                let p = if parts(to)[0] < 1e8 { mad(*p, to - *p, x) } else { *p };
+                ps.put([p, p, p, p]);
+            }
+        }
+        let mut out = Mesh::new();
+        self.wrap(w, &movers, ps, &mut out);
+        out.look_of(m);
+        if out.smooth == rl(0.0) {
+            out.smooth = rl(60.0);
+        }
+        out
+    }
+
+    /// Adds the skin around the drops `ps` to `out`.
+    #[inline(never)]
+    fn wrap(&self, w: &Tumble, movers: &Vec<Four>, mut ps: Vec<Four>, out: &mut BoxMesh) {
+        if ps.is_empty() {
+            return;
+        }
+        let [lo, hi] = round(&ps);
+        // Those that are far apart each by themselves: a few that fly far would need too large a grid.
+        for i in 0..count(3) {
+            let i = i % 3;
+            let from = parts(lo)[i];
+            let mut full = filled(whole(parts(hi)[i] - from).up(), false);
+            for p in &ps {
+                calm();
+                *full.at_mut(whole(parts(p[0])[i] - from)) = true;
+            }
+            let mut gap = 0;
+            for (k, x) in full.iter().enumerate() {
+                calm();
+                gap = if *x { 0 } else { gap.up() };
+                if gap > 4 {
+                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                    for p in &ps {
+                        calm();
+                        if parts(p[0])[i] - from < num(k) { a.put(*p) } else { b.put(*p) }
+                    }
+                    self.wrap(w, movers, a, out);
+                    self.wrap(w, movers, b, out);
+                    return;
+                }
+            }
+        }
+        // Two samples to a spacing.
+        let from = lo - all(I * 2.5);
+        let [x, y, z, _] = parts((hi - from) * all(I * 2.0)).map(|x| whole(x).plus(6));
+        let (dims, step) = ([x, y, z], [1usize, x, x.times(y)]);
+        let total = step[2].times(z);
+        let at = |i: usize| from + wide(&grid_point(i.modulo(x), i.over(x).modulo(y), i.over(step[2]))) * all(I * 0.5);
+        // First the middle of the drops near each sample, which is on the right side of all walls. Then as much again is beyond those, and
+        // the skin is a little away from the middle of all.
+        let mut mids: Vec<Lane> = Vec::new();
+        let mut votes = filled(total, 0u8);
+        let mut dist = filled(total, rl(1.0));
+        let mut hits = Vec::new();
+        for pass in 0..count(2) {
+            let mut near: Vec<Four> = Vec::new();
+            for p in &ps {
+                calm();
+                let q = p[0] * flat() * all(WIDE);
+                near.put([q, q, q, q]);
+                if pass > 0 {
+                    hits.clear();
+                    self.feel(w, movers, movers, &p[0], &mut hits);
+                    for h in &hits {
+                        calm();
+                        if last(h[1]) < 1.9 {
+                            let q = less(q, h[0] * flat(), last(h[1]) * WIDE * 2.0);
+                            near.put([q, q, q, q]);
+                        }
+                    }
+                }
+            }
+            let mut cells = Cells::new();
+            cells.sort(&mut near);
+            for i in 0..total {
+                calm();
+                let p = at(i) * flat();
+                let q = p * all(WIDE);
+                if pass > 0 && last(*mids.at(i)) < 1e-4 {
+                    continue;
+                }
+                let [a, _, b] = cells.sums(&[q, q, q, q]);
+                let much = last(a);
+                let mid = b * flat() * all(I / (high(much, 1e-9) * WIDE));
+                if pass == 0 {
+                    mids.put(with(p + mid, much));
+                    continue;
+                }
+                let mut d = low(len(&mid) - 0.5, (I * 0.55 - much * (WIDE * WIDE * WIDE)) * 1.8);
+                // From there it goes on to the sample, as far as no wall is in the way, and looks again: some are too far from the drops.
+                let to = p - *mids.at(i);
+                let mut way = I * 0.6;
+                for _ in 0..count(2) {
+                    hits.clear();
+                    self.feel(w, movers, movers, mids.at(i), &mut hits);
+                    for h in &hits {
+                        calm();
+                        way = low(way, last(h[1]) * 0.8 / high(O - dot(h[0], to), 1e-9));
+                    }
+                    *mids.at_mut(i) += to * flat() * all(way);
+                    way = O;
+                }
+                d = high(d, len(&(clip(&hits, p, O) - p)) - 0.005);
+                *votes.at_mut(i) = if d < O { 3 } else { 0 };
+                *dist.at_mut(i) = clamp(real(d).abs(), rl(1e-3), rl(2.0));
+            }
+        }
+        let _ = separate_cells(step, &mut votes, &dist);
+        let mut net = surface_net(dims, step, &votes, &dist, rl(0.02));
+        let mut walls = Vec::new();
+        let mut vs = Vec::new();
+        for v in &net.verts {
+            calm();
+            let mut hits = Vec::new();
+            let [x, y, z, _] = parts(wide(v) + all(I * 0.5)).map(whole);
+            let mid = mids.at(x.plus(y.times(step[1])).plus(z.times(step[2])));
+            self.feel(w, movers, movers, mid, &mut hits);
+            walls.put((hits, *mid));
+            vs.put(from + wide(v) * all(I * 0.5));
+        }
+        // Smoother, but not smaller (Taubin 1995), and what is at a wall stays there.
+        for j in 0..count(24) {
+            let mut sum = filled(vs.len(), all(O));
+            for q in &net.faces {
+                calm();
+                let mut a = *q.at(q.len().minus(1)) as usize;
+                for b in q {
+                    calm();
+                    let b = *b as usize;
+                    *sum.at_mut(b) += with(*vs.at(a), I);
+                    a = b;
+                }
+            }
+            for (i, s) in sum.iter().enumerate() {
+                calm();
+                let v = vs.at_mut(i);
+                *v = clip(&walls.at(i).0, mad(*v, *s * all(I / last(*s)) - *v, if j % 2 == 0 { I * 0.6 } else { O - 0.62 }), I * 0.6);
+            }
+        }
+        for ((v, p), x) in net.verts.iter_mut().zip(&vs).zip(&walls) {
+            calm();
+            // A little inwards, so that no two are at the same place.
+            *v = thin(mad(*p, x.1 - *p, 0.02) * all(self.s));
+        }
+        out.append(&net);
+    }
+}

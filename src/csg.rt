@@ -595,7 +595,7 @@ type Cells = ((usize, usize, usize), (usize, usize, usize));
 /// The items of each of `nn` cells of a grid `n` by `m` cells wide, as one list: those of cell c are
 /// idx[start[c]..start[c + 1]], in order. `r` holds the cells each item covers.
 #[inline(never)]
-fn buckets((n, m): (usize, usize), nn: usize, r: &Vec<Cells>) -> (Vec<usize>, Vec<u32>) {
+pub fn buckets((n, m): (usize, usize), nn: usize, r: &Vec<Cells>) -> (Vec<usize>, Vec<u32>) {
     let mut start: Vec<usize> = filled(nn.plus(1), 0);
     let mut idx: Vec<u32> = Vec::new();
     // Two passes: count each cell's items, then place them from the cell's end down, the last first. That
@@ -3717,6 +3717,22 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
 }
 
 impl Grid {
+    /// Puts in `out` the boxes that meet lo..hi, in cell order, some twice.
+    #[inline(never)]
+    pub fn near(&self, lo: V3, hi: V3, out: &mut Vec<u32>) {
+        if !boxes_overlap(lo, hi, self.lo, self.lo.add(self.size), rl(0.0)) {
+            return;
+        }
+        let out = std::cell::RefCell::new(out);
+        let _ = self.first(lo, hi, &|i: usize| {
+            let (a, b) = self.boxes.at(i);
+            if boxes_overlap(lo, hi, *a, *b, rl(0.0)) {
+                out.borrow_mut().put(i.u32());
+            }
+            false
+        });
+    }
+
     /// Puts in `out`, in order, the boxes that meet lo..hi grown by `pad`.
     #[inline(never)]
     pub fn query(&mut self, lo: V3, hi: V3, pad: Real, out: &mut Vec<u32>) {

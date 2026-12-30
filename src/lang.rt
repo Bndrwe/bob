@@ -11,6 +11,8 @@ use crate::mesh::*;
 use crate::anim::{self, Path, Spring, Swing, Tip};
 use crate::blend::blend;
 use crate::fall::{self, Tumble};
+use crate::csg::RayGrid;
+use crate::fluid::Fluid;
 use crate::flat;
 use crate::gauge::*;
 use crate::mend::*;
@@ -2602,6 +2604,16 @@ impl Interp {
         Ok(())
     }
 
+    /// fluid(parts, speed=, viscosity=, size=, flow=, gravity=, density=)
+    #[inline(never)]
+    fn fluid(&mut self, a: &Args) {
+        let speed = a.vec3(99, w!("speed"), V3::zero());
+        let mut one = v3(rl(0.001), rl(0.0), rl(0.0));
+        let mut two = v3(rl(9.81), rl(1000.0), rl(0.0));
+        a.set("viscosity size flow gravity density", &mut [To::Num(&mut one.x), To::Num(&mut one.y), To::Num(&mut one.z), To::Num(&mut two.x), To::Num(&mut two.y)]);
+        self.loosen(a, &[speed, one, two, vf(0.0, -1.0, 0.0)]);
+    }
+
     /// Notes the `way` of the parts that the first argument of `a` gives.
     #[inline(never)]
     fn loosen(&mut self, a: &Args, way: &[V3; 4]) {
@@ -2732,10 +2744,16 @@ impl Interp {
         self.loosen(a, &PUSHES);
     }
 
+    /// Whether anything is a fluid.
+    #[inline(never)]
+    fn floods(&self) -> bool {
+        self.ways.iter().any(|w| fall::flows(w))
+    }
+
     /// Whether the part `name` is there and pushes.
     #[inline(never)]
     fn pushes(&self, name: &str) -> bool {
-        self.scene.shown(name) && self.way(name).is_some_and(|w| fall::holds(w))
+        self.scene.shown(name) && self.way(name).is_some_and(|w| fall::holds(w) || self.floods() && fall::falls(w) && !self.joints.iter().any(|j| j.links > 0 && self.drops.get(j.who[0]).is_some_and(|x| is(x, name))))
     }
 
     /// Runs the script for each of `n` frames, or for one: puts in `poses` where the parts that push are in each. Gives what came of the
@@ -2788,7 +2806,7 @@ impl Interp {
             let frames = if film && self.shifts { n.to_usize() } else { 0 };
             let mut joints = Vec::new();
             let mut first = None;
-            if self.shifts || !self.joints.is_empty() {
+            if self.shifts || !self.joints.is_empty() || self.floods() {
                 let mut it = self.paths(prog, frames, fps, &mut poses)?;
                 std::mem::swap(&mut joints, &mut it.joints);
                 first = Some(it);
@@ -2819,6 +2837,23 @@ impl Interp {
                     w.still();
                 }
             }
+            if it.floods() {
+                let mut solid = Vec::new();
+                for (name, m) in &sc.parts {
+                    if sc.shown(name) && !it.way(name).is_some_and(|w| fall::flows(w)) {
+                        let (lo, hi) = m.bbox();
+                        solid.put(RayGrid::new(m, lo, hi));
+                    }
+                }
+                for (name, m) in &sc.parts {
+                    let Some(way) = it.way(name).filter(|w| sc.shown(name) && fall::flows(w)) else { continue };
+                    let Some(mut f) = Fluid::new(name, m, way, unit_mm(&sc.units) * 0.001, &solid) else {
+                        return Err(words!(m!("fluid: no room for drops, or too many: check that the part is closed and outside of all others, and say size=, how far they are apart, not so for '"), name, '\''));
+                    };
+                    (f.film, f.threads) = (film, if sc.render.threads > 0 { sc.render.threads } else { 8 });
+                    w.pools.put(f);
+                }
+            }
             let mut lost = None;
             for x in &it.drops {
                 if !sc.parts.iter().any(|p| sc.shown(&p.0) && named(&p.0, x)) || w.who.len() > 1000 {
@@ -2844,12 +2879,22 @@ impl Interp {
             }
             w.run(&mut joints, &it.drops, end);
             let_go(first);
-            self.scene.log.put(cat!(if w.rest { m!("drop: at rest after ") } else { m!("drop: still moving after ") }, Fixed(w.time(), 2), w!(" s")));
+            if !w.who.is_empty() || w.pools.is_empty() { self.scene.log.put(cat!(if w.rest { m!("drop: at rest after ") } else { m!("drop: still moving after ") }, Fixed(w.time(), 2), w!(" s"))); }
             w.report(&mut joints, &mut self.scene.log);
+            for f in &w.pools {
+                self.scene.log.put(f.told(&w, &Mesh::new()));
+            }
             renew(&mut self.world, Some(w));
         }
         let Some(w) = &mut self.world else { return Ok(()) };
         let sc = &mut self.scene;
+        for p in &w.pools {
+            if let Some(i) = sc.place(&p.name) {
+                let t = if film { f / fps } else { end };
+                let m = p.skin(&sc.parts.at(i).1, w, t);
+                replace_by(&mut sc.parts.at_mut(i).1, shared(m));
+            }
+        }
         let (mut ps, mut whole) = (Vec::new(), true);
         for (k, name) in w.who.iter().enumerate() {
             let t = if film { f / fps } else { end };
@@ -3188,7 +3233,7 @@ impl Interp {
                     kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
                 // A part that is only measured is still shown and written.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope fluid") || among(name, CHECKS)) {
                     self.unuse(mark);
                 }
                 if let (true, Some(Expr::Name(n))) = (w!("inst").is(name) || w!("instance").is(name), args.first()) {
@@ -3356,13 +3401,14 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        let k = which(name, "drop push hinge slider rope");
+        let k = which(name, "drop push hinge slider rope fluid");
         if k == 4 {
             return self.rope(a);
         }
-        if k < 4 {
+        if k < 6 {
             match k {
                 0 => self.drop(a)?,
+                5 => self.fluid(a),
                 1 => self.push(a),
                 _ => self.joint(a, k > 2)?,
             }
