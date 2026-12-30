@@ -2697,6 +2697,7 @@ impl Interp {
         self.shifts = self.shifts || self.timed;
         let v = self.own("_rope", a).unwrap_or(Value::None);
         let [m, ps, l, r] = items(&v) else {
+            self.err_at = None;
             return Err(m!("rope: takes two or more points, [(0, 0, 2), (0, 0, 1)], and r= and every= above 0").fail());
         };
         let mut m = to_mesh(m).unwrap_or(Mesh::new());
@@ -2819,7 +2820,7 @@ impl Interp {
                 }
             }
             if let Some(x) = lost {
-                return Err(words!(m!("drop, push, hinge or slider: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
+                return Err(words!(m!("drop, push, hinge, slider, rope: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
             }
             w.run(&mut joints, &it.drops, end);
             let_go(first);
