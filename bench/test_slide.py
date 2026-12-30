@@ -118,6 +118,16 @@ assert slide_clear(a,b,dir=(1,1,0),dist=1e308,steps=1) > 0
 assert slide_hit(a,box(10,at=(20,20,0)),dir=(1,1,0),dist=1e308) > 0
 """)
 
+    def test_resolvable_gaps_at_large_scales(self):
+        self.evaluate("""a = box(1)
+b = box(1,at=(1e12,1000000000002.01,0))
+assert slide_hit(a,b,dir=(1,1,0),dist=2e12) == -1
+c = box(1e9,1,1)
+d = box(1e9,1,1,at=(1000000000.00005,0,0))
+assert slide_hit(c,d,dir=-x) == -1
+assert slide_clear(c,d,dir=-x) > 0
+""")
+
     def test_invalid_inputs(self):
         for args, error in [("a,b,dir=(0,0,0)", "dir"), ("a,b,dir=q", "dir"),
                             ("a,b,dist=1e309", "finite"), ("a,b,steps=4", "steps"),

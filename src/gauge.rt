@@ -114,7 +114,7 @@ fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, span: &mut (
     }
     // Relative slack: extending a slide must not turn an early near miss
     // into a hit just because both fractions became small.
-    span.1 <= span.2 + span.1 * 1e-13
+    span.1 <= span.2 + span.1 * 1e-15
 }
 
 /// First contact as a fraction of a straight translation. With no rotation
@@ -133,7 +133,7 @@ fn triangle_hit(a: [V3; 3], b: [V3; 3], travel: V3) -> Option<Real> {
         let (lo, hi) = tri_box(p[0], p[1], p[2]);
         hi.sub(lo)
     };
-    let eps = size(&a).add(size(&b)).mul(rl(1e-13)).add(world.mul(rl(4e-16)));
+    let eps = size(&a).add(size(&b)).mul(rl(1e-15)).add(world.mul(rl(4e-16)));
     let mut span = (rl(0.0), rl(0.0), rl(1.0));
     let test = |axis: V3, span: &mut (Real, Real, Real)| on_axis(&a, &b, travel, axis, eps, span);
     if !test(n, &mut span) || !test(m, &mut span) {
