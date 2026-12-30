@@ -2795,15 +2795,15 @@ impl Interp {
         let pin = a.get(2, w!("pin")).cloned();
         let held = !matches!(pin, Some(Value::Num(_)));
         let pin = pin.unwrap_or(Value::None);
-        let none = rl(-1.0);
         let wind = if let Some(Value::Num(x)) = a.get(3, w!("wind")) { v3(*x, rl(0.0), rl(0.0)) } else { a.vec3(3, w!("wind"), V3::splat(rl(f64::INFINITY))) };
-        let more = v3(a.num(99, w!("gust"), none), rl(if held { 1.0 } else { 0.0 }), rl(0.0));
-        let look = v3(a.num(99, w!("stiffness"), rl(0.3)), a.num(99, w!("friction"), rl(0.5)), a.num(99, w!("every"), rl(0.0)));
+        let mut more = v3(rl(-1.0), bool_num(held), bool_num(w!("soft").is(a.fname)));
+        let mut look = v3(rl(0.3), rl(0.5), rl(0.0));
+        a.set("gust stiffness friction every", &mut [To::Num(&mut more.x), To::Num(&mut look.x), To::Num(&mut look.y), To::Num(&mut look.z)]);
         if !(look.x >= rl(0.0) && look.x <= rl(1.0) && look.y >= rl(0.0) && look.z >= rl(0.0)) {
             a.fail(m!("cloth, soft: stiffness= is from 0 (silk, jelly) to 1 (canvas, rubber), friction= and every= from 0 on").fail(), ());
         }
         let (who, said) = self.ties(a, &[w!("part"), w!("to")]);
-        let mut j = fall::Joint::new(who, true, said, &[wind, more, look, V3::splat(rl(if w!("soft").is(a.fname) { 1.0 } else { 0.0 }))]);
+        let mut j = fall::Joint::new(who, true, said, &[wind, more, look]);
         j.pin = Some(pin);
         self.joints.put(j);
     }
@@ -2812,12 +2812,12 @@ impl Interp {
     #[inline(never)]
     fn sheet(&self, w: &mut Tumble, name: &str, m: &Mesh, j: &mut fall::Joint, way: &fall::Four) -> Result<(), Fail> {
         let sc = &self.scene;
-        let [.., look, solid] = *j.told.at(0);
+        let [_, more, look, _] = *j.told.at(0);
         let mut look = fall::thin(look);
         if look.z == rl(0.0) {
             look.z = m.area().sqrt() * 0.025;
         }
-        let solid = fall::thin(solid).x > rl(0.0);
+        let solid = fall::parts(more)[2] > 0.0;
         if solid && !is_watertight(m) {
             return Err(words!(m!("soft: takes a closed solid, not '"), name, '\''));
         }
@@ -2825,9 +2825,11 @@ impl Interp {
         let mut c = Cloth::new(m, look, solid, unit, way, sc.air);
         if c.is_none() && solid {
             // Long thin triangles, as those on the ends of a cylinder, give far too many points: new ones, all alike.
-            let fine = ops::remesh(m, look.z, &mut Vec::new())?;
+            let mut warn = Vec::new();
+            let fine = ops::remesh(m, look.z, &mut warn);
+            free!(warn);
             look.z *= 3.0;
-            c = Cloth::new(&fine, look, solid, unit, way, sc.air);
+            c = Cloth::new(&fine?, look, solid, unit, way, sc.air);
         }
         let Some(mut c) = c else {
             return Err(m!("cloth, soft: too many points: say every=, how far they are to be apart").fail());
@@ -2839,7 +2841,7 @@ impl Interp {
         let ps = if side == 6 {
             copied(&m.verts)
         } else if side < 6 {
-            one(ops::put(lo.lerp(hi, rl(0.5)), side % 3, rl(if side > 2 { -1e9 } else { 1e9 })))
+            one(ops::put(lo, side % 3, rl(if side > 2 { -1e9 } else { 1e9 })))
         } else {
             placements(pin).unwrap_or(Vec::new())
         };
@@ -4005,32 +4007,32 @@ impl Interp {
     fn versions(&mut self, a: &Args, call: &mut Expr, out: &mut BoxMesh, s: &mut Shapes, told: &mut String) -> Result<(), Fail> {
         let rest = self.version(call, usize::MAX)?;
         // Triangles, as how a face is cut into them may differ from shape to shape.
-        *out = rest.dup();
-        out.facets(&rest.even_mesh().1);
+        let (mut vs, mut ts) = rest.even_mesh();
+        free!(vs);
+        renew(&mut s.all, copied(&rest.verts));
+        replace_by(out, rest.dup());
+        out.facets(&ts);
         out.hold();
-        s.all = copied(&rest.verts);
+        free!(ts);
+        let mut bad = Ok(());
         for (k, (name, _, much)) in a.kw.iter().enumerate() {
-            let m = self.version(call, k)?;
+            let m = match self.version(call, k) {
+                Ok(m) => m,
+                Err(e) => { bad = Err(e); break; }
+            };
             let much = a.num_of(much, name, rl(0.0));
             s.much.put(much);
             put!(s.names, Sep, Quoted(name, false));
-            let mut far = rl(-1.0);
-            if m.faces == rest.faces && m.verts.len() == rest.verts.len() {
-                for (i, o) in out.verts.iter_mut().enumerate() {
-                    calm();
-                    let p = *m.verts.at(i);
-                    let d = p.sub(*s.all.at(i));
-                    s.all.put(p);
-                    far = fmax(far, d.len());
-                    *o = o.add(d.mul(much));
-                }
-            }
+            let far = s.far(&rest, &m, out, much);
+            let_go(m);
             put!(*told, ' ', *name, w!(" moves up to "), Fixed(far, 4));
             if far <= rl(0.0) {
-                return Err(words!(w!("morph: "), *name, if far == rl(0.0) { m!("=1 moves nothing") } else { m!("=1 makes other faces: shapes only move points, so cut, remesh() and set segs alike in all") }));
+                bad = Err(words!(w!("morph: "), *name, if far == rl(0.0) { m!("=1 moves nothing") } else { m!("=1 makes other faces: shapes only move points, so cut, remesh() and set segs alike in all") }));
+                break;
             }
         }
-        Ok(())
+        let_go(rest);
+        bad
     }
 
     /// What `call` gives with 1 for its keyword `k` and 0 for the others.
@@ -4056,14 +4058,7 @@ impl Interp {
     /// A key for the rest shape `m` with the skeleton `v`, and which of `binds` has its weights, or usize::MAX.
     #[inline(never)]
     fn rest_of(&self, m: &Mesh, v: &Value) -> (u64, usize) {
-        let mut key = rig::key(v, rig::mark(&m.verts, 0), false);
-        for f in &m.faces {
-            for i in f {
-                calm();
-                key = (key ^ *i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            }
-            key = key ^ (key >> 29);
-        }
+        let key = m.woven(rig::key(v, rig::mark(&m.verts, 0), false));
         let mut i = 0;
         while i < self.binds.len() && self.binds.at(i).key != key {
             i = i.up();

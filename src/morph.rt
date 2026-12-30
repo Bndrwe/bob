@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::at::cold::Span;
+use crate::at::cold::{At, Span};
 use crate::conv::Strict;
 use crate::math::*;
 use crate::mesh::*;
@@ -21,7 +21,40 @@ pub struct Shapes {
     pub much: Vec<Real>,
 }
 
+impl Shapes {
+    /// Adds the points of `m`, and `much` of their way from those of `rest` to `out`. Gives the longest way, or -1 if they have other faces.
+    #[inline(never)]
+    pub fn far(&mut self, rest: &Mesh, m: &Mesh, out: &mut Mesh, much: Real) -> Real {
+        if m.verts.len() != rest.verts.len() || m.woven(0) != rest.woven(0) {
+            return rl(-1.0);
+        }
+        let mut far = rl(0.0);
+        for (i, o) in out.verts.iter_mut().enumerate() {
+            calm();
+            let p = m.verts.at(i);
+            let d = p.sub(*rest.verts.at(i));
+            self.all.put(*p);
+            far = fmax(far, d.len());
+            *o = o.add(d.mul(much));
+        }
+        far
+    }
+}
+
 impl Mesh {
+    /// `key` mixed with the faces.
+    #[inline(never)]
+    pub fn woven(&self, mut key: u64) -> u64 {
+        for f in &self.faces {
+            for i in f {
+                calm();
+                key = (key ^ *i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            key = key ^ (key >> 29);
+        }
+        key
+    }
+
     /// The shapes, if the part still is a mix of them, bent by bind() or not.
     #[inline(never)]
     pub fn shapes(&self) -> Option<&Arc<Shapes>> {

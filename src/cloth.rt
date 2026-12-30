@@ -182,12 +182,9 @@ impl Cloth {
         }
         free!(vs, ts);
         let (_, tris) = mesh.tri_mesh();
-        let mut rest = Vec::new();
-        for p in &mesh.verts {
-            rest.put(Rest::still(*p));
-        }
+        let rest = stills(&mesh.verts);
         let mut c = Box::new(Cloth {
-            mesh, rest: Arc::new(rest), air, gap, rub: small(look.y), u, knots: Vec::new(), arms: Vec::new(), tris, ties: Vec::new(), hits: Vec::new(),
+            mesh, rest, air, gap, rub: small(look.y), u, knots: Vec::new(), arms: Vec::new(), tris, ties: Vec::new(), hits: Vec::new(),
             mass, load: mass, g: parts(fly[2])[2] / u, full, slow: I * 0.998, skip: 0, pins: Vec::new(), long: [O; 2], calm: O, back: false, path: Vec::new(),
         });
         let c1 = &mut *c;
@@ -382,23 +379,26 @@ impl Cloth {
         if let Some(k) = self.mesh.mat.kid() {
             // Its leaves go with the point that is nearest to each of theirs.
             let mut k = k.dup();
-            let mut rest = Vec::new();
+            let rest = stills(&k.verts);
             for p in k.verts.iter_mut() {
-                rest.put(Rest::still(*p));
-                let (mut least, mut by) = (rl(1e300), V3::zero());
-                for (a, b) in self.mesh.verts.iter().zip(&m.verts) {
-                    let d = a.sub(*p).len2();
-                    if d < least {
-                        (least, by) = (d, b.sub(*a));
-                    }
-                }
-                *p = p.add(by);
+                let i = crate::coat::nearest(&self.mesh.verts, *p).0;
+                *p = p.add_far(&m.verts.at(i).sub_far(self.mesh.verts.at(i)));
             }
-            bent(&mut k, Arc::new(rest));
+            bent(&mut k, rest);
             m.mat.wear(Arc::new(k));
         }
         bent(m, self.rest.clone());
     }
+}
+
+/// The points `ps`, which no bone moves.
+#[inline(never)]
+fn stills(ps: &Vec<V3>) -> Arc<Vec<Rest>> {
+    let mut out = Vec::new();
+    for p in ps {
+        out.put(Rest::still(*p));
+    }
+    Arc::new(out)
 }
 
 /// The patterns of `m` stay on it as on what bind() bends, from its points `rest`. For the GLB the pose is where its points are.

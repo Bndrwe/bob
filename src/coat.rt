@@ -22,7 +22,7 @@ pub fn unbend(m: &mut Mesh, b: &Bind) {
 
 /// Which of `looks` is most like `c`, and how far it is from that.
 #[inline(never)]
-fn nearest(looks: &Vec<V3>, c: V3) -> (usize, Real) {
+pub fn nearest(looks: &Vec<V3>, c: V3) -> (usize, Real) {
     let mut best = (0, rl(1e300));
     for (k, x) in looks.iter().enumerate() {
         let d = x.to(c);
