@@ -2580,11 +2580,12 @@ impl Interp {
     fn drop(&mut self, a: &Args) -> Result<(), Fail> {
         let [speed, spin] = [w!("speed"), w!("spin")].map(|w| a.vec3(99, w, V3::zero()));
         let (mut one, mut two) = (FALLS[2], FALLS[3]);
-        a.set("bounce friction gravity density mass floor", &mut [To::Num(&mut one.x), To::Num(&mut one.y), To::Num(&mut one.z), To::Num(&mut two.x), To::Num(&mut two.y), To::Num(&mut two.z)]);
+        let mut hollow = false;
+        a.set("bounce friction gravity density mass floor hollow", &mut [To::Num(&mut one.x), To::Num(&mut one.y), To::Num(&mut one.z), To::Num(&mut two.x), To::Num(&mut two.y), To::Num(&mut two.z), To::Flag(&mut hollow)]);
         if !(one.x <= rl(1.0) && fmin(fmin(one.x, one.y), fmin(one.z, two.y)) >= rl(0.0) && two.x > rl(0.0)) {
             return Err(m!("drop: takes bounce= 0 to 1, friction=, gravity= and mass= from 0 and density= above 0").fail());
         }
-        if a.boolean(99, w!("hollow"), false) {
+        if hollow {
             // Then it goes with what the script moves too.
             two.x = -two.x;
             self.shifts = true;

@@ -80,7 +80,7 @@ struct Body {
     hung: bool,
     /// Whether it is one of a rope.
     knot: bool,
-    /// If it is hollow its own number, and so for the one that has its triangles.
+    /// If it is hollow its own number, as for the one that has its triangles.
     real: usize,
     /// How fast the middle of the mass moves and how fast it turns, how far it did both in this step, and the momentum of the turning,
     /// which it keeps.
@@ -907,13 +907,20 @@ impl Tumble {
         self.floor = low(self.floor, small(lo.z));
         let moves = way.is_some();
         let Some(way) = way.filter(|w| falls(w) && self.movers.is_empty()) else {
+            // What is hollow falls too: its triangles are about its middle, as its corners are.
+            let a = self.body(name);
+            let by = thin(self.bodies.at(a).from);
             if moves {
                 let k = self.movers.len();
                 let b = self.bodies.at_mut(self.who.len().plus(k));
-                (b.free, b.touch) = (*self.poses.at(k.minus(1)), self.walls.len());
+                (b.free, b.touch, b.real) = (*self.poses.at(k.minus(1)), self.walls.len(), a);
                 b.size = small(lo.len() + hi.len());
+                self.bodies.at_mut(a).real = a;
             }
             let (mut vs, mut ts) = m.tri_mesh();
+            for p in vs.iter_mut() {
+                *p = p.sub_far(&by);
+            }
             for t in &ts {
                 let p = tri_points(&vs, t);
                 self.walls.put(lanes(&p));
@@ -1005,7 +1012,11 @@ impl Tumble {
             x.out[3] = p;
             *self.bodies.at_mut(a.plus(k)) = x;
         }
-        j.told = filled(n.up().times(3), [all(O); 4]);
+        j.told.clear();
+        for _ in 0..n.up().times(3) {
+            calm();
+            j.told.put([all(O); 4]);
+        }
         // Its shape for the first step.
         self.pull(j, I, 3);
     }
@@ -1369,16 +1380,6 @@ impl Tumble {
             unit(&mut t.n);
             t.j = up;
             self.meet(&mut t, reach, &mut got);
-            let (y, last) = (self.bodies.at(b), self.who.len());
-            if y.real < last {
-                // What it touches is the hollow part itself.
-                let to = y.out[3] - self.bodies.at(y.real).out[3];
-                for o in got.iter_mut() {
-                    calm();
-                    o.who[1] = y.real;
-                    o.arm[1] += to;
-                }
-            }
         }
         let first = new.len();
         for o in got.iter_mut() {
@@ -1400,7 +1401,7 @@ impl Tumble {
         let Body { out: [_, _, _, mut at], size, reach, real, .. } = *self.bodies.at(a);
         let y = self.bodies.at(b);
         // Of two hollow ones the smaller lies in the other.
-        if y.real == a || real.max(y.real) < b && size > y.size {
+        if y.real == a || real.max(y.real) < self.who.len() && size > self.bodies.at(y.real).size {
             return;
         }
         at -= y.out[3];
@@ -1443,7 +1444,7 @@ impl Tumble {
                 calm();
                 let y = self.bodies.at(b);
                 // The knots of a rope do not feel each other.
-                if len(&(at - y.out[3])) < far + y.size + y.reach && y.light > O && real.min(y.real) > last && !is(self.who.at(a), self.who.at(b)) {
+                if len(&(at - y.out[3])) < far + y.size + y.reach && y.light > O && real.min(y.real) >= last && !is(self.who.at(a), self.who.at(b)) {
                     self.work = self.work.up();
                     self.pair(a, b, self.walls.len().plus(b), &mut new);
                 }
@@ -1451,6 +1452,14 @@ impl Tumble {
             self.bodies.at_mut(a).touch = first;
         }
         let_go(near);
+        for t in new.iter_mut() {
+            calm();
+            let real = self.bodies.at(t.who[1]).real;
+            if real < last {
+                // What it touches is the hollow part itself.
+                t.who[1] = real;
+            }
+        }
         renew(&mut self.touches, new);
     }
 
@@ -1771,18 +1780,12 @@ impl Tumble {
         for k in 0..n {
             calm();
             let i = self.who.len().plus(k).up();
-            let a = self.body(self.owners.at(self.owners.len().minus(n).minus(1).plus(k)));
-            if a < i {
+            let a = self.bodies.at(i).real;
+            if a < self.who.len() {
                 // The inside of what is hollow is where that is.
-                let mut f = [all(O); 4];
-                basis(&mut f);
-                f[3] = self.bodies.at(i).from;
-                let b = self.bodies.at_mut(a);
-                b.has(&mut f);
-                b.real = a;
-                let (size, reach, slept) = (b.size, b.reach, b.slept);
+                let Body { out, reach, slept, .. } = *self.bodies.at(a);
                 let b = self.bodies.at_mut(i);
-                (b.out, b.size, b.reach, b.slept, b.real) = (f, size, reach, slept, a);
+                (b.out, b.reach, b.slept) = (out, reach, slept);
                 continue;
             }
             let b = self.bodies.at_mut(i);
