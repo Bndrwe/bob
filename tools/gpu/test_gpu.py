@@ -58,12 +58,12 @@ class Gpu(unittest.TestCase):
                                                 for x in range(w) for k in range(n))]) for y in range(h))
                     Path(d, name + ".png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", w, h, 8, kind, 0, 0, 0))
                                                        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-                self.match(f'''flag = load("flag.obj") | mat(texture="{d}/rgb.png", roughness_tex="{d}/grey.png")
-back = load("flag.obj") | move(1,1.5,0.4) | mat(texture="{d}/grey.png", roughness_tex="{d}/rgb.png")
+                self.match(f'''flag = load("flag.obj") | mat(texture="{d}/rgb.png", rough_tex="{d}/grey.png")
+back = load("flag.obj") | move(1,1.5,0.4) | mat(texture="{d}/grey.png", rough_tex="{d}/rgb.png")
 crate = box(0.6,0.6,0.6,at=(1.5,-0.2,0.3)) | mat(texture="{d}/rgb.png", bump_tex="{d}/grey.png", bump=2)
 world(hdri="sky24.hdr")
 camera((0.6,-4.4,1.6), (0.3,0,1), fov=38)
-''', 40)
+''', 38)
 
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
