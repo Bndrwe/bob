@@ -2584,6 +2584,11 @@ impl Interp {
         if !(one.x <= rl(1.0) && fmin(fmin(one.x, one.y), fmin(one.z, two.y)) >= rl(0.0) && two.x > rl(0.0)) {
             return Err(m!("drop: takes bounce= 0 to 1, friction=, gravity= and mass= from 0 and density= above 0").fail());
         }
+        if a.boolean(99, w!("hollow"), false) {
+            // Then it goes with what the script moves too.
+            two.x = -two.x;
+            self.shifts = true;
+        }
         self.loosen(a, &[speed, spin, one, two]);
         Ok(())
     }
@@ -2721,7 +2726,7 @@ impl Interp {
     /// Whether the part `name` is there and pushes.
     #[inline(never)]
     fn pushes(&self, name: &str) -> bool {
-        self.scene.shown(name) && self.way(name).is_some_and(|w| !fall::falls(w))
+        self.scene.shown(name) && self.way(name).is_some_and(|w| fall::holds(w))
     }
 
     /// Runs the script for each of `n` frames, or for one: puts in `poses` where the parts that push are in each. Gives what came of the
@@ -2781,13 +2786,15 @@ impl Interp {
             }
             let it = first.as_deref().unwrap_or(self);
             let sc = &it.scene;
-            let more = sc.parts.len().plus(joints.len().times(rig::MOST.up()));
+            // What is hollow has two.
+            let more = sc.parts.len().times(2).plus(joints.len().times(rig::MOST.up()));
             let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, more);
             w.clip = self.clip;
             (w.poses, w.frames) = (poses, frames);
             for pass in 0..count(2) {
                 for (name, m) in &sc.parts {
-                    if sc.shown(name) && it.pushes(name) == (pass > 0) {
+                    let way = it.way(name);
+                    if sc.shown(name) && if pass > 0 { it.pushes(name) } else { way.is_none_or(|w| fall::falls(w)) } {
                         // The last line that names it counts.
                         let mut links = 0;
                         for j in &joints {
@@ -2796,7 +2803,7 @@ impl Interp {
                                 links = links.max(j.links);
                             }
                         }
-                        w.add(name, m, it.way(name), links);
+                        w.add(name, m, way, links);
                     }
                 }
                 if pass == 0 {

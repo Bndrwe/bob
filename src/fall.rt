@@ -80,6 +80,8 @@ struct Body {
     hung: bool,
     /// Whether it is one of a rope.
     knot: bool,
+    /// If it is hollow its own number, and so for the one that has its triangles.
+    real: usize,
     /// How fast the middle of the mass moves and how fast it turns, how far it did both in this step, and the momentum of the turning,
     /// which it keeps.
     go: [Lane; 5],
@@ -427,6 +429,12 @@ pub fn falls(way: &Four) -> bool {
     parts(way[3])[1] >= O
 }
 
+/// And whether it pushes with all its triangles, as what is hollow does too.
+#[inline(never)]
+pub fn holds(way: &Four) -> bool {
+    parts(way[3])[0] < O
+}
+
 /// Puts in `out` how `a` is turned if `b` is that part later, and where its zero point is. Not if that has another shape or size.
 #[inline(never)]
 pub fn pose(a: &Mesh, b: Option<&Mesh>, out: &mut Vec<Four>) -> bool {
@@ -562,7 +570,7 @@ impl Body {
     fn new() -> Body {
         let o = all(O);
         let i = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]].map(|x| Lane::from_array(x));
-        Body { go: [o; 5], out: i, from: i[3], mid: i[3], easy: [o; 4], free: [o; 4], light: O, pts: [[0.0; 8]; MANY / 8 * 3], many: 3, skin: O, size: O, thin: O, g: O, bounce: O, rub: 1e30, reach: O, spot: o, calm: O, touch: 0, slept: true, idle: true, held: false, deep: false, driven: false, hung: false, knot: false }
+        Body { go: [o; 5], out: i, from: i[3], mid: i[3], easy: [o; 4], free: [o; 4], light: O, pts: [[0.0; 8]; MANY / 8 * 3], many: 3, skin: O, size: O, thin: O, g: O, bounce: O, rub: 1e30, reach: O, spot: o, calm: O, touch: 0, slept: true, idle: true, held: false, deep: false, driven: false, hung: false, knot: false, real: usize::MAX }
     }
 
     /// Makes of `d` its point farthest along it, without the skin.
@@ -644,7 +652,7 @@ impl Body {
         let vol = high(k, -k) / 120.0;
         let u = small(unit);
         let [dense, mass, _, _] = parts(way[3]);
-        self.light = I / if mass > O { mass } else { dense * u * u * u * vol };
+        self.light = I / if mass > O { mass } else { high(dense, -dense) * u * u * u * vol };
         // Its inertia.
         let i = &self.out;
         let sum = parts(c[0])[0] + parts(c[1])[1] + parts(c[2])[2];
@@ -898,7 +906,7 @@ impl Tumble {
         let (lo, hi) = m.bbox();
         self.floor = low(self.floor, small(lo.z));
         let moves = way.is_some();
-        let Some(way) = way.filter(|w| falls(w)) else {
+        let Some(way) = way.filter(|w| falls(w) && self.movers.is_empty()) else {
             if moves {
                 let k = self.movers.len();
                 let b = self.bodies.at_mut(self.who.len().plus(k));
@@ -1361,6 +1369,16 @@ impl Tumble {
             unit(&mut t.n);
             t.j = up;
             self.meet(&mut t, reach, &mut got);
+            let (y, last) = (self.bodies.at(b), self.who.len());
+            if y.real < last {
+                // What it touches is the hollow part itself.
+                let to = y.out[3] - self.bodies.at(y.real).out[3];
+                for o in got.iter_mut() {
+                    calm();
+                    o.who[1] = y.real;
+                    o.arm[1] += to;
+                }
+            }
         }
         let first = new.len();
         for o in got.iter_mut() {
@@ -1379,8 +1397,12 @@ impl Tumble {
     #[inline(never)]
     fn sweep(&mut self, a: usize, k: usize, near: &mut Vec<u32>, new: &mut Vec<Touch>) {
         let b = self.who.len().plus(k);
-        let Body { out: [_, _, _, mut at], size, reach, .. } = *self.bodies.at(a);
+        let Body { out: [_, _, _, mut at], size, reach, real, .. } = *self.bodies.at(a);
         let y = self.bodies.at(b);
+        // Of two hollow ones the smaller lies in the other.
+        if y.real == a || real.max(y.real) < b && size > y.size {
+            return;
+        }
         at -= y.out[3];
         // The grid is where it was modelled.
         unturn(&y.out, &mut at);
@@ -1406,7 +1428,7 @@ impl Tumble {
         let last = self.who.len();
         let mut near = Vec::new();
         for a in 0..last {
-            let Body { out: [_, _, _, at], size, reach, light, .. } = *self.bodies.at(a);
+            let Body { out: [_, _, _, at], size, reach, light, real, .. } = *self.bodies.at(a);
             if light == O {
                 continue;
             }
@@ -1421,7 +1443,7 @@ impl Tumble {
                 calm();
                 let y = self.bodies.at(b);
                 // The knots of a rope do not feel each other.
-                if len(&(at - y.out[3])) < far + y.size + y.reach && y.light > O && !is(self.who.at(a), self.who.at(b)) {
+                if len(&(at - y.out[3])) < far + y.size + y.reach && y.light > O && real.min(y.real) > last && !is(self.who.at(a), self.who.at(b)) {
                     self.work = self.work.up();
                     self.pair(a, b, self.walls.len().plus(b), &mut new);
                 }
@@ -1748,7 +1770,22 @@ impl Tumble {
         let first = f.to_usize().times(n);
         for k in 0..n {
             calm();
-            let b = self.bodies.at_mut(self.who.len().plus(k).up());
+            let i = self.who.len().plus(k).up();
+            let a = self.body(self.owners.at(self.owners.len().minus(n).minus(1).plus(k)));
+            if a < i {
+                // The inside of what is hollow is where that is.
+                let mut f = [all(O); 4];
+                basis(&mut f);
+                f[3] = self.bodies.at(i).from;
+                let b = self.bodies.at_mut(a);
+                b.has(&mut f);
+                b.real = a;
+                let (size, reach, slept) = (b.size, b.reach, b.slept);
+                let b = self.bodies.at_mut(i);
+                (b.out, b.size, b.reach, b.slept, b.real) = (f, size, reach, slept, a);
+                continue;
+            }
+            let b = self.bodies.at_mut(i);
             (b.go[2], b.go[3], b.idle) = (all(O), all(O), false);
             // Where it will be waits where others have the inverse of their inertia.
             b.out = b.free;
