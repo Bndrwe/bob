@@ -273,9 +273,16 @@ class StepExport(unittest.TestCase):
     def test_chamfered_cylinder_is_round(self):
         self.round("cyl(5,10) | bevel(all,1)", None, 5)
 
+    def test_a_pipe_is_round_on_both_sides_or_none(self):
+        """With one side round and the other in strips its wall would be much too thick."""
+        s, found = self.round("pipe(12,11.4,9,segs=16)", None)
+        self.assertEqual(found, [])
+        (solid,), = self.solids(s).values()
+        self.assertAlmostEqual(solid[0] / (16 / 2 * math.sin(math.tau / 16) * (144 - 11.4 ** 2) * 9), 1, places=6)
+
     def test_edges_too_close_to_an_arc(self):
         """An arc between two corners must not run over another edge: these stay strips."""
-        self.round("pipe(5,2.5,12,axis=x) | add((cyl(5,17.558,axis=y,at=(0,-8,0)) | rot(0,15,45)))", None, 2.5)
+        self.round("pipe(5,2.5,12,axis=x) | add((cyl(5,17.558,axis=y,at=(0,-8,0)) | rot(0,15,45)))", None)
         self.round("cone(12,6,10,axis=y) | cut(cyl(1.565,10,axis=x,at=(10,2,4),segs=12))", None)
 
     def test_prisms_stay_prisms(self):
