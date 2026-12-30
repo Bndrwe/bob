@@ -2692,43 +2692,14 @@ impl Interp {
     /// along the points, by the same bones that move it later.
     #[inline(never)]
     fn rope(&mut self, a: &Args) -> Result<Value, Fail> {
-        let link = a.kw(w!("link")).and_then(|v| to_mesh(v));
-        let d = link.as_ref().map_or(V3::splat(rl(0.02)), |m| {
-            let (lo, hi) = m.bbox();
-            hi.sub(lo)
-        });
-        let r = a.num(99, w!("r"), fmax(d.y, d.z) * 0.5);
-        let far = a.num(99, w!("every"), d.x);
-        let path = sag(&a.get(0, w!("points")).and_then(to_pts3).unwrap_or(Vec::new()), a.num(99, w!("length"), rl(0.0)));
-        let Some(path) = path.filter(|p| p.len > rl(0.0) && r > rl(0.0) && far > rl(0.0)) else {
+        let v = self.own("_rope", Some(a)).unwrap_or(Value::None);
+        let [m, rig, ps, l, r] = items(&v) else {
             return Err(m!("rope: takes two or more points, [(0, 0, 2), (0, 0, 1)], and r= and every= above 0").fail());
         };
-        let n = clamp_far(if link.is_some() { (path.len / far).round() } else { fmin(path.len / (r * 6.0) + 8.0, rl(40.0)) }, rl(1.0), rl(rig::MOST.f64())).to_usize();
-        let l = path.len / n.f64();
-        let mut ps = Vec::new();
-        for i in 0..n.up() {
-            calm();
-            ps.put(path.point(l * i.f64()));
-        }
-        // Straight along x, then bent.
-        let mut m = Mesh::new();
-        let (mut each, mut soft) = (36, rl(0.5));
-        if let Some(one) = &link {
-            for i in 0..n {
-                calm();
-                m.append(&one.transformed(&Mat::translate(v3(l * (i.f64() + 0.5), rl(0.0), rl(0.0))).mul(&Mat::rot_x(PI * 0.5 * (i % 2).f64()))));
-            }
-            (each, soft) = (one.verts.len(), rl(0.0));
-        } else {
-            let mut row = Vec::new();
-            for i in 0..n.times(3).up() {
-                calm();
-                row.put(v3(l * i.f64() / 3.0, rl(0.0), rl(0.0)));
-            }
-            m = tube(&row, r, 12, false);
-        }
-        m.hold();
-        rig::rope(&mut m, &ps, l, each, soft, self.line as u64);
+        let mut m = to_mesh(m).unwrap_or(Mesh::new());
+        let ps = to_pts3(ps).unwrap_or(Vec::new());
+        let (l, r, n) = (number(l), number(r), ps.len().minus(1));
+        rig::rope(&mut m, rig, &ps, l, rl(if a.kw(w!("link")).is_some() { 0.0 } else { 0.5 }), self.line as u64);
         self.shifts = self.shifts || self.timed;
         self.timed = true;
         let (who, said) = self.ties(a, &[w!("points"), w!("on"), w!("to")]);
@@ -2866,7 +2837,9 @@ impl Interp {
             // A rope: the knots of one name.
             let ps = w.knots(k, t);
             if ps.len() > 1 {
-                rig::lay(c, &ps);
+                if let Some(b) = c.mat.bind().cloned() {
+                    rig::lay(c, b.key, b.rest.clone(), &b.rig, &ps);
+                }
                 continue;
             }
             if c.pivot.is_none() {
@@ -3482,22 +3455,8 @@ impl Interp {
         for (w, x) in [("_n", n), ("_s", a.num(99, w!("style"), rl(1.0))), ("_L", size)] {
             self.vars.put((st(w), Value::Num(x)));
         }
-        // The script's own functions stay out of it.
-        std::mem::swap(&mut self.funcs, &mut self.moves);
-        self.defs = [self.defs[1], self.defs[0]];
-        self.moving = true;
-        let keep = std::mem::replace(&mut self.keep, false);
-        if self.funcs.is_empty() {
-            let mut p = self.parsed("cycle", 4, &Vec::new())?;
-            self.run(&p)?;
-            free!(p);
-        }
-        let v = self.eval_text(&cat!('_', name, w!("()")), usize::MAX);
-        self.moving = false;
-        self.keep = keep;
         self.timed = true;
-        std::mem::swap(&mut self.funcs, &mut self.moves);
-        self.defs = [self.defs[1], self.defs[0]];
+        let v = self.own(&cat!('_', name), None);
         self.vars.truncate(mark);
         let v = v?;
         // Standing on the spot, the ground moves.
@@ -3519,6 +3478,32 @@ impl Interp {
         }
         self.scene.speed = stride * rate;
         Ok(())
+    }
+
+    /// What the function `name` of Bob's own gives for the arguments `a`. The script's own functions stay out of it.
+    #[inline(never)]
+    fn own(&mut self, name: &str, a: Option<&Args>) -> Result<Value, Fail> {
+        std::mem::swap(&mut self.funcs, &mut self.moves);
+        self.defs = [self.defs[1], self.defs[0]];
+        self.moving = true;
+        let keep = std::mem::replace(&mut self.keep, false);
+        if self.funcs.is_empty() {
+            let mut p = self.parsed("cycle", 4, &Vec::new())?;
+            self.run(&p)?;
+            free!(p);
+        }
+        let v = match a {
+            Some(a) => {
+                let i = self.funcs.iter().take_while(|f| !is(&f.name, name)).count();
+                self.call_user(i, a)
+            }
+            None => self.eval_text(&cat!(name, w!("()")), usize::MAX),
+        };
+        self.moving = false;
+        self.keep = keep;
+        std::mem::swap(&mut self.funcs, &mut self.moves);
+        self.defs = [self.defs[1], self.defs[0]];
+        v
     }
 
     /// jiggle(pose, bones, ...): the pose, with those bones swinging after it. The statements that led
@@ -6529,26 +6514,6 @@ fn place(mut m: BoxMesh, a: &Args) -> Result<BoxMesh, Fail> {
         }
     }
     Ok(m)
-}
-
-/// The path along the points `ps`, or along which a rope hangs between two that is `len` long, or straight if it is too short.
-#[inline(never)]
-fn sag(ps: &Vec<V3>, len: Real) -> Option<anim::Path> {
-    let mut out = anim::Path::new(ps);
-    let (mut lo, mut hi) = (rl(0.0), len);
-    for _ in 0..if ps.len() == 2 { 30 } else { 0 } {
-        // A parabola so deep.
-        let deep = (lo + hi) * 0.5;
-        let mut c = Vec::new();
-        for i in 0..33 {
-            calm();
-            let x = rl(i.f64() / 32.0);
-            c.put(ps.at(0).lerp(*ps.at(1), x).sub(v3(rl(0.0), rl(0.0), deep * x * (1.0 - x) * 4.0)));
-        }
-        out = anim::Path::new(&c);
-        if out.as_ref().is_some_and(|p| p.len < len) { lo = deep } else { hi = deep }
-    }
-    out
 }
 
 /// What `bob spec TOPIC` prints: the core for no topic, the section headed `@TOPIC` for a
