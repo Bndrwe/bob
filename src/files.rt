@@ -876,7 +876,7 @@ impl<'a> Fill<'a> {
         self.ids[1] = a;
         if self.meet(s) == 1 {
             let e = if self.wall(s).is_some() { s } else { self.of(TWIN, s) };
-            let Some(w) = self.wall(e).copied() else { return 0 };
+            let Some(w) = self.wall(e) else { return 0 };
             let e = self.of(TWIN, e);
             let n = if self.wall(e).is_some() { &w.up } else { self.normal(e) };
             let (p, c) = (self.corner(s), n.dot_far(&w.up));
@@ -885,11 +885,9 @@ impl<'a> Fill<'a> {
             // The mesh goes round that way.
             let up = n.mul_far(w.off(p).cross_far(&self.way(s)).dot_far(&w.up) * c).norm();
             let mid = w.at.add_far(&w.up.mul_far(z));
-            if c.abs() > rl(1.0 - 1e-10) {
-                self.about(mid, up, up, "CIRCLE", r, rl(0.0));
-            } else {
-                self.about(mid, up, w.up, "ELLIPSE", r / c.abs(), r);
-            }
+            let (to, long) = (w.up, r / c.abs());
+            let (word, r) = if c.abs() > rl(1.0 - 1e-10) { ("CIRCLE", rl(0.0)) } else { ("ELLIPSE", r) };
+            self.about(mid, up, to, word, long, r);
             return self.put(ARC, 0);
         }
         self.at = self.corner(t).sub_far(self.corner(s)).norm();
@@ -982,12 +980,11 @@ impl<'a> Fill<'a> {
             self.open(i);
             let mut word = "T";
             let k = if let Some(w) = self.wall(s) {
-                let w = *w;
                 if self.at.dot_far(&self.corner(s).sub_far(&w.at)) < rl(0.0) {
                     word = "F";
                 }
-                let k = -w.k.atan();
-                self.about(w.at, w.up.neg(), perp(w.up), if k == rl(0.0) { "CYLINDRICAL_SURFACE" } else { "CONICAL_SURFACE" }, w.r, k)
+                let (at, up, r, k) = (w.at, w.up, w.r, -w.k.atan());
+                self.about(at, up.neg(), perp(up), if k == rl(0.0) { "CYLINDRICAL_SURFACE" } else { "CONICAL_SURFACE" }, r, k)
             } else {
                 self.put(PLANE, k)
             };
