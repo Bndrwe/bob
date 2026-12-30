@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bob_import  # noqa: E402
@@ -21,6 +22,79 @@ light("point", at=(0,-2,5), power=80)
 camera((9,-12,10),(1,0,5), fov=45)
 render(size=(720,480), ground=false)
 """
+
+
+class BakeDevice(unittest.TestCase):
+    """Which device bakes. The card is a stand-in, so that this runs on any machine."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.scene = bpy.context.scene
+
+    def prefs(self, kinds, chosen="NONE"):
+        class Device:
+            def __init__(self, kind, use):
+                self.name, self.type, self.use = "Test " + kind, kind, use
+
+        class Prefs:
+            compute_device_type = chosen
+            devices = {k: [Device(k, chosen != "NONE"), Device("CPU", True)] for k in kinds}
+
+            def get_devices_for_type(self, kind):
+                return self.devices.get(kind, [])
+
+        prefs = Prefs()
+        context = mock.Mock()
+        context.preferences.addons.get.return_value.preferences = prefs
+        fake = mock.patch.object(bob_import, "bpy", mock.Mock(context=context))
+        with fake:
+            name, undo = bob_import.pick_gpu()
+        return prefs, name, undo
+
+    def test_takes_a_card_and_puts_the_settings_back(self):
+        prefs, name, undo = self.prefs(["CUDA"])
+        self.assertEqual(name, "Test CUDA")
+        self.assertEqual(prefs.compute_device_type, "CUDA")
+        self.assertEqual([d.use for d in prefs.devices["CUDA"]], [True, False])
+        undo()
+        self.assertEqual(prefs.compute_device_type, "NONE")
+        self.assertEqual([d.use for d in prefs.devices["CUDA"]], [False, True])
+
+    def test_keeps_the_chosen_kind(self):
+        prefs, name, _ = self.prefs(["OPTIX", "HIP"], "HIP")
+        self.assertEqual((name, prefs.compute_device_type), ("Test HIP", "HIP"))
+
+    def test_no_card(self):
+        prefs, name, _ = self.prefs([])
+        self.assertEqual((name, prefs.compute_device_type), ("", "NONE"))
+
+    def test_a_card_that_fails_leaves_it_to_the_cpu(self):
+        cycles, seen = mock.Mock(device="GPU"), []
+
+        def bake(**_):
+            seen.append(cycles.device)
+            if cycles.device == "GPU":
+                raise RuntimeError("out of memory")
+
+        fake = mock.Mock()
+        fake.context.scene.cycles = cycles
+        fake.ops.object.bake = bake
+        with mock.patch.object(bob_import, "bpy", fake):
+            bob_import.bake_one(type="ROUGHNESS")
+            bob_import.bake_one(type="NORMAL")
+        self.assertEqual(seen, ["GPU", "CPU", "CPU"])
+
+    def test_the_scene_is_as_before(self):
+        world = bpy.data.worlds.new("sky")
+        mesh = bpy.data.meshes.new("m")
+        shown, hidden = (bpy.data.objects.new(n, mesh) for n in ("shown", "hidden"))
+        for ob in (shown, hidden):
+            self.scene.collection.objects.link(ob)
+        hidden.hide_render = True
+        self.scene.world, self.scene.cycles.samples, engine = world, 77, self.scene.render.engine
+        self.assertEqual(bob_import.bake_maps([shown, hidden], 64), 0)
+        self.assertEqual((shown.hide_render, hidden.hide_render), (False, True))
+        self.assertEqual((self.scene.world, self.scene.cycles.samples, self.scene.render.engine), (world, 77, engine))
 
 
 class BlenderOrigins(unittest.TestCase):
