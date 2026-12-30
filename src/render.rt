@@ -5087,20 +5087,83 @@ impl Made {
         let est = tris_of(parts);
         b.tris.reserve(est.minus(b.tris.len()));
         b.attrs.reserve(est.minus(b.attrs.len()));
-        for (i, m) in parts.iter().enumerate() {
+        let mut i = 0;
+        while i < parts.len() {
             calm();
-            if (*self.keys.at(i) & 1) as usize == pass {
-                self.add(m, film, sc, rs, unit, lo, hi);
-                while self.own.len() < self.mats.len() {
+            // Several at a time, as long as they are small: until they are joined they take room twice.
+            let (mut some, mut n) = (Vec::new(), 0usize);
+            while let Some(m) = parts.get(i.plus(some.len())) {
+                calm();
+                let one = (*self.keys.at(i.plus(some.len())) & 1) as usize == pass;
+                let k = if one { m.faces.len() } else { 0 };
+                if n > 0 && n.plus(k) > 1 << 21 {
+                    break;
+                }
+                n = n.plus(k);
+                some.put(if one { Some(*m) } else { None });
+            }
+            let threads = if n > 1 << 12 { rs.threads.min(some.len()) } else { 1 };
+            if threads > 1 {
+                let out = Mutex::new(some.iter().map(|_| None).collect());
+                among_all(threads, &Share::Add(&some, film, sc, unit, &out));
+                for one in out.into_inner() {
                     calm();
-                    self.own.put(i as u64);
+                    if let Some((made, a, b)) = one {
+                        self.join(made);
+                        (*lo, *hi) = (lo.min(a), hi.max(b));
+                    }
+                    self.owns(i);
+                    i = i.up();
+                }
+            } else {
+                for m in some {
+                    calm();
+                    if let Some(m) = m {
+                        self.add(m, film, sc, rs, unit, lo, hi);
+                    }
+                    self.owns(i);
+                    i = i.up();
                 }
             }
         }
     }
 
+    /// Notes that the last materials are those of part `i`.
+    fn owns(&mut self, i: usize) {
+        while self.own.len() < self.mats.len() {
+            calm();
+            self.own.put(i as u64);
+        }
+    }
+
+    /// Adds a part that was made on its own.
+    #[inline(never)]
+    fn join(&mut self, made: Box<Made>) {
+        let mut made = made;
+        let (mats, edges) = (self.mats.len().u32_in(), (self.edges.len() / 3).u32_in());
+        for a in made.bvh.attrs.iter_mut() {
+            calm();
+            a.mat = a.mat.plus(mats);
+            a.edge = if a.edge == u32::MAX { a.edge } else { a.edge.plus(edges) };
+        }
+        for m in made.mats.iter_mut() {
+            calm();
+            if let Some(f) = m.fur() {
+                let mut f = (**f).clone();
+                f.first = if f.first == u32::MAX { f.first } else { f.first.plus(edges) };
+                m.set_fur(f);
+            }
+        }
+        self.bvh.tris.append(&mut made.bvh.tris);
+        self.bvh.attrs.append(&mut made.bvh.attrs);
+        self.edges.append(&mut made.edges);
+        self.mats.append(&mut made.mats);
+        self.tex.append(&mut made.tex);
+        self.like.append(&mut made.like);
+    }
+
     /// Adds the part `m`.
-    #[inline(always)]
+    #[inline(never)]
     fn add(&mut self, m: &Mesh, film: bool, sc: &Scene, rs: &RenderSettings, unit: Real, lo: &mut V3, hi: &mut V3) {
         let Made { bvh, mats, tex, edges, like, .. } = self;
         let Bvh { tris, attrs, .. } = bvh;
@@ -5742,6 +5805,8 @@ type Half<'a> = Mutex<(&'a mut [Bin], usize, (Bin, Bin), Vec<Node>)>;
 enum Share<'a, 'b> {
     Rows(&'a Work<'a>, usize, usize, &'a Mutex<Rows>),
     Split(&'a [Half<'b>; 2], usize, usize, usize),
+    /// Parts, whether for a film, their scene and its unit, and what is made of each with its box.
+    Add(&'a Vec<Option<&'b Mesh>>, bool, &'a Scene, Real, &'a Mutex<Vec<Option<(Box<Made>, V3, V3)>>>),
 }
 
 #[inline(never)]
@@ -5765,6 +5830,14 @@ fn among_all(threads: usize, all: &Share) {
                 let mut job = job.lock();
                 let (from, at) = (job.1, job.2);
                 job.3 = split(&mut *job.0, from, deep, at, most, fork);
+            }
+            Share::Add(parts, film, sc, unit, out) => {
+                let Some(m) = parts.get(i) else { return false };
+                if let Some(m) = m {
+                    let (mut made, mut lo, mut hi) = (Box::new(Made::new()), V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
+                    made.add(m, film, sc, &sc.render, unit, &mut lo, &mut hi);
+                    *out.lock().at_mut(i) = Some((made, lo, hi));
+                }
             }
         }
         true
