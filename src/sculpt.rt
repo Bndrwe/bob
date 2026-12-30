@@ -72,9 +72,9 @@ impl Clay {
         while k < self.n {
             let (b, s) = (*at::At::at(&self.s, k.plus(3)), at::At::at(&self.s, k.plus(self.n).plus(3)).x);
             let d = b.sub(a);
-            // Where the path jumps, as from eye to eye, nothing is between.
+            // Where it starts anew, as at the other eye, nothing is between.
             let l = d.len2();
-            let t = if l > s * s * 2.5 { rl(1.0) } else { clamp(p.sub(a).dot(d) / fmax(l, rl(1e-300)), rl(0.0), rl(1.0)) };
+            let t = if k == 0 || at::At::at(&self.s, k.plus(self.n).plus(3)).y == rl(0.0) { rl(1.0) } else { clamp(p.sub(a).dot(d) / fmax(l, rl(1e-300)), rl(0.0), rl(1.0)) };
             let q = r + (s - r) * t;
             let x = p.sub(b.sub(d.mul(1.0 - t))).len() / q;
             if x < out.x { out = v3(x, t + k.f64(), q); }
@@ -97,9 +97,16 @@ impl Clay {
         a
     }
 
-    /// Takes the path to the nearest points of the surface. Gives how far the nearest of them was from it.
+    /// Whether the path starts anew at its point k: the other side of a mirror that is not near.
     #[inline(never)]
-    fn stick(&mut self) -> Real {
+    fn starts(&mut self, k: usize) -> bool {
+        k == 0 || k >= self.n || self.at(1, k).y == rl(0.0)
+    }
+
+    /// Takes the path to the surface, by the ways to the nearest points, evened out along it: on a rough surface those
+    /// go to any side. Gives how far the nearest of them was from it.
+    #[inline(never)]
+    fn stick(&mut self, times: usize) -> Real {
         let mut on = filled(self.n, V3::splat(rl(1e100)));
         for t in &self.m.1 {
             let [a, b, c] = tri_points(&self.m.0, t);
@@ -116,22 +123,20 @@ impl Clay {
         }
         let mut least = rl(1e100);
         for k in 0..self.n {
-            let p = self.at(0, k);
-            least = fmin_far(least, p.to(*on.at(k)));
-            *p = *on.at(k);
+            let d = on.at_mut(k);
+            d.go(self.at(0, k), rl(-1.0));
+            least = fmin_far(least, d.dot_far(d).sqrt());
         }
-        free!(on);
-        // On a rough surface they lie unevenly.
-        for i in 0..self.n.times(4) {
+        for i in 0..self.n.times(times) {
             let k = i % self.n.max(1);
-            let (p, r) = (*self.at(0, k), self.at(1, 0).y);
-            if k > 0 && k.up() < self.n {
-                let mut d = *self.at(0, k.minus(1));
-                d.go(self.at(0, k.up()), rl(1.0));
-                d.go(&p, rl(-2.0));
-                if d.dot_far(&d) < r * r { self.at(0, k).go(&d, rl(0.25)); }
+            if !self.starts(k) && !self.starts(k.up()) {
+                let mut d = on.at(k.minus(1)).add_far(on.at(k.up()));
+                d.go(on.at(k), rl(-2.0));
+                on.at_mut(k).go(&d, rl(0.25));
             }
         }
+        for k in 0..self.n { self.at(0, k).go(on.at(k), rl(1.0)); }
+        free!(on);
         least
     }
 
@@ -269,7 +274,16 @@ impl Clay {
         // corner, whether only along the surface, and the longest edge.
         let [V3 { x: up, y: own, z: pinch }, V3 { x: flat, y: hard, z: sharp }, V3 { x: soft, y: slide, z: fine }] = [*self.s.at(0), *self.s.at(1), *self.s.at(2)];
         let V3 { y: big, z: steps, .. } = *self.at(1, 0);
-        let mut off = -self.stick();
+        let mut off = -self.stick(30);
+        self.stick(8);
+        self.stick(0);
+        // Through the middle of a body no way is the nearest.
+        for k in 0..self.n {
+            if !self.starts(k) {
+                let l = self.at(0, k.minus(1)).to(*self.at(0, k));
+                if l > big * 4.0 { off = fmin_far(off, l * -0.5); }
+            }
+        }
         let mut left = steps;
         loop {
             self.lo = *self.at(0, 0);

@@ -3796,7 +3796,7 @@ impl Interp {
         }
         if n == 0 || n < items(&v).len() || m.faces.is_empty() {
             self.err_at = None;
-            return Err(words!(m!("sculpt: stroke "), n.up(), m!(" is not (brush, point or [points], radius, height), or for pull (dx, dy, dz) as the height; brushes: draw clay dig crease ridge pinch pull inflate flatten fill smooth; mirror=x, y or z")));
+            return Err(words!(m!("sculpt: stroke "), n.up(), if items(&v).is_empty() { m!(" or a later one ") } else { m!(" ") }, m!("is not (brush, point or [points], radius, height), or for pull (dx, dy, dz) as the height; brushes: draw clay dig crease ridge pinch pull inflate flatten fill smooth; mirror=x, y or z")));
         }
         let mut c = Clay::new(if keep { m.tri_mesh() } else { m.even_mesh() });
         let mut round = if c.crossed(false).is_none() { 0 } else { 4 };

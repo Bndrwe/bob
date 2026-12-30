@@ -84,6 +84,11 @@ for s in ['("draw",(0.6,-0.6,0.4),0.3,0.1)', '("crease",[(0,-1,0.2),(0.6,-0.7,0.
 p = part(B + 'sculpt([("pull",(0,0,0.95),0.3,(0,0,0.5))], mirror=z)')
 check(1.4 < p["bbox_max"][2] < 1.52 and abs(p["bbox_min"][2] + p["bbox_max"][2]) < 0.02, ("z", p))
 
+# A path between two points runs on along the surface, also where the straight way is deep inside it.
+p = [part(B + 'sculpt([("ridge",[(-0.97,0,%s),(0.97,0,%s)],0.12,0.06)])' % (z, z)) for z in (0.12, 0)]
+check(p[0]["bbox_max"][2] > 1.04 and not p[0]["warnings"], ("gaps", p[0]))
+check(len(p[1]["warnings"]) == 1 and "stroke 1 is off the surface" in p[1]["warnings"][0], ("through the middle", p[1]))
+
 # Edges stay sharp and faces flat away from the stroke; a box corner can be sculpted.
 p = part('a = box(1) | sculpt([("dig",(0,0,0.5),0.2,0.05)])')
 check(p["bbox_max"] == [0.5, 0.5, 0.5] and 0.99 < p["volume"] < 1, p)
@@ -103,6 +108,7 @@ check("skins" in g and "JOINTS_0" in g["meshes"][0]["primitives"][0]["attributes
 # What is wrong is named by its number, and what missed too.
 for s, want in [('[("draw",(0,0,1),0.3),("blob",(0,0,1),0.3)]', "stroke 2 "), ('[("draw",(0,0,1))]', "stroke 1 "), ("[]", "stroke 1 "),
                 ('[("draw",(0,0,1),0)]', "stroke 1 "), ('[("pull",(0,0,1),0.3,0.2)]', "stroke 1 "), ("5", "stroke 1 "),
+                ('[("draw",(0,0,1),0.3),("draw",(0,0,1),0.3,[0.1,0.2])]', "stroke 2 "), ('[("draw",(0,0,1),0.3),("pull",(0,0,1),0.3)]', "stroke 2 "),
                 ('[("draw",(0,0,1),0.3)], mirror=w', "mirror="), ('[("draw",(0,0,1),0.3)], miror=x', "miror")]:
     r = run("a = sphere(1) | sculpt(%s)" % s)
     check(not r["ok"] and want in r["error"], (s, r))
