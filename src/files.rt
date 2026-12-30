@@ -508,14 +508,13 @@ impl<'a> Fill<'a> {
 // ------------------------------------------------------------------ round sides
 
 /// A cylinder: the middle of one end, the way from there to the other, the radius, how far the middle of a
-/// strip is from the axis, of 1 (below 0 for a hole), and how long it was.
+/// strip is from the axis, of 1 (below 0 for a hole).
 #[derive(Clone, Copy)]
 struct Wall {
     at: V3,
     up: V3,
     r: Real,
     flat: Real,
-    long: Real,
 }
 
 /// How far two of the points are apart.
@@ -554,7 +553,7 @@ impl<'a> Fill<'a> {
     /// The round side that the face with side `s` is on.
     #[inline(never)]
     fn wall(&self, s: usize) -> Option<&Wall> {
-        self.walls.get(self.part_of(s))
+        self.walls.get(self.part_of(s)).filter(|w| w.r > rl(0.0))
     }
 
     /// Which that is.
@@ -664,10 +663,7 @@ impl<'a> Fill<'a> {
                 p = q;
             }
         }
-        let (gap, z) = (w.beside(&p), p.sub_far(&w.at).dot_far(&w.up));
-        if z < -self.tol || z > w.long + self.tol {
-            return false;
-        }
+        let gap = w.beside(&p);
         let (f, o) = (self.of(FLAT, s), after(e));
         let (a, b) = (self.touches(e, f), self.touches(o, f));
         if a == b {
@@ -684,20 +680,29 @@ impl<'a> Fill<'a> {
         self.corner(s).add_far(&self.way(s).mul_far(rl(0.5)))
     }
 
-    /// Whether the start of edge `e` is between edge `s` and an arc over it: the cosine of the angle in which
-    /// it sees the edge is less than `least`.
+    /// Whether the start of edge `e` is between edge `s` and an arc over it: the way over it is not much
+    /// longer than the edge.
     #[inline(never)]
-    fn crowds(&self, e: usize, s: usize, least: Real) -> bool {
-        let p = self.corner(e);
-        let (a, b) = (self.corner(s).sub_far(p), self.corner(after(s)).sub_far(p));
-        a.dot_far(&b) < (a.dot_far(&a) * b.dot_far(&b)).sqrt() * least
+    fn crowds(&self, e: usize, s: usize, far: Real) -> bool {
+        let (p, a, b) = (self.start(e), self.start(s), self.start(after(s)));
+        let ps = &self.sh.pos;
+        let (x, y, long) = (apart(ps, p, a), apart(ps, p, b), apart(ps, a, b));
+        (x + y - long) * (x + y + long) < x * y * far
     }
 
-    /// The round face with side `s` goes back to strips.
+    /// The round side that the face with side `s` is on goes back to strips, and with it the other one of a
+    /// pipe: with one of them round a thin wall would be much too thick or too thin.
     #[inline(never)]
     fn fails(&mut self, s: usize) {
-        self.set(STRIP, self.of(FLAT, s), self.walls.len());
-        self.work = 1;
+        if let Some(w) = self.wall(s) {
+            let at = w.at;
+            for w in &mut self.walls {
+                if w.at.to(at) == rl(0.0) {
+                    w.r = rl(0.0);
+                }
+            }
+            self.work = 1;
+        }
     }
 
     /// The box of the first `n` corners of the triangle of side `s`, from there on.
@@ -725,7 +730,7 @@ impl<'a> Fill<'a> {
             let r = apart(ps, i, i.plus(2));
             let flat = apart(ps, i, i.plus(3)) / r;
             if flat > rl(0.9537) {
-                self.walls.put(Wall { at: ps.at(i).mul_far(self.size), up: ps.at(i.plus(1)).sub_far(ps.at(i)).norm(), r: r * self.size, flat: if k % 2 == 0 { flat } else { -flat }, long: apart(ps, i, i.plus(1)) * self.size });
+                self.walls.put(Wall { at: ps.at(i).mul_far(self.size), up: ps.at(i.plus(1)).sub_far(ps.at(i)).norm(), r: r * self.size, flat: if k % 2 == 0 { flat } else { -flat } });
             }
         }
         // What each group is a strip of, all its corners asked.
@@ -759,7 +764,7 @@ impl<'a> Fill<'a> {
         while self.work > 0 {
             self.work = 0;
             for s in 0..ns {
-                if self.part_of(s) == none {
+                if self.wall(s).is_none() {
                     self.set(STRIP, self.of(LEAVE, s), none);
                 }
                 let v = self.start(s);
@@ -804,7 +809,7 @@ impl<'a> Fill<'a> {
                     let Some(w) = self.wall(s) else { continue };
                     // A slanted edge goes off its line along the surface, by up to three times as far as it is inside.
                     let far = if self.rim(s) { w.beside(&self.mid(s)) / self.way(s).len() } else { rl(0.0) };
-                    let far = far * far * 72.0 - 1.0;
+                    let far = far * far * 144.0;
                     let most = w.sag() * 3.0 + self.tol;
                     let (lo, hi) = self.around(s, 3);
                     grid.candidates(lo, hi, most, &mut near);
