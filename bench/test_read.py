@@ -181,6 +181,17 @@ class Read(unittest.TestCase):
             run.wait()
         self.assertEqual(run.returncode, 0, out)
 
+    def test_a_guess_at_a_file_is_no_need(self):
+        # Until a.obj is there a is not what it will be, so what a later line asks for may never be used.
+        (self.dir / "a.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n")
+        one = f'a = load("{self.dir}/a.obj") | mat("clay", normal_tex="n.png")\n'
+        for more in ('b = box(1) if a else load("none.obj")\n', 'n = bbox(a)[1][0]\nb = box(1) if n == 1 else load("none.obj")\n'):
+            run = self.bob("eval", "--json", "-", script=one + more)
+            self.check(json.loads(run.stdout)["parts"]["b"], (-.5, -.5, -.5), (.5, .5, .5), 1, 1)
+        # A mistake before a file that is not there is still said first.
+        run = self.bob("eval", "-", script=one + 'c = boxx(1)\nd = load("none.obj")\n')
+        self.assertIn("line 2 col 5: ", run.stderr)
+
     def test_3mf(self):
         inner = f'<model><resources><object id="1" name="in &lt;&amp;&gt;">{MESH}</object></resources></model>'
         parts = self.inspect("a.3mf", three_mf(

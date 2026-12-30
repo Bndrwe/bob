@@ -2430,8 +2430,10 @@ impl Interp {
         };
         let at = self.err_at.take();
         if !self.missing_assets.is_empty() {
-            // The script runs again once its files are there. Until then the rest of it says which those are.
-            return Ok(Value::None);
+            // The script runs again once its files are there. Until then the rest of it says which those are, but behind
+            // this mark that is a guess (see `fetch`).
+            self.missing_assets.put((String::new(), usize::MAX));
+            return Ok(mesh_val(Mesh::new()));
         }
         match at {
             Some(p) => Err(words!(p, w!(": "), msg)),

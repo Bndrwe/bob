@@ -554,11 +554,12 @@ fn keep(files: &mut Vec<Box<read::Loaded>>, wanted: Option<&Vec<(String, usize)>
 }
 
 /// Reads the files that are `wanted` and not there, several at a time: pictures, with what is `Loaded::how` for them, or if there
-/// are `lines` meshes, with the line of the script. Gives the first error by their order.
+/// are `lines` meshes, with the line of the script. Gives the first error by their order. What is behind the mark that `stmt_value`
+/// puts may not be needed, and so may be missing.
 #[unconfined]
 #[inline(never)]
 fn fetch(wanted: &Vec<(String, usize)>, files: &mut Vec<Box<read::Loaded>>, threads: usize, lines: bool) -> Result<(), Fail> {
-    let all = Mutex::new((files, usize::MAX, Ok(())));
+    let all = Mutex::new((files, wanted.iter().position(|w| w.1 == usize::MAX).unwrap_or(usize::MAX), Ok(())));
     among_all((if threads > 0 { threads } else { cores() }).min(wanted.len()), &Share::Fetch(wanted, lines, &all));
     all.into_inner().2
 }
