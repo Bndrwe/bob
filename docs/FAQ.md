@@ -157,7 +157,7 @@ flag = plane(1.2,0.8,t=0) | rot(90,0,0) | move(2.6,0,2) | cloth(pole, wind=(6,2,
   (`"z"` is its upper one, `"-x"` that at the lowest x), a point or a list of points. `pin="z" if t<1 else 0` lets it go.
 - `stiffness=` goes from 0, silk, to 1, canvas. `wind=` is in m/s; `gust=` makes it uneven, in the same way each time.
 - It lies on fixed, pushed and loose parts and holds loose ones up. It passes through itself.
-- It has about 40 by 40 points; `every=` says how far they are apart. Three seconds take one to ten seconds to work out.
+- It has about 40 by 40 points; `every=` says how far they are apart (finer ones stretch more). Three seconds take one to ten seconds to work out.
 - In a GLB it is a mesh with one morph target for each frame, as skins allow too few bones for it: some 40 KB a frame.
 - `bob eval` gives a line for each: `cloth cover: hits table (0.2 s), 1681 points, 0 held, stretched by 4.5 % (at most 6.1 %), lies still`.
 

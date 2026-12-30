@@ -1,11 +1,10 @@
-// What cloth() makes of a flat part: a sheet of points that keep their distances.
+// What cloth() makes of a flat part, a sheet of points that keep their distances, and soft() of a solid: a skin with struts through it that keeps its volume.
 //
 // The solver is that of fall.rt, whose passes these points go along with: thirty short steps in each of its own, and in each of them
 // every distance is put right once ("small steps", Macklin 2019). So it needs no more passes the finer it is, and what is soft (the way across the
 // threads, folds) is so by the same amount at any length of a step. What it touches is looked up once a step, a triangle at a time, as for all else
 // that falls.
 
-use std::simd::num::SimdFloat;
 use std::sync::Arc;
 
 use crate::at::{At, AtMut};

@@ -160,7 +160,7 @@ class Held(unittest.TestCase):
             (FLAG % "pin=(3,0,0), ", "is where it is to be held"),
             (FLAG % 'pin="left", ', "pin= takes x, -x"),
             ("s = plane(1,1,t=0) | cloth(every=0.001)\n", "too many points"),
-            ("s = plane(1,1,t=0) | cloth(stiffness=2)\n", "takes stiffness= from 0 (silk) to 1 (canvas)"),
+            ("s = plane(1,1,t=0) | cloth(stiffness=2)\n", "stiffness= is from 0 (silk, jelly) to 1 (canvas, rubber)"),
             ("s = plane(1,1,t=0) | cloth(nobody)\n", "is 'nobody'"),
             (FLAG % "" + "r = rope([(0,0,3),(0,0,1.5)], s)\n", "nothing can hold on to a rope or cloth"),
         ):
