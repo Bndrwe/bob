@@ -389,25 +389,6 @@ pub fn alike(a: &Value, b: &Value) -> bool {
     match (a, b) { (Value::Rig(a), Value::Rig(b)) => is(&a.names, &b.names), _ => false }
 }
 
-/// Binds `m`, a rope or chain along x, to the bones of `rig`, each `l` long, and lays those along the points `ps`. Each has as many
-/// vertices, with smooth curves of the second degree as weights if `soft` is 0.5, so that a tube bends without a kink.
-#[inline(never)]
-pub fn rope(m: &mut Mesh, rig: &Value, ps: &Vec<V3>, l: Real, soft: Real, key: u64) {
-    let last = ps.len().minus(2);
-    let each = (m.verts.len() / last.up().max(1)).max(1);
-    let mut rest = Vec::new();
-    for (i, p) in m.verts.iter().enumerate() {
-        calm();
-        let k = (i / each).min(last);
-        let f = p.x / l - k.f64();
-        let (a, b) = ((1.0 - f) * (1.0 - f) * soft, f * f * soft);
-        rest.put(Rest { p: *p, n: V3::zero(), own: (0, rl(0.0)), hot: false, s: Share { b: [k, k.saturating_sub(1), k.up().min(last), 0].map(|k| k as u8), w: [1.0 - a - b, a, b, rl(0.0)] } });
-    }
-    m.hold();
-    m.drape(Some(Arc::new(Bind { key, rest: Arc::new(rest), rig: rig.clone(), mark: 0 })));
-    lay(m, ps);
-}
-
 /// Lays the bones of `m`, each the child of the one before, from each of the points `ps` to the next, and bends `m` so.
 #[inline(never)]
 pub fn lay(m: &mut Mesh, ps: &Vec<V3>) {
@@ -577,6 +558,23 @@ mod heat {
         let mut v = filled(m.verts.len(), Rest { p: V3::zero(), n: V3::zero(), own: (0, rl(0.0)), hot: false, s: NONE });
         // Normals, the enclosed volume (to tell inside out meshes) and, for each corner of a face,
         // the next vertex around it: on a closed mesh, each vertex's neighbours, once each.
+        // The row of bones that rope() makes along x: each has as many vertices, for a tube with smooth curves of the second degree, so that
+        // it bends without a kink.
+        let rope = crate::text::starts(&rig.names, "rope.0 ");
+        if rope || crate::text::starts(&rig.names, "link.0 ") {
+            let last = rig.bones.len().minus(1);
+            let each = (v.len() / rig.bones.len().max(1)).max(1);
+            let soft = rl(if rope { 0.5 } else { 0.0 });
+            for (i, r) in v.iter_mut().enumerate() {
+                calm();
+                r.p = *m.verts.at(i);
+                let k = (i / each).min(last);
+                let f = r.p.x / rig.get(0).tail.x - k.f64();
+                let (a, b) = ((1.0 - f) * (1.0 - f) * soft, f * f * soft);
+                r.s = Share { b: [k, k.saturating_sub(1), k.up().min(last), 0].map(|k| k as u8), w: [1.0 - a - b, a, b, rl(0.0)] };
+            }
+            return v;
+        }
         let mut near = lists(v.len());
         let mut vol = rl(0.0);
         for f in &m.faces {

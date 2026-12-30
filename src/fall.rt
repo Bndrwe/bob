@@ -1160,7 +1160,10 @@ impl Tumble {
     #[inline(never)]
     fn owner(&self, id: usize) -> usize {
         let n = self.owners.len();
-        if id < self.walls.len() { self.ends.iter().position(|x| id < *x).unwrap_or(n) } else { n.plus(id.minus(self.walls.len())) }
+        if id < self.walls.len() { self.ends.iter().position(|x| id < *x).unwrap_or(n) } else {
+            // For all knots of a rope the first.
+            n.plus(self.body(self.who.at(id.minus(self.walls.len()))))
+        }
     }
 
     /// About what body `i` turns best: its pin, or its middle.
