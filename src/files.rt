@@ -572,8 +572,11 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn fits(&self, s: usize, w: &Wall) -> bool {
         let (p, n) = (self.corner(s), self.normal(s));
-        let n = n.sub(w.up.mul(n.dot(w.up)));
-        ((w.off(p).dot(n) / n.len()).abs() - w.flat * w.wide(p)).abs() < self.tol && w.gap(p) < self.tol
+        let c = n.dot(w.up);
+        let n = n.sub(w.up.mul(c));
+        let l = n.len();
+        let d = w.off(p).dot(n) / l;
+        (d.abs() - w.flat * w.wide(p)).abs() < self.tol && w.gap(p) < self.tol && (c * d + w.flat * w.k * l * d.abs()).abs() < self.tol
     }
 
     /// How the faces on both sides of `s` meet: 0 in a line, 1 in a circle or an ellipse, 2 in neither.
