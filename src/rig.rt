@@ -389,25 +389,26 @@ pub fn alike(a: &Value, b: &Value) -> bool {
     match (a, b) { (Value::Rig(a), Value::Rig(b)) => is(&a.names, &b.names), _ => false }
 }
 
-/// Binds `m`, a rope or chain along x, to a row of bones, each `l` long, and lays those along the points `ps`, with smooth curves of the
-/// second degree as weights, so that it bends without a kink. With `each` every so many vertices go with one bone.
+/// Binds `m`, a rope or chain along x, to a row of bones, each `l` long, and lays those along the points `ps`. Every `each` vertices are
+/// for the next bone, with smooth curves of the second degree as weights if `soft` is 0.5, so that a tube bends without a kink.
 #[inline(never)]
-pub fn rope(m: &mut Mesh, ps: &Vec<V3>, l: Real, each: usize, key: u64) {
+pub fn rope(m: &mut Mesh, ps: &Vec<V3>, l: Real, each: usize, soft: Real, key: u64) {
     let mut r = Rig { names: String::new(), like: 0, bones: Vec::new() };
     let last = ps.len().minus(2);
+    let mut at = V3::zero();
     for i in 0..last.up() {
         calm();
         put!(r.names, 'k', i, ' ');
-        let x = l * i.f64();
-        r.set(i, v3(x, rl(0.0), rl(0.0)), v3(x + l, rl(0.0), rl(0.0)), i.wrapping_sub(1));
+        let to = at.add(v3(l, rl(0.0), rl(0.0)));
+        r.set(i, at, to, i.wrapping_sub(1));
+        at = to;
     }
-    let mut rest = room(m.verts.len());
+    let mut rest = Vec::new();
     for (i, p) in m.verts.iter().enumerate() {
         calm();
-        let u = if each > 0 { rl((i / each).f64()) } else { p.x / l };
-        let k = u.to_usize().min(last);
-        let (f, s) = (u - k.f64(), rl(if each > 0 { 0.0 } else { 0.5 }));
-        let (a, b) = ((1.0 - f) * (1.0 - f) * s, f * f * s);
+        let k = (i / each.max(1)).min(last);
+        let f = rl((i / 12).f64() / 3.0 - k.f64());
+        let (a, b) = ((1.0 - f) * (1.0 - f) * soft, f * f * soft);
         rest.put(Rest { p: *p, n: V3::zero(), own: (0, rl(0.0)), hot: false, s: Share { b: [k, k.saturating_sub(1), k.up().min(last), 0].map(|k| k as u8), w: [1.0 - a - b, a, b, rl(0.0)] } });
     }
     m.drape(Some(Arc::new(Bind { key, rest: Arc::new(rest), rig: Value::Rig(Box::new(r)), mark: 0 })));

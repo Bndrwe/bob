@@ -288,10 +288,28 @@ fn less(a: Lane, b: Lane, k: Small) -> Lane {
 }
 
 /// `k` along each axis.
-#[inline(always)]
+#[inline(never)]
 fn basis(k: Small) -> Four {
     let k = bare(k);
     [[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0], [0.0; 4]].map(Lane::from_array)
+}
+
+/// Adds `k` of `b` to `a`.
+#[inline(never)]
+fn add(a: &mut Four, b: &Four, k: Small) {
+    for (x, y) in rows(a).iter_mut().zip(b.iter()) {
+        calm();
+        *x = mad(*x, *y, k);
+    }
+}
+
+/// Makes of all columns of `to` what `m` makes of them.
+#[inline(never)]
+fn then(m: &Four, to: &mut Four) {
+    for c in rows(to) {
+        calm();
+        turn(m, c);
+    }
 }
 
 /// Whether `v` is not all 0.
@@ -962,22 +980,21 @@ impl Tumble {
         // It weighs a hundredth of what hangs on it, or more: what is lighter would tremble.
         let mut most = I * 1e30;
         for i in 0..count(2) {
-            calm();
             let k = i.times(n);
             *j.off.at_mut(i) = self.bodies.at(a.plus(k)).from;
             let b = self.bodies.at_mut(j.knot(k));
             b.hung = true;
-            if b.light > O {
-                most = low(most, b.light * 100.0 * small(rl(n.f64())));
-            }
+            most = low(most, if b.light > O { b.light * 100.0 * small(rl(n.f64())) } else { most });
         }
+        j.told.clear();
         for k in 0..n.up() {
             calm();
             let b = self.bodies.at_mut(a.plus(k));
             // What it is tied to moves it.
-            b.light = if j.knot(k) == a.plus(k) { low(b.light, most) } else { O };
+            b.light = low(b.light, if j.knot(k) == a.plus(k) { most } else { O });
+            j.told.put([all(O); 4]);
+            j.told.put([all(O); 4]);
         }
-        j.told = filled(n.times(2), [all(O); 4]);
     }
 
     /// Makes of each knot of the rope `j` what it hits with: half of the links to its neighbours.
@@ -1025,80 +1042,79 @@ impl Tumble {
                 (f[0], f[1]) = (d, all(far));
             }
         }
-        // All links at once. `w` says how fast each push moves the end of the links so far, and `u` how fast it goes without one. A link
-        // that turns pulls another way at the end of this part: that counts now, else a rope with something heavy on it would tremble
-        // more and more.
+        // All links at once. The columns of `w` say how fast each push moves the end of the links so far, and how fast it goes without one,
+        // those of `to` the same of the next knot. A link that turns pulls another way at the end of this part: that counts now, else a rope
+        // with something heavy on it would tremble more and more.
         let right = if pass < 3 { I / h * 0.2 } else { O };
         let own = self.bodies.at(a.up()).light;
         let (turns, keeps) = if pass == 0 { (h * 0.6 / j.far, O) } else { (O, I) };
-        let (mut w, mut to) = ([all(O); 4], [all(O); 4]);
-        let mut u = self.yields(j, 0, &mut w);
+        let mut w = [all(O); 4];
+        let mut to = w;
+        self.yields(j, 0, &mut w);
         for k in 0..n {
             calm();
-            let v = self.yields(j, k.up(), &mut to);
-            let t = j.told.at_mut(k.times(2));
-            let c = low(high(parts(t[2])[0], O) * turns, I / own * 1e4);
+            self.yields(j, k.up(), &mut to);
+            let [n, gap, pull, _] = *j.told.at(k.times(2));
+            let c = low(high(parts(pull)[0], O) * turns, I / own * 1e4);
             let mut m = basis(I);
-            for i in 0..3 {
-                w[i] += to[i];
-                m[i] = mad(m[i], w[i], c);
-            }
+            let mut p = w;
+            add(&mut p, &to, I);
+            add(&mut m, &p, c);
             inverse(&mut m);
-            let (mut p, mut q) = (t[0], t[0]);
-            turn(&m, &mut p);
-            turn(&w, &mut q);
-            q = p * all(I / high(dot(p, q), own * 1e-5));
-            for i in 0..3 {
-                m[i] = mad(m[i] * all(c), q, parts(p)[i]);
-            }
-            u = v - u;
-            turn(&m, &mut u);
-            u += q * t[1] * all(right);
-            let t = j.told.at_mut(k.times(2).up());
-            *t = to;
-            t[3] = u;
-            turn(&to, &mut u);
-            u = v - u;
-            for i in 0..3 {
-                turn(&m, &mut t[i]);
-                w[i] = t[i];
-                turn(&to, &mut w[i]);
-                w[i] = to[i] - w[i];
-            }
+            let (mut x, mut y) = (n, n);
+            turn(&m, &mut x);
+            turn(&p, &mut y);
+            y = x * all(I / high(dot(x, y), own * 1e-5));
+            p = [all(O); 4];
+            add(&mut p, &m, c);
+            gather(&mut p, &x, &y);
+            // How hard the link pulls for each push of the next one, and without one.
+            m = to;
+            m[3] -= w[3];
+            then(&p, &mut m);
+            m[3] += y * gap * all(right);
+            *j.told.at_mut(k.times(2).up()) = m;
+            w = to;
+            then(&to, &mut m);
+            add(&mut w, &m, -I);
         }
         let mut f = all(O);
         for k in (0..n).rev() {
             calm();
             let t = j.told.at(k.times(2).up());
-            bend(t, &mut f);
-            f += t[3];
+            let x = t[3];
+            turn(t, &mut f);
+            f += x;
             let t = j.told.at_mut(k.times(2));
-            t[2] = all(dot(f, t[0]) + parts(t[2])[0] * keeps);
+            t[2] = all(dot(f, t[0])) + t[2] * all(keeps);
             for i in 0..count(2) {
-                calm();
-                let k = k.plus(i);
-                let p = self.bodies.at(a.plus(k)).out[3];
-                let b = self.bodies.at_mut(j.knot(k));
-                let arm = p - b.out[3];
-                b.push(&arm, &f, false, false);
+                let (o, arm) = self.grip(j, k.plus(i));
+                self.bodies.at_mut(o).push(&arm, &f, false, false);
                 f = -f;
             }
         }
     }
 
-    /// How fast knot `i` of the rope `j` goes, and in `m` how fast a push along each axis moves it.
+    /// The body that has knot `i` of the rope `j`, and where the knot is from its middle.
     #[inline(never)]
-    fn yields(&self, j: &Joint, i: usize, m: &mut Four) -> Lane {
-        let b = self.bodies.at(j.knot(i));
-        let arm = self.bodies.at(j.who[0].plus(i)).out[3] - b.out[3];
+    fn grip(&self, j: &Joint, i: usize) -> (usize, Lane) {
+        let o = j.knot(i);
+        (o, self.bodies.at(j.who[0].plus(i)).out[3] - self.bodies.at(o).out[3])
+    }
+
+    /// How fast a push along each axis moves knot `i` of the rope `j`, and how fast it goes.
+    #[inline(never)]
+    fn yields(&self, j: &Joint, i: usize, m: &mut Four) {
+        let (o, arm) = self.grip(j, i);
+        let b = self.bodies.at(o);
         *m = basis(I);
-        for i in 0..3 {
-            let e = m[i];
-            let mut c = cross(arm, e);
+        for e in rows(m) {
+            calm();
+            let mut c = cross(arm, *e);
             turn(&b.easy, &mut c);
-            m[i] = e * all(b.light) + cross(c, arm);
+            *e = *e * all(b.light) + cross(c, arm);
         }
-        b.pace(&arm)
+        m[3] = b.pace(&arm);
     }
 
     /// Finds what `j` joins, and makes of what it was told what is used here.

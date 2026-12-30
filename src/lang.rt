@@ -2712,11 +2712,13 @@ impl Interp {
         }
         // Straight along x, then bent.
         let mut m = Mesh::new();
+        let (mut each, mut soft) = (36, rl(0.5));
         if let Some(one) = &link {
             for i in 0..n {
                 calm();
                 m.append(&one.transformed(&Mat::translate(v3(l * (i.f64() + 0.5), rl(0.0), rl(0.0))).mul(&Mat::rot_x(PI * 0.5 * (i % 2).f64()))));
             }
+            (each, soft) = (one.verts.len(), rl(0.0));
         } else {
             let mut row = Vec::new();
             for i in 0..n.times(3).up() {
@@ -2726,7 +2728,7 @@ impl Interp {
             m = tube(&row, r, 12, false);
         }
         m.hold();
-        rig::rope(&mut m, &ps, l, link.map_or(0, |m| m.verts.len()), self.line as u64);
+        rig::rope(&mut m, &ps, l, each, soft, self.line as u64);
         self.shifts = self.shifts || self.timed;
         self.timed = true;
         let (who, said) = self.ties(a, &[w!("points"), w!("on"), w!("to")]);
@@ -6529,29 +6531,22 @@ fn place(mut m: BoxMesh, a: &Args) -> Result<BoxMesh, Fail> {
     Ok(m)
 }
 
-/// The path along the points `ps`, or along which a rope hangs between two that is `len` long: a catenary, or straight if it is too short.
+/// The path along the points `ps`, or along which a rope hangs between two that is `len` long, or straight if it is too short.
 #[inline(never)]
 fn sag(ps: &Vec<V3>, len: Real) -> Option<anim::Path> {
-    if ps.len() != 2 {
-        return anim::Path::new(ps);
-    }
-    let (a, d) = (*ps.at(0), ps.at(1).sub(*ps.at(0)));
-    // Straight up and down it has a little width.
-    let wide = fmax(v3(d.x, d.y, rl(0.0)).len(), len * 0.01);
-    let (mut lo, mut hi) = (rl(0.0), rl(20.0));
-    let mut out = None;
-    for _ in 0..40 {
-        // Half its width in units of its least radius.
-        let k = (lo + hi) * 0.5;
-        let cosh = |x: Real| by(&|| (x.exp() + (-x).exp()) * 0.5);
+    let mut out = anim::Path::new(ps);
+    let (mut lo, mut hi) = (rl(0.0), len);
+    for _ in 0..if ps.len() == 2 { 30 } else { 0 } {
+        // A parabola so deep.
+        let deep = (lo + hi) * 0.5;
         let mut c = Vec::new();
-        for i in 0..count(33) {
+        for i in 0..33 {
             calm();
             let x = rl(i.f64() / 32.0);
-            c.put(a.add(d.mul(x)).add(v3(rl(0.0), rl(0.0), (cosh((x * 2.0 - 1.0) * k) - cosh(k)) / (k * 2.0) * wide)));
+            c.put(ps.at(0).lerp(*ps.at(1), x).sub(v3(rl(0.0), rl(0.0), deep * x * (1.0 - x) * 4.0)));
         }
         out = anim::Path::new(&c);
-        if out.as_ref().is_some_and(|p| p.len < len) { lo = k } else { hi = k }
+        if out.as_ref().is_some_and(|p| p.len < len) { lo = deep } else { hi = deep }
     }
     out
 }
