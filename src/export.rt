@@ -1004,7 +1004,10 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(nodes, '}');
             put!(meshes, if mi > 0 { p!("]},") } else { p!("") }, p!("{\"name\":"), Quoted(name, false));
             if let Some(s) = shapes {
-                put!(meshes, t!(",\"extras\":{\"targetNames\":["), s.names, t!("]},\"weights\":["), Jfs(&s.much), ']');
+                if !s.names.is_empty() {
+                    put!(meshes, t!(",\"extras\":{\"targetNames\":["), s.names, w!("]}"));
+                }
+                put!(meshes, t!(",\"weights\":["), Jfs(&s.much), ']');
             }
             put!(meshes, p!(",\"primitives\":["));
             mi = mi.plus(1);

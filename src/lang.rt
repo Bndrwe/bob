@@ -2800,7 +2800,7 @@ impl Interp {
         let more = v3(a.num(99, w!("gust"), none), rl(if held { 1.0 } else { 0.0 }), rl(0.0));
         let look = v3(a.num(99, w!("stiffness"), rl(0.3)), a.num(99, w!("friction"), rl(0.5)), a.num(99, w!("every"), rl(0.0)));
         if !(look.x >= rl(0.0) && look.x <= rl(1.0) && look.y >= rl(0.0) && look.z >= rl(0.0)) {
-            let _ = a.fail(m!("cloth, soft: stiffness= is from 0 (silk, jelly) to 1 (canvas, rubber), friction= and every= from 0 on").fail(), 0);
+            a.fail(m!("cloth, soft: stiffness= is from 0 (silk, jelly) to 1 (canvas, rubber), friction= and every= from 0 on").fail(), ());
         }
         let (who, said) = self.ties(a, &[w!("part"), w!("to")]);
         let mut j = fall::Joint::new(who, true, said, &[wind, more, look, V3::splat(rl(if w!("soft").is(a.fname) { 1.0 } else { 0.0 }))]);
@@ -3983,46 +3983,34 @@ impl Interp {
     /// of the way to the one with 1 for it.
     #[inline(never)]
     fn morph(&mut self, a: &mut Args) -> Result<Value, Fail> {
-        let (mut rest, mut out) = (Mesh::new(), Mesh::new());
+        a.used.set(!0);
+        let mut out = Mesh::new();
         let mut s = Shapes { names: String::new(), all: Vec::new(), much: Vec::new() };
-        let mut told = String::new();
-        self.versions(a, &mut rest, &mut out, &mut s, &mut told)?;
+        let f = a.word(0, w!("f"), "");
+        let mut told = cat!(w!("morph "), &f, ':');
+        let mut kw = Vec::new();
+        for x in &a.kw {
+            kw.push((st(x.0), "", Expr::Num(rl(0.0))));
+        }
+        let mut call = Expr::Call(Box::new((f, Vec::new(), kw)), self.spot, Cell::new(0));
+        self.versions(a, &mut call, &mut out, &mut s, &mut told)?;
         once(&mut self.scene.log, told);
         out.drape(None);
         out.shape(s);
         Ok(mesh_val(out))
     }
 
-    /// The part at `rest`, as `f` made it, and all versions of it as `s`, mixed in `out`.
+    /// All versions of the part that `call` makes as `s`, mixed in `out`.
     #[inline(never)]
-    fn versions(&mut self, a: &mut Args, rest: &mut BoxMesh, out: &mut BoxMesh, s: &mut Shapes, told: &mut String) -> Result<(), Fail> {
-        a.used.set(!0);
-        let mut at = self.spot;
-        for k in 0..a.kw.len().up() {
-            let f = a.word(0, w!("f"), "");
-            let mut kw = Vec::new();
-            for (i, x) in a.kw.iter().enumerate() {
-                kw.push((st(x.0), "", Expr::Num(rl((i.up() == k) as u32 as f64))));
-            }
-            if kw.is_empty() || f.is_empty() {
-                return Err(no_morph());
-            }
-            // Each version has a place of its own in the script, to be kept for the next frame.
-            at.1 = at.1.plus(1 << 16);
-            let v = self.eval(&Expr::Call(Box::new((f, Vec::new(), kw)), at, Cell::new(0)));
-            self.err_at = self.err_at.filter(|p| p.1 < 1 << 16);
-            let Some(m) = to_mesh(&v?) else { return Err(no_morph()) };
-            if k == 0 {
-                // Triangles, as how a face is cut into them may differ from shape to shape.
-                *out = m.dup();
-                out.facets(&m.even_mesh().1);
-                out.hold();
-                *rest = m;
-                s.all = copied(&rest.verts);
-                put!(*told, w!("morph "), a.word(0, w!("f"), ""), ':');
-                continue;
-            }
-            let (name, _, much) = a.kw.at(k.minus(1));
+    fn versions(&mut self, a: &Args, call: &mut Expr, out: &mut BoxMesh, s: &mut Shapes, told: &mut String) -> Result<(), Fail> {
+        let rest = self.version(call, usize::MAX)?;
+        // Triangles, as how a face is cut into them may differ from shape to shape.
+        *out = rest.dup();
+        out.facets(&rest.even_mesh().1);
+        out.hold();
+        s.all = copied(&rest.verts);
+        for (k, (name, _, much)) in a.kw.iter().enumerate() {
+            let m = self.version(call, k)?;
             let much = a.num_of(much, name, rl(0.0));
             s.much.put(much);
             put!(s.names, Sep, Quoted(name, false));
@@ -4037,12 +4025,32 @@ impl Interp {
                     *o = o.add(d.mul(much));
                 }
             }
+            put!(*told, ' ', *name, w!(" moves up to "), Fixed(far, 4));
             if far <= rl(0.0) {
                 return Err(words!(w!("morph: "), *name, if far == rl(0.0) { m!("=1 moves nothing") } else { m!("=1 makes other faces: shapes only move points, so cut, remesh() and set segs alike in all") }));
             }
-            put!(*told, ' ', *name, w!(" moves up to "), Fixed(far, 4));
         }
         Ok(())
+    }
+
+    /// What `call` gives with 1 for its keyword `k` and 0 for the others.
+    #[inline(never)]
+    fn version(&mut self, call: &mut Expr, k: usize) -> Result<BoxMesh, Fail> {
+        if let Expr::Call(it, at, _) = &mut *call {
+            // Each version has a place of its own in the script, to be kept for the next frame.
+            at.1 = at.1.plus(1 << 16);
+            for (i, x) in it.2.iter_mut().enumerate() {
+                x.2 = Expr::Num(bool_num(i == k));
+            }
+            if !it.0.is_empty() && !it.2.is_empty() {
+                let v = self.eval(call);
+                self.err_at = self.err_at.filter(|p| p.1 < 1 << 16);
+                if let Some(m) = to_mesh(&v?) {
+                    return Ok(m);
+                }
+            }
+        }
+        Err(m!("morph: takes a function that makes the part and how much of each shape: def _face(blink=0) = ..., face = morph(_face, blink=0.5)").fail())
     }
 
     /// A key for the rest shape `m` with the skeleton `v`, and which of `binds` has its weights, or usize::MAX.
@@ -4924,11 +4932,6 @@ fn word(v: &Value) -> &str {
     match v { Value::Str(s) | Value::Sym(s) => s.as_str(), _ => "" }
 }
 
-#[inline(never)]
-fn no_morph() -> Fail {
-    m!("morph: takes a function that makes the part and how much of each shape: def _face(blink=0) = ..., face = morph(_face, blink=0.5)").fail()
-}
-
 /// Adds the bone (name, head, tail, parent) to a skeleton or, with `other`, the `x_r` across from an
 /// `x_l`, which a bone listed later may replace. A head that is no point is the parent's tail.
 fn grow(r: &mut Rig, x: &[Value], size: Real, other: bool) -> Result<(), Fail> {
@@ -5674,7 +5677,7 @@ fn binop(op: u8, mut a: Value, mut b: Value) -> Result<Value, Fail> {
 }
 
 #[inline(never)]
-fn bool_num(b: bool) -> Real {
+pub fn bool_num(b: bool) -> Real {
     if b {
         rl(1.0)
     } else {
