@@ -1069,8 +1069,9 @@ fn convexity_in(m: &Mesh, f: &Vec<u32>, n: V3) -> (bool, bool) {
     (true, collinear)
 }
 
+/// A point as a file has it. Rounding to f32 keeps the order, so the corners of a box may be rounded.
 #[inline(never)]
-fn stl_point(p: V3) -> V3 {
+pub fn stl_point(p: V3) -> V3 {
     let round = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
     v3(round(p.x), round(p.y), round(p.z))
 }

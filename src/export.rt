@@ -1305,13 +1305,6 @@ fn shares(t: &Take, src: &[u32], data: &mut Data) {
     data.table(at, n, "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
 }
 
-/// A corner of a box as a file has it. Rounding to f32 keeps the order, so the f64 extremes are rounded.
-#[inline(never)]
-fn stored(p: V3) -> V3 {
-    let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
-    v3(f(p.x), f(p.y), f(p.z))
-}
-
 /// The binary part of a GLB as it is written, and its `n` buffer views and accessors: each has one of its own.
 #[derive(Drop)]
 struct Data {
@@ -1338,7 +1331,7 @@ impl Data {
     fn points(&mut self, ps: &Vec<V3>, ns: &Vec<V3>, from: V3) -> usize {
         let (lo, hi) = extent(ps);
         let (a, b) = (yup(lo.sub(from)), yup(hi.sub(from)));
-        let mut last = cat!(",\"type\":\"VEC3\"", p!(",\"min\":"), &stored(a.min(b)), p!(",\"max\":"), &stored(a.max(b)));
+        let mut last = cat!(",\"type\":\"VEC3\"", p!(",\"min\":"), &stl_point(a.min(b)), p!(",\"max\":"), &stl_point(a.max(b)));
         let first = self.n;
         for (ps, from) in [(ps, from), (ns, V3::zero())] {
             if !ps.is_empty() {
