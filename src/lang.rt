@@ -1572,11 +1572,14 @@ impl Args<'_> {
         Ok(())
     }
     /// Notes the error `e`, unless there was one before, and gives `x`.
-    #[inline(never)]
     fn fail<T>(&self, e: Fail, x: T) -> T {
+        self.blame(e);
+        x
+    }
+    #[inline(never)]
+    fn blame(&self, e: Fail) {
         let old = self.bad.take();
         self.bad.set(Some(old.unwrap_or(e)));
-        x
     }
     #[inline(never)]
     fn num(&self, i: usize, name: Word, dflt: Real) -> Real {

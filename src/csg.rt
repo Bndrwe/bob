@@ -2192,9 +2192,19 @@ fn bridge_pick(ring2: &Vec<(Real, Real)>, hp: (Real, Real), loops2: &Vec<Vec<(Re
     usize::MAX
 }
 
+/// The points of a loop in the plane across `n`.
+#[inline(never)]
+fn flat(l: &Vec<V3>, n: V3) -> Vec<(Real, Real)> {
+    let mut o = room(l.len());
+    for p in l {
+        o.put(proj2(*p, n));
+    }
+    o
+}
+
 /// Makes `ring` into ring[..=pick], `hole` from hv around back to hv, ring[pick..].
 #[inline(never)]
-fn splice<T: Copy>(ring: &mut Vec<T>, pick: usize, hole: &Vec<T>, hv: usize) {
+fn splice(ring: &mut Vec<V3>, pick: usize, hole: &Vec<V3>, hv: usize) {
     let more = hole.len().plus(2);
     for t in 0..more {
         ring.put(*ring.at(pick));
@@ -2235,13 +2245,11 @@ pub fn triangulate_loops(mut loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<V
     let mut loops2: Vec<Vec<(Real, Real)>> = Vec::new();
     let mut boxes: Vec<(V3, V3)> = room(loops3.len());
     for l in &loops3 {
-        let mut flat = room(l.len());
+        let flat = flat(l, n);
         let mut bx = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
-        for p in l {
-            let q = proj2(*p, n);
+        for q in &flat {
             let r = v3(q.0, q.1, rl(0.0));
             bx = (bx.0.min(r), bx.1.max(r));
-            flat.put(q);
         }
         loops2.put(flat);
         boxes.put(bx);
@@ -2278,7 +2286,7 @@ pub fn triangulate_loops(mut loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<V
             break;
         }
         let mut ring3: Vec<V3> = copied(loops3.at(*o));
-        let mut ring2: Vec<(Real, Real)> = copied(loops2.at(*o));
+        let mut ring2 = flat(&ring3, n);
         let mut hs: Vec<usize> = Vec::new();
         for h in &holes {
             if *assigned.at(*h) == *o {
@@ -2326,8 +2334,8 @@ pub fn triangulate_loops(mut loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<V
                 ok = false;
                 break;
             }
-            splice(&mut ring2, pick, loops2.at(h), hv);
             splice(&mut ring3, pick, loops3.at(h), hv);
+            renew(&mut ring2, flat(&ring3, n));
             hi = hi.up();
         }
         // Ear clipping on the (possibly bridged) ring. Where corners are in line, rounding can let
