@@ -28,7 +28,8 @@ line](#how-to-use-it). If you want to support future work on Bob,
   `fog()` and `wind()` fill the air, and
   `mat("windows")` puts lit rooms behind the glass of a whole street of houses.
 - **Things that fall:** `drop("brick")` and a wall of bricks comes down. Bob works out every hit, bounce and roll,
-  so nobody animates it by hand. `hinge()`, `slider()` and `push()` make doors, drawers, motors and pistons.
+  so nobody animates it by hand. `hinge()`, `slider()` and `push()` make doors, drawers, motors, springs and pistons,
+  and `rope()` makes ropes and chains.
 - **Moving characters:** skeletons, walk cycles, hair and straps that swing, and GLB files with
   named clips for game engines.
 - **Made for agents:** the core language fits on one screen (`bob spec`, about 1,200 tokens), the
@@ -250,6 +251,8 @@ More scenes are in [examples/](examples).
   [dominoes.pipe](examples/dominoes.pipe)). `hinge()` and `slider()` join parts, with limits and motors, `push()` names
   what the script moves and what pushes the rest, and a line for each joint says what it hit and where it stopped
   ([door.pipe](examples/door.pipe), [flipper.pipe](examples/flipper.pipe), [windmill.pipe](examples/windmill.pipe)).
+  A joint can be a spring (`stiffness=`), a drawer takes along what lies in it (`hollow=true`,
+  [drawer.pipe](examples/drawer.pipe)), and `rope()` hangs a lamp, a swing or a chain ([swing.pipe](examples/swing.pipe)).
 - **Animation:** anything can move, with keyframes, paths and motion blur; Bob writes PNG frames, a
   looping GIF, a Y4M video or an animated GLB
   ([below](#animation)).

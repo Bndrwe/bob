@@ -104,12 +104,42 @@ ball = sphere(0.05,at=(-0.6,0,0.05)) | drop()
 - `speed=` turns it on and on, `target=` takes it to a place, `force=` is the most that the motor gives. All of it may
   change with `t`: `target=50 if t>1 else 0`.
 - Without a motor the part swings freely, by its weight and by what hits it.
+- `stiffness=0.4, damping=0.8` makes it a spring that goes back to where the part was modelled, or to `target=`: a door that
+  shuts itself, a car on its suspension, a button. `stiffness=` is how many times a second it would swing, so it need not
+  be tried out for each weight, and `damping=` goes from 0, which swings on and on, to 1, which does not swing at all.
 - `bob eval` tells what happened, a line for each joint: `hinge door to frame: hits frame at 71 degrees (0.8 s), ends at
   71 degrees`, or `hits its limit at 104 degrees`. So an agent can check a mechanism without a picture.
 
-Loose parts, joined ones too, meet others as if they were wrapped tight: nothing lies in a drawer that slides. Parts that
+Loose parts, joined ones too, meet others as if they were wrapped tight. `drop(drawer, hollow=true)` makes one meet them as
+it is, so that a drawer, a tray or a box takes along what lies in it ([drawer.pipe](../examples/drawer.pipe)). Parts that
 overlap where they are modelled pass through each other, and the line says so. Leave a small gap where a part must not rub.
 See `bob spec hinge`.
+
+## Can it do ropes and chains?
+
+Yes. `rope()` makes a part that hangs between two places, or from one with something on its end:
+
+```
+render(frames=90, fps=30)
+beam = box(1,0.08,0.08,at=(0,0,2.2))
+lamp = cone(0.18,0.05,0.2,at=(0,0,1.1)) | mat("brass")
+cord = rope([(0,0,2.16),(0,0,1.2)], beam, lamp, r=0.006) | mat("rubber")
+drop(lamp, speed=(1,0,0))
+line = rope([(-2,1,2),(2,1,2)], length=4.5)
+chain = rope([(0.4,0,2.16),(0.4,0,1.3)], beam, link=torus(0.03,0.007)|scale(1.5,1,1), every=0.0625, free=true)
+```
+
+- The first point is held by the part named first, the last one by the part named second. Without a name it is held by
+  the air, and with `free=true` the last one by nothing. So a rope can hang from what moves, and pull what is loose.
+- `length=` lets it hang through. More than two points say how it lies at the start: over a bar, for example.
+- It does not stretch, however heavy the thing on it is. It bends freely, lies on the ground and on other parts, and does not
+  meet itself. What it lies on should be thicker than one of its 40 pieces is long, else it may slip through.
+- `link=` repeats a part along it, `every=` metres, each second one turned by 90 degrees: a chain. Without it the rope is a
+  smooth tube of the radius `r=`.
+- In a GLB it is a skinned mesh with a row of bones and a clip, as game engines and Blender read it.
+- `bob eval` gives a line for each: `rope cord on beam to lamp: ends at 0.96 of 0.96`, how far apart its ends are and how long it is.
+
+See [swing.pipe](../examples/swing.pipe) and `bob spec rope`.
 
 ## Does Bob have rigging and joints?
 
