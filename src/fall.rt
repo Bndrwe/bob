@@ -287,18 +287,16 @@ fn less(a: Lane, b: Lane, k: Small) -> Lane {
     a - b * all(k)
 }
 
-/// `k` along each axis.
+/// Makes of `m` what changes nothing.
 #[inline(never)]
-fn basis(k: Small) -> Four {
-    let k = bare(k);
-    [[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0], [0.0; 4]].map(Lane::from_array)
+fn basis(m: &mut Four) {
+    *m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]].map(Lane::from_array);
 }
 
 /// Adds `k` of `b` to `a`.
 #[inline(never)]
 fn add(a: &mut Four, b: &Four, k: Small) {
     for (x, y) in rows(a).iter_mut().zip(b.iter()) {
-        calm();
         *x = mad(*x, *y, k);
     }
 }
@@ -530,7 +528,7 @@ impl Joint {
     fn knot(&self, i: usize) -> usize {
         if i == 0 {
             self.who[1]
-        } else if i == self.links && !self.free {
+        } else if i == self.links {
             self.who[2]
         } else {
             self.who[0].plus(i)
@@ -644,7 +642,9 @@ impl Body {
         gather(&mut c, &mid, &(mid * all(-k)));
         self.from = lo + mid;
         let vol = high(k, -k) / 120.0;
-        self.weigh(way, small(unit), vol);
+        let u = small(unit);
+        let [dense, mass, _, _] = parts(way[3]);
+        self.light = I / if mass > O { mass } else { dense * u * u * u * vol };
         // Its inertia.
         let i = &self.out;
         let sum = parts(c[0])[0] + parts(c[1])[1] + parts(c[2])[2];
@@ -653,6 +653,9 @@ impl Body {
         }
         self.free = c;
         inverse(&mut self.free);
+        self.go[0] = (way[0] - one) * all(I / u);
+        [self.bounce, self.rub, self.g, _] = parts(way[2]);
+        self.g /= u;
         self.go[1] = (way[1] - one) * all(DEG);
         self.go[4] = self.go[1];
         turn(&c, &mut self.go[4]);
@@ -695,16 +698,6 @@ impl Body {
         self.end(I / 60.0);
         free!(ps, corners);
         h
-    }
-
-    /// Takes from `way` what it weighs with the volume `vol`, how it bounces and rubs, and how fast it is. A unit is `u` metres long.
-    #[inline(never)]
-    fn weigh(&mut self, way: &Four, u: Small, vol: Small) {
-        let [dense, mass, _, _] = parts(way[3]);
-        self.light = I / if mass > O { mass } else { dense * u * u * u * vol };
-        self.go[0] = (way[0] - self.out[3]) * all(I / u);
-        [self.bounce, self.rub, self.g, _] = parts(way[2]);
-        self.g /= u;
     }
 
     /// Where the ways and the point `f` are now that were on it at first.
@@ -803,6 +796,14 @@ impl Body {
         self.light + dot(l, c)
     }
 
+    /// Makes of the push `e` at `arm` how fast that goes by it.
+    #[inline(never)]
+    fn give(&self, arm: &Lane, e: &mut Lane) {
+        let mut c = cross(*arm, *e);
+        turn(&self.easy, &mut c);
+        *e = *e * all(self.light) + cross(c, *arm);
+    }
+
     /// Pushes it by `k` along or about `r`.
     #[inline(never)]
     fn stir(&mut self, r: &Row, k: Small) {
@@ -852,7 +853,7 @@ impl Body {
             self.calm = O;
         }
         // It comes to rest little by little. Asleep it does not even creep.
-        let k: Small = if self.idle { O } else if calm > 4.0 { 0.96 } else { I };
+        let k: Small = if self.idle { O } else if calm > 4.0 { 0.96 } else if self.knot { 0.992 } else { I };
         self.go[0] *= all(k);
         self.slow(k);
         // And ready for the next one.
@@ -891,9 +892,9 @@ impl Tumble {
 
     /// Adds the part `m`. It falls if there is a `way`: the speed in m/s, the spin in radians per second, (bounce, friction, gravity in
     /// m/s2) and (density in kg/m3, mass in kg, where the ground is). If that is no way to fall it pushes: those come last, in the order
-    /// of `poses`. A `rope` was told four of its knots at a time.
+    /// of `poses`. A rope has `links`.
     #[inline(never)]
-    pub fn add(&mut self, name: &str, m: &Mesh, way: Option<&Four>, rope: Option<&Box<Joint>>) {
+    pub fn add(&mut self, name: &str, m: &Mesh, way: Option<&Four>, links: usize) {
         let (lo, hi) = m.bbox();
         self.floor = low(self.floor, small(lo.z));
         let moves = way.is_some();
@@ -920,23 +921,16 @@ impl Tumble {
             return;
         };
         self.floor = low(self.floor, parts(way[3])[2]);
-        if let Some(j) = rope {
-            let vol = small(m.volume() / j.links.f64());
-            let [r, l] = j.size.map(small);
-            for f in j.told.as_flattened().iter().take(j.links.up()) {
-                calm();
-                let b = self.bodies.at_mut(self.who.len());
-                b.weigh(way, small(self.unit), vol);
-                (b.out[3], b.from, b.mid) = (*f, *f, *f);
-                (b.skin, b.thin, b.size) = (r, r, l * 0.5 + r);
-                (b.hung, b.knot, b.idle) = (true, true, false);
-                self.who.put(st(name));
-            }
-            return;
-        }
         let b = self.bodies.at_mut(self.who.len());
         self.h = low(self.h, b.fill(m, way, self.unit));
         self.who.put(st(name));
+        // `bind` makes the knots of a rope of it.
+        let b = *b;
+        for _ in 0..links {
+            calm();
+            *self.bodies.at_mut(self.who.len()) = b;
+            self.who.put(st(name));
+        }
     }
 
     /// Makes a grid of the triangles that have none. To be called once all that stands still is there.
@@ -972,93 +966,101 @@ impl Tumble {
         }
     }
 
-    /// Finds where the rope `j` is tied and makes it ready.
+    /// Makes the knots of the rope `j` of bodies that each are all of it, and ties it.
     #[inline(never)]
     fn bind(&mut self, j: &mut Joint) {
         let (a, n) = (j.who[0], j.links);
-        j.far = small(j.size[1]);
-        // It weighs a hundredth of what hangs on it, or more: what is lighter would tremble.
-        let mut most = I * 1e30;
-        for i in 0..count(2) {
-            let k = i.times(n);
-            *j.off.at_mut(i) = self.bodies.at(a.plus(k)).from;
-            let b = self.bodies.at_mut(j.knot(k));
-            b.hung = true;
-            most = low(most, if b.light > O { b.light * 100.0 * small(rl(n.f64())) } else { most });
+        let [r, l] = j.size.map(small);
+        j.far = l;
+        if j.free {
+            j.who[2] = a.plus(n);
         }
-        j.told.clear();
-        for k in 0..n.up() {
+        // It weighs a hundredth of what hangs on it, or more: what is lighter would tremble.
+        let own = small(rl(n.f64()));
+        let mut most = I * 1e30;
+        for k in j.who {
             calm();
+            let b = self.bodies.at_mut(k);
+            b.hung = true;
+            most = low(most, if b.light > O { b.light * own * 100.0 } else { most });
+        }
+        let told = std::mem::take(&mut j.told);
+        for (k, p) in told.as_flattened().iter().take(n.up()).enumerate() {
+            calm();
+            let tied = j.knot(k) != a.plus(k);
+            *j.off.at_mut(usize::from(k > 0)) = *p;
             let b = self.bodies.at_mut(a.plus(k));
             // What it is tied to moves it.
-            b.light = low(b.light, if j.knot(k) == a.plus(k) { most } else { O });
-            j.told.put([all(O); 4]);
-            j.told.put([all(O); 4]);
+            b.light = if tied { O } else { low(b.light * own, most) };
+            (b.out[3], b.from, b.mid) = (*p, *p, *p);
+            (b.skin, b.thin, b.size, b.many) = (r, r, l * 0.5 + r, 2);
+            (b.hung, b.knot, b.free, b.go[4]) = (true, true, [all(O); 4], all(O));
+            for _ in 0..count(3) {
+                calm();
+                j.told.put([all(O); 4]);
+            }
         }
-    }
-
-    /// Makes of each knot of the rope `j` what it hits with: half of the links to its neighbours.
-    #[inline(never)]
-    fn shape(&mut self, j: &Joint) {
-        let a = j.who[0];
-        for k in 0..j.links.up().times(3) {
-            calm();
-            let (i, k) = (k % 3, k / 3);
-            let q = self.bodies.at(a.plus(k.plus(i).saturating_sub(1).min(j.links))).out[3];
-            let b = self.bodies.at_mut(a.plus(k));
-            let q = (q - b.out[3]) * all(0.5);
-            point(b.pts.as_chunks_mut::<3>().0, i, &q);
-        }
+        discard(told);
+        // Its shape for the first step.
+        self.pull(j, I, 3);
     }
 
     /// The links of the rope `j` pull its knots, and what it is tied to, so that all keep their length: at once, so that it holds what is
     /// much heavier. For `pass` see `press`.
     #[inline(never)]
     fn pull(&mut self, j: &mut Joint, h: Small, pass: usize) {
-        let (a, n) = (j.who[0], j.links);
-        if pass % 3 == 0 {
-            for i in 0..count(2) {
-                calm();
-                let k = i.times(n);
-                let o = j.knot(k);
-                let f = j.now.at_mut(i);
-                f[3] = *j.off.at(i);
-                self.bodies.at(o).has(f);
-                self.bodies.at_mut(a.plus(k)).out[3] = f[3];
+        let mut told = std::mem::take(&mut j.told);
+        let ks = told.as_chunks_mut::<3>().0;
+        // For each knot: the way of the link before it, how much too long that is, how hard it pulls and all of that pull. Then what `turn`
+        // makes the pull of from that of the next link. Then how fast a push along each axis moves the knot, and how fast it goes.
+        let mut last = all(O);
+        for (k, [t, _, m]) in ks.iter_mut().enumerate() {
+            calm();
+            let o = j.knot(k);
+            let b = self.bodies.at(o);
+            let mut at = self.bodies.at(j.who[0].plus(k)).out[3];
+            if !b.knot {
+                *m = j.ways;
+                m[3] = *j.off.at(usize::from(k > 0));
+                b.has(m);
+                at = m[3];
             }
-            let slow = if pass == 0 { all(I - h * 0.5) } else { all(I) };
-            let mut p = self.bodies.at(a).out[3];
-            for k in 0..n {
-                calm();
-                let b = self.bodies.at_mut(a.plus(k).up());
-                // The air slows it.
-                b.go[0] *= slow;
-                let mut d = b.out[3] - p;
-                p = b.out[3];
-                let far = len(&d) - j.far;
-                unit(&mut d);
-                j.gone = high(j.gone, far);
-                let f = j.told.at_mut(k.times(2));
-                (f[0], f[1]) = (d, all(far));
+            let arm = at - b.out[3];
+            basis(m);
+            for e in rows(m) {
+                b.give(&arm, e);
             }
+            m[3] = b.pace(&arm);
+            let mut d = if k > 0 { at - last } else { all(O) };
+            last = at;
+            // It hits with half of the links to its neighbours.
+            let i = j.who[0].plus(k);
+            let b = self.bodies.at_mut(i);
+            b.out[3] = at;
+            point(b.pts.as_chunks_mut::<3>().0, 0, &(d * all(-0.5)));
+            point(b.pts.as_chunks_mut::<3>().0, 1, &all(O));
+            point(self.bodies.at_mut(i.minus(usize::from(k > 0))).pts.as_chunks_mut::<3>().0, 1, &(d * all(0.5)));
+            let far = len(&d) - j.far;
+            unit(&mut d);
+            j.gone = high(j.gone, far);
+            (t[0], t[1]) = (d, all(far));
         }
-        // All links at once. The columns of `w` say how fast each push moves the end of the links so far, and how fast it goes without one,
-        // those of `to` the same of the next knot. A link that turns pulls another way at the end of this part: that counts now, else a rope
-        // with something heavy on it would tremble more and more.
+        // All links at once. The columns of `w` say how fast each push moves the end of the links so far, and how fast it goes without one.
+        // A link that turns pulls another way at the end of this part: that counts now, else a rope with something heavy on it would tremble
+        // more and more.
         let right = if pass < 3 { I / h * 0.2 } else { O };
-        let own = self.bodies.at(a.up()).light;
+        let own = self.bodies.at(j.who[0].up()).light;
         let (turns, keeps) = if pass == 0 { (h * 0.6 / j.far, O) } else { (O, I) };
         let mut w = [all(O); 4];
-        let mut to = w;
-        self.yields(j, 0, &mut w);
-        for k in 0..n {
+        for [t, g, to] in ks.iter_mut() {
             calm();
-            self.yields(j, k.up(), &mut to);
-            let [n, gap, pull, _] = *j.told.at(k.times(2));
+            let [n, gap, pull, _] = *t;
             let c = low(high(parts(pull)[0], O) * turns, I / own * 1e4);
-            let mut m = basis(I);
+            t[2] *= all(keeps);
+            let mut m = w;
             let mut p = w;
-            add(&mut p, &to, I);
+            basis(&mut m);
+            add(&mut p, to, I);
             add(&mut m, &p, c);
             inverse(&mut m);
             let (mut x, mut y) = (n, n);
@@ -1069,52 +1071,27 @@ impl Tumble {
             add(&mut p, &m, c);
             gather(&mut p, &x, &y);
             // How hard the link pulls for each push of the next one, and without one.
-            m = to;
+            m = *to;
             m[3] -= w[3];
             then(&p, &mut m);
             m[3] += y * gap * all(right);
-            *j.told.at_mut(k.times(2).up()) = m;
-            w = to;
-            then(&to, &mut m);
+            *g = m;
+            w = *to;
+            then(to, &mut m);
             add(&mut w, &m, -I);
         }
         let mut f = all(O);
-        for k in (0..n).rev() {
+        for (k, [t, g, _]) in ks.iter_mut().enumerate().rev() {
             calm();
-            let t = j.told.at(k.times(2).up());
-            let x = t[3];
-            turn(t, &mut f);
-            f += x;
-            let t = j.told.at_mut(k.times(2));
-            t[2] = all(dot(f, t[0])) + t[2] * all(keeps);
-            for i in 0..count(2) {
-                let (o, arm) = self.grip(j, k.plus(i));
-                self.bodies.at_mut(o).push(&arm, &f, false, false);
-                f = -f;
-            }
+            let old = f;
+            turn(g, &mut f);
+            f += g[3];
+            t[2] += all(dot(f, t[0]));
+            let o = j.knot(k);
+            let arm = self.bodies.at(j.who[0].plus(k)).out[3] - self.bodies.at(o).out[3];
+            self.bodies.at_mut(o).push(&arm, &(old - f), false, false);
         }
-    }
-
-    /// The body that has knot `i` of the rope `j`, and where the knot is from its middle.
-    #[inline(never)]
-    fn grip(&self, j: &Joint, i: usize) -> (usize, Lane) {
-        let o = j.knot(i);
-        (o, self.bodies.at(j.who[0].plus(i)).out[3] - self.bodies.at(o).out[3])
-    }
-
-    /// How fast a push along each axis moves knot `i` of the rope `j`, and how fast it goes.
-    #[inline(never)]
-    fn yields(&self, j: &Joint, i: usize, m: &mut Four) {
-        let (o, arm) = self.grip(j, i);
-        let b = self.bodies.at(o);
-        *m = basis(I);
-        for e in rows(m) {
-            calm();
-            let mut c = cross(arm, *e);
-            turn(&b.easy, &mut c);
-            *e = *e * all(b.light) + cross(c, arm);
-        }
-        m[3] = b.pace(&arm);
+        j.told = told;
     }
 
     /// Finds what `j` joins, and makes of what it was told what is used here.
@@ -1357,7 +1334,7 @@ impl Tumble {
         let mut got = Vec::new();
         // What is joined reaches around corners: its middle does not say on which side it is, but how the triangle faces.
         let faced = hung && b >= last && self.steps > 0;
-        let deep = if knot { -skin } else { -size * 0.01 };
+        let deep = if knot { -size } else { -size * 0.01 };
         if slept && y.slept {
             let mut i = touch;
             while let Some(o) = self.touches.get(i) {
@@ -1664,17 +1641,15 @@ impl Tumble {
         let a = j.who[0];
         j.x = len(&(self.bodies.at(a.plus(j.links)).out[3] - self.bodies.at(a).out[3]));
         let (mut lies, mut driven) = (I * 1e30, false);
-        for i in 0..count(2) {
-            for k in 0..j.links.up() {
-                calm();
-                let b = self.bodies.at_mut(j.knot(k));
-                driven = driven || b.driven;
-                if b.light > O {
-                    if i > 0 {
-                        (b.calm, b.driven) = (lies, driven);
-                    }
-                    lies = low(lies, b.calm);
-                }
+        // Twice, as the first has to know of the last.
+        let n = j.links.up();
+        for k in 0..n.times(2) {
+            calm();
+            let b = self.bodies.at_mut(j.knot(k % n));
+            driven = driven || b.driven;
+            if b.light > O {
+                lies = low(lies, b.calm);
+                (b.calm, b.driven) = (lies, driven);
             }
         }
     }
@@ -1825,11 +1800,6 @@ impl Tumble {
         let done = self.drive();
         // Six parts of five passes.
         let h = self.h / 6.0;
-        for j in joints.iter() {
-            if j.links > 0 {
-                self.shape(j);
-            }
-        }
         self.touch();
         let mut ts = std::mem::take(&mut self.touches);
         for j in joints.iter_mut() {

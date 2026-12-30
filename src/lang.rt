@@ -2787,8 +2787,14 @@ impl Interp {
                 for (name, m) in &sc.parts {
                     if sc.shown(name) && it.pushes(name) == (pass > 0) {
                         // The last line that names it counts.
-                        let rope = joints.iter().find(|j| j.links > 0 && it.drops.get(j.who[0]).is_some_and(|x| is(x, name)));
-                        w.add(name, m, it.way(name), rope);
+                        let mut links = 0;
+                        for j in &joints {
+                            calm();
+                            if it.drops.get(j.who[0]).is_some_and(|x| is(x, name)) {
+                                links = links.max(j.links);
+                            }
+                        }
+                        w.add(name, m, it.way(name), links);
                     }
                 }
                 if pass == 0 {
