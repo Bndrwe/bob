@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parent.parent
 KIT_PATH = SCRIPT_DIR / "material_kit.slang"
 BENCH_PATH = SCRIPT_DIR / "mat_bench.py"
 TEST_DIR = Path("/tmp/bob-runs/mat-factory-test")

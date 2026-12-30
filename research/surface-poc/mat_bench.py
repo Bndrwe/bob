@@ -162,10 +162,15 @@ float3 arena_agx(float3 c) {
     float3 o = pow(saturate(float3(dot(q, float3(1.1969f,-0.0980f,-0.0990f)), dot(q, float3(-0.0529f,1.1519f,-0.0990f)), dot(q, float3(-0.0530f,-0.0980f,1.1511f)))), float3(1.16f));
     float l = dot(o, float3(0.2126f,0.7152f,0.0722f)); return saturate(float3(l) + (o - float3(l)) * 1.12f);
 }
-float3 eval_ibl(float3 N, float3 V, float3 sd, float3 alb, float r, float amb, float ao) {
-    float3 ed = lerp(float3(0.32f,0.25f,0.18f), float3(0.30f,0.48f,0.78f), saturate(N.y * 0.5f + 0.5f)), es = arena_sky_eval(reflect(-V, N), sd) * (1.0f - r * 0.72f);
-    float3 F0 = float3(0.04f), F = F0 + (max(float3(1.0f - r), F0) - F0) * pow(1.0f - max(dot(N, V), 0.05f), 5.0f);
-    return ((1.0f - F) * alb * ed * ao + F * es * ao) * amb;
+float3 eval_ibl(float3 N, float3 V, float3 sd, float3 alb, float r, float met, float amb, float ao) {
+    float3 R = reflect(-V, N);
+    float3 ed = lerp(float3(0.32f,0.25f,0.18f), float3(0.30f,0.48f,0.78f), saturate(N.y * 0.5f + 0.5f));
+    float3 sky_r = arena_sky_eval(R, sd), env_r = lerp(float3(0.30f,0.25f,0.20f), float3(0.42f,0.60f,0.92f), saturate(R.y * 0.5f + 0.5f));
+    float3 es = lerp(sky_r * (1.0f - r * 0.72f), lerp(sky_r, env_r, r * r * 0.55f) * (1.0f - r * 0.32f) * 1.35f, met);
+    float NV = max(dot(N, V), 0.05f);
+    float3 F0 = lerp(float3(0.04f), alb, met), F = F0 + (max(float3(1.0f - r), F0) - F0) * pow(1.0f - NV, 5.0f);
+    float spec_ao = lerp(ao, saturate(pow(NV + ao, exp2(-16.0f * r - 1.0f)) - 1.0f + ao), met);
+    return ((1.0f - F) * (1.0f - met) * alb * ed * ao + F * es * spec_ao) * amb;
 }
 float sample_shadow_pcf(Texture2D<float> sm, SamplerState ss, float4 lc) {
     float3 p = lc.xyz / max(lc.w, 1e-5f); float2 uv = float2(p.x * 0.5f + 0.5f, 0.5f - p.y * 0.5f);
@@ -181,7 +186,7 @@ void cs_bake_material_2048(uint3 tid : SV_DispatchThreadID, ConstantBuffer<Bench
     float hpx = mk_finite_safe({entry_func}(frac(uv + float2(du, 0.0f)), eco).height_mm, m.height_mm), hmx = mk_finite_safe({entry_func}(frac(uv + float2(1.0f - du, 0.0f)), eco).height_mm, m.height_mm);
     float hpy = mk_finite_safe({entry_func}(frac(uv + float2(0.0f, du)), eco).height_mm, m.height_mm), hmy = mk_finite_safe({entry_func}(frac(uv + float2(0.0f, 1.0f - du)), eco).height_mm, m.height_mm);
     out_alb[tid.xy] = float4(m.albedo, m.roughness); out_h[tid.xy] = saturate((m.height_mm - p.h_min_mm) * p.inv_span_mm);
-    out_sg[tid.xy] = float4(clamp(((hpx - hmx) * 0.001f) / step_m, -12.0f, 12.0f), clamp(((hpy - hmy) * 0.001f) / step_m, -12.0f, 12.0f), m.cavity, saturate(m.ao * (1.0f - m.cavity * 0.35f)));
+    out_sg[tid.xy] = float4(clamp(((hpx - hmx) * 0.001f) / step_m, -12.0f, 12.0f), clamp(((hpy - hmy) * 0.001f) / step_m, -12.0f, 12.0f), saturate(m.metallic), saturate(m.ao * (1.0f - m.cavity * 0.35f)));
 }
 [shader("compute")] [numthreads(64, 1, 1)]
 void cs_displace_mesh(uint3 tid : SV_DispatchThreadID, ConstantBuffer<DisplaceParams> p, StructuredBuffer<VertexIn> src, RWStructuredBuffer<DisplacedVertex> dst, Texture2D<float> htex, SamplerState samp) {
@@ -201,7 +206,7 @@ void cs_displace_mesh(uint3 tid : SV_DispatchThreadID, ConstantBuffer<DisplacePa
 [shader("fragment")]
 float4 fs_arena(VSOut inp, ConstantBuffer<ArenaUniforms> u, Texture2D<float4> c_alb, Texture2D<float4> c_sg, Texture2D<float> c_h, Texture2D<float> smap, SamplerState asamp, SamplerState ssamp) : SV_Target0 {
     float3 Ng = normalize(inp.world_n), Tg = normalize(inp.world_t - dot(inp.world_t, Ng) * Ng), Bg = normalize(cross(Ng, Tg)), V = normalize(u.camera_pos.xyz - inp.world_pos), L = normalize(u.light_dir.xyz);
-    if (u.flags.z != 0u) { float vis = (u.flags.y != 0u) ? sample_shadow_pcf(smap, ssamp, inp.light_clip) : 1.0f; float3 fa = float3(0.24f,0.23f,0.21f); return float4(arena_agx(((fa * (1.0f / ARENA_PI)) * u.light_color.rgb * (u.light_dir.w * saturate(dot(Ng, L)) * vis) + eval_ibl(Ng, V, L, fa, 0.88f, u.light_color.w, 1.0f)) * u.camera_pos.w), 1.0f); }
+    if (u.flags.z != 0u) { float vis = (u.flags.y != 0u) ? sample_shadow_pcf(smap, ssamp, inp.light_clip) : 1.0f; float3 fa = float3(0.24f,0.23f,0.21f); return float4(arena_agx(((fa * (1.0f / ARENA_PI)) * u.light_color.rgb * (u.light_dir.w * saturate(dot(Ng, L)) * vis) + eval_ibl(Ng, V, L, fa, 0.88f, 0.0f, u.light_color.w, 1.0f)) * u.camera_pos.w), 1.0f); }
     float h_span = max(u.disp_cfg.x, 1e-4f), tile_m = max(u.disp_cfg.y, 0.1f);
     float3 vts = normalize(float3(dot(V, Tg), dot(V, Bg), max(dot(V, Ng), 1e-4f))), lts = normalize(float3(dot(L, Tg), dot(L, Bg), dot(L, Ng)));
     float2 uv01 = inp.uv_m / tile_m, dux = ddx(uv01), duy = ddy(uv01), cur_uv = uv01, ratio = vts.xy / max(vts.z, 0.08f);
@@ -231,8 +236,10 @@ float4 fs_arena(VSOut inp, ConstantBuffer<ArenaUniforms> u, Texture2D<float4> c_
     float vis = ((u.flags.y != 0u) ? sample_shadow_pcf(smap, ssamp, inp.light_clip) : 1.0f) * lvis;
     float NL = saturate(dot(Ns, L)), NV = max(dot(Ns, V), 0.05f), NH = saturate(dot(Ns, H)), VH = saturate(dot(V, H)), a = max(rough * rough, 0.002f), a2 = a * a, d = (NH * NH) * (a2 - 1.0f) + 1.0f;
     float D = a2 / max(ARENA_PI * d * d, 1e-6f), Vis = 0.5f / max(NL * sqrt(NV * NV * (1.0f - a2) + a2) + NV * sqrt(NL * NL * (1.0f - a2) + a2), 1e-5f);
-    float3 F = float3(0.04f) + float3(0.96f) * pow(saturate(1.0f - VH), 5.0f), dir = ((1.0f - F) * ar.rgb * (1.0f / ARENA_PI) + D * Vis * F) * u.light_color.rgb * (u.light_dir.w * NL * vis);
-    return float4(arena_agx((dir + eval_ibl(Ns, V, L, ar.rgb, rough, u.light_color.w, sg.w)) * u.camera_pos.w), 1.0f);
+    float met = saturate(sg.z);
+    float3 F0 = lerp(float3(0.04f), ar.rgb, met), F = F0 + (float3(1.0f) - F0) * pow(saturate(1.0f - VH), 5.0f);
+    float3 dir = ((1.0f - F) * (1.0f - met) * ar.rgb * (1.0f / ARENA_PI) + D * Vis * F) * u.light_color.rgb * (u.light_dir.w * NL * vis);
+    return float4(arena_agx((dir + eval_ibl(Ns, V, L, ar.rgb, rough, met, u.light_color.w, sg.w)) * u.camera_pos.w), 1.0f);
 }
 """
 
