@@ -1086,7 +1086,11 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
                 for (c, v) in sh.idx.iter().enumerate() {
                     let v = *v as usize;
                     *by.at_mut(v) = to.at(c).sub(*sh.pos.at(v));
-                    *turn.at_mut(v) = to.nrm.at(c).sub(*sh.nrm.at(v));
+                    // A fold there may give the corners of one point several normals: the middle, whatever it was at rest.
+                    *turn.at_mut(v) = turn.at(v).add_far(&to.nrm.at(c).mul_far(rl(1e12)));
+                }
+                for (n, was) in turn.iter_mut().zip(&sh.nrm) {
+                    *n = n.norm().sub_far(was);
                 }
                 let at = data.points(&by, &turn, V3::zero());
                 put!(all, Sep, t!("{\"POSITION\":"), at, p!(",\"NORMAL\":"), at.up(), '}');
