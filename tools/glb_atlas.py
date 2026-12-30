@@ -3,7 +3,8 @@
 
 A game engine then draws them in one call. Their pictures go side by side into one, an atlas, and
 their UVs move along; a part of one colour gets a small square of it there. Around each picture its
-own pixels go on for --pad more, so that no other one bleeds in when it is drawn small. Metal,
+own pixels go on for --pad more, so that no other one bleeds in when it is drawn small.
+Padding follows the picture's wrap mode: a baked clamp-to-edge map keeps its edge pixels. Metal,
 roughness, clearcoat, light and normal maps go into atlases of the same layout. No picture is
 resized: the atlas gets as large as it has to, up to --most.
 
@@ -115,21 +116,39 @@ def pack(sizes):
         width *= 2
 
 
-def tile(im, size, pad):
-    """A picture of that size, with `pad` more pixels of it around, as it repeats."""
+def tile(im, size, pad, sampler=None):
+    """A picture of that size, with `pad` more pixels of it around, as its sampler draws them."""
     if im.size == (1, 1):
         w, h = size
         return Image.new('RGB', (w + 2 * pad, h + 2 * pad), im.getpixel((0, 0)))
 
+    wrap_s = (sampler or {}).get('wrapS', 10497)
+    wrap_t = (sampler or {}).get('wrapT', 10497)
+
+    def coord(i, n, mode):
+        if mode == 33071:  # clamp to the edge, as glb_bake writes
+            return min(n - 1, max(0, i))
+        if mode == 33648:  # mirrored repeat
+            i %= 2 * n
+            return i if i < n else 2 * n - 1 - i
+        return i % n
+
     def around(im, x0, y0):
         (w, h), out = im.size, Image.new('RGB', (im.width + 2 * x0, im.height + 2 * y0))
-        for x in range(x0 % w - w, out.width, w):
-            for y in range(y0 % h - h, out.height, h):
-                out.paste(im, (x, y))
+        if wrap_s == wrap_t == 10497:
+            for x in range(x0 % w - w, out.width, w):
+                for y in range(y0 % h - h, out.height, h):
+                    out.paste(im, (x, y))
+            return out
+        src, dst = im.load(), out.load()
+        for y in range(out.height):
+            sy = coord(y - y0, h, wrap_t)
+            for x in range(out.width):
+                dst[x, y] = src[coord(x - x0, w, wrap_s), sy]
         return out
 
     if im.size != size:
-        # From three by three of it, so that its edges blend into the opposite ones.
+        # The filter sees the same neighbours across each edge as the source sampler.
         w, h = size
         im = around(im, *im.size).resize((3 * w, 3 * h), Image.BILINEAR).crop((w, h, 2 * w, 2 * h))
     return around(im, pad, pad)
@@ -213,7 +232,9 @@ def join(doc, binary, pad=8, most=8192):
                 else:
                     values = [srgb(linear(v / 255) * f) for v in range(256)]
                 table += [min(255, max(0, int(v * 255 + 0.5))) for v in values]
-            sheet.paste(tile(im.point(table), sizes[t], pad), spots[t])
+            sampler = doc['textures'][index].get('sampler') if index is not None else None
+            wrap = doc['samplers'][sampler] if sampler is not None else None
+            sheet.paste(tile(im.point(table), sizes[t], pad, wrap), spots[t])
         sheets[kind] = sheet
 
     pos, nrm, uvs, order = [], [], [], []

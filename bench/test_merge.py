@@ -241,6 +241,29 @@ class Merge(unittest.TestCase):
                 for p, n in zip(pos, normals):
                     self.assertGreater(sum(x * y for x, y in zip(p, n)), 0)
 
+    def sign_atlas(self, wrap, pad, extra=''):
+        script = f'p = box(1) | unwrap() | mat("sign", texture="sign.png"{extra})'
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+        doc, binary = read_glb(self.dir / 'a.glb')
+        doc['samplers'] = [wrap]
+        base = doc['materials'][0]['pbrMetallicRoughness']['baseColorTexture']
+        doc['textures'][base['index']]['sampler'] = 0
+        binary, count, _, apart = glb_atlas.join(doc, binary, pad=pad)
+        self.assertEqual((count, apart), (1, []))
+        base = doc['materials'][0]['pbrMetallicRoughness']['baseColorTexture']
+        image = doc['images'][doc['textures'][base['index']]['source']]
+        view = doc['bufferViews'][image['bufferView']]
+        start = view.get('byteOffset', 0)
+        return Image.open(io.BytesIO(binary[start:start + view['byteLength']]))
+
+    def test_atlas_padding_clamps_baked_edges(self):
+        pad = 8
+        with Image.open(self.dir / 'sign.png') as im, self.sign_atlas({'wrapS': 33071, 'wrapT': 33071}, pad) as atlas:
+            self.assertEqual(atlas.getpixel((pad - 1, pad + 3)), im.getpixel((0, 3)))
+            self.assertEqual(atlas.getpixel((pad + 48, pad + 3)), im.getpixel((47, 3)))
+            self.assertEqual(atlas.getpixel((pad + 3, pad - 1)), im.getpixel((3, 0)))
+            self.assertEqual(atlas.getpixel((pad + 3, pad + 24)), im.getpixel((3, 23)))
+
     def test_atlas_without_room(self):
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=PLAIN + PICTURED)
         doc, binary = read_glb(self.dir / 'a.glb')
