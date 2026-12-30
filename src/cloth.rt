@@ -14,6 +14,7 @@ use crate::fall::*;
 use crate::lang::{Air, Value};
 use crate::math::*;
 use crate::mesh::*;
+use crate::mend::normals;
 use crate::ops::{deform_grid, longest_edge};
 use crate::render::gale;
 use crate::rig::{mark, Bind, Rest};
@@ -58,6 +59,8 @@ pub struct Cloth {
     mass: Small,
     load: Small,
     g: Small,
+    /// Six times the volume that a soft body keeps, else 0.
+    full: Small,
     /// What is left of its speeds after a step.
     slow: Small,
     /// The owners that it passes through from the start, a bit for each (see `Joint::through`).
@@ -93,7 +96,7 @@ fn closest(p: &Lane, w: &Four) -> Lane {
         let (j, a) = ((i + 1) % 3, w[i % 3]);
         let (e, d) = (w[j] - a, *p - a);
         let x = dot(cross(e, d), n) * k;
-        on = mad(on, one[(i + 2) % 3], x);
+        on = mad(on, one[i.plus(2) % 3], x);
         inside = inside && x >= O;
         let x = low(high(dot(d, e) / high(dot(e, e), 1e-30), O), I);
         let d = less(d, e, x);
@@ -149,9 +152,9 @@ fn free(x: Lane) -> bool {
 
 impl Cloth {
     /// One of the part `m`, whose triangles are cut until its points are `every` apart or, if that is 0, some 40 by 40 of them. `look` is its
-    /// stiffness, friction and `every`. For `fly` see `Tumble::add`. Nothing if that is too many.
+    /// stiffness, friction and `every`. With `solid` it is a soft body. For `fly` see `Tumble::add`. Nothing if that is too many.
     #[inline(never)]
-    pub fn new(m: &Mesh, look: V3, unit: Real, fly: &Four, air: Air) -> Option<Box<Cloth>> {
+    pub fn new(m: &Mesh, look: V3, solid: bool, unit: Real, fly: &Four, air: Air) -> Option<Box<Cloth>> {
         let (mut vs, mut ts) = m.tri_mesh();
         let area = m.area();
         let gap = if look.z > rl(0.0) { look.z } else { area.sqrt() * 0.025 };
@@ -165,9 +168,18 @@ impl Cloth {
         let each = area / mesh.verts.len().f64();
         let (u, gap) = (small(unit), small(each.sqrt()));
         // From silk to canvas: what a square metre weighs in kg, how it takes a pull across its threads in N/m, and a fold in N m.
-        let mass = small((look.x * 0.45 + 0.05) * each) * u * u;
-        let shear = small((look.x * -4.0).exp()) * 0.05;
-        let fold = small((look.x * -8.5).exp()) * gap * gap * u * u * 4e3;
+        let mut mass = small((look.x * 0.45 + 0.05) * each) * u * u;
+        let mut shear = small((look.x * -4.0).exp()) * 0.05;
+        let mut fold = small((look.x * -8.5).exp()) * gap * gap * u * u * 4e3;
+        let (mut hard, mut full) = (O, O);
+        if solid {
+            // From jelly to rubber: how fast a wave runs through it, in m/s. What is as thick as that runs in a second swings once.
+            full = small(m.volume()) * 6.0;
+            let dense = parts(fly[3])[0];
+            mass = high(dense, -dense) * full / 6.0 * u * u * u / small(rl(mesh.verts.len().f64()));
+            hard = small((look.x * -6.0).exp()) * u * u / (mass * 9.0);
+            (shear, fold) = (hard, hard);
+        }
         free!(vs, ts);
         let (_, tris) = mesh.tri_mesh();
         let mut rest = Vec::new();
@@ -176,7 +188,7 @@ impl Cloth {
         }
         let mut c = Box::new(Cloth {
             mesh, rest: Arc::new(rest), air, gap, rub: small(look.y), u, knots: Vec::new(), arms: Vec::new(), tris, ties: Vec::new(), hits: Vec::new(),
-            mass, load: mass, g: parts(fly[2])[2] / u, slow: I * 0.998, skip: 0, pins: Vec::new(), long: [O; 2], calm: O, back: false, path: Vec::new(),
+            mass, load: mass, g: parts(fly[2])[2] / u, full, slow: I * 0.998, skip: 0, pins: Vec::new(), long: [O; 2], calm: O, back: false, path: Vec::new(),
         });
         let c1 = &mut *c;
         for p in &c1.mesh.verts {
@@ -197,7 +209,7 @@ impl Cloth {
             let (a, b) = ((key >> 32).u32_in(), (key & 0xffff_ffff).u32_in());
             let [x, y, z] = *c1.tris.at(*k / 3);
             let x = x ^ y ^ z ^ a ^ b;
-            let soft = if c1.far(a, b) > high(c1.far(a, x), c1.far(b, x)) * 1.02 { shear } else { O };
+            let soft = if c1.far(a, b) > high(c1.far(a, x), c1.far(b, x)) * 1.02 { shear } else if solid { fold } else { O };
             if key != last.0 {
                 c1.tie(a, b, I, soft);
             } else {
@@ -207,6 +219,28 @@ impl Cloth {
             last = (key, x);
         }
         free!(keys);
+        if solid {
+            // Each point is tied to that across from it.
+            let mut ways = normals(&c1.mesh);
+            for (i, n) in ways.iter().enumerate() {
+                let mut n = wide(n) * way();
+                crate::fall::unit(&mut n);
+                let (mut to, mut best) = (i, O);
+                for (k, p) in c1.knots.iter().enumerate() {
+                    calm();
+                    let d = c1.knots.at(i)[0] - p[0];
+                    let (x, l) = (dot(d, n), dot(d, d));
+                    // The nearest that is about straight behind.
+                    let x = x * high(x, O) / high(l * l.sqrt(), 1e-30);
+                    if x > best {
+                        (to, best) = (k, x);
+                    }
+                }
+                let (i, to) = (i.u32(), to.u32());
+                c1.tie(i, to, I, hard);
+            }
+            free!(ways);
+        }
         Some(c)
     }
 
@@ -220,6 +254,8 @@ impl Cloth {
     #[inline(never)]
     fn tie(&mut self, a: u32, b: u32, k: Small, soft: Small) {
         let long = self.far(a, b) * k;
+        // In a soft body what is as long as another gives as much.
+        let soft = if self.full > O { soft * long * long } else { soft };
         if long > O {
             self.ties.put(Tie { ends: [a, b], long, soft });
         }
@@ -269,18 +305,45 @@ impl Cloth {
         }
     }
 
+    /// Gives it its volume back.
+    #[inline(never)]
+    fn fill(&mut self) {
+        let at = self.knots.at(0)[0];
+        let (mut v, mut all_of) = (O, O);
+        for t in &self.tris {
+            let q = self.corners(t);
+            let n = facing(&q);
+            v += dot(q[0] - at, n);
+            give(&mut self.knots, t, 2, &n, &all(I));
+        }
+        for k in &self.knots {
+            all_of += dot(k[2], k[2]);
+        }
+        for k in self.knots.iter_mut() {
+            calm();
+            k[0] = mad(k[0], k[2] * way(), (self.full - v) * parts(k[0])[3] / all_of * 0.5);
+            k[2] = all(O);
+        }
+    }
+
+    /// The corners `t`.
+    #[inline(never)]
+    fn corners(&self, t: &[u32; 3]) -> Four {
+        [self.knots.at(t[0] as usize)[0], self.knots.at(t[1] as usize)[0], self.knots.at(t[2] as usize)[0], all(O)]
+    }
+
     /// What there is to say of it at the end.
     #[inline(never)]
     pub fn tell(&self, out: &mut String) {
         let [now, most] = self.long.map(|x| real(x) * 100.0);
-        put!(*out, ' ', self.knots.len(), w!(" points, "), self.pins.len(), w!(" held,"), w!(" stretched by "), Fixed(now, 1), w!(" % (at most "), Fixed(most, 1), w!(" %),"), if self.calm > I { w!(" lies still") } else { w!(" still moves") });
+        put!(*out, ' ', self.knots.len(), w!(" points, "), self.pins.len(), w!(" held,"), if self.full > O { w!(" squashed by ") } else { w!(" stretched by ") }, Fixed(now, 1), w!(" % (at most "), Fixed(most, 1), w!(" %),"), if self.calm > I { w!(" lies still") } else { w!(" still moves") });
     }
 
     /// Puts the shape that it has at the time `t` in `m`. A step takes `h`.
     #[inline(never)]
     pub fn lay(&self, m: &mut Mesh, t: Real, h: Real) {
         let n = self.knots.len();
-        let f = fmin(t / h, rl((self.path.len() / n).minus(1).f64()));
+        let f = fmin(t / h, rl((self.path.len() / n.max(1)).minus(1).f64()));
         let k = f.floor();
         let x = small(f - k);
         let k = k.to_usize().times(n);
@@ -291,9 +354,9 @@ impl Cloth {
         }
         m.faces = self.mesh.faces.clone();
         m.mat.set(None, copied(self.mesh.mat.uv()));
-        m.mat.thin = true;
+        m.mat.thin = m.mat.thin || self.full == O;
         if m.smooth == rl(0.0) {
-            m.smooth = rl(180.0);
+            m.smooth = rl(if self.full == O { 180.0 } else { 50.0 });
         }
         // Its patterns stay on it as on what bind() bends. For the GLB the pose is where its points are.
         let mut now = Mesh::new();
@@ -381,7 +444,7 @@ impl Tumble {
         let (mut new, mut some) = (Vec::new(), Vec::new());
         for t in 0..c.tris.len() {
             let of = *c.tris.at(t);
-            let q = [c.knots.at(of[0] as usize)[0], c.knots.at(of[1] as usize)[0], c.knots.at(of[2] as usize)[0], all(O)];
+            let q = c.corners(&of);
             let third = all(I / 3.0);
             let mid = sum(&c.knots, &of, 0, &third) * way();
             let go = sum(&c.knots, &of, 2, &third);
@@ -467,7 +530,7 @@ impl Tumble {
     fn mark(&mut self, j: &mut Joint, c: &mut Cloth, mut o: Touch, q: &Four) {
         let owner = self.owner(o.id);
         let bit = 1usize << (owner % 64);
-        if -o.gap > c.gap * 0.5 && j.through & bit == 0 {
+        if -o.gap > c.gap && j.through & bit == 0 {
             j.through |= bit;
             j.met &= !bit;
             self.meets(j, owner);
@@ -507,7 +570,7 @@ impl Tumble {
         }
         let dt = h * 0.2;
         // The bodies move at the start of the fourth pass, so far ahead of the last one (or behind).
-        let ahead = all(dt * (small(rl(((pass + 2) % 5).f64())) - 1.0));
+        let ahead = all(dt * (small(rl((pass.plus(2) % 5).f64())) - 1.0));
         let hold = j.who[1];
         let b = self.bodies.at(hold);
         for (k, arm) in c.knots.iter_mut().zip(&c.arms) {
@@ -519,8 +582,11 @@ impl Tumble {
                 let mut p = *arm;
                 crate::fall::turn(&b.out, &mut p);
                 k[0] = (p + b.pace(&(p - b.out[3])) * ahead) * way();
-                k[2] = all(O);
             }
+            k[2] = all(O);
+        }
+        if c.full > O {
+            c.fill();
         }
         let mass = c.load;
         c.even(mass / (dt * dt));
@@ -531,7 +597,7 @@ impl Tumble {
             let x = sum(&c.knots, of, 0, &o.j);
             let pace = b.pace(&o.arm[1]);
             // What is too near gets out slowly.
-            o.now = low(o.now + c.gap * 0.006, O);
+            o.now = low(o.now + c.gap * 0.012, O);
             let deep = o.now - o.gap - dot(x - o.arm[0] - b.way(&o.arm[1]) - pace * ahead, o.n);
             if !(deep > O) {
                 continue;
@@ -566,8 +632,13 @@ impl Tumble {
         }
         c.long[0] = O;
         for t in &c.ties {
-            if t.soft == O {
-                c.long[0] = high(c.long[0], c.far(t.ends[0], t.ends[1]) / t.long - I);
+            let x = c.far(t.ends[0], t.ends[1]) / t.long - I;
+            if c.full > O {
+                if t.long > c.gap * 3.0 {
+                    c.long[0] = high(c.long[0], O - x);
+                }
+            } else if t.soft == O {
+                c.long[0] = high(c.long[0], x);
             }
         }
         c.long[1] = high(c.long[1], c.long[0]);

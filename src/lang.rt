@@ -2726,7 +2726,7 @@ impl Interp {
         Ok(mesh_val(m))
     }
 
-    /// cloth(part, to, pin=, wind=, gust=, stiffness=, friction=, every=): notes that the part is one, and where it is held.
+    /// cloth(part, to, pin=, wind=, gust=, stiffness=, friction=, every=) and soft(): notes that the part is one, and where it is held.
     #[inline(never)]
     fn cloth(&mut self, a: &Args) {
         self.shifts = self.shifts || self.timed;
@@ -2739,10 +2739,10 @@ impl Interp {
         let more = v3(a.num(99, w!("gust"), none), rl(if held { 1.0 } else { 0.0 }), rl(0.0));
         let look = v3(a.num(99, w!("stiffness"), rl(0.3)), a.num(99, w!("friction"), rl(0.5)), a.num(99, w!("every"), rl(0.0)));
         if !(look.x >= rl(0.0) && look.x <= rl(1.0) && look.y >= rl(0.0) && look.z >= rl(0.0)) {
-            let _ = a.fail(m!("cloth: takes stiffness= from 0 (silk) to 1 (canvas), and friction= and every= from 0 on").fail(), 0);
+            let _ = a.fail(m!("cloth, soft: stiffness= is from 0 (silk, jelly) to 1 (canvas, rubber), friction= and every= from 0 on").fail(), 0);
         }
         let (who, said) = self.ties(a, &[w!("part"), w!("to")]);
-        let mut j = fall::Joint::new(who, true, said, &[wind, more, look, V3::zero()]);
+        let mut j = fall::Joint::new(who, true, said, &[wind, more, look, V3::splat(rl(if w!("soft").is(a.fname) { 1.0 } else { 0.0 }))]);
         j.pin = Some(pin);
         self.joints.put(j);
     }
@@ -2751,8 +2751,13 @@ impl Interp {
     #[inline(never)]
     fn sheet(&self, w: &mut Tumble, name: &str, m: &Mesh, j: &mut fall::Joint, way: &fall::Four) -> Result<(), Fail> {
         let sc = &self.scene;
-        let Some(mut c) = Cloth::new(m, fall::thin(j.told.at(0)[2]), unit_mm(&sc.units) * 0.001, way, sc.air) else {
-            return Err(m!("cloth: too many points: say every=, how far they are to be apart").fail());
+        let [.., look, solid] = *j.told.at(0);
+        let solid = fall::thin(solid).x > rl(0.0);
+        if solid && !is_watertight(m) {
+            return Err(words!(m!("soft: takes a closed solid, not '"), name, '\''));
+        }
+        let Some(mut c) = Cloth::new(m, fall::thin(look), solid, unit_mm(&sc.units) * 0.001, way, sc.air) else {
+            return Err(m!("cloth, soft: too many points: say every=, how far they are to be apart").fail());
         };
         // The boxes that hold what is nearest to them: far off on a side, points, or that round what it is tied to.
         let (lo, hi) = m.bbox();
@@ -2773,7 +2778,7 @@ impl Interp {
             lost = c.hold(&m.bbox());
         }
         if lost {
-            return Err(words!(m!("cloth: nothing of '"), name, m!("' is where it is to be held: it goes from "), &lo, w!(" to "), &hi, m!("; pin= takes x, -x, ..., corners or points, else it must touch what holds it")));
+            return Err(words!(m!("cloth, soft: nothing of '"), name, m!("' is where it is to be held: it goes from "), &lo, w!(" to "), &hi, m!("; pin= takes x, -x, ..., corners or points, else it must touch what holds it")));
         }
         w.sheet(name, lo.z);
         j.cloth = Some(c);
@@ -2901,7 +2906,7 @@ impl Interp {
                 }
             }
             if let Some(x) = lost {
-                return Err(words!(m!("drop, push, hinge, slider, rope, cloth: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
+                return Err(words!(m!("drop, push, hinge, slider, rope, cloth, soft: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
             }
             w.run(&mut joints, &it.drops, end);
             let_go(first);
@@ -3250,7 +3255,7 @@ impl Interp {
                     kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
                 // A part that is only measured is still shown and written.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope cloth") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope cloth soft") || among(name, CHECKS)) {
                     self.unuse(mark);
                 }
                 if let (true, Some(Expr::Name(n))) = (w!("inst").is(name) || w!("instance").is(name), args.first()) {
@@ -3418,15 +3423,15 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        let k = which(name, "drop push hinge slider rope cloth");
+        let k = which(name, "drop push hinge slider rope cloth soft");
         if k == 4 {
             return self.rope(a);
         }
-        if k < 6 {
+        if k < 7 {
             match k {
                 0 => self.drop(a)?,
                 1 => self.push(a),
-                5 => self.cloth(a),
+                5 | 6 => self.cloth(a),
                 _ => self.joint(a, k > 2)?,
             }
             return Ok(a.pos.first().map_or(Value::None, |v| v.clone()));
