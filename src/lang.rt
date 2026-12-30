@@ -2597,7 +2597,7 @@ impl Interp {
         Ok(())
     }
 
-    /// Makes the leaves of each part that shows a part of their own: leaves-NAME, a name that no script can give.
+    /// Makes the leaves of each part a part of their own: leaves-NAME, a name that no script can give. It shows if the part does.
     #[inline(never)]
     fn leaf(&mut self) {
         let sc = &mut self.scene;
@@ -2606,9 +2606,7 @@ impl Interp {
             calm();
             let (name, m) = sc.parts.at(i);
             let Some(kid) = m.mat.kid() else { continue };
-            if !sc.shown(name) {
-                continue;
-            }
+            let shown = sc.shown(name);
             let mut place = None;
             if let Some(g) = &sc.glb_instances {
                 if let Some(p) = g.placements.at(i) {
@@ -2618,7 +2616,11 @@ impl Interp {
             }
             let (own, kid) = (cat!(w!("leaves-"), name), kid.clone());
             sc.set_part(&own, kid, place);
-            discard(own);
+            if shown {
+                discard(own);
+            } else {
+                sc.used.put(own);
+            }
         }
         if let Some(g) = &mut sc.glb_instances {
             g.groups = g.groups.times(2);

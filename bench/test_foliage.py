@@ -134,8 +134,22 @@ class Trees(unittest.TestCase):
         p = parts('a = tree("oak", 6)\nb = tree("spruce", 6, seed=1) | move(9,0,0)\nc = tree("box", 1.4, stems=9) | move(0,9,0)')
         for name, high in (("a", 6), ("b", 6), ("c", 1.4)):
             self.assertIs(p[name]["watertight"], True)
-            self.assertIs(p["leaves." + name]["layer"], True)
-            self.assertLess(abs(p["leaves." + name]["bbox_max"][2] / high - 1.1), 0.35)
+            self.assertIs(p["leaves-" + name]["layer"], True)
+            self.assertLess(abs(p["leaves-" + name]["bbox_max"][2] / high - 1.1), 0.35)
+
+    def test_leaves_go_with_a_part_that_others_are_made_from(self):
+        source = 'a = box(1) | leaves("oak", count=20)\nb = a | move(3,0,0)'
+        j, _ = glb(source)
+        self.assertLessEqual({"a", "b", "leaves-a", "leaves-b"}, {n["name"] for n in j["nodes"]})
+        # In a render neither a nor its leaves are there.
+        alone = 'b = box(1) | leaves("oak", count=20) | move(3,0,0)'
+        look = LOOK + "camera((0,-9,0),(0,0,0),fov=60)"
+        self.assertLess(apart(picture(source + "\n" + look), picture(alone + "\n" + look)), 0.02)
+
+    def test_no_such_list(self):
+        r = bob('a = plane(1,1,t=0) | mat(texture="leaf:[1]")', "--fast", "--render", os.devnull)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("can't read the picture leaf:[1]", r.stdout + r.stderr)
 
     def test_seed(self):
         one, two, three = (bob('a = tree("maple", seed=%d)' % s).stdout.split("ms]")[1] for s in (1, 1, 2))

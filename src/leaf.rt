@@ -32,6 +32,12 @@ pub fn draw(name: &str, im: &mut Img) {
             x = 0;
         }
     }
+    let [wide, many, ..] = v.as_slice() else { return };
+    let (n, many) = (wide.to_usize().max(1), many.to_usize());
+    if many < 3 || SIZE % n != 0 || (SIZE / n).times(SIZE / n).wrapping_mul(many).wrapping_add(12) != v.len() {
+        // Not a list that leaf() has made: there is no such file.
+        return;
+    }
     let mut raw = Vec::new();
     for i in 0..SIZE.times(SIZE) {
         calm();
