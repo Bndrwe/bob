@@ -5,7 +5,7 @@
 // the curve that the old normals tell. Then the corners it reaches move, in steps so short that what lay
 // apart stays apart.
 
-use crate::at::cold::{At, AtMut};
+use crate::at::cold::{At, AtMut, Span};
 use crate::at;
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
 use crate::csg::{crossings, tris_near, Grid};
@@ -293,13 +293,9 @@ impl Clay {
         }
         let last = steps.to_usize();
         for step in 0..last.up() {
-            self.lo = *self.at(0, 0);
-            self.hi = self.lo;
-            for k in 0..self.n {
-                let p = *self.at(0, k);
-                self.lo = self.lo.min(p);
-                self.hi = self.hi.max(p);
-            }
+            let mut path = copied(self.s.span(3, self.n.plus(3)));
+            (self.lo, self.hi) = extent(&path);
+            free!(path);
             // At the end once more after more than one step.
             if fine > rl(0.0) && self.m.1.len() < MOST && (step < last || last > 1) { self.refine(); }
             if step == last { break; }
