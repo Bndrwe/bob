@@ -7,6 +7,7 @@ from pathlib import Path
 import random
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 import zipfile
@@ -161,6 +162,24 @@ class Read(unittest.TestCase):
         self.assertIn("no part 'six', only one two", run.stderr)
         run = self.bob("eval", "--json", "-", script=f'load("{path}", parts=true, to="mm")')
         self.check(json.loads(run.stdout)["parts"]["two"], (5000, -3000, 0), (6000, 0, 2000), 6e9, 1)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and (os.cpu_count() or 1) > 1, "needs pipes with names and two threads")
+    def test_files_are_read_at_the_same_time(self):
+        # normal_tex= needs UVs, which a part has only once its file is there. The pipes are filled last one first.
+        text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n"
+        names = ["a.obj", "b.obj"]
+        for name in names:
+            os.mkfifo(self.dir / name)
+        (self.dir / "f.pipe").write_text("\n".join(f'{n[0]} = load("{n}") | mat("clay", normal_tex="n.png")' for n in names))
+        run = subprocess.Popen([BOB, "eval", "f.pipe"], cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        fill = "import sys\nfor n in sys.argv[2:]: open(n, 'w').write(sys.argv[1])"
+        try:
+            subprocess.run([sys.executable, "-c", fill, text, *reversed(names)], cwd=self.dir, timeout=20, check=True)
+            out = run.communicate(timeout=20)[0]
+        finally:
+            run.kill()
+            run.wait()
+        self.assertEqual(run.returncode, 0, out)
 
     def test_3mf(self):
         inner = f'<model><resources><object id="1" name="in &lt;&amp;&gt;">{MESH}</object></resources></model>'

@@ -2406,7 +2406,12 @@ impl Interp {
                 _ => return Ok(v),
             },
         };
-        match self.err_at.take() {
+        let at = self.err_at.take();
+        if !self.missing_assets.is_empty() {
+            // The script runs again once its files are there. Until then the rest of it says which those are.
+            return Ok(Value::None);
+        }
+        match at {
             Some(p) => Err(words!(p, w!(": "), msg)),
             None => Err(words!(Line(line), w!(": "), msg)),
         }
