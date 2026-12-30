@@ -8,7 +8,7 @@ ISO-10303-21;~;HEADER;~;FILE_DESCRIPTION((''),'2;1');~;FILE_NAME('','1980-01-01T
 ~=ORIENTED_EDGE('',*,*,#~a,.~q.);~;
 ~=EDGE_LOOP('',(~&));~;~=FACE_~qBOUND('',~-1,.T.);~;
 ~=DIRECTION('',(~x,~y,~z));~;~=AXIS2_PLACEMENT_3D('',#~a,~-1,$);~;~=PLANE('',~-1);~;
-~=ADVANCED_FACE('',(~&),#~a,.T.);~;
+~=ADVANCED_FACE('',(~&),#~a,.~q.);~;
 ~=CLOSED_SHELL('',(~&));~;
 ~=ORIENTED_CLOSED_SHELL('',*,#~a,.T.);~;
 ~=MANIFOLD_SOLID_BREP(~S,#~a);~;
@@ -25,3 +25,7 @@ ISO-10303-21;~;HEADER;~;FILE_DESCRIPTION((''),'2;1');~;FILE_NAME('','1980-01-01T
 <g transform="translate(~x ~y)"><path class="h" d="~A"/>~;<path d="~B"/></g>~;
 <g transform="translate(~x ~y) rotate(~z)"><path class="d" d="M0 0H~A"/><text x="~B" y="-1">~k</text></g>~;
 ENDSEC;~;END-ISO-10303-21;~;
+~=CARTESIAN_POINT('',(~x,~y,~z));~;
+~=DIRECTION('',(~x,~y,~z));~;
+~=AXIS2_PLACEMENT_3D('',~-3,~-2,~-1);~;~=~q('',~-1~k);~;
+~=EDGE_CURVE('',#~b,#~c,~-1,.T.);~;

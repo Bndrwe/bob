@@ -436,6 +436,19 @@ pub struct Mesh {
     /// Where its GLB node has the origin, if the part says so. It is apart, since a mesh is moved
     /// often and this is seldom set.
     pub pivot: Option<Box<Pivot>>,
+    /// The round sides that the script asked for, here or in what the part was made of: a STEP file has
+    /// each as one that is still there.
+    pub round: Vec<Round>,
+}
+
+/// A cylinder or a cone that a part has as flat strips.
+#[derive(Clone, Copy, Debug)]
+pub struct Round {
+    /// Takes the circle of radius 1 around the origin to its wider end, and z = 1 to the middle of the other.
+    pub at: Mat,
+    /// The radius of the other end, and how far the middle of a strip is from the axis: both of 1.
+    pub top: Real,
+    pub flat: Real,
 }
 
 /// A node origin.
@@ -474,11 +487,11 @@ impl Mesh {
     /// A copy of the mesh, out of line.
     #[inline(never)]
     pub fn dup(&self) -> BoxMesh {
-        Box::new(Mesh { verts: copied(&self.verts), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth, pivot: self.pivot.clone() })
+        Box::new(Mesh { verts: copied(&self.verts), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth, pivot: self.pivot.clone(), round: copied(&self.round) })
     }
     #[inline(never)]
     pub fn new() -> BoxMesh {
-        Box::new(Mesh { verts: Vec::new(), faces: Vec::new(), mat: Box::new(Material::default_mat()), smooth: rl(0.0), pivot: None })
+        Box::new(Mesh { verts: Vec::new(), faces: Vec::new(), mat: Box::new(Material::default_mat()), smooth: rl(0.0), pivot: None, round: Vec::new() })
     }
 
     /// The crease angle to shade with, 0 for flat faces. A part that says nothing is smooth across
@@ -493,6 +506,15 @@ impl Mesh {
         replace_by(&mut self.mat, m.mat.clone());
         self.smooth = m.smooth;
         renew(&mut self.pivot, m.pivot.clone());
+        renew(&mut self.round, copied(&m.round));
+    }
+
+    /// Adds the round sides of `m`.
+    #[inline(never)]
+    pub fn rounds_of(&mut self, m: &Mesh) {
+        for r in &m.round {
+            self.round.put(*r);
+        }
     }
 
     /// Turns every face over if the solid is inside out (negative volume).
@@ -537,6 +559,7 @@ impl Mesh {
 
     #[inline(never)]
     pub fn append(&mut self, o: &Mesh) {
+        self.rounds_of(o);
         let base = self.verts.len().u32();
         for p in &o.verts {
             self.verts.put(*p);
@@ -553,6 +576,7 @@ impl Mesh {
     /// `append` that takes the faces away from `o`.
     #[inline(never)]
     pub fn take(&mut self, o: &mut Mesh) {
+        self.rounds_of(o);
         let base = self.verts.len().u32();
         for p in &o.verts {
             self.verts.put(*p);
@@ -578,6 +602,9 @@ impl Mesh {
         if m.det() < rl(0.0) { self.invert(); }
         if let Some(p) = &mut self.pivot {
             p.at = m.point(p.at);
+        }
+        for r in &mut self.round {
+            r.at = m.mul(&r.at);
         }
     }
 
@@ -1510,6 +1537,16 @@ fn cap_ring(m: &mut Mesh, (from, step): (u32, u32), segs: usize, first: bool) {
     }
 }
 
+impl Mesh {
+    /// Adds the round side about z between two points (r, z) for the one that `segs` strips stand for.
+    #[inline(never)]
+    fn round_side(&mut self, a: (Real, Real), b: (Real, Real), segs: usize) {
+        let (a, b) = if a.0.abs() < b.0.abs() { (b, a) } else { (a, b) };
+        let at = Mat::translate(v3(rl(0.0), rl(0.0), a.1)).mul(&Mat::scale(v3(a.0, a.0, b.1 - a.1)));
+        self.round.put(Round { at, top: b.0 / a.0, flat: (PI / segs.f64()).cos() });
+    }
+}
+
 /// Surface of revolution around Z from a profile of (r, z) points, bottom to top.
 /// Points with r == 0 become poles. Returns a closed mesh when the profile starts
 /// and ends on the axis, otherwise caps both ends with flat discs.
@@ -1536,7 +1573,9 @@ pub fn revolve(profile: &Vec<(Real, Real)>, segs: usize, phase: Real) -> BoxMesh
         rings.put((base, !point as u32));
     }
     for i in 0..if closed { n } else { n - 1 } {
-        let (a, b) = (*rings.at(i), *rings.at(i.plus(1) % n));
+        let k = i.plus(1) % n;
+        let (a, b) = (*rings.at(i), *rings.at(k));
+        m.round_side(*profile.at(i), *profile.at(k), segs);
         for j in 0..segs.u32() {
             let k = (j as usize + 1).modulo(segs).u32();
             let (p, q, r, s) = (a.0.plus(a.1.times(j)), a.0.plus(a.1.times(k)), b.0.plus(b.1.times(k)), b.0.plus(b.1.times(j)));
@@ -1620,6 +1659,8 @@ pub fn make_thread(r0: Real, r1: Real, p: Real, h: Real, segs: usize, rings: usi
 pub fn make_pipe(ro: Real, ri: Real, h: Real, segs: usize) -> BoxMesh {
     let mut m = Mesh::new();
     let hz = h * 0.5;
+    m.round_side((ro, -hz), (ro, hz), segs);
+    m.round_side((ri, -hz), (ri, hz), segs);
     for j in 0..segs {
         let a = 2.0 * PI * (j.f64()) / (segs.f64());
         let (c, s) = (a.cos(), a.sin());
@@ -1651,7 +1692,9 @@ pub fn make_sphere(r: Real, segs: usize, rings: usize) -> BoxMesh {
         prof.put((rr, r * t.sin()));
         i = i.up();
     }
-    revolve(&prof, segs, rl(0.0))
+    let mut m = revolve(&prof, segs, rl(0.0));
+    m.round.clear();
+    m
 }
 
 /// Heightfield value at (x, y) in noise units: eroded fbm (slopes damp the
