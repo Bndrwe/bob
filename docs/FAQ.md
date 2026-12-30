@@ -188,7 +188,9 @@ four weights that add to 1.
 
   A shape may only move points, as in `scale(1, 0.4, 1.25 - 1.15*blink)`. One that changes how many there
   are, or that a cut or `remesh()` depends on, is an error. [examples/face.pipe](../examples/face.pipe) is a
-  head to start from: eyes that look, lids, jaw, lips and brows.
+  toy creature to start from: it blinks, looks, talks and smiles. Call `morph()` in a line of its own as there,
+  not in a function: then Bob makes the shapes once and not for every frame. Keep the weights from 0 to 1 if
+  the file goes to Blender, which cuts off the rest.
 - `tools/glb_shapes.py` does the same with models from files, one for each shape:
   `python3 tools/glb_shapes.py face.glb out.glb blink=blink.glb`.
 
@@ -213,8 +215,8 @@ Characters in the examples are built from those parts: tubes and spheres for lim
 or lofted torso, an icosphere or assembled skull for the head, spheres for eyes.
 [examples/character.pipe](../examples/character.pipe) is low-poly;
 [examples/character_real.pipe](../examples/character_real.pipe) is a lofted vinyl-toy figure with
-skin subsurface scattering. [examples/face.pipe](../examples/face.pipe) is a cartoon head with a jaw,
-lips, lids and brows that move by `morph()`. There is no sculpt brush, and no ready-made head or face rig.
+skin subsurface scattering. [examples/face.pipe](../examples/face.pipe) is a toy creature whose
+eyes, mouth, brows, cheeks and ears move by `morph()`. There is no sculpt brush, and no ready-made head or face rig.
 
 ## Does Bob run on Windows and macOS?
 
