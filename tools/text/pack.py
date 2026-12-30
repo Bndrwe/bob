@@ -81,10 +81,17 @@ def deflate(data):
 
 def module(all_texts, data):
     starts = [len("".join(all_texts[:i])) for i in range(len(all_texts) + 1)]
+    # In 16 bits, for `text_start` in lang.rt: what comes after the language without the first 32768.
+    starts = [n - 32768 * (i > 6) for i, n in enumerate(starts)]
+    if not all(0 <= n < 65536 for n in starts):
+        sys.exit(f"pack.py: the texts are too long for STARTS, 16 bits for each: {starts}")
+    if len(messages()) >= 65536:
+        sys.exit("pack.py: the messages are too long for `place` in text.rt")
     lit = "".join("\\x%02x" % b for b in data)
     return f'''// Made by tools/text/pack.py from lines.txt, anim.txt, spec.txt, files.txt and the messages. Change those, not this.
 
 /// Where each text starts, the lines, the motions, the messages, the language and the file patterns, and where the last one ends.
+/// `text_start` in lang.rt reads it.
 pub const STARTS: [u16; {len(starts)}] = {starts};
 
 /// All, as deflate (RFC 1951) data after two bytes.

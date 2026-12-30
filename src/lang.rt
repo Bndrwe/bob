@@ -6933,14 +6933,20 @@ fn has_word(s: &str, t: &str) -> bool {
     false
 }
 
+/// Where packed text `k` starts. What comes after the language is noted without the first 32768.
+#[inline(never)]
+pub fn text_start(k: usize) -> usize {
+    (*packed::STARTS.at(k) as usize).plus((k > 6) as usize * 32768)
+}
+
 /// One of the packed texts. 0, 1 and 2 are the skeletons that come with Bob (biped, bird, quadruped), as
 /// lists of (name, head, tail, parent) at a size of 1 (biped: its height; bird: its wingspan; quadruped:
 /// the height of its shoulders), facing -y; 3 is a 3MF file; 4 the motions; 5 the messages; 6 the
 /// language; from 7 on the patterns of files.txt. Gives the `len` bytes from `at` on, or as many as there are.
 #[inline(never)]
 pub fn unpacked(k: usize, at: usize, len: usize) -> String {
-    let from = (*packed::STARTS.at(k) as usize).plus(at);
-    let end = from.saturating_add(len).min(*packed::STARTS.at(k.up()) as usize);
+    let from = text_start(k).plus(at);
+    let end = from.saturating_add(len).min(text_start(k.up()));
     let b = crate::uv::inflate(packed::DATA, end);
     st(kernel::text(b.span(from, end)).unwrap_or(""))
 }
