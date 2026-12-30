@@ -78,7 +78,7 @@ hinge(part, to, at=(x,y,z), axis=z|-x|(x,y,z), limits=(lo,hi), speed=|target=, f
  stiffness=2 is a spring back to 0 (or target=), here of 2 swings a second, damping=0.2 (1: none): a door that shuts, a suspension
 slider(part, to, axis=z, limits=(lo,hi), speed=|target=, force=, stiffness=): the same on a rail, in units of the scene, m/s (0.5) and N
  a joined part is loose without drop(); drop(part, density=600) says more. The log tells what it hits, at which limit it stops and where it ends. Leave a gap to what it must not rub on; what overlaps at the start passes through. Loose parts are hulls: a drawer holds things if drop(drawer, hollow=true)
-cord = rope([(0,0,2),(0,0,1)], on, to, length=1.2, r=0.01): from the first point, held by the part on or the air, to the last, held by to (free=true: by nothing). A lamp hangs on it with drop(lamp). move() does nothing to it
+cord = rope([(0,0,2),(0,0,1)], on, to, length=1.2, r=0.01): from the first point, held by the part on or the air, to the last, held by to (free=true: by nothing). A lamp hangs on it with drop(lamp). on and to cannot be ropes. move() does nothing to it
  link=part along x, every=m: a chain. Through more points: a curve, as long. What it lies on must be thicker than length/40
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video (ffmpeg -i f.y4m f.mp4)
 --out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ, 3MF have frame 0

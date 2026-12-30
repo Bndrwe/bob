@@ -571,7 +571,7 @@ mod heat {
                 let k = (i / each).min(last);
                 let f = r.p.x / rig.get(0).tail.x - k.f64();
                 let (a, b) = ((1.0 - f) * (1.0 - f) * soft, f * f * soft);
-                r.s = Share { b: [k, k.saturating_sub(1), k.up().min(last), 0].map(|k| k as u8), w: [1.0 - a - b, a, b, rl(0.0)] };
+                r.s = Share { b: [k, k.saturating_sub(1), k.up().min(last), 0].map(|k| k.min(255) as u8), w: [1.0 - a - b, a, b, rl(0.0)] };
             }
             return v;
         }
