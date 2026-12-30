@@ -828,7 +828,8 @@ fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &
     }
     let boxed = |k: usize| tex_path(scene, if sheet { 0 } else { *mt.ti.at(k) });
     let some = (0..3).any(|k| !boxed(k).is_empty());
-    if !mt.shader.is_empty() || some {
+    let extra = mt.export_tags().filter(|t| !t.material.is_empty());
+    if !mt.shader.is_empty() || some || extra.is_some() {
         put!(mat, p!(",\"extras\":{"));
         if !mt.shader.is_empty() {
             put!(mat, p!("\"bob_shader\":"), Quoted(&mt.shader, false), p!(",\"bob_color\":"), &mt.color, p!(",\"bob_color2\":"), &mt.color2, p!(",\"bob_scale\":"), Jf(mt.shader_scale.abs()));
@@ -841,11 +842,26 @@ fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &
                 }
             }
         }
+        if let Some(tags) = extra {
+            write_export_tags(&mut mat, &tags.material);
+        }
         put!(mat, '}');
     }
     put!(mat, '}');
     free!(ext);
     mat
+}
+
+/// Properties in a glTF extras object. Existing Bob-owned fields are separate.
+fn write_export_tags(out: &mut String, tags: &Vec<(String, ExportTagValue)>) {
+    for (key, value) in tags {
+        put!(*out, Sep, Quoted(key, false), ':');
+        match value {
+            ExportTagValue::Number(n) => put!(*out, Jf(*n)),
+            ExportTagValue::Text(s) => put!(*out, Quoted(s, false)),
+            ExportTagValue::Flag(b) => put!(*out, if *b { "true" } else { "false" }),
+        }
+    }
 }
 
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
@@ -930,6 +946,11 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             }
             pv = pivot;
             put!(nodes, Sep, p!("{\"name\":"), Quoted(name, false));
+            if let Some(tags) = part.mat.export_tags().filter(|t| !t.node.is_empty()) {
+                put!(nodes, ",\"extras\":{");
+                write_export_tags(&mut nodes, &tags.node);
+                put!(nodes, '}');
+            }
             let shift = pivot.sub(base_p);
             if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
                 put!(nodes, p!(",\"translation\":"), Yup(shift));

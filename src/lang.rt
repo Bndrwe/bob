@@ -4023,7 +4023,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4216,6 +4216,10 @@ impl Interp {
             }
             /* flip */ 44 => {
                 m.invert();
+                m
+            }
+            /* tag */ 45 => {
+                apply_export_tags(&mut m.mat, a)?;
                 m
             }
             /* repair */ 39 => {
@@ -4522,6 +4526,76 @@ fn fur(m: &mut Material, a: &Args) {
         c.num[7] = rl(20000.0);
     }
     m.set_fur(c);
+}
+
+/// Order keys by their UTF-8 bytes; equivalent to a deterministic JSON property order.
+fn export_tag_before(a: &str, b: &str) -> bool {
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        if x != y {
+            return x < y;
+        }
+    }
+    a.len() < b.len()
+}
+
+/// Add or override scalar extras from a list of (key, value) pairs.
+fn set_export_tags(tags: &mut Vec<(String, ExportTagValue)>, v: &Value) -> Result<(), Fail> {
+    let Value::List(entries) = v else {
+        return Err(m!("tag: expected a list of (key, value) pairs").fail());
+    };
+    for row in entries.iter() {
+        let Value::List(pair) = row else {
+            return Err(m!("tag: expected a list of (key, value) pairs").fail());
+        };
+        if pair.len() != 2 {
+            return Err(m!("tag: expected a list of (key, value) pairs").fail());
+        }
+        let Value::Str(key) = pair.at(0) else {
+            return Err(m!("tag: keys must be quoted strings").fail());
+        };
+        if key.is_empty() || key.len() > 64 || starts(key, "bob_") {
+            return Err(m!("tag: keys must be 1 to 64 bytes and not start with bob_").fail());
+        }
+        let value = match pair.at(1) {
+            Value::Num(n) if n.is_finite() => ExportTagValue::Number(*n),
+            Value::Str(s) if s.len() <= 1024 => ExportTagValue::Text(st(s)),
+            Value::Sym(s) if is_true(s) || is_false(s) => ExportTagValue::Flag(is_true(s)),
+            _ => return Err(m!("tag: values must be finite numbers, booleans or quoted strings up to 1024 bytes").fail()),
+        };
+        if let Some(i) = tags.iter().position(|(k, _)| is(k, key)) {
+            renew(&mut tags.at_mut(i).1, value);
+        } else {
+            if tags.len() >= 128 {
+                return Err(m!("tag: at most 128 keys in each extras object").fail());
+            }
+            tags.put((st(key), value));
+            let mut i = tags.len().minus(1);
+            while i > 0 && export_tag_before(&tags.at(i).0, &tags.at(i.minus(1)).0) {
+                tags.swap(i, i.minus(1));
+                i = i.minus(1);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_export_tags(m: &mut Material, a: &Args) -> Result<(), Fail> {
+    let node = a.kw(w!("node"));
+    let material = a.kw(w!("material"));
+    if node.is_none() && material.is_none() {
+        return Ok(());
+    }
+    let mut tags = m.export_tags().map_or(ExportTags::default(), |t| (**t).clone());
+    if let Some(v) = node {
+        set_export_tags(&mut tags.node, v)?;
+    }
+    if let Some(v) = material {
+        set_export_tags(&mut tags.material, v)?;
+    }
+    if !(tags.node.is_empty() && tags.material.is_empty()) {
+        m.set_export_tags(tags);
+    }
+    Ok(())
 }
 
 /// Applies mat()'s arguments; false when a name that is no preset is all it gives.
