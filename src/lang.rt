@@ -5589,11 +5589,7 @@ pub fn clearance(a: &(Vec<V3>, Vec<[u32; 3]>), b: &(Vec<V3>, Vec<[u32; 3]>), cap
         // The part of q within reach of p.
         let (plo, phi) = extent(&p.0);
         let mut ts = tris_near(q, plo, phi, best * (1.0 + 1e-9));
-        let mut boxes = room(ts.len());
-        for (x, y, z) in &ts {
-            boxes.put(crate::csg::tri_box(*x, *y, *z));
-        }
-        let mut grid = Grid::new(boxes);
+        let mut grid = Grid::of(&ts);
         let mut near = Vec::new();
         let (lo, hi) = extent(&q.0);
         for v in &p.0 {

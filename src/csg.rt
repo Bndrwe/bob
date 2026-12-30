@@ -655,6 +655,16 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// The boxes of triangles.
+    #[inline(never)]
+    pub fn of(ts: &Vec<(V3, V3, V3)>) -> Box<Grid> {
+        let mut boxes = room(ts.len());
+        for (a, b, c) in ts {
+            boxes.put(tri_box(*a, *b, *c));
+        }
+        Grid::new(boxes)
+    }
+
     pub fn new(boxes: Vec<(V3, V3)>) -> Box<Grid> {
         let mut lo = V3::splat(rl(1e300));
         let mut hi = V3::splat(rl(-1e300));
@@ -739,14 +749,10 @@ pub fn enters(a: &(V3, V3, V3), b: &(V3, V3, V3), eps: Real) -> bool {
 /// The triangles that pass through one another.
 #[inline(never)]
 pub fn crossings(ts: &Vec<(V3, V3, V3)>, eps: Real) -> Vec<usize> {
-    let mut boxes = Vec::new();
-    for (a, b, c) in ts {
-        boxes.put(tri_box(*a, *b, *c));
-    }
-    let mut g = Grid::new(boxes);
+    let mut g = Grid::of(ts);
     let (mut near, mut out) = (Vec::new(), Vec::new());
     for (i, t) in ts.iter().enumerate() {
-        let (lo, hi) = tri_box(t.0, t.1, t.2);
+        let (lo, hi) = *g.boxes.at(i);
         g.candidates(lo, hi, rl(0.0), &mut near);
         for j in &near {
             let j = *j as usize;
@@ -793,11 +799,7 @@ pub fn tris_near((vs, ts): &(Vec<V3>, Vec<[u32; 3]>), lo: V3, hi: V3, pad: Real)
 #[inline(never)]
 pub fn pierced(m: &Mesh) -> bool {
     let mut tris = tri_list(m);
-    let mut boxes = room(tris.len());
-    for (a, b, c) in &tris {
-        boxes.put(tri_box(*a, *b, *c));
-    }
-    let mut grid = Grid::new(boxes);
+    let mut grid = Grid::of(&tris);
     let mut near = Vec::new();
     let mut hit = false;
     for (a, b, c) in &tris {
