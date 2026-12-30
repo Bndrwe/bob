@@ -3466,6 +3466,7 @@ impl Interp {
             self.vars.put((st(w), Value::Num(x)));
         }
         self.timed = true;
+        // What it calls takes nothing: those of `a` are not for it.
         let v = self.own(&cat!('_', name), a);
         self.vars.truncate(mark);
         let v = v?;
