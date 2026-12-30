@@ -297,9 +297,9 @@ fn jv(p: V3, full: bool) -> String {
 /// A part's checks as JSON and as a text line. Compact JSON leaves out what is plain
 /// (vertex and triangle counts, area, the default material, one component, genus 0, zero leak
 /// counts); `full` keeps every field, exact.
-fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, file: bool) -> (String, String) {
+fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, was: Option<&V3>) -> (String, String) {
     // A script warns of an empty part itself.
-    let tight = r.watertight && !(file && m.faces.is_empty());
+    let tight = r.watertight && !(was.is_some() && m.faces.is_empty());
     let (lo, hi) = m.bbox();
     let mut json = cat!(Quoted(name, true), t!(":{\"faces\":"), r.faces, t!(",\"watertight\":"), tight);
     if full || r.shells != 1 {
@@ -311,6 +311,9 @@ fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, file: bool) -> (Strin
     put!(json, t!(",\"volume\":"), G(r.volume, full), t!(",\"bbox_min\":"), jv(lo, full), t!(",\"bbox_max\":"), jv(hi, full));
     if full {
         put!(json, t!(",\"verts\":"), r.verts, w!(",\"tris\":"), r.tris, t!(",\"surface_area\":"), G(r.area, true));
+        if let Some(w) = was {
+            put!(json, t!(",\"before_weld\":{\"verts\":"), w.x, t!(",\"faces\":"), w.y, t!(",\"tolerance\":"), Jn(w.z), '}');
+        }
     }
     if full || !w!("default").is(&m.mat.name) {
         put!(json, t!(",\"material\":"), Quoted(&m.mat.name, true));
@@ -1394,7 +1397,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         };
         let r = reports.at(i);
         if o.json {
-            put!(pj, Sep, part_json(n, m, r, o.full, false).0);
+            put!(pj, Sep, part_json(n, m, r, o.full, None).0);
         } else {
             lines.put(line_of(n, m, r));
         }
@@ -1662,7 +1665,7 @@ fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
     for m in f.parts.iter_mut().map(|p| &mut p.1).chain(f.shades.iter_mut().map(|s| &mut s.1)) {
         crate::math::calm();
         if k > 1 {
-            finish(m, rl(0.0), &mut f.why);
+            f.was.put(finish(m, rl(0.0), &mut f.why));
         }
     }
     free!(data);
@@ -1672,14 +1675,15 @@ fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
 /// Joins the corners of `m` that are in one place, as those of a mesh that was read.
 #[inline(never)]
 pub fn close(m: &mut Mesh) {
-    finish(m, rl(0.0), &mut String::new());
+    let _ = finish(m, rl(0.0), &mut String::new());
 }
 
 /// Looks over a mesh that was read and joins its corners that are in one place. Adds to `why` what is
-/// wrong with it.
+/// wrong with it. Gives what it was, see `Loaded::was`.
 #[inline(never)]
-fn finish(m: &mut Mesh, least: Real, why: &mut String) {
+fn finish(m: &mut Mesh, least: Real, why: &mut String) -> V3 {
     let n = m.verts.len();
+    let mut was = v3(rl(n.f64()), rl(m.faces.len().f64()), rl(0.0));
     if m.verts.iter().any(|v| !v.len2().is_finite()) {
         put!(*why, m!(": vertex coordinates must be finite numbers"));
     } else if m.faces.iter().any(|f| f.iter().any(|&i| i as usize >= n)) {
@@ -1687,13 +1691,15 @@ fn finish(m: &mut Mesh, least: Real, why: &mut String) {
     }
     if why.is_empty() {
         let (lo, hi) = m.bbox();
-        weld(m, 1e-6 * fmax(least, hi.sub(lo).len()));
+        was.z = 1e-6 * fmax(least, hi.sub(lo).len());
+        weld(m, was.z);
         if m.verts.len() < n {
             // The UVs go where the points are now.
             m.hold();
             m.drape(None);
         }
     }
+    was
 }
 
 /// Reads an STL or OBJ file.
@@ -1763,7 +1769,7 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     if has {
         m.mat.set(None, on);
     }
-    finish(m, rl(1.0), why);
+    f.was.put(finish(m, rl(1.0), why));
 }
 
 /// Evaluates the script, reading mesh files it asks for into `it.assets` and rerunning until
@@ -1868,8 +1874,11 @@ fn inspect(path: &str, json: bool) -> Result<(), Fail> {
     let f = load_file(st(path))?;
     let one = f.parts.len() == 1 && kind(path, READS) < 4;
     let (mut out, mut sep) = (String::new(), if json { t!("{\"ok\":true,\"parts\":{").text() } else { String::new() });
-    for (name, m) in &f.parts {
-        let (mut j, mut t) = part_json(if ask(one) { path } else { name }, m, &report(m), json, true);
+    for ((name, m), was) in f.parts.iter().zip(f.was.iter()) {
+        let (mut j, mut t) = part_json(if ask(one) { path } else { name }, m, &report(m), json, Some(was));
+        if was.y > rl(m.faces.len().f64()) {
+            put!(t, t!(" (F="), was.y, t!(" before weld)"));
+        }
         put!(out, sep, if ask(json) { &j } else { &t });
         sep.clear();
         put!(sep, if ask(json) { ',' } else { '\n' });
