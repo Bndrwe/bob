@@ -507,15 +507,13 @@ impl<'a> Fill<'a> {
 
 // ------------------------------------------------------------------ round sides
 
-/// A cylinder or a cone: the middle of a circle on it, the way from there to where it is narrower, the radius
-/// there and what that changes by along the way, how far the middle of a strip is from the axis, of 1, and
-/// how long it was.
+/// A cylinder: the middle of one end, the way from there to the other, the radius, how far the middle of a
+/// strip is from the axis, of 1 (below 0 for a hole), and how long it was.
 #[derive(Clone, Copy)]
 struct Wall {
     at: V3,
     up: V3,
     r: Real,
-    k: Real,
     flat: Real,
     long: Real,
 }
@@ -537,24 +535,18 @@ impl Wall {
     /// How far `p` is outside, across the axis.
     #[inline(never)]
     fn beside(&self, p: &V3) -> Real {
-        self.off(p).len() - self.wide(p)
+        self.off(p).len() - self.r
     }
 
     /// The way out at `p`.
     #[inline(never)]
     fn way(&self, p: &V3) -> V3 {
-        self.off(p).norm().sub_far(&self.up.mul_far(self.k))
-    }
-
-    /// The radius beside `p`.
-    #[inline(never)]
-    fn wide(&self, p: &V3) -> Real {
-        self.r + self.k * p.sub_far(&self.at).dot_far(&self.up)
+        self.off(p).norm()
     }
 
     /// How far the middle of a strip is from it.
     fn sag(&self) -> Real {
-        self.r * (1.0 - self.flat)
+        self.r * (1.0 - self.flat.abs())
     }
 }
 
@@ -580,28 +572,32 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn fits(&self, s: usize, w: &Wall) -> bool {
         let (p, n) = (self.corner(s), self.normal(s));
-        let c = n.dot_far(&w.up);
-        (w.off(p).dot_far(n).abs() / (1.0 - c * c).sqrt() - w.flat * w.wide(p)).abs() < self.tol && w.beside(p) < self.tol
+        (w.off(p).dot_far(n) - w.flat * w.r).abs() < self.tol && w.beside(p) < self.tol
     }
 
     /// How the faces on both sides of `s` meet: 0 in a line, 1 in a circle or an ellipse, 2 in neither.
     #[inline(never)]
     fn meet(&self, s: usize) -> usize {
-        let mid = self.corner(s).add_far(&self.way(s).mul_far(rl(0.5)));
-        let (mut e, mut kind) = (s, 0);
+        let mid = self.mid(s);
+        let mut e = s;
         for _ in 0..count(2) {
             let o = self.of(TWIN, e);
             if let Some(w) = self.wall(e) {
-                if self.wall(o).map_or(self.normal(o).dot_far(&w.up).abs() > rl(if w.k == rl(0.0) { 1e-3 } else { 1.0 - 1e-10 }), |o| o.off(&mid).sub_far(&w.off(&mid)).len() < self.tol) {
-                    return 1;
-                }
-                if w.beside(&mid).abs() > self.tol * 0.01 {
-                    kind = 2;
+                // However short it is: all of an outline has to say the same.
+                let kind = if let Some(o) = self.wall(o) {
+                    (o.off(&mid).sub_far(&w.off(&mid)).len() < self.tol && self.way(s).dot_far(&w.up).abs() < self.tol) as usize
+                } else {
+                    let n = self.normal(o);
+                    // Too slanted is as good as along the axis.
+                    if n.dot_far(&w.up).abs() < rl(1e-3) { 0 } else { 1 + (n.dot_far(&w.way(&mid)).abs() > rl(0.94)) as usize }
+                };
+                if kind > 0 || w.beside(&mid).abs() > self.tol * 0.01 {
+                    return if kind > 0 { kind } else { 2 };
                 }
             }
             e = o;
         }
-        kind
+        0
     }
 
     /// Whether the vertex that side `s` starts from is on face `g`.
@@ -631,7 +627,7 @@ impl<'a> Fill<'a> {
             let (mut way, mut by) = (*self.normal(t), rl(0.0));
             if let Some(w) = self.wall(t) {
                 way = w.way(p);
-                by = -w.beside(p) / (1.0 + w.k * w.k);
+                by = -w.beside(p);
             } else {
                 by = way.dot_far(from) - way.dot_far(p);
             }
@@ -661,7 +657,7 @@ impl<'a> Fill<'a> {
         for _ in 0..count(30) {
             d = d.mul_far(rl(0.5));
             let q = p.add_far(&d);
-            if w.beside(&q).abs() > more + d.len() * (1.0 + w.k.abs()) {
+            if w.beside(&q).abs() > more + d.len() {
                 return false;
             }
             if w.way(&q).dot_far(&d) < rl(0.0) {
@@ -680,6 +676,21 @@ impl<'a> Fill<'a> {
         // It starts on the round side: not one that goes in and comes out again, or goes on as wide.
         let free = w.beside(self.corner(if a { o } else { e }));
         free > -self.tol && (gap < -self.tol || free < self.tol && round.is_some())
+    }
+
+    /// The middle of side `s`.
+    #[inline(never)]
+    fn mid(&self, s: usize) -> V3 {
+        self.corner(s).add_far(&self.way(s).mul_far(rl(0.5)))
+    }
+
+    /// Whether the start of edge `e` is between edge `s` and an arc over it: the cosine of the angle in which
+    /// it sees the edge is less than `least`.
+    #[inline(never)]
+    fn crowds(&self, e: usize, s: usize, least: Real) -> bool {
+        let p = self.corner(e);
+        let (a, b) = (self.corner(s).sub_far(p), self.corner(after(s)).sub_far(p));
+        a.dot_far(&b) < (a.dot_far(&a) * b.dot_far(&b)).sqrt() * least
     }
 
     /// The round face with side `s` goes back to strips.
@@ -709,12 +720,12 @@ impl<'a> Fill<'a> {
         self.walls.clear();
         // Those with 11 strips or more: they look round, unless the part is flat().
         let ps = &m.round;
-        for i in 0..ps.len() / 5 {
-            let i = i.times(5);
-            let (r, h) = (apart(ps, i, i.plus(2)), apart(ps, i, i.plus(1)));
-            let (k, flat) = (apart(ps, i.plus(1), i.plus(3)) - r, apart(ps, i, i.plus(4)) / r);
+        for k in 0..ps.len() / 2 {
+            let i = (k / 2).times(4);
+            let r = apart(ps, i, i.plus(2));
+            let flat = apart(ps, i, i.plus(3)) / r;
             if flat > rl(0.9537) {
-                self.walls.put(Wall { at: ps.at(i).mul_far(self.size), up: ps.at(i.plus(1)).sub_far(ps.at(i)).norm(), r: r * self.size, k: if k.abs() < 1e-9 * r { rl(0.0) } else { k / h }, flat, long: h * self.size });
+                self.walls.put(Wall { at: ps.at(i).mul_far(self.size), up: ps.at(i.plus(1)).sub_far(ps.at(i)).norm(), r: r * self.size, flat: if k % 2 == 0 { flat } else { -flat }, long: apart(ps, i, i.plus(1)) * self.size });
             }
         }
         // What each group is a strip of, all its corners asked.
@@ -789,14 +800,17 @@ impl<'a> Fill<'a> {
             }
             if self.work == 0 {
                 // Nothing may be between a strip and its round side.
-                for i in 0..ns / 3 {
-                    let s = i.times(3);
+                for s in 0..ns {
                     let Some(w) = self.wall(s) else { continue };
-                    let most = w.sag() * 2.0 + self.tol;
+                    // A slanted edge goes off its line along the surface, by up to three times as far as it is inside.
+                    let far = if self.rim(s) { w.beside(&self.mid(s)) / self.way(s).len() } else { rl(0.0) };
+                    let far = far * far * 72.0 - 1.0;
+                    let most = w.sag() * 3.0 + self.tol;
                     let (lo, hi) = self.around(s, 3);
                     grid.candidates(lo, hi, most, &mut near);
                     for t in &near {
-                        if self.blocks(*edges.at(*t as usize), s) {
+                        let e = *edges.at(*t as usize);
+                        if self.crowds(e, s, far) || self.crowds(s, e, far) || self.crowds(after(s), e, far) || s % 3 == 0 && self.blocks(e, s) {
                             self.fails(s);
                         }
                     }
@@ -897,7 +911,7 @@ impl<'a> Fill<'a> {
             let n = if self.wall(e).is_some() { &w.up } else { self.normal(e) };
             let (p, c) = (self.corner(s), n.dot_far(&w.up));
             let z = p.sub_far(&w.at).dot_far(n) / c;
-            let r = w.r + w.k * z;
+            let r = w.r;
             // The mesh goes round that way.
             let up = n.mul_far(w.off(p).cross_far(&self.way(s)).dot_far(&w.up) * c).norm();
             let mid = w.at.add_far(&w.up.mul_far(z));
@@ -943,7 +957,8 @@ impl<'a> Fill<'a> {
             }
         }
         self.set(FIRST, g, from);
-        self.word = if sum.dot(*self.sh.nrm.at(g)) > rl(0.0) { "OUTER_" } else { "" };
+        // None is the outer one of a face all round.
+        self.word = if self.wall(from).is_none() && sum.dot(*self.sh.nrm.at(g)) > rl(0.0) { "OUTER_" } else { "" };
         let k = self.put(LOOP, 0);
         self.lots.at_mut(g).put(k);
     }
@@ -996,11 +1011,11 @@ impl<'a> Fill<'a> {
             self.open(i);
             let mut word = "T";
             let k = if let Some(w) = self.wall(s) {
-                if self.at.dot_far(&self.corner(s).sub_far(&w.at)) < rl(0.0) {
+                if w.flat < rl(0.0) {
                     word = "F";
                 }
-                let (at, up, r, k) = (w.at, w.up, w.r, -w.k.atan());
-                self.about(at, up.neg(), perp(up), if k == rl(0.0) { "CYLINDRICAL_SURFACE" } else { "CONICAL_SURFACE" }, r, k)
+                let (at, up, r) = (w.at, w.up, w.r);
+                self.about(at, up, up, "CYLINDRICAL_SURFACE", r, rl(0.0))
             } else {
                 self.put(PLANE, k)
             };
@@ -1090,8 +1105,8 @@ impl<'a> Fill<'a> {
         free!(size, roots);
     }
 
-    /// STEP (ISO 10303-21, AP214) in millimetres, Z up: a solid of plane faces for each piece of a part,
-    /// with the name and the colour of the part. Several parts are an assembly.
+    /// STEP (ISO 10303-21, AP214) in millimetres, Z up: a solid for each piece of a part, with the
+    /// name and the colour of the part. Its faces are planes, and the cylinders of `curve`. Several parts are an assembly.
     fn step(&mut self) {
         self.add(STEP);
         self.base = 20;

@@ -437,8 +437,8 @@ pub struct Mesh {
     /// often and this is seldom set.
     pub pivot: Option<Box<Pivot>>,
     /// The round sides that the script asked for, here or in what the part was made of: a STEP file has
-    /// each as one that is still there. Of a cylinder or cone made of flat strips the middle of its wider
-    /// end, that of the other, a point of each and how far the middle of a strip is off at the wider end.
+    /// each as one that is still there. Of a cylinder made of flat strips the middle of both ends, a point of
+    /// the first and how far the middle of a strip is off there.
     pub round: Vec<V3>,
 }
 
@@ -1534,15 +1534,15 @@ fn cap_ring(m: &mut Mesh, (from, step): (u32, u32), segs: usize, first: bool) {
 }
 
 impl Mesh {
-    /// Adds the round side about z whose ends have the radii and heights `a` and `b`.
+    /// Adds the round side about z from `a` to `b`, radii and heights, if that is a cylinder.
     #[inline(never)]
     fn round_side(&mut self, a: (Real, Real), b: (Real, Real), segs: usize) {
-        let (a, b) = if a.0 < b.0 { (b, a) } else { (a, b) };
-        self.spot(rl(0.0), a.1);
-        self.spot(rl(0.0), b.1);
-        self.spot(a.0, a.1);
-        self.spot(b.0, b.1);
-        self.spot(a.0 * (PI / segs.f64()).cos(), a.1);
+        if a.0 == b.0 {
+            self.spot(rl(0.0), a.1);
+            self.spot(rl(0.0), b.1);
+            self.spot(a.0, a.1);
+            self.spot(a.0 * (PI / segs.f64()).cos(), a.1);
+        }
     }
 
     /// Adds a point of a round side.
