@@ -31,6 +31,7 @@ const I: Small = 1.0;
 /// A degree, and a whole turn.
 const DEG: Small = 0.017453293;
 const TAU: f64 = 6.283185307179586;
+const ROUND: Small = 6.2831855;
 
 /// The most corners a body has.
 const MANY: usize = 200;
@@ -129,8 +130,14 @@ pub struct Joint {
     now: [Four; 2],
     /// How far the point of the first is from that of the second, and how far it is turned against that.
     off: [Lane; 2],
-    /// For each frame, or once for all: a point on the pin, its way, (lower limit, upper limit) and (speed, target, force).
+    /// For each frame, or once for all: a point on the pin, its way, (lower limit, upper limit, damping) and (speed, target, force). A
+    /// speed below 0 is a spring that swings so many times a second.
     pub told: Vec<Four>,
+    /// What a spring moves: the mass, or the inertia about the pin, and where it was told to go in the last step.
+    heavy: Small,
+    goal: Small,
+    /// `x` as it was at the start of this part of a step.
+    start: Small,
     /// How far it has gone, the same a step ago, and how fast it goes.
     x: Small,
     was: Small,
@@ -470,7 +477,7 @@ impl Joint {
     #[inline(never)]
     pub fn new(who: [usize; 2], slides: bool, said: String, at: &[V3; 4]) -> Box<Joint> {
         let o = [all(O); 4];
-        let mut j = Box::new(Joint { who, slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told: Vec::new(), x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, through: 0, said, push: [o[0]; 2] });
+        let mut j = Box::new(Joint { who, slides, far: I, ways: o, now: [o; 2], off: [o[0]; 2], told: Vec::new(), heavy: O, goal: O, start: O, x: O, was: O, pace: O, stops: [O; 2], by: [0; 2], hit: O, gone: O, met: 0, through: 0, said, push: [o[0]; 2] });
         j.told.put(lanes(at));
         j
     }
@@ -902,13 +909,17 @@ impl Tumble {
         if j.slides {
             to = all(O);
         }
-        b.mid -= less(to, e, dot(to, e));
+        to = less(to, e, dot(to, e));
+        b.mid -= to;
         j.ways = [e, f, cross(e, f), b.mid];
         // It gets hard to turn in all ways but about its pin. That changes nothing on a pin that stands still, and without it a
         // thin rod that carries another would turn about its length faster than the passes could hold it.
         let c = &mut b.free;
         inverse(c);
         let k = (parts(c[0])[0] + parts(c[1])[1] + parts(c[2])[2]) * 0.5;
+        let mut f = e;
+        bend(c, &mut f);
+        j.heavy = if j.slides { I } else { dot(e, f) + dot(to, to) } / b.light;
         for i in 0..3 {
             c[i] += b.out[i] * all(k);
         }
@@ -924,9 +935,10 @@ impl Tumble {
         }
         for f in j.told.iter_mut() {
             calm();
-            let k = if parts(f[3])[2] < O { heavy } else { push };
-            f[2] *= all(far);
-            f[3] *= Lane::from_array([go, far, k, O].map(bare));
+            let [speed, _, force, _] = parts(f[3]);
+            let k = if force < O { heavy } else { push };
+            f[2] *= Lane::from_array([far, far, I, O].map(bare));
+            f[3] *= Lane::from_array([if speed < O { ROUND } else { go }, far, k, O].map(bare));
         }
     }
 
@@ -1386,9 +1398,11 @@ impl Tumble {
         }
         // Without what only trembles.
         j.pace += ((j.x - j.was) / self.h - j.pace) * 0.2;
-        if j.goes() && parts(self.order(j)[3])[0] > O {
+        let [speed, to, ..] = parts(self.order(j)[3]);
+        if j.goes() && speed != O || speed < O && to != j.goal {
             self.bodies.at_mut(a).driven = true;
         }
+        j.goal = to;
     }
 
     /// What there is to say of the joints, a line each.
@@ -1438,6 +1452,9 @@ impl Tumble {
         if pass % 3 == 0 {
             self.look(j);
         }
+        if pass == 0 {
+            j.start = j.x;
+        }
         // The motor and the bounds first: what holds has the last word.
         for i in 0..count(8) {
             calm();
@@ -1463,11 +1480,21 @@ impl Tumble {
             // How fast it would go without this.
             let v = v - w - was * ease;
             let (right, mut soft) = if pass < 3 { (I / h * 0.2, I * 0.1) } else { (O, I * 0.03) };
+            let (mut one, mut gain) = (O, I);
             let (mut want, mut most) = (-dot(if k > 2 { j.off[1] } else { j.off[0] }, row.n) * right, I * 1e30);
             if i == 0 {
                 let [speed, target, force, _] = parts(self.order(j)[3]);
                 (soft, most) = (O, force * h);
                 want = low(high((target - j.x) * 30.0, -speed), speed);
+                if speed < O {
+                    // A spring, as it pulls at the end of this part: that alone damps it a little. One that is too quick for the
+                    // steps is a softer one.
+                    let w = low(-speed, I / h * 0.5);
+                    let k = w * w * h * j.heavy;
+                    want = k * (target - j.start);
+                    gain = high(parts(self.order(j)[2])[2] * w * j.heavy * h * 2.0, k * h);
+                    one = I;
+                }
             } else if i == 1 {
                 soft = O;
                 // What is past them comes back slowly.
@@ -1476,7 +1503,7 @@ impl Tumble {
                 want = high(low(v, hi * if hi < O { right } else { I / h }), lo * if lo > O { right } else { I / h });
             }
             // Not all of it, or what many passes do not get right would build up.
-            to = high(low((want - v) / ease - was * soft, most), -most);
+            to = high(low((want - v * gain) / (ease * gain + one) - was * soft, most), -most);
         }
         j.push.at_mut(i / 4).as_mut_array()[i % 4] = bare(to);
         if i == 1 && to != O {

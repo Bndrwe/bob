@@ -2644,15 +2644,19 @@ impl Interp {
         (self.timed, self.inst) = (true, true);
         let at = a.vec3(2, w!("at"), V3::splat(rl(if slides { 0.0 } else { 1e30 })));
         let axis = way(a, 3, w!("axis"), "z");
-        let limits = a.vec3(99, w!("limits"), v3(rl(-1e30), rl(1e30), rl(0.0)));
+        let mut limits = a.vec3(99, w!("limits"), v3(rl(-1e30), rl(1e30), rl(0.0)));
         let most = rl(1e30);
         let mut to = a.num(99, w!("target"), most);
-        let speed = a.num(99, w!("speed"), rl(if !(to < most) { 0.0 } else if slides { 0.5 } else { 90.0 }));
+        let mut speed = a.num(99, w!("speed"), rl(if !(to < most) { 0.0 } else if slides { 0.5 } else { 90.0 }));
+        // A spring: as a speed below 0.
+        let hz = clamp_far(a.num(99, w!("stiffness"), rl(0.0)), rl(0.0), rl(1000.0));
+        limits.z = clamp_far(a.num(99, w!("damping"), rl(0.2)), rl(0.0), rl(1000.0));
         if !(to < most) {
-            to = to * speed;
+            to = if hz > rl(0.0) { rl(0.0) } else { to * speed };
         }
+        speed = if hz > rl(0.0) { -hz } else { speed.abs() };
         // As a negative force is that many times the weight: enough to move it well, or the friction of a good pin.
-        let force = a.num(99, w!("force"), rl(if speed == rl(0.0) { -0.005 } else { -10.0 }));
+        let force = a.num(99, w!("force"), rl(if speed == rl(0.0) { -0.005 } else if speed < rl(0.0) { 1e30 } else { -10.0 }));
         if !(at.x < most && limits.x <= rl(0.0) && limits.y >= rl(0.0)) {
             return Err(m!("hinge, slider: take at=(x, y, z), a point on the pin of a hinge, and limits=(least, most), as (0, 104) or (-90, 90), where 0 is as it is modelled").fail());
         }
@@ -2670,7 +2674,7 @@ impl Interp {
             }
         }
         put!(said, ':');
-        self.joints.put(fall::Joint::new(who, slides, said, &[at, axis, limits, v3(speed.abs(), to, force)]));
+        self.joints.put(fall::Joint::new(who, slides, said, &[at, axis, limits, v3(speed, to, force)]));
         Ok(())
     }
 
