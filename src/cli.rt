@@ -1346,7 +1346,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         }
     } else {
         // The last part, and its leaves.
-        let leaves = cat!(w!("leaves_"), &sc.last);
+        let leaves = cat!(w!("leaves-"), &sc.last);
         for (i, p) in sc.parts.iter().enumerate() {
             if is(&p.0, &sc.last) || is(&p.0, &leaves) {
                 chosen.put(i);

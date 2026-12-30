@@ -631,10 +631,11 @@ impl Piece for Looks {
 }
 
 /// The group part `name` is in, from its last group() ("": none).
-pub fn group_of<'a>(tags: &'a Vec<(String, String, V3)>, name: &str) -> &'a str {
+fn group_of<'a>(tags: &'a Vec<(String, String, V3)>, name: &str) -> &'a str {
     let mut g = "";
     for (p, h, _) in tags {
-        if is(p, name) {
+        // Leaves are where their part is.
+        if is(p, name) || starts(name, "leaves-") && is(p, name.span(7, name.len())) {
             g = h;
         }
     }

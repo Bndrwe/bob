@@ -73,7 +73,7 @@ class Leaves(unittest.TestCase):
         self.assertEqual((m["alphaMode"], m["alphaCutoff"], m["doubleSided"]), ("MASK", 0.5, True))
         self.assertEqual(len(j["images"]), 1)
         self.assertLess(j["bufferViews"][j["images"][0]["bufferView"]]["byteLength"], 120000)
-        self.assertIn("leaves_a", [n["name"] for n in j["nodes"]])
+        self.assertIn("leaves-a", [n["name"] for n in j["nodes"]])
 
     def test_only_a_glb_has_them(self):
         with TemporaryDirectory() as d:
@@ -82,23 +82,23 @@ class Leaves(unittest.TestCase):
             self.assertEqual((Path(d) / "a.stl").stat().st_size, 84 + 12 * 50)
 
     def test_they_stay_with_the_part(self):
-        a = parts('a = sphere(1) | leaves("oak", count=50)')["leaves_a"]
-        b = parts('a = sphere(1) | leaves("oak", count=50) | scale(2) | move(5,0,0)')["leaves_a"]
+        a = parts('a = sphere(1) | leaves("oak", count=50)')["leaves-a"]
+        b = parts('a = sphere(1) | leaves("oak", count=50) | scale(2) | move(5,0,0)')["leaves-a"]
         for x, y, off in zip(a["bbox_max"], b["bbox_max"], (5, 0, 0)):
             self.assertAlmostEqual(2 * x + off, y, 2)
 
     def test_none_below_the_part(self):
         p = parts('a = box(1,1,1,z0=0) | leaves("ivy", size=0.4)')
-        self.assertGreaterEqual(p["leaves_a"]["bbox_min"][2], -0.03)
+        self.assertGreaterEqual(p["leaves-a"]["bbox_min"][2], -0.03)
 
     def test_cover_and_faces(self):
         p = parts('a = box(3,0.2,3,z0=0) | leaves("ivy", size=0.1, cover=0.4)\nb = box(3,3,1,z0=0) | leaves("fern", size=0.1, faces="top")')
-        self.assertLess(p["leaves_a"]["bbox_max"][2], 2.6)
-        self.assertGreater(p["leaves_b"]["bbox_min"][2], 0.9)
+        self.assertLess(p["leaves-a"]["bbox_max"][2], 2.6)
+        self.assertGreater(p["leaves-b"]["bbox_min"][2], 0.9)
 
     def test_copies_share_their_leaves(self):
         j, _ = glb('a = sphere(0.2) | leaves("oak", count=30)\nb = inst(a, at=[(1,0,0),(2,0,0),(3,0,0)])')
-        nodes = [n for n in j["nodes"] if n["name"].startswith("leaves_a_")]
+        nodes = [n for n in j["nodes"] if n["name"].startswith("leaves-a_")]
         self.assertEqual(len(nodes), 3)
         self.assertEqual(len({n["mesh"] for n in nodes}), 1)
 
@@ -134,8 +134,8 @@ class Trees(unittest.TestCase):
         p = parts('a = tree("oak", 6)\nb = tree("spruce", 6, seed=1) | move(9,0,0)\nc = tree("box", 1.4, stems=9) | move(0,9,0)')
         for name, high in (("a", 6), ("b", 6), ("c", 1.4)):
             self.assertIs(p[name]["watertight"], True)
-            self.assertIs(p["leaves_" + name]["layer"], True)
-            self.assertLess(abs(p["leaves_" + name]["bbox_max"][2] / high - 1.1), 0.35)
+            self.assertIs(p["leaves." + name]["layer"], True)
+            self.assertLess(abs(p["leaves." + name]["bbox_max"][2] / high - 1.1), 0.35)
 
     def test_seed(self):
         one, two, three = (bob('a = tree("maple", seed=%d)' % s).stdout.split("ms]")[1] for s in (1, 1, 2))
@@ -146,7 +146,7 @@ class Trees(unittest.TestCase):
         j, _ = glb('render(frames=12, fps=12)\na = tree("oak", 3, sway=5)')
         self.assertEqual(len(j["animations"]), 1)
         skinned = [n for n in j["nodes"] if "skin" in n]
-        self.assertEqual(sorted(n["name"] for n in skinned), ["a", "leaves_a"])
+        self.assertEqual(sorted(n["name"] for n in skinned), ["a", "leaves-a"])
 
     def test_leaves_flutter(self):
         base = 'a = sphere(0.5) | leaves("oak", count=60, size=0.4%s)\n' + LOOK.replace("render(", "render(frames=2, fps=4, ")

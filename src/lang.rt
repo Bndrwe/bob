@@ -111,7 +111,7 @@ impl<'a> crate::text::Piece for TokText<'a> {
 fn is_id_start(c: u8) -> bool {
     (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_'
 }
-fn is_digit(c: u8) -> bool {
+pub fn is_digit(c: u8) -> bool {
     c >= b'0' && c <= b'9'
 }
 
@@ -2597,10 +2597,11 @@ impl Interp {
         Ok(())
     }
 
-    /// Makes the leaves of each part that shows a part of their own: leaves_NAME.
+    /// Makes the leaves of each part that shows a part of their own: leaves-NAME, a name that no script can give.
     #[inline(never)]
     fn leaf(&mut self) {
         let sc = &mut self.scene;
+        let last = std::mem::take(&mut sc.last);
         for i in 0..sc.parts.len() {
             calm();
             let (name, m) = sc.parts.at(i);
@@ -2608,25 +2609,21 @@ impl Interp {
             if !sc.shown(name) {
                 continue;
             }
-            let kid = kid.clone();
-            let own = cat!(w!("leaves_"), name);
-            let g = st(crate::export::group_of(&sc.tags, name));
-            if !g.is_empty() {
-                sc.tags.put((st(&own), g, V3::zero()));
+            let mut place = None;
+            if let Some(g) = &sc.glb_instances {
+                if let Some(p) = g.placements.at(i) {
+                    // Those of copies are copies too.
+                    place = Some(Box::new(GlbPlacement { group: g.groups.plus(p.group), source: p.source.mat.kid().unwrap_or(kid).clone(), transform: p.transform }));
+                }
             }
-            sc.parts.put((own, kid));
-            if let Some(g) = &mut sc.glb_instances {
-                // Those of copies are copies too.
-                let p = match g.placements.at(i) {
-                    Some(p) => Some(Box::new(GlbPlacement { group: g.groups.plus(p.group), source: p.source.mat.kid().unwrap_or(&p.source).clone(), transform: p.transform })),
-                    None => None,
-                };
-                g.placements.push(p);
-            }
+            let (own, kid) = (cat!(w!("leaves-"), name), kid.clone());
+            sc.set_part(&own, kid, place);
+            discard(own);
         }
         if let Some(g) = &mut sc.glb_instances {
             g.groups = g.groups.times(2);
         }
+        renew(&mut sc.last, last);
     }
 
     /// drop("part" or [parts], ...): notes the names of what falls. `part | drop()` is the part that the statement makes.
