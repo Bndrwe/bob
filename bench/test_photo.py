@@ -18,8 +18,8 @@ render(size=(80,60), spp=%d, ground=false, denoise=false, exposure=0, bloom=0)
 """
 
 
-def above(script, spp=64):
-    return pixels(run(script + ABOVE % spp, "a.png"))
+def above(script, spp=64, world=1):
+    return pixels(run(script + (ABOVE % spp).replace("(1,1,1)", "(%g,%g,%g)" % ((world,) * 3)), "a.png"))
 
 
 def spread(values):
@@ -40,6 +40,15 @@ class Photo(unittest.TestCase):
         self.assertGreaterEqual(len(colours(5, "")), 4)
         # Two may be a pair: they stay alike.
         self.assertEqual(len(colours(2, "")), 1)
+
+    def test_a_thin_strip_is_lit_alike_all_along(self):
+        # Its two triangles have one hard edge each: the shine changed from one to the other (#318).
+        rows = above("""
+a = box(9,0.6,1) | mat(color=(0.5,0.5,0.5), roughness=0.4, round=0.6)
+light("sun", dir=(0,1,-0.5), power=6)""", world=0.1)
+        for row in rows[27:32]:
+            self.assertLess(max(r := [p[0] for p in row[4:76]]) - min(r), 20)
+        self.assertGreater(rows[31][40][0] - rows[27][40][0], 100)
 
     def test_wood_runs_along_the_piece(self):
         # Along the grain the colour changes less than across it, whichever way the piece lies.

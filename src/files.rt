@@ -507,13 +507,14 @@ impl<'a> Fill<'a> {
 
 // ------------------------------------------------------------------ round sides
 
-/// A cylinder: the middle of one end, the way from there to the other, the radius, how far the middle of a
-/// strip is from the axis, of 1 (below 0 for a hole).
+/// A cylinder or a cone: the middle of one end, the wider one, the way from there to the other, the radius and
+/// what that changes by along the way, how far the middle of a strip is from the axis, of 1 (below 0 for a hole).
 #[derive(Clone, Copy)]
 struct Wall {
     at: V3,
     up: V3,
     r: Real,
+    k: Real,
     flat: Real,
 }
 
@@ -534,13 +535,19 @@ impl Wall {
     /// How far `p` is outside, across the axis.
     #[inline(never)]
     fn beside(&self, p: &V3) -> Real {
-        self.off(p).len() - self.r
+        self.off(p).len() - self.wide(p)
+    }
+
+    /// The radius beside `p`.
+    #[inline(never)]
+    fn wide(&self, p: &V3) -> Real {
+        self.r + self.k * p.sub_far(&self.at).dot_far(&self.up)
     }
 
     /// The way out at `p`.
     #[inline(never)]
     fn way(&self, p: &V3) -> V3 {
-        self.off(p).norm()
+        self.off(p).norm().sub_far(&self.up.mul_far(self.k))
     }
 
     /// How far the middle of a strip is from it.
@@ -571,7 +578,8 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn fits(&self, s: usize, w: &Wall) -> bool {
         let (p, n) = (self.corner(s), self.normal(s));
-        (w.off(p).dot_far(n) - w.flat * w.r).abs() < self.tol && w.beside(p) < self.tol
+        let c = n.dot_far(&w.up);
+        (w.off(p).dot_far(n) / (1.0 - c * c).sqrt() - w.flat * w.wide(p)).abs() < self.tol && w.beside(p) < self.tol
     }
 
     /// How the faces on both sides of `s` meet: 0 in a line, 1 in a circle or an ellipse, 2 in neither.
@@ -587,8 +595,8 @@ impl<'a> Fill<'a> {
                     (o.off(&mid).sub_far(&w.off(&mid)).len() < self.tol && self.way(s).dot_far(&w.up).abs() < self.tol) as usize
                 } else {
                     let n = self.normal(o);
-                    // Too slanted is as good as along the axis.
-                    if n.dot_far(&w.up).abs() < rl(1e-3) { 0 } else { 1 + (n.dot_far(&w.way(&mid)).abs() > rl(0.94)) as usize }
+                    // Too slanted is as good as along the axis, and all but square to it on a cone.
+                    if w.k != rl(0.0) { (n.dot_far(&w.up).abs() > rl(1.0 - 1e-10)) as usize } else if n.dot_far(&w.up).abs() < rl(1e-3) { 0 } else { 1 + (n.dot_far(&w.way(&mid)).abs() > rl(0.94)) as usize }
                 };
                 if kind > 0 || w.beside(&mid).abs() > self.tol {
                     return if kind > 0 { kind } else { 2 };
@@ -626,7 +634,7 @@ impl<'a> Fill<'a> {
             let (mut way, mut by) = (*self.normal(t), rl(0.0));
             if let Some(w) = self.wall(t) {
                 way = w.way(p);
-                by = -w.beside(p);
+                by = -w.beside(p) / (1.0 + w.k * w.k);
             } else {
                 by = way.dot_far(from) - way.dot_far(p);
             }
@@ -649,6 +657,11 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn blocks(&self, e: usize, s: usize) -> bool {
         let Some(w) = self.wall(s) else { return false };
+        let (f, o) = (self.of(FLAT, s), after(e));
+        let (a, b) = (self.touches(e, f), self.touches(o, f));
+        if a && b {
+            return false;
+        }
         let round = self.wall(e);
         let more = self.tol + w.sag() + round.map_or(rl(0.0), |o| o.sag());
         // Where the edge is closest, unless all that is left of it is far.
@@ -656,7 +669,7 @@ impl<'a> Fill<'a> {
         for _ in 0..count(30) {
             d = d.mul_far(rl(0.5));
             let q = p.add_far(&d);
-            if w.beside(&q).abs() > more + d.len() {
+            if w.beside(&q).abs() > more + d.len() * (1.0 - w.k) {
                 return false;
             }
             if w.way(&q).dot_far(&d) < rl(0.0) {
@@ -664,10 +677,8 @@ impl<'a> Fill<'a> {
             }
         }
         let gap = w.beside(&p);
-        let (f, o) = (self.of(FLAT, s), after(e));
-        let (a, b) = (self.touches(e, f), self.touches(o, f));
         if a == b {
-            return !a;
+            return true;
         }
         // It starts on the round side: not one that goes in and comes out again, or goes on as wide.
         let free = w.beside(self.corner(if a { o } else { e }));
@@ -726,26 +737,39 @@ impl<'a> Fill<'a> {
         self.walls.clear();
         // Those with 11 strips or more: they look round, unless the part is flat().
         let ps = &m.round;
-        for k in 0..ps.len() / 2 {
-            let i = (k / 2).times(4);
+        let mut boxes = Vec::new();
+        for k in 0..ps.len() / 5 * 2 {
+            let i = (k / 2).times(5);
             let r = apart(ps, i, i.plus(2));
             let flat = apart(ps, i, i.plus(3)) / r;
+            let less = r - apart(ps, i.plus(1), i.plus(4));
             if flat > rl(0.9537) {
-                self.walls.put(Wall { at: ps.at(i).mul_far(self.size), up: ps.at(i.plus(1)).sub_far(ps.at(i)).norm(), r: r * self.size, flat: if k % 2 == 0 { flat } else { -flat } });
+                let (a, b, all) = (ps.at(i).mul_far(self.size), ps.at(i.plus(1)).mul_far(self.size), V3::splat(r * self.size));
+                boxes.put((a.min(b).sub(all), a.max(b).add(all)));
+                self.walls.put(Wall { at: a, up: ps.at(i.plus(1)).sub_far(ps.at(i)).norm(), r: r * self.size, k: if less < 1e-9 * r { rl(0.0) } else { -less / apart(ps, i, i.plus(1)) }, flat: if k % 2 == 0 { flat } else { -flat } });
             }
         }
         // What each group is a strip of, all its corners asked.
         let (none, ns) = (self.walls.len(), self.sh.idx.len());
+        let mut grid = Grid::new(boxes);
+        let mut near = Vec::new();
         for nth in 0..count(2) {
             for s in 0..ns {
                 let g = self.of(FLAT, s);
                 let k = self.of(STRIP, g);
-                let k = if k > none { 0 } else { k };
-                let end = if nth == 0 { none } else { k.up() };
-                self.set(STRIP, g, (k..end).find(|j| self.walls.get(*j).is_some_and(|w| self.fits(s, w))).unwrap_or(none));
+                let mut k = if k > none { 0 } else { k };
+                let fits = |j: usize| self.walls.get(j).is_some_and(|w| self.fits(s, w));
+                if k < none && !fits(k) {
+                    let (lo, hi) = self.around(s, 3);
+                    grid.candidates(lo, hi, self.tol, &mut near);
+                    // The first of the later ones that it fits.
+                    k = near.iter().map(|j| *j as usize).filter(|j| nth == 0 && *j > k && fits(*j)).min().unwrap_or(none);
+                }
+                self.set(STRIP, g, k);
                 self.set(LEAVE, s, g);
                 if none == 0 || m.smooth < rl(0.0) || self.of(TWIN, s) == usize::MAX {
                     self.walls.clear();
+                    let_go(grid);
                     return;
                 }
             }
@@ -759,8 +783,8 @@ impl<'a> Fill<'a> {
                 boxes.put(self.around(s, 2));
             }
         }
+        let_go(grid);
         let mut grid = Grid::new(boxes);
-        let mut near = Vec::new();
         self.work = 1;
         while self.work > 0 {
             self.work = 0;
@@ -917,7 +941,7 @@ impl<'a> Fill<'a> {
             let n = if self.wall(e).is_some() { &w.up } else { self.normal(e) };
             let (p, c) = (self.corner(s), n.dot_far(&w.up));
             let z = p.sub_far(&w.at).dot_far(n) / c;
-            let r = w.r;
+            let r = w.r + w.k * z;
             // The mesh goes round that way.
             let up = n.mul_far(w.off(p).cross_far(&self.way(s)).dot_far(&w.up) * c).norm();
             let mid = w.at.add_far(&w.up.mul_far(z));
@@ -1020,8 +1044,8 @@ impl<'a> Fill<'a> {
                 if w.flat < rl(0.0) {
                     word = "F";
                 }
-                let (at, up, r) = (w.at, w.up, w.r);
-                self.about(at, up, up, "CYLINDRICAL_SURFACE", r, rl(0.0))
+                let (at, up, r, k) = (w.at, w.up, w.r, w.k);
+                if k == rl(0.0) { self.about(at, up, up, "CYLINDRICAL_SURFACE", r, k) } else { self.about(at, up.neg(), perp(up), "CONICAL_SURFACE", r, -k.atan()) }
             } else {
                 self.put(PLANE, k)
             };
