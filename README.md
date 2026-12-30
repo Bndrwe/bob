@@ -253,6 +253,7 @@ More scenes are in [examples/](examples).
   ([door.pipe](examples/door.pipe), [flipper.pipe](examples/flipper.pipe), [windmill.pipe](examples/windmill.pipe)).
   A joint can be a spring (`stiffness=`), a drawer takes along what lies in it (`hollow=true`,
   [drawer.pipe](examples/drawer.pipe)), and `rope()` hangs a lamp, a swing or a chain ([swing.pipe](examples/swing.pipe)).
+  `fluid()` makes a part water, or honey, that pours, splashes and settles ([pour.pipe](examples/pour.pipe)).
 - **Animation:** anything can move, with keyframes, paths and motion blur; Bob writes PNG frames, a
   looping GIF, a Y4M video or an animated GLB
   ([below](#animation)).

@@ -427,7 +427,8 @@ impl Fluid {
             for o in out.iter().skip(first) {
                 calm();
                 if last(o[1]) < last(h[1]) {
-                    k *= I - high(dot(o[0], h[0]), O);
+                    // What is not before the plane of a nearer one is hidden.
+                    k *= if dot(o[0], h[1]) < last(o[0]) + 1e-3 { O } else { I - high(dot(o[0], h[0]), O) };
                 }
             }
             let g = &mut out.at_mut(i)[2];
@@ -791,7 +792,7 @@ impl Fluid {
                     self.feel(w, movers, movers, &p[0], &mut hits);
                     for h in &hits {
                         calm();
-                        if last(h[1]) < 1.9 {
+                        if last(h[1]) < 1.9 && last(h[2]) > O {
                             let q = less(q, h[0] * flat(), last(h[1]) * WIDE * 2.0);
                             near.put([q, q, q, q]);
                         }
