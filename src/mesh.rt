@@ -158,6 +158,25 @@ pub struct Material {
     pub more: Option<Arc<More>>,
 }
 
+/// User-supplied scalar values in glTF extras, independent of the rendered look.
+#[derive(Drop, Clone, Debug)]
+pub enum ExportTagValue {
+    Number(Real),
+    Text(String),
+    Flag(bool),
+}
+
+impl Default for ExportTagValue {
+    fn default() -> Self { ExportTagValue::Flag(false) }
+}
+
+/// Kept sorted by key for stable output and material identity.
+#[derive(Drop, Clone, Debug, Default)]
+pub struct ExportTags {
+    pub node: Vec<(String, ExportTagValue)>,
+    pub material: Vec<(String, ExportTagValue)>,
+}
+
 /// How bind() bent a part, and its UVs, on the triangles they came on (see `uv.rt`).
 #[derive(Drop, Debug)]
 pub struct More {
@@ -166,6 +185,7 @@ pub struct More {
     /// Where rot() took the axes since the part was made, so that patterns turn with it.
     pub axes: [V3; 3],
     pub fur: Option<Arc<Fur>>,
+    pub export_tags: Option<Arc<ExportTags>>,
 }
 
 /// A coat of hair, grass or pile, as fur() was told of it. `render` makes the strands.
@@ -278,15 +298,16 @@ impl Material {
     /// Sets the UVs, and with some `bind` how bind() bent the part.
     #[inline(never)]
     pub fn set(&mut self, bind: Option<Arc<Bind>>, uv: Vec<V3>) {
-        self.keep(bind, Some(uv), self.axes(), None);
+        self.keep(bind, Some(uv), self.axes(), None, None);
     }
 
     #[inline(never)]
-    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>) {
+    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>, export_tags: Option<Arc<ExportTags>>) {
         let bind = bind.or(self.bind().cloned());
         let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| copied(&m.uv)));
         let fur = fur.or(self.fur().cloned());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur })));
+        let export_tags = export_tags.or(self.export_tags().cloned());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, export_tags })));
     }
 
     #[inline(never)]
@@ -296,7 +317,18 @@ impl Material {
 
     #[inline(never)]
     pub fn set_fur(&mut self, f: Fur) {
-        self.keep(None, None, self.axes(), Some(Arc::new(f)));
+        self.keep(None, None, self.axes(), Some(Arc::new(f)), None);
+    }
+
+    /// glTF export-only metadata, shared through copies/transforms.
+    #[inline(never)]
+    pub fn export_tags(&self) -> Option<&Arc<ExportTags>> {
+        self.more.as_ref().and_then(|m| m.export_tags.as_ref())
+    }
+
+    #[inline(never)]
+    pub fn set_export_tags(&mut self, tags: ExportTags) {
+        self.keep(None, None, self.axes(), None, Some(Arc::new(tags)));
     }
 
     /// Takes off the pictures that came with the part from a file.
@@ -314,7 +346,7 @@ impl Material {
         let [x, y, z] = self.axes();
         let axes = [m.vector(x), m.vector(y), m.vector(z)];
         if axes != AXES {
-            self.keep(None, None, axes, None);
+            self.keep(None, None, axes, None, None);
         }
     }
 
