@@ -179,7 +179,7 @@ jelly = cone(0.2,0.14,0.18,z0=0.13) | move(1,0.2*sin(3*t),0) | mat("glass", colo
 - What has long thin triangles, as a cylinder or a bevel has, gets a new surface of even squares, a little rounder at its rims.
 - It is a skin with struts through it, not a full solid: a very thin or branched shape gives way more than it should. It passes through
   itself, other soft parts and cloths.
-- `bob eval` gives a line for each: `soft cushion: hits ball (0.3 s), 1772 points, 0 held, squashed by 4.0 % (at most 10.2 %), still moves`.
+- `bob eval` gives a line for each: `soft ball: hits the ground (0.23 s), 1922 points, 0 held, squashed by 6.5 % (at most 17.1 %), lies still`.
 
 ## Does Bob have rigging and joints?
 
