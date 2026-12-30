@@ -47,10 +47,10 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
 part | fur(length=m, density=1, thick=m, lift=0.5, clump=0.5, curl=0, jitter=0.4, lie=(0,0,-1), color=, tip=, export=0): hair, grass, carpet or plush on all of the part, after mat() and best last. fur() alone suits the size of the part; thick= is at the root
  lie= the way it lies, lift=0 flat..1 on end, clump= in locks, curl=, jitter= how uneven: 0..1. density=1 hides the skin (to 20). Without color= each strand has the colour of the skin under it (texture and shader too); tip= the colour at its end
  grass: fur(length=0.05, thick=0.0015, density=0.6, lift=0.9, jitter=0.7, tip=); carpet: lift=1, curl=0.5; plush: length=0.01, lift=0.8, clump=0.8. It follows bind() and rot(); render on the CPU
-tree(kind="oak", height=5, seed=0, stems=1, trunk=0.3, leaves=n, size=m, color=, hue=0.5, sway=deg): bark, and leaves as leaves-NAME; spruce is a cone, stems=6 or more with a height of 1 to 2 a bush. sway= bends it with t, in a GLB too: render(frames=72)
+tree(kind="oak", height=5, seed=0, stems=1, trunk=0.3, leaves=n, size=m, color=, hue=0.5, sway=deg): bark, and leaves as leaves-NAME; stems=6 or more with a height of 1 to 2: a bush. sway= bends it with t, in a GLB too: render(frames=72)
 part | leaves(kind, size=m, count=n, cover=0..1, faces=all|top|..., lift=0..1, droop=0.5, jitter=0.5, lie=(x,y,z), color=, hue=0.5, veins=1, seed=0, sway=deg): leaves on it, as the part leaves-NAME, after mat() and bind()
- kinds: leaf beech oak maple ivy willow box fern palm spruce monstera grass. hue= is how much their hues differ. In renders and GLB only. One alone: plane(1,1,t=0) | mat(texture=leaf("oak"), color="#5b8836")
- potted plant: soil = soil | leaves("monstera", size=0.5, count=16, faces="top"); fern: "fern", droop=0.9; ivy: wall = wall | leaves("ivy", size=0.15, cover=0.6), dense at the foot; on branches of your own: twigs = twigs | leaves("oak")
+ kinds: leaf beech oak maple ivy willow box fern palm spruce monstera grass. hue= is how much they differ. In renders and GLB only. One alone: plane(1,1,t=0) | mat(texture=leaf("oak"), color="#5b8836")
+ potted plant: soil = soil | leaves("monstera", size=0.5, count=16, faces="top"); fern: "fern", droop=0.9; ivy: wall = wall | leaves("ivy", size=0.15, cover=0.6), dense at the foot; twigs = twigs | leaves("oak")
  export=true: files get about 20000 of the strands too, thicker, as closed tubes (export=N: about N, 100000 for all parts); without it they have the bare part
 part | tag(node=[("key", value)], material=[...]): extras in a GLB: numbers (true is 1) or text. A key given again replaces; --merge leaves these parts out
 @scene

@@ -2616,11 +2616,10 @@ impl Interp {
             }
             let (own, kid) = (cat!(w!("leaves-"), name), kid.clone());
             sc.set_part(&own, kid, place);
-            if shown {
-                discard(own);
-            } else {
-                sc.used.put(own);
+            if !shown {
+                sc.used.put(st(&own));
             }
+            discard(own);
         }
         if let Some(g) = &mut sc.glb_instances {
             g.groups = g.groups.times(2);
@@ -4532,6 +4531,8 @@ impl Interp {
             /* wear */ 46 => {
                 let mut kid = a.mesh(1, w!("with"))?;
                 kid.mat.thin = 3;
+                // Seen from afar a viewer has means of its alpha, which are below 0.5 in most places.
+                kid.mat.cut = rl(0.25);
                 m.mat.wear(shared(kid));
                 m
             }

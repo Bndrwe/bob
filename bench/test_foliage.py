@@ -70,7 +70,7 @@ class Leaves(unittest.TestCase):
     def test_glb_is_a_masked_card(self):
         j, data = glb('a = sphere(1) | mat("clay") | leaves("oak", size=0.3, count=200)')
         m = next(m for m in j["materials"] if m["name"] == "oak_leaves")
-        self.assertEqual((m["alphaMode"], m["alphaCutoff"], m["doubleSided"]), ("MASK", 0.5, True))
+        self.assertEqual((m["alphaMode"], m["alphaCutoff"], m["doubleSided"]), ("MASK", 0.25, True))
         self.assertEqual(len(j["images"]), 1)
         self.assertLess(j["bufferViews"][j["images"][0]["bufferView"]]["byteLength"], 120000)
         self.assertIn("leaves-a", [n["name"] for n in j["nodes"]])

@@ -1401,7 +1401,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         warns.put(cat!(m!("fur() shows in renders only: the file has the part without its strands. fur(export=true) puts them in")));
     }
     if lost {
-        warns.put(cat!(m!("only a GLB has the leaves; the other files have the parts that they grow on")));
+        warns.put(cat!(m!("only a GLB has the leaves")));
     }
     let r = &sc.render;
     if r.fast && !o.renders.is_empty() && (r.shutter > rl(0.0) || sc.air.much > rl(0.0) || sc.camera.aperture > rl(0.0)) {
