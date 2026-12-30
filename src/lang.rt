@@ -2662,7 +2662,7 @@ impl Interp {
         }
         // The part, and what it is joined to, or nothing.
         let mut said = cat!(a.fname, ' ');
-        let mut who = [usize::MAX; 2];
+        let mut who = [usize::MAX; 3];
         for (i, name) in [w!("part"), w!("to")].iter().enumerate() {
             calm();
             let v = a.get(i, *name);
@@ -2676,6 +2676,81 @@ impl Interp {
         put!(said, ':');
         self.joints.put(fall::Joint::new(who, slides, said, &[at, axis, limits, v3(speed, to, force)]));
         Ok(())
+    }
+
+    /// rope(points, on, to, length=, r=, free=, link=, every=): the part, and that it hangs between them. It is modelled straight and laid
+    /// along the points, by the same bones that move it later.
+    #[inline(never)]
+    fn rope(&mut self, a: &Args) -> Result<Value, Fail> {
+        let mut pts = a.get(0, w!("points")).and_then(to_pts3).unwrap_or(Vec::new());
+        let link = a.kw(w!("link")).and_then(|v| to_mesh(v));
+        let mut r = rl(0.01);
+        let mut far = rl(0.05);
+        if let Some(m) = &link {
+            let (lo, hi) = m.bbox();
+            let d = hi.sub(lo);
+            (r, far) = (fmin(d.y, d.z) * 0.5, d.x);
+        }
+        r = a.num(99, w!("r"), r);
+        far = a.num(99, w!("every"), far);
+        let len = a.num(99, w!("length"), rl(0.0));
+        if pts.len() == 2 {
+            pts = sag(*pts.at(0), *pts.at(1), len);
+        }
+        let (Some(path), true, true) = (anim::Path::new(&pts), r > rl(0.0), far > rl(0.0) && pts.len() > 1) else {
+            return Err(m!("rope: takes two or more points, [(0, 0, 2), (0, 0, 1)], and r= and every= above 0").fail());
+        };
+        let n = if link.is_some() { (path.len / far).round() } else { clamp_far((path.len / (r * 6.0)).ceil(), rl(8.0), rl(40.0)) };
+        let n = clamp_far(n, rl(1.0), rl(rig::MOST.f64())).to_usize();
+        let l = path.len / n.f64();
+        let mut ps = Vec::new();
+        for i in 0..n.up() {
+            ps.put(path.point(l * i.f64()));
+        }
+        // Straight along x, then bent.
+        let mut m = Mesh::new();
+        let mut each = 0;
+        if let Some(one) = &link {
+            each = one.verts.len();
+            for i in 0..n {
+                calm();
+                let q = one.transformed(&Mat::translate(v3(l * (i.f64() + 0.5), rl(0.0), rl(0.0))).mul(&Mat::rot_x(rl(if i % 2 > 0 { 0.5 } else { 0.0 }) * PI)));
+                m.append(&q);
+            }
+        } else {
+            let mut path = Vec::new();
+            for i in 0..n.times(3).up() {
+                path.put(v3(l * i.f64() / 3.0, rl(0.0), rl(0.0)));
+            }
+            m = tube(&path, r, 10, false);
+        }
+        let mut bones = rig::string(n, l);
+        bones.lay(&ps);
+        let rest = Arc::new(rig::strand(&m, n, l, each));
+        m.hold();
+        rig::bend(&mut m, self.line as u64, rest, Value::Rig(Box::new(bones)));
+        // What it is tied to, and its own name.
+        self.shifts = self.shifts || self.timed;
+        self.timed = true;
+        let name = st(self.done.last().map_or("", |x| x.0.as_str()));
+        let mut said = cat!(w!("rope "), &name);
+        let mut who = [usize::MAX; 3];
+        for (i, word) in [w!("on"), w!("to")].iter().enumerate() {
+            calm();
+            if let Some(v) = a.get(i.up(), *word) {
+                let name = self.name_of(v);
+                *who.at_mut(i) = self.drops.len();
+                self.line(&name, &PUSHES);
+                put!(said, ' ', *word, ' ', &name);
+            }
+        }
+        who[2] = self.drops.len();
+        self.line(&name, &FALLS);
+        put!(said, ':');
+        let mut j = fall::Joint::new(who, true, said, &[V3::splat(r); 4]);
+        (j.links, j.free) = (n, a.boolean(99, w!("free"), false) && a.get(2, w!("to")).is_none());
+        self.joints.put(j);
+        Ok(mesh_val(m))
     }
 
     /// push("part" or [parts]): notes the names of what pushes as the script moves it.
@@ -2748,14 +2823,25 @@ impl Interp {
             }
             let it = first.as_deref().unwrap_or(self);
             let sc = &it.scene;
-            let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, sc.parts.len());
+            let more = joints.iter().fold(sc.parts.len(), |n, j| n.plus(j.links).up());
+            let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, more);
             w.clip = self.clip;
             (w.poses, w.frames) = (poses, frames);
             for pass in 0..count(2) {
                 for (name, m) in &sc.parts {
                     if sc.shown(name) && it.pushes(name) == (pass > 0) {
                         // The last line that names it counts.
-                        w.add(name, m, it.way(name));
+                        let way = it.way(name);
+                        let rope = joints.iter().find(|j| j.links > 0 && it.drops.get(j.who[2]).is_some_and(|x| is(x, name)));
+                        if let (Some(j), Some(way), Some(r)) = (rope, way, m.mat.bind().and_then(|b| rig_of(&b.rig))) {
+                            let mut ps = Vec::new();
+                            for i in 0..j.links.up() {
+                                ps.put(r.posed(i.min(j.links.minus(1)), rl(if i < j.links { 0.0 } else { 1.0 })));
+                            }
+                            w.rope(name, &ps, j.thick(), m.volume(), way);
+                        } else {
+                            w.add(name, m, way);
+                        }
                     }
                 }
                 if pass == 0 {
@@ -2797,11 +2883,26 @@ impl Interp {
                 replace_by(&mut p.1, c);
             }
             let Some(c) = Arc::get_mut(&mut p.1) else { continue };
+            let t = if film { f / fps } else { end };
+            // A rope: the knots of one name.
+            let n = w.who.iter().skip(k).take_while(|x| is(x, name)).count();
+            if n > 1 {
+                if k > 0 && is(w.who.at(k.minus(1)), name) {
+                    continue;
+                }
+                let Some(b) = c.mat.bind().cloned() else { continue };
+                let mut r = b.rig.clone();
+                if let Value::Rig(r) = &mut r {
+                    r.lay(&(0..n).map(|i| w.spot(k.plus(i), t)).collect());
+                }
+                rig::bend(c, b.key, b.rest.clone(), r);
+                continue;
+            }
             if c.pivot.is_none() {
                 // Its node turns about its middle, so that it goes straight from key to key.
                 c.pivot = Some(Box::new(Pivot { mode: 1, at: w.middle(k) }));
             }
-            let m = w.moved(k, if film { f / fps } else { end });
+            let m = w.moved(k, t);
             c.turn(&m);
             if let Some(p) = sc.glb_instances.as_mut().and_then(|g| g.placements.at_mut(i).as_mut()) {
                 p.transform = m.mul(&p.transform);
@@ -3112,7 +3213,7 @@ impl Interp {
                     kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
                 // A part that is only measured is still shown and written.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope") || among(name, CHECKS)) {
                     self.unuse(mark);
                 }
                 if let (true, Some(Expr::Name(n))) = (w!("inst").is(name) || w!("instance").is(name), args.first()) {
@@ -3280,7 +3381,10 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        let k = which(name, "drop push hinge slider");
+        let k = which(name, "drop push hinge slider rope");
+        if k == 4 {
+            return self.rope(a);
+        }
         if k < 4 {
             match k {
                 0 => self.drop(a)?,
@@ -6454,6 +6558,39 @@ fn place(mut m: BoxMesh, a: &Args) -> Result<BoxMesh, Fail> {
         }
     }
     Ok(m)
+}
+
+/// Points from `a` to `b` along which a rope hangs that is `len` long: a catenary, or straight if it is too short.
+#[inline(never)]
+fn sag(a: V3, b: V3, len: Real) -> Vec<V3> {
+    let mut out = one(a);
+    let d = b.sub(a);
+    // Straight up and down it has a little width.
+    let wide = fmax(v3(d.x, d.y, rl(0.0)).len(), len * 0.01);
+    if len > d.len() * 1.0001 {
+        let sinh = |x: Real| by(&|| (x.exp() - (-x).exp()) * 0.5);
+        // Half its width in units of its least radius: sinh k / k is known, and grows with k.
+        let to = (len * len - d.z * d.z).sqrt() / wide;
+        let (mut lo, mut hi) = (rl(0.0), rl(20.0));
+        for _ in 0..60 {
+            calm();
+            let k = (lo + hi) * 0.5;
+            if sinh(k) > k * to { hi = k } else { lo = k }
+        }
+        let size = wide / (lo * 2.0);
+        // Where its lowest point is, along it from the start.
+        let mid = ((len + d.z) / (len - d.z)).ln() * 0.5;
+        let from = size * sinh(mid - lo);
+        for i in 1..64 {
+            calm();
+            let s = from + len * i.f64() / 64.0;
+            let at = |s: Real| by(&|| (s * s + size * size).sqrt());
+            let x = size * (((s + at(s)) / size).ln() - mid + lo) / wide;
+            out.put(a.add(v3(d.x * x, d.y * x, at(s) - at(from))));
+        }
+    }
+    out.put(b);
+    out
 }
 
 /// What `bob spec TOPIC` prints: the core for no topic, the section headed `@TOPIC` for a

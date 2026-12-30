@@ -271,6 +271,20 @@ impl Rig {
         }
     }
 
+    /// Lays the bones, each the child of the one before, from each of the points `ps` to the next.
+    #[inline(never)]
+    pub fn lay(&mut self, ps: &Vec<V3>) {
+        let p = *ps.at(0);
+        let b = self.get_mut(0);
+        b.mv = p.sub(b.head);
+        for i in 0..self.bones.len() {
+            // With the turn of the one before, so that nothing twists.
+            self.settle(i.saturating_sub(1));
+            self.aim(i, *ps.at(i.up()), false);
+        }
+        self.settle(0);
+    }
+
     /// Moves the end of bone `i` to `to`: by a turn that way or, with `slide`, by a shift.
     pub fn aim(&mut self, i: usize, to: V3, slide: bool) {
         let (h, t) = (self.posed(i, rl(0.0)), self.posed(i, rl(1.0)));
@@ -387,6 +401,35 @@ pub fn key(rig: &Value, h: u64, posed: bool) -> u64 {
 /// Whether two skeletons have the same bones.
 pub fn alike(a: &Value, b: &Value) -> bool {
     match (a, b) { (Value::Rig(a), Value::Rig(b)) => is(&a.names, &b.names), _ => false }
+}
+
+/// A skeleton of `n` bones in a row, each `l` long, from the origin along x.
+#[inline(never)]
+pub fn string(n: usize, l: Real) -> Rig {
+    let mut r = Rig { names: String::new(), like: 0, bones: Vec::new() };
+    for i in 0..n {
+        let x = l * i.f64();
+        put!(r.names, w!("k"), i, ' ');
+        r.set(i, v3(x, rl(0.0), rl(0.0)), v3(x + l, rl(0.0), rl(0.0)), i.wrapping_sub(1));
+    }
+    r
+}
+
+/// The weights of the vertices of `m` for the bones of `string`: smooth curves of the second degree, so that it bends without a kink. With
+/// `each` every so many vertices go with one bone.
+#[inline(never)]
+pub fn strand(m: &Mesh, n: usize, l: Real, each: usize) -> Vec<Rest> {
+    let mut out = room(m.verts.len());
+    for (i, p) in m.verts.iter().enumerate() {
+        calm();
+        let u = if each > 0 { rl((i / each).f64()) + 0.5 } else { p.x / l };
+        let k = u.to_usize().min(n.minus(1));
+        let f = if each > 0 { rl(0.5) } else { clamp(u - k.f64(), rl(0.0), rl(1.0)) };
+        let (a, b) = if each > 0 { (rl(0.0), rl(0.0)) } else { ((rl(1.0) - f) * (rl(1.0) - f) * 0.5, f * f * 0.5) };
+        let b8 = |k: usize| k.min(n.minus(1)).min(255) as u8;
+        out.put(Rest { p: *p, n: V3::zero(), own: (0, rl(0.0)), hot: false, s: Share { b: [b8(k), b8(k.saturating_sub(1)), b8(k.up()), 0], w: [rl(1.0) - a - b, a, b, rl(0.0)] } });
+    }
+    out
 }
 
 pub use heat::{bend, mark, mix, rebind, weights};
