@@ -2876,6 +2876,9 @@ impl Interp {
         let Some(w) = &mut self.world else { return Ok(()) };
         let sc = &mut self.scene;
         for (k, name) in w.who.iter().enumerate() {
+            if k > 0 && is(w.who.at(k.minus(1)), name) {
+                continue;
+            }
             let Some(i) = sc.place(name) else { continue };
             let p = sc.parts.at_mut(i);
             if Arc::strong_count(&p.1) > 1 {
@@ -2887,9 +2890,6 @@ impl Interp {
             // A rope: the knots of one name.
             let n = w.who.iter().skip(k).take_while(|x| is(x, name)).count();
             if n > 1 {
-                if k > 0 && is(w.who.at(k.minus(1)), name) {
-                    continue;
-                }
                 let Some(b) = c.mat.bind().cloned() else { continue };
                 let mut r = b.rig.clone();
                 if let Value::Rig(r) = &mut r {
