@@ -72,13 +72,21 @@ def append(doc, binary, raw, target=34962):
     return len(doc['bufferViews']) - 1
 
 
+def pack_vectors(values):
+    return struct.pack(f'<{len(values) * 3}f', *chain.from_iterable(values))
+
+
 def vectors(doc, binary, values, bounds=False):
     """A new accessor of 3D vectors. Returns its number."""
-    raw = struct.pack(f'<{len(values) * 3}f', *chain.from_iterable(values))
+    return write_vectors(doc, binary, pack_vectors(values), bounds)
+
+
+def write_vectors(doc, binary, raw, bounds=False):
+    """Store packed float triples, taking bounds at the precision written."""
     values32 = floats32(raw)
     if not all(map(math.isfinite, values32)):
         raise ValueError('value outside the finite float32 range')
-    acc = {'bufferView': append(doc, binary, raw), 'componentType': FLOAT, 'count': len(values), 'type': 'VEC3'}
+    acc = {'bufferView': append(doc, binary, raw), 'componentType': FLOAT, 'count': len(raw) // 12, 'type': 'VEC3'}
     if bounds:
         cols = [values32[k::3] for k in range(3)]
         acc.update(min=list(map(min, cols)), max=list(map(max, cols)))
