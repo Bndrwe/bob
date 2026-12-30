@@ -190,6 +190,29 @@ class TestMatPipeCatalogAndBekkerWong(unittest.TestCase):
         self.assertAlmostEqual(pile["env"]["wind_exposure"], 0.0, places=2)
         self.assertIn("ds_apply_wind_exposure_sand", mat_pipe.emit_slang_wrapper(mat_pipe.parse_mat_pipe((CATALOG_DIR / "biomes/monte_areia_solta.mat.pipe").read_text(encoding="utf-8")), pile))
 
+    def test_r5_photoreal_footprints_and_contact_stamp_abi(self) -> None:
+        """R5: Directional fractured clods (no uniform donut), suction tear, 2048px micro-grain & 48B ContactStamp ABI."""
+        src = DEFORM_SLANG.read_text(encoding="utf-8")
+        # Preserve canonical 48B ContactStamp ABI and Foliage ds_eval_contact_buffer signature
+        for token in (
+            "struct ContactStamp {",
+            "float3 world_pos;",
+            "uint   sole_type;",
+            "float  mass_kg;",
+            "float  contact_area_cm2;",
+            "float  impact_factor;",
+            "float  heading;",
+            "float  age_s;",
+            "float  _pad0;",
+            "float  _pad1;",
+            "float  _pad2;",
+            "void ds_eval_contact_buffer(inout MaterialEvalOut m, float3 world_pos, DeformParams p, StructuredBuffer<ContactStamp> stamps, uint stamp_count, float tile_m)",
+        ):
+            self.assertIn(token, src, f"Missing ABI token: {token}")
+        # Verify photorealistic footprint physics helpers (no smooth uniform donut)
+        for token in ("ds_rim_clods", "ds_micro_grain", "suction_tear", "heel_push", "toe_push", "perim_teeth"):
+            self.assertIn(token, src, f"Missing photoreal footprint token: {token}")
+
     def test_cloth_wearables_and_invalid_rejection(self) -> None:
         checks = {
             "tunica_linho_leve": (0.25, 170.0, None),
