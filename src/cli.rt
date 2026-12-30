@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex};
 use crate::lang::*;
 use crate::math::*;
 use crate::mesh::*;
+use crate::morph::Shapes;
 use crate::num::parse_f64;
 use crate::uv::{self, byte, decode_png, shrink};
 use crate::text::{fail, Fail, Words, find, has, is, among, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
 use crate::{coat, export, files, merge, read, render};
 use crate::conv::{Strict, ToF64, ToUsize};
-use crate::at::cold::{At, AtMut, StrSpan};
+use crate::at::cold::{At, AtMut, Span, StrSpan};
 
 const VERSION: &str = "1.4";
 const PROJECT_URL: &str = "https://github.com/Bndrwe/bob";
@@ -985,6 +986,12 @@ fn write_frame(img: render::Image, o: &Opts, k: usize, n: usize, fps: usize, wri
     Ok(st(&img.stats))
 }
 
+/// The points of a part without what its shapes do.
+#[inline(never)]
+fn plain(m: &Mesh) -> &[V3] {
+    m.shapes().map_or(&m.verts, |s| &s.all).span(0, m.verts.len())
+}
+
 /// Runs the script for each of the `n` frames, and for the one after them, where a loop starts over.
 /// Gives how each part moves, for the GLB, and last how the camera does.
 #[unconfined]
@@ -992,9 +999,9 @@ fn write_frame(img: render::Image, o: &Opts, k: usize, n: usize, fps: usize, wri
 fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps: usize) -> Result<(Vec<export::Take>, Vec<Clip>), Fail> {
     let mut takes: Vec<export::Take> = Vec::new();
     for i in 0..chosen.len().up() {
-        takes.push(export::Take { name: chosen.get(i).map_or(String::new(), |j| st(&it.scene.parts.at(*j).0)), rest: Mesh::new(), poses: Vec::new(), key: 0, path: Vec::new(), spread: [(0, rl(0.0)); 3] });
+        takes.push(export::Take { name: chosen.get(i).map_or(String::new(), |j| st(&it.scene.parts.at(*j).0)), rest: Mesh::new(), poses: Vec::new(), key: 0, path: Vec::new(), spread: [(0, rl(0.0)); 3], much: Vec::new(), shapes: 0 });
     }
-    for (j, t) in chosen.iter().zip(takes.iter_mut()) {
+    for (i, (j, t)) in chosen.iter().zip(takes.iter_mut()).enumerate() {
         let (name, m) = it.scene.parts.at(*j);
         if m.mat.rest > 0 {
             // Strands move with the part before, by its name without .fur and a digit.
@@ -1007,6 +1014,16 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
                 coat::unbend(&mut t.rest, b);
             } else {
                 once(&mut it.scene.warn, cat!(name, m!(": changed after bind(), so the GLB has it as a still; bind last")));
+            }
+        }
+        if m.mat.shapes().is_some() {
+            // Not with strands, which are more of the same mesh.
+            if let (Some(s), false) = (m.shapes(), chosen.get(i.up()).is_some_and(|j| it.scene.parts.at(*j).1.mat.rest > 0)) {
+                replace_by(&mut t.rest, m.dup());
+                t.rest.version(s, 0);
+                t.shapes = s.much.len();
+            } else {
+                once(&mut it.scene.warn, cat!(name, m!(": the GLB has it without its shapes; after morph() only move, rot, scale, mat, smooth and bind, and no fur(export=)")));
             }
         }
     }
@@ -1040,7 +1057,11 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
             }
             let now = if k == 0 { &scene } else { &it.scene };
             for (i, t) in takes.iter_mut().enumerate() {
-                if !t.rest.verts.is_empty() {
+                for i in 0..t.shapes {
+                    // None where the part is missing.
+                    t.much.put(now.part(&t.name).and_then(|m| m.mat.shapes()?.much.get(i).copied()).unwrap_or(rl(0.0)));
+                }
+                if t.rest.mat.bind().is_some() {
                     let p = match now.part(&t.name).and_then(|m| m.mat.bind()) {
                         Some(b) if k == 0 || crate::rig::alike(&b.rig, t.poses.at(0)) => &b.rig,
                         _ => t.poses.at(k.minus(1)),
@@ -1049,7 +1070,7 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
                     t.key = crate::rig::key(t.poses.at(k), t.key, true);
                 } else if t.path.len() == k && (named || last > 0) && t.key < 2 {
                     let m = match chosen.get(i) {
-                        Some(j) => now.part(&t.name).and_then(|now| crate::anim::motion(&scene.parts.at(*j).1.verts, &mut t.spread, k == 0, &now.verts)),
+                        Some(j) => now.part(&t.name).and_then(|now| crate::anim::motion(plain(&scene.parts.at(*j).1), &mut t.spread, k == 0, plain(now))),
                         None => Some(export::seen(&now.camera)),
                     };
                     match m {
@@ -1075,6 +1096,27 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
     for t in takes.iter_mut() {
         if t.path.len() < k || t.key == 0 {
             empty(&mut t.path);
+        }
+        // The poses of a cloth are its shapes, one for each frame.
+        if let Some(Value::Mesh(_)) = t.poses.first() {
+            let n = t.poses.len();
+            let mut s = Shapes { names: String::new(), all: copied(&t.rest.verts), much: Vec::new() };
+            for i in 0..n.times(n) {
+                calm();
+                t.much.put(rl((i % n == i / n) as u32 as f64));
+            }
+            s.much = copied(t.much.span(0, n));
+            for (i, p) in t.poses.iter().enumerate() {
+                if let Value::Mesh(m) = p {
+                    for p in &m.verts {
+                        s.all.put(*p);
+                    }
+                }
+                put!(s.names, Sep, '"', i, '"');
+            }
+            t.poses.clear();
+            t.shapes = n;
+            t.rest.shape(s);
         }
     }
     if !still.is_empty() && k > 1 {

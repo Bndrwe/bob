@@ -4220,7 +4220,9 @@ fn at_rest(m: &Mesh, sh: &crate::export::Shaded, turns: bool) -> Vec<V3> {
         same || furry
     });
     let mut x = Vec::new();
-    if bind.is_none() && ax == AXES {
+    // Nor what morph() did to it.
+    let plain = m.shapes();
+    if bind.is_none() && ax == AXES && plain.is_none() {
         return x;
     }
     // After the vertices come the corners of the triangles: some are middles of faces, which the
@@ -4231,7 +4233,7 @@ fn at_rest(m: &Mesh, sh: &crate::export::Shaded, turns: bool) -> Vec<V3> {
         let mut k = i;
         let mut p = V3::zero();
         if i < n {
-            p = bind.map_or(*m.verts.at(i), |b| b.rest.at(i).p);
+            p = plain.map_or_else(|| bind.map_or(*m.verts.at(i), |b| b.rest.at(i).p), |s| *s.all.at(i));
         } else {
             k = *sh.idx.at(i.minus(n)) as usize;
             p = sh.at(i.minus(n));
@@ -5227,12 +5229,12 @@ fn stirred(h: u64, v: &V3) -> u64 {
     crate::rig::mix(h, *v)
 }
 
-/// An even number for all that a part is but its name, and what else of the scene is in `Made`. 0: it cannot tell, as of what bind() bent.
+/// An even number for all that a part is but its name, and what else of the scene is in `Made`. 0: it cannot tell, as of what bind() or morph() bent.
 /// A new field of a material goes here too.
 #[inline(never)]
 fn shape(p: &Mesh, sc: &Scene, unit: Real) -> u64 {
     let m = &p.mat;
-    if m.bind().is_some() {
+    if m.bind().is_some() || m.shapes().is_some() {
         return 0;
     }
     let mut h = crate::rig::mark(&p.verts, stirred(u64::from(sc.render.photo) << 1 | u64::from(sc.render.fast), &v3(unit, sc.render.round, rl(0.0))));

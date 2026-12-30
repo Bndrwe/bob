@@ -87,7 +87,7 @@ sheet = plane(1.5,1.2,t=0,z0=1) | cloth(): falls and drapes over what is there, 
 ball = sphere(0.2,z0=1) | soft(): a closed solid of jelly (stiffness=0), foam (0.3) or rubber (1) that squashes and springs back, on what is there and with loose parts. soft(plate) sticks to it where they touch; pin, wind, friction, every as in cloth(); drop(ball, density=600) says how heavy
  Cylinders and bevels get new even squares, a little rounder at the rims. Keep it thicker than 4 every=. Soft parts and cloths pass through each other
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video (ffmpeg -i f.y4m f.mp4)
---out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ, 3MF have frame 0
+--out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still, but for morph() (rig). STL, OBJ, 3MF have frame 0
 each frame is a full render: try --fast, or --preview --frames 4, first
 Example:
  render(frames=72, fps=24, shutter=0.5)
@@ -118,6 +118,9 @@ p = jiggle(p,["tail","ear_l"],stiffness=3,damping=0.2): these bones and those af
 bone(pose,"hand_l",along=0): the point of a posed bone, 0 its joint, 1 its end
 part | bind(pose): bends the part, modelled around the skeleton at rest, with automatic weights: best for one closed mesh (remesh() makes one). bind(pose,"head") or a list: with those bones only (eyes, hats)
  bind after every change of shape; smooth() and mat() can follow
+morph(_face,blink=x,smile=y): for faces: the part that def _face(blink=0,smile=0) makes, mixed of its shapes: each parameter is one, 0 at rest, 1 in full
+ face = morph(_face, blink=keys(t,[(0,0),(0.1,1),(0.2,0)]), smile=0.4) | mat("skin") | bind(p,"head"). A GLB has them as morph targets by name
+ shapes only move points: cuts, remesh() and segs alike in all; after it only move, rot, scale, mat, smooth, bind
 --out f.glb writes all bound parts with a skin and a clip of the frames, at rest facing +z; it loops if the pose repeats after frames/fps seconds
 Example (waves):
  render(frames=24, fps=24)

@@ -102,7 +102,7 @@ Use `render(frames=24, fps=24)` or the CLI options `--frames` and `--fps` to sam
 
 When a channel moves in any clip, the other clips include keys for its value even when it stays still. For example, switching from a turn to a walk resets the character's heading. Manual `--shape` controls remain unkeyed.
 
-`bind()` exports the neutral mesh, bind pose, joint hierarchy and skin clusters. Bones ending in `_half` are part of Bob's skinning algorithm. Several meshes with the same skeleton and motion share one rig. Shape deltas operate in bind space. In a deformation with fixed vertex order and faces, changed samples become animated blend shapes. Repeated samples share their target. A change to topology or part presence can leave an unskinned part static with a warning. A skin retains the initial topology and weights. Keep these stable across frames and across explicit targets. An export with frames runs the script twice for each of them.
+`bind()` exports the neutral mesh, bind pose, joint hierarchy and skin clusters. Bones ending in `_half` are part of Bob's skinning algorithm. Several meshes with the same skeleton and motion share one rig. Shape deltas operate in bind space. In a deformation with fixed vertex order and faces, also by `morph()`, changed samples become animated blend shapes, named `frame_N`. Repeated samples share their target. A change to topology or part presence can leave an unskinned part static with a warning. A skin retains the initial topology and weights. Keep these stable across frames and across explicit targets. An export with frames runs the script twice for each of them.
 
 ## Interchange details
 

@@ -5,6 +5,7 @@ use crate::csg::Grid;
 use crate::at::cold::Far;
 use crate::at::{At, AtMut};
 use crate::math::*;
+use crate::morph::Shapes;
 use crate::render::value_noise;
 use crate::rig::Bind;
 use crate::text::{is, st, which};
@@ -166,6 +167,9 @@ pub struct More {
     /// Where rot() took the axes since the part was made, so that patterns turn with it.
     pub axes: [V3; 3],
     pub fur: Option<Arc<Fur>>,
+    /// What morph() mixed, and the mark of the points that came out.
+    pub shapes: Option<Arc<Shapes>>,
+    pub mark: u64,
     /// What tag() has for the extras of a GLB: sorted lines of n (its node) or m (its material) and `"key":value`.
     pub tags: String,
 }
@@ -280,16 +284,23 @@ impl Material {
     /// Sets the UVs, and with some `bind` how bind() bent the part.
     #[inline(never)]
     pub fn set(&mut self, bind: Option<Arc<Bind>>, uv: Vec<V3>) {
-        self.keep(bind, Some(uv), self.axes(), None);
+        if let Some(m) = self.own() {
+            if bind.is_some() {
+                renew(&mut m.bind, bind);
+            }
+            renew(&mut m.uv, uv);
+        }
     }
 
+    /// What only some materials have, to change: a copy of its own.
     #[inline(never)]
-    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>) {
-        let bind = bind.or(self.bind().cloned());
-        let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| copied(&m.uv)));
-        let fur = fur.or(self.fur().cloned());
-        let tags = st(self.tags());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, tags })));
+    pub fn own(&mut self) -> Option<&mut More> {
+        let new = match &self.more {
+            Some(m) => More { bind: m.bind.clone(), uv: copied(&m.uv), axes: m.axes, fur: m.fur.clone(), shapes: m.shapes.clone(), mark: m.mark, tags: st(&m.tags) },
+            None => More { bind: None, uv: Vec::new(), axes: AXES, fur: None, shapes: None, mark: 0, tags: String::new() },
+        };
+        renew(&mut self.more, Some(Arc::new(new)));
+        self.more.as_mut().and_then(Arc::get_mut)
     }
 
     #[inline(never)]
@@ -299,10 +310,14 @@ impl Material {
 
     #[inline(never)]
     pub fn set_tags(&mut self, t: String) {
-        self.keep(None, None, self.axes(), None);
-        if let Some(m) = self.more.as_mut().and_then(Arc::get_mut) {
+        if let Some(m) = self.own() {
             renew(&mut m.tags, t);
         }
+    }
+
+    #[inline(never)]
+    pub fn shapes(&self) -> Option<&Arc<Shapes>> {
+        self.more.as_ref().and_then(|m| m.shapes.as_ref())
     }
 
     #[inline(never)]
@@ -312,7 +327,9 @@ impl Material {
 
     #[inline(never)]
     pub fn set_fur(&mut self, f: Fur) {
-        self.keep(None, None, self.axes(), Some(Arc::new(f)));
+        if let Some(m) = self.own() {
+            m.fur = Some(Arc::new(f));
+        }
     }
 
     /// Takes off the pictures that came with the part from a file.
@@ -330,7 +347,9 @@ impl Material {
         let [x, y, z] = self.axes();
         let axes = [m.vector(x), m.vector(y), m.vector(z)];
         if axes != AXES {
-            self.keep(None, None, axes, None);
+            if let Some(m) = self.own() {
+                m.axes = axes;
+            }
         }
     }
 
@@ -610,6 +629,7 @@ impl Mesh {
     #[inline(never)]
     pub fn transform(&mut self, m: &Mat) {
         self.hold();
+        let shapes = if self.mat.bind().is_none() { self.shapes().cloned() } else { None };
         // A step that the compiler does not know: this goes often, but is not written out.
         shifted(&mut self.verts, m);
         shifted(&mut self.round, m);
@@ -617,6 +637,11 @@ impl Mesh {
         if m.det() < rl(0.0) { self.invert(); }
         if let Some(p) = &mut self.pivot {
             p.at = m.point(p.at);
+        }
+        if let Some(s) = shapes {
+            let mut all = copied(&s.all);
+            shifted(&mut all, m);
+            self.shape(Shapes { names: st(&s.names), all, much: copied(&s.much) });
         }
     }
 

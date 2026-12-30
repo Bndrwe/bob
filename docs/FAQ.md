@@ -217,18 +217,22 @@ four weights that add to 1.
   collapsing. The clips move it. A clip from another program does not, so joints bend less smoothly then.
 - Tested in three.js and in Godot 4.5, where a name that ends in `_loop` makes a clip repeat. Not
   tested in Unity or Unreal, which need a glTF importer.
-- For a face that blinks and talks, give the script a value for each shape and save one version of the
-  model for each. `tools/glb_shapes.py` joins them into one GLB with blendshapes (morph targets), and
-  keeps the skeleton and the clips:
+- For a face that blinks and talks, write the head as a function with one parameter for each shape, 0 at
+  rest and 1 in full, and mix it with `morph()`. The GLB then has morph targets with these names, their
+  weights over time and, after `bind()`, the skin too:
 
   ```
-  bob eval --scene --out face.glb face.pipe
-  bob eval --scene --set blink=1 --out blink.glb face.pipe
-  python3 tools/glb_shapes.py face.glb out.glb blink=blink.glb
+  def _face(blink=0, smile=0) = ...
+  face = morph(_face, blink=keys(t, [(0,0),(0.1,1),(0.2,0)]), smile=0.4) | mat("skin") | bind(p, "head")
   ```
 
-  The value may only move points, as in `scale(1, 0.4, 1.25 - 1.15*blink)`. One that changes how many
-  there are, or that a cut or `remesh()` depends on, is reported and nothing is written.
+  A shape may only move points, as in `scale(1, 0.4, 1.25 - 1.15*blink)`. One that changes how many there
+  are, or that a cut or `remesh()` depends on, is an error. [examples/face.pipe](../examples/face.pipe) is a
+  toy creature to start from: it blinks, looks, talks and smiles. Call `morph()` in a line of its own as there,
+  not in a function: then Bob makes the shapes once and not for every frame. Keep the weights from 0 to 1 if
+  the file goes to Blender, which cuts off the rest.
+- `tools/glb_shapes.py` does the same with models from files, one for each shape:
+  `python3 tools/glb_shapes.py face.glb out.glb blink=blink.glb`.
 
 For parts that you want to turn yourself in another program, `group("arm/hand", ["hand"],
 pivot=(x,y,z))` names a hierarchy and puts each group's origin on a joint. A `--scene` GLB then has
@@ -251,8 +255,8 @@ Characters in the examples are built from those parts: tubes and spheres for lim
 or lofted torso, an icosphere or assembled skull for the head, spheres for eyes.
 [examples/character.pipe](../examples/character.pipe) is low-poly;
 [examples/character_real.pipe](../examples/character_real.pipe) is a lofted vinyl-toy figure with
-skin subsurface scattering. There is no sculpt brush, no blend-shape face rig, and no dedicated
-face topology.
+skin subsurface scattering. [examples/face.pipe](../examples/face.pipe) is a toy creature whose
+eyes, mouth, brows, cheeks and ears move by `morph()`. There is no sculpt brush, and no ready-made head or face rig.
 
 ## Does Bob run on Windows and macOS?
 

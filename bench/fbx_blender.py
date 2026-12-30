@@ -202,6 +202,9 @@ hand = box(0.3) | move(0,0,2) | bind(p,"lower")'''
     posed(folder, rig)
     animation(folder, "rig", rig)
     animation(folder, "skin_and_shape", rig.replace("box(0.3)", "box(0.3,0.3+t,0.3)"))
+    morph = "def _m(a=0, b=0) = tube([(0,0,0),(0.2*b,0,1),(0,0,2-0.5*a)], [0.1,0.2+0.1*a,0.1], segs=12)\n"
+    animation(folder, "morph", morph + "m = morph(_m, a=t, b=1-t*t) | move(t,0,0)")
+    animation(folder, "skin_and_morph", rig + "\n" + morph + "m = morph(_m, a=t, b=1-t*t) | bind(p)")
     animation(folder, "deform", "strip=join(box(1),box(1) | move(2,0,t))")
     # A track may look rigid for the first half, then start deforming.
     animation(folder, "late_deform", '''x=join(box(1),box(1) | move(2,0,max(0,t-0.5)))

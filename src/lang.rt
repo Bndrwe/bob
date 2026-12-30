@@ -8,6 +8,7 @@ use crate::at::{Span, SpanMut, StrSpan, At, AtMut};
 use crate::csg::*;
 use crate::math::*;
 use crate::mesh::*;
+use crate::morph::Shapes;
 use crate::anim::{self, Path, Spring, Swing, Tip};
 use crate::blend::blend;
 use crate::cloth::{self, Cloth};
@@ -25,7 +26,7 @@ use crate::export::unit_mm;
 use crate::cli::close;
 use crate::read::Loaded;
 use crate::uv::byte;
-use crate::text::{fail, Fail, Packed, Quoted, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, pack, st, Fixed, which, Word};
+use crate::text::{fail, Fail, Packed, Quoted, Sep, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, pack, st, Fixed, which, Word};
 
 // ------------------------------------------------------------------ lexer
 
@@ -1282,6 +1283,8 @@ pub struct Interp {
     done: Vec<(String, std::rc::Rc<Expr>)>,
     /// The clip to run, from 1, with time[0] in it. 0: time[0] counts through all of them.
     pub pick: usize,
+    /// Where the call is that runs.
+    spot: Pos,
     /// Set while only the poses of bound parts count, for the clips of a GLB: then the statement for a part
     /// that need not be bent for it (see `unread`) sets `still`.
     pub posing: bool,
@@ -2301,7 +2304,7 @@ impl Interp {
 
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, spot: Pos(0, 0), posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2448,6 +2451,20 @@ impl Interp {
     fn note_moved(&mut self, name: &str) {
         if self.timed {
             put!(self.moved, name, ' ');
+        }
+    }
+
+    /// Notes that `n` is read, if it is a variable that may differ in the next frame. A parameter of that name is not:
+    /// what it was given has been noted.
+    #[inline(never)]
+    fn note_timed(&mut self, n: &str) {
+        if which(n, &self.moved) != usize::MAX {
+            let mut some = 0usize;
+            for v in &self.vars {
+                calm();
+                some = some.plus(is(&v.0, n) as usize);
+            }
+            self.timed = self.timed || some < 2;
         }
     }
 
@@ -3086,7 +3103,7 @@ impl Interp {
             Expr::Num(v) => Ok(Value::Num(*v)),
             Expr::Str(s) => Ok(text_val(st(s))),
             Expr::Name(n) => {
-                self.timed = self.timed || which(n, &self.moved) != usize::MAX;
+                self.note_timed(n);
                 if let Some(v) = self.lookup(n) {
                     if let Value::Mesh(_) = v {
                         self.note_read(n);
@@ -3280,6 +3297,7 @@ impl Interp {
                 let mut a = Args { pos, kw, fname: name, asked: Cell::new(String::new()), used: Cell::new(0), npos: Cell::new(0), twice: Cell::new(String::new()), bad: Cell::new(None) };
                 self.more = more;
                 self.owed = owed;
+                self.spot = *at;
                 let r = self.call(name, &mut a, what).and_then(|v| a.unknown().map(|_| v));
                 self.more = false;
                 if let Err(e) = r {
@@ -3321,9 +3339,10 @@ impl Interp {
                     i -= 1;
                     let (k, v) = self.vars.far(i);
                     if same(k, n) {
-                        self.timed = self.timed || which(n, &self.moved) != usize::MAX;
+                        let list = matches!(v, Value::List(_));
+                        self.note_timed(n);
                         path.put(i);
-                        return Ok(matches!(v, Value::List(_)));
+                        return Ok(list);
                     }
                 }
                 Ok(false)
@@ -3462,7 +3481,7 @@ impl Interp {
     /// Skeletons: skeleton, pose, reach, bone and bind. An unknown name gives None.
     #[inline(never)]
     fn rig_op(&mut self, name: &str, a: &mut Args) -> Result<Option<Value>, Fail> {
-        let k = match which(name, "skeleton pose reach bone bind cycle follow clips jiggle") {
+        let k = match which(name, "skeleton pose reach bone bind cycle follow clips jiggle morph") {
             /* skeleton */ 0 => 0,
             /* pose */ 1 => 1,
             /* reach */ 2 => 2,
@@ -3472,6 +3491,7 @@ impl Interp {
             /* follow */ 6 => return follow(a).map(Some),
             /* clips */ 7 => return self.clips(a).map(Some),
             /* jiggle */ 8 => return self.jiggle(a).map(Some),
+            /* morph */ 9 => return self.morph(a).map(Some),
             _ => return Ok(None),
         };
         let mut v = if k == 0 { new_rig() } else { a.get(0, w!("rig")).unwrap_or(&Value::None).clone() };
@@ -3892,12 +3912,81 @@ impl Interp {
         if let (true, Some(Value::Mesh(m))) = (self.still, a.pos.get_mut(0)) {
             self.still = !m.faces.is_empty();
             if self.still {
-                replace_by(m, shared(Mesh::new()));
+                let mut none = Mesh::new();
+                // How much there is of each shape counts too.
+                none.mat.more = m.mat.more.clone();
+                replace_by(m, shared(none));
             }
         }
         let mut m = a.base(w!("part"))?;
         self.bend(&mut m, a.get(1, w!("rig")).unwrap_or(&Value::None).clone(), a)?;
         Ok(mesh_val(m))
+    }
+
+    /// morph(f, NAME=share, ...): the part that the function `f` of the script makes with 0 for each NAME, and those shares
+    /// of the way to the one with 1 for it.
+    #[inline(never)]
+    fn morph(&mut self, a: &mut Args) -> Result<Value, Fail> {
+        let (mut rest, mut out) = (Mesh::new(), Mesh::new());
+        let mut s = Shapes { names: String::new(), all: Vec::new(), much: Vec::new() };
+        let mut told = String::new();
+        self.versions(a, &mut rest, &mut out, &mut s, &mut told)?;
+        once(&mut self.scene.log, told);
+        out.drape(None);
+        out.shape(s);
+        Ok(mesh_val(out))
+    }
+
+    /// The part at `rest`, as `f` made it, and all versions of it as `s`, mixed in `out`.
+    #[inline(never)]
+    fn versions(&mut self, a: &mut Args, rest: &mut BoxMesh, out: &mut BoxMesh, s: &mut Shapes, told: &mut String) -> Result<(), Fail> {
+        a.used.set(!0);
+        let mut at = self.spot;
+        for k in 0..a.kw.len().up() {
+            let f = a.word(0, w!("f"), "");
+            let mut kw = Vec::new();
+            for (i, x) in a.kw.iter().enumerate() {
+                kw.push((st(x.0), "", Expr::Num(rl((i.up() == k) as u32 as f64))));
+            }
+            if kw.is_empty() || f.is_empty() {
+                return Err(no_morph());
+            }
+            // Each version has a place of its own in the script, to be kept for the next frame.
+            at.1 = at.1.plus(1 << 16);
+            let v = self.eval(&Expr::Call(Box::new((f, Vec::new(), kw)), at, Cell::new(0)));
+            self.err_at = self.err_at.filter(|p| p.1 < 1 << 16);
+            let Some(m) = to_mesh(&v?) else { return Err(no_morph()) };
+            if k == 0 {
+                // Triangles, as how a face is cut into them may differ from shape to shape.
+                *out = m.dup();
+                out.facets(&m.even_mesh().1);
+                out.hold();
+                *rest = m;
+                s.all = copied(&rest.verts);
+                put!(*told, w!("morph "), a.word(0, w!("f"), ""), ':');
+                continue;
+            }
+            let (name, _, much) = a.kw.at(k.minus(1));
+            let much = a.num_of(much, name, rl(0.0));
+            s.much.put(much);
+            put!(s.names, Sep, Quoted(name, false));
+            let mut far = rl(-1.0);
+            if m.faces == rest.faces && m.verts.len() == rest.verts.len() {
+                for (i, o) in out.verts.iter_mut().enumerate() {
+                    calm();
+                    let p = *m.verts.at(i);
+                    let d = p.sub(*s.all.at(i));
+                    s.all.put(p);
+                    far = fmax(far, d.len());
+                    *o = o.add(d.mul(much));
+                }
+            }
+            if far <= rl(0.0) {
+                return Err(words!(w!("morph: "), *name, if far == rl(0.0) { m!("=1 moves nothing") } else { m!("=1 makes other faces: shapes only move points, so cut, remesh() and set segs alike in all") }));
+            }
+            put!(*told, ' ', *name, w!(" moves up to "), Fixed(far, 4));
+        }
+        Ok(())
     }
 
     /// A key for the rest shape `m` with the skeleton `v`, and which of `binds` has its weights, or usize::MAX.
@@ -3935,24 +4024,33 @@ impl Interp {
                 r.get_mut(i).on = true;
             }
         }
-        // Weights depend on the rest shape alone: the next frame takes them from here.
+        // Weights depend on the rest shape alone, without what morph() did to it: the next frame takes them from here.
+        let mut now = Vec::new();
+        if let Some(s) = m.shapes().cloned() {
+            now = copied(&m.verts);
+            m.version(&s, 0);
+        }
         let (mut key, mut old) = self.rest_of(m, &v);
         if old == usize::MAX {
             // A face that needs a point in its middle to be cut into triangles gets it here, with weights.
             let (vs, ts) = m.tri_mesh();
             if vs.len() > m.verts.len() {
                 m.verts = vs;
-                m.faces.clear();
-                for t in &ts {
-                    m.tri(t[0], t[1], t[2]);
-                }
+                m.facets(&ts);
                 (key, old) = self.rest_of(m, &v);
             }
             discard(ts);
         }
-        m.hold();
         let rest = if old < usize::MAX { self.binds.far(old).rest.clone() } else { Arc::new(rig_of(&v).map_or(Vec::new(), |r| rig::weights(m, r))) };
+        m.hold();
+        let own = !now.is_empty();
+        if own {
+            renew(&mut m.verts, now);
+        }
         let b = rig::bend(m, key, rest, v);
+        if let (true, Some(m)) = (own, m.mat.own()) {
+            m.mark = b.mark;
+        }
         if old == usize::MAX {
             self.binds.truncate(63);
             self.binds.push(b);
@@ -4748,6 +4846,11 @@ fn items(v: &Value) -> &[Value] {
 #[inline(never)]
 fn word(v: &Value) -> &str {
     match v { Value::Str(s) | Value::Sym(s) => s.as_str(), _ => "" }
+}
+
+#[inline(never)]
+fn no_morph() -> Fail {
+    m!("morph: takes a function that makes the part and how much of each shape: def _face(blink=0) = ..., face = morph(_face, blink=0.5)").fail()
 }
 
 /// Adds the bone (name, head, tail, parent) to a skeleton or, with `other`, the `x_r` across from an
