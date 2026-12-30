@@ -109,7 +109,7 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
                 float3 dist = bary * length(cross(e1,e2)) / max(sides, 1e-30f);
                 for (uint k = 0; k < 3; ++k) {
                     float3 nb = sc.edges[3u*edge+k].xyz;
-                    if (dist[k] < radius && dot(nb,nb) > 0.0f)
+                    if (radius > 0.0f && dist[k] < radius && dot(nb,nb) > 0.0f)
                         n = mix(n, nb, 0.5f - 0.5f * dist[k] / radius);
                 }
                 n = unit(n);
