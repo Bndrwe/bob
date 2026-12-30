@@ -474,6 +474,14 @@ fn corners(vs: &Vec<V3>) -> [V3; 2] {
     }
 }
 
+/// Adds the points `more`.
+#[inline(never)]
+fn join(ps: &mut Vec<V3>, more: &Vec<V3>) {
+    for p in more {
+        ps.put(*p);
+    }
+}
+
 /// Takes each point by `m`.
 #[inline(never)]
 fn shifted(ps: &mut Vec<V3>, m: &Mat) {
@@ -511,11 +519,8 @@ impl Mesh {
     }
 
     /// Adds the round sides of `m`.
-    #[inline(never)]
     pub fn rounds_of(&mut self, m: &Mesh) {
-        for p in &m.round {
-            self.round.put(*p);
-        }
+        join(&mut self.round, &m.round);
     }
 
     /// Turns every face over if the solid is inside out (negative volume).
@@ -562,9 +567,7 @@ impl Mesh {
     pub fn append(&mut self, o: &Mesh) {
         self.rounds_of(o);
         let base = self.verts.len().u32();
-        for p in &o.verts {
-            self.verts.put(*p);
-        }
+        join(&mut self.verts, &o.verts);
         for f in &o.faces {
             let mut nf = room(f.len());
             for i in f {
@@ -579,9 +582,7 @@ impl Mesh {
     pub fn take(&mut self, o: &mut Mesh) {
         self.rounds_of(o);
         let base = self.verts.len().u32();
-        for p in &o.verts {
-            self.verts.put(*p);
-        }
+        join(&mut self.verts, &o.verts);
         for f in o.faces.iter_mut() {
             for i in f.iter_mut() {
                 *i = (*i).plus(base);

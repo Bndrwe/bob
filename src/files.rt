@@ -621,20 +621,22 @@ impl<'a> Fill<'a> {
 
     /// Puts the vertex that side `s` starts from, which was at `from`, where it is on all its faces.
     #[inline(never)]
-    fn settle(&mut self, s: usize, from: V3) {
+    fn settle(&mut self, s: usize, from: &V3) {
         let Some(w) = self.wall(s) else { return };
         let most = w.sag() * 20.0;
-        let (mut p, mut t, mut far, mut left) = (from, s, rl(0.0), 9999);
+        let (v, mut t, mut far, mut left) = (self.start(s), s, rl(0.0), 9999);
         while left > 0 {
             left = left.minus(1);
-            let way = if let Some(w) = self.wall(t) {
-                w.way(&p).mul_far(-w.beside(&p) / (1.0 + w.k * w.k))
+            let p = self.sh.pos.at(v);
+            let (mut way, mut by) = (*self.normal(t), rl(0.0));
+            if let Some(w) = self.wall(t) {
+                way = w.way(p);
+                by = -w.beside(p) / (1.0 + w.k * w.k);
             } else {
-                let n = self.normal(t);
-                n.mul_far(n.dot_far(&from.sub_far(&p)))
-            };
-            p = p.add_far(&way);
-            far = fmax(far, way.len());
+                by = way.dot_far(from) - way.dot_far(p);
+            }
+            self.sh.pos.at_mut(v).go(&way, by);
+            far = fmax(far, by.abs());
             t = after(self.of(TWIN, t));
             if t == s {
                 if far < self.tol * 1e-4 {
@@ -643,10 +645,7 @@ impl<'a> Fill<'a> {
                 far = rl(0.0);
             }
         }
-        if left > 0 && p.to(from) < most {
-            let v = self.start(s);
-            *self.sh.pos.at_mut(v) = p;
-        } else {
+        if left == 0 || self.corner(s).sub_far(from).len() > most {
             self.fails(s);
         }
     }
@@ -771,8 +770,7 @@ impl<'a> Fill<'a> {
             free!(face);
             for s in 0..ns {
                 if self.rim(s) {
-                    // Each corner goes to its place.
-                    self.settle(s, *old.at(self.start(s)));
+                    self.settle(s, old.at(self.start(s)));
                 }
             }
             // An edge must not turn round, and the later of two round ones gives way. That can go on and on.
