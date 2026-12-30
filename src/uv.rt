@@ -33,7 +33,7 @@ pub fn corners(vs: &[V3], c: &[u32; 3]) -> [V3; 3] {
     [get(vs, c[0] as usize), get(vs, c[1] as usize), get(vs, c[2] as usize)]
 }
 
-fn three_more(out: &mut Vec<V3>, p: [V3; 3]) {
+pub fn three_more(out: &mut Vec<V3>, p: [V3; 3]) {
     out.put(p[0]);
     out.put(p[1]);
     out.put(p[2]);
@@ -83,7 +83,7 @@ impl Mesh {
         let s = self.mat.uv();
         let (mut vs, mut ts) = self.tri_mesh();
         let mut g = Grid::new(Vec::new());
-        let mut near = Near { s, g: &mut g, eps: rl(0.0) };
+        let mut near = Near { s, step: 6, g: &mut g, eps: rl(0.0) };
         // Most triangles are the ones the UVs came on, in the same order; others are searched for.
         let mut j = 0usize;
         for c in &ts {
@@ -156,13 +156,14 @@ fn same(s: &[V3], j: usize, out: &[V3], at: usize) -> bool {
     (at..out.len()).all(|i| s.get(j.plus(i.minus(at))) == out.get(i))
 }
 
-/// Finds the triangle of `s`, as `More::uv` has them, at a point.
+/// Finds the triangle of `s` at a point: `step` vectors each, as `More::uv` has them if that is 6.
 #[derive(Drop)]
-struct Near<'a> {
-    s: &'a [V3],
-    g: &'a mut Box<Grid>,
+pub struct Near<'a> {
+    pub s: &'a [V3],
+    pub step: usize,
+    pub g: &'a mut Box<Grid>,
     /// Loading welds points up to a millionth of the size apart. 0 before the first search.
-    eps: Real,
+    pub eps: Real,
 }
 
 impl<'a> Near<'a> {
@@ -172,7 +173,7 @@ impl<'a> Near<'a> {
         while i < self.s.len() {
             let p = three(self.s, i);
             boxes.put(tri_box(p[0], p[1], p[2]));
-            i = i.plus(6);
+            i = i.plus(self.step);
         }
         *self.g = Grid::new(boxes);
         self.eps = fmax(self.g.size.len() * 2e-6, rl(1e-300));
@@ -191,23 +192,26 @@ impl<'a> Near<'a> {
 
     /// The triangle nearest to `q`.
     #[inline(never)]
-    fn at(&mut self, q: V3) -> usize {
+    pub fn at(&mut self, q: V3) -> usize {
         if self.eps == rl(0.0) {
             self.start();
         }
         let (mut pad, mut got) = (self.eps, Vec::new());
         let mut best = (rl(1e300), 0);
         // In the end the pad reaches across the part.
-        while best.0 > pad && pad < rl(1e300) {
+        while pad < rl(1e300) {
+            best.0 = rl(1e300);
             self.g.query(q, q, pad, &mut got);
             for j in &got {
-                let j = (*j as usize).times(6);
+                let j = (*j as usize).times(self.step);
                 let p = three(self.s, j);
                 let d = point_tri_dist(q, p[0], p[1], p[2]);
                 if d < best.0 {
                     best = (d, j);
                 }
             }
+            // One that is farther than the pad may not be the nearest.
+            if best.0 <= pad { break; }
             pad = pad * 4.0;
         }
         free!(got);
