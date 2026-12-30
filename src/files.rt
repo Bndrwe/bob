@@ -655,29 +655,32 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn blocks(&self, e: usize, s: usize) -> bool {
         let Some(w) = self.wall(s) else { return false };
-        let (f, o, round) = (self.of(FLAT, s), self.of(TWIN, e), self.wall(e));
-        let (a, b) = (self.touches(e, f), self.touches(after(e), f));
-        if a && b || self.of(LEAVE, e) == self.of(LEAVE, o) {
-            return false;
-        }
-        let e = if b { o } else { e };
-        let (p, d) = (self.corner(e), self.way(e));
-        let free = w.beside(self.corner(after(e)));
-        if a || b {
-            // It starts on the round side: not one that comes out again, or goes on as wide.
-            return free > -self.tol && (w.way(p).dot_far(&d) < -1e-6 * d.len() || free < self.tol && round.is_some());
-        }
-        // Where the edge is closest.
-        let (mut t, mut wide) = (*p, d);
-        for _ in 0..count(60) {
-            wide = wide.mul_far(rl(0.5));
-            let q = t.add_far(&wide);
+        let round = self.wall(e);
+        let more = self.tol + w.sag() + round.map_or(rl(0.0), |o| o.sag());
+        // Where the edge is closest, unless all that is left of it is far.
+        let (mut p, mut d) = (*self.corner(e), self.way(e));
+        for _ in 0..count(30) {
+            d = d.mul_far(rl(0.5));
+            let q = p.add_far(&d);
+            if w.beside(&q).abs() > more + d.len() * (1.0 + w.k.abs()) {
+                return false;
+            }
             if w.way(&q).dot_far(&d) < rl(0.0) {
-                t = q;
+                p = q;
             }
         }
-        let (gap, z) = (w.beside(&t), t.sub_far(&w.at).dot_far(&w.up));
-        gap > -self.tol - w.sag() && gap < self.tol + round.map_or(rl(0.0), |o| o.sag()) && z > -self.tol && z < w.long + self.tol
+        let (gap, z) = (w.beside(&p), p.sub_far(&w.at).dot_far(&w.up));
+        if z < -self.tol || z > w.long + self.tol {
+            return false;
+        }
+        let (f, o) = (self.of(FLAT, s), after(e));
+        let (a, b) = (self.touches(e, f), self.touches(o, f));
+        if a == b {
+            return !a;
+        }
+        // It starts on the round side: not one that goes in and comes out again, or goes on as wide.
+        let free = w.beside(self.corner(if a { o } else { e }));
+        free > -self.tol && (gap < -self.tol || free < self.tol && round.is_some())
     }
 
     /// The round face with side `s` goes back to strips.
@@ -687,19 +690,16 @@ impl<'a> Fill<'a> {
         self.work = 1;
     }
 
-    /// A grid of the boxes of the triangles, with their corners at `pos`.
+    /// The box of the first `n` corners of the triangle of side `s`, from there on.
     #[inline(never)]
-    fn grid(&self, pos: &Vec<V3>) -> Box<Grid> {
-        let (mut boxes, mut three) = (Vec::new(), Vec::new());
-        for s in 0..self.sh.idx.len() {
-            three.put(*pos.at(self.start(s)));
-            if s % 3 == 2 {
-                boxes.put(extent(&three));
-                three.clear();
-            }
+    fn around(&self, s: usize, n: usize) -> (V3, V3) {
+        let mut ps = Vec::new();
+        let mut s = s;
+        for _ in 0..count(n) {
+            ps.put(*self.corner(s));
+            s = after(s);
         }
-        free!(three);
-        Grid::new(boxes)
+        extent(&ps)
     }
 
     /// Makes one face of the strips of each round side of `m` that is still there, with its corners moved
@@ -735,7 +735,15 @@ impl<'a> Fill<'a> {
             }
         }
         let old = copied(&self.sh.pos);
-        let mut grid = self.grid(&old);
+        // The edges between flat groups, and a grid of their boxes.
+        let (mut edges, mut boxes) = (Vec::new(), Vec::new());
+        for s in 0..ns {
+            if self.rim(s) {
+                edges.put(s);
+                boxes.put(self.around(s, 2));
+            }
+        }
+        let mut grid = Grid::new(boxes);
         let mut near = Vec::new();
         self.work = 1;
         while self.work > 0 {
@@ -767,23 +775,30 @@ impl<'a> Fill<'a> {
                     self.settle(s, *old.at(self.start(s)));
                 }
             }
-            for s in 0..ns {
-                let Some(w) = self.wall(s) else { continue };
-                let most = w.sag() * 2.0 + self.tol;
-                if self.rim(s) {
-                    // An edge must not turn round, and the later of two round ones gives way.
-                    let o = self.part_of(self.of(TWIN, s));
-                    if old.at(self.start(after(s))).sub_far(old.at(self.start(s))).dot_far(&self.way(s)) <= rl(0.0) || self.meet(s) == 2 && (o == none || o < self.part_of(s)) {
-                        self.fails(s);
+            // An edge must not turn round, and the later of two round ones gives way. That can go on and on.
+            let mut stay = false;
+            while !stay {
+                stay = true;
+                for s in 0..ns {
+                    if self.wall(s).is_some() && self.rim(s) {
+                        let o = self.part_of(self.of(TWIN, s));
+                        if old.at(self.start(after(s))).sub_far(old.at(self.start(s))).dot_far(&self.way(s)) <= rl(0.0) || self.meet(s) == 2 && (o == none || o < self.part_of(s)) {
+                            self.fails(s);
+                            stay = false;
+                        }
                     }
                 }
-                if s % 3 == 0 && self.work == 0 {
-                    // Nothing may be between a strip and its round side.
-                    let (lo, hi) = *grid.boxes.at(s / 3);
+            }
+            if self.work == 0 {
+                // Nothing may be between a strip and its round side.
+                for i in 0..ns / 3 {
+                    let s = i.times(3);
+                    let Some(w) = self.wall(s) else { continue };
+                    let most = w.sag() * 2.0 + self.tol;
+                    let (lo, hi) = self.around(s, 3);
                     grid.candidates(lo, hi, most, &mut near);
                     for t in &near {
-                        let e = (*t as usize).times(3);
-                        if self.blocks(e, s) || self.blocks(e.plus(1), s) || self.blocks(e.plus(2), s) {
+                        if self.blocks(*edges.at(*t as usize), s) {
                             self.fails(s);
                         }
                     }
@@ -1220,7 +1235,16 @@ impl<'a> Fill<'a> {
             for p in &self.sh.pos {
                 pos.put(turned(p.sub(lo).mul(k), i));
             }
-            let boxes = self.grid(&pos);
+            let (mut boxes, mut three) = (Vec::new(), Vec::new());
+            for s in 0..self.sh.idx.len() {
+                three.put(*pos.at(self.start(s)));
+                if s % 3 == 2 {
+                    boxes.put(extent(&three));
+                    three.clear();
+                }
+            }
+            free!(three);
+            let boxes = Grid::new(boxes);
             let mut w = Box::new(View { pos, boxes, near: Vec::new(), a: V3::zero(), way: V3::zero(), off: V3::zero() });
             self.fresh();
             for s in 0..self.sh.idx.len() {
