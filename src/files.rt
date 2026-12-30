@@ -590,7 +590,7 @@ impl<'a> Fill<'a> {
                     // Too slanted is as good as along the axis.
                     if n.dot_far(&w.up).abs() < rl(1e-3) { 0 } else { 1 + (n.dot_far(&w.way(&mid)).abs() > rl(0.94)) as usize }
                 };
-                if kind > 0 || w.beside(&mid).abs() > self.tol * 0.01 {
+                if kind > 0 || w.beside(&mid).abs() > self.tol {
                     return if kind > 0 { kind } else { 2 };
                 }
             }
@@ -690,17 +690,18 @@ impl<'a> Fill<'a> {
         (x + y - long) * (x + y + long) < x * y * far
     }
 
-    /// The round side that the face with side `s` is on goes back to strips, and with it the other one of a
-    /// pipe: with one of them round a thin wall would be much too thick or too thin.
+    /// The round face with side `s` goes back to strips, and with it the other side of a pipe: with one round
+    /// and the other not, a thin wall would be much too thick or too thin.
     #[inline(never)]
     fn fails(&mut self, s: usize) {
         if let Some(w) = self.wall(s) {
-            let at = w.at;
+            let (at, r) = (w.at, w.r);
             for w in &mut self.walls {
-                if w.at.to(at) == rl(0.0) {
+                if w.r != r && w.at.to(at) == rl(0.0) {
                     w.r = rl(0.0);
                 }
             }
+            self.set(STRIP, self.of(FLAT, s), usize::MAX);
             self.work = 1;
         }
     }
