@@ -7,10 +7,12 @@ import math
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+import zlib
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "bench"))
@@ -44,6 +46,24 @@ class Gpu(unittest.TestCase):
         text = (HERE / "scenes/flag.pipe").read_text()
         self.assertIn("world(physical=1, sun=(-0.5,-0.6,0.6))", text)
         self.match(text.replace("world(physical=1, sun=(-0.5,-0.6,0.6))", 'world(hdri="sky24.hdr")'), 40)
+
+    def test_pictures_of_8_bits(self):
+        # In colour and in grey, as colours and as plain numbers, by UVs and boxed on, beside a sky with floats. Of odd
+        # sizes: then the smaller copies of the grey one start in the middle of a word.
+        chunk = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+        for w, h in (15, 13), (131, 129):
+            with self.subTest(w=w), TemporaryDirectory() as d:
+                for name, kind, n in ("rgb", 2, 3), ("grey", 0, 1):
+                    rows = b"".join(bytes([0, *(((x * 3 + y * 5) * (k + 1) % 256 if (x * 8 // w + y * 6 // h) % 2 else 30 + 90 * k)
+                                                for x in range(w) for k in range(n))]) for y in range(h))
+                    Path(d, name + ".png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", w, h, 8, kind, 0, 0, 0))
+                                                       + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+                self.match(f'''flag = load("flag.obj") | mat(texture="{d}/rgb.png", roughness_tex="{d}/grey.png")
+back = load("flag.obj") | move(1,1.5,0.4) | mat(texture="{d}/grey.png", roughness_tex="{d}/rgb.png")
+crate = box(0.6,0.6,0.6,at=(1.5,-0.2,0.3)) | mat(texture="{d}/rgb.png", bump_tex="{d}/grey.png", bump=2)
+world(hdri="sky24.hdr")
+camera((0.6,-4.4,1.6), (0.3,0,1), fov=38)
+''', 40)
 
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
