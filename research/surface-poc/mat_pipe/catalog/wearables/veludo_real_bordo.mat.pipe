@@ -1,0 +1,8 @@
+material("veludo_real_bordo")
+  |> base("fabric_weave", tint=#782434, scale=2.6, rough_bias=-0.04, seed=227)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.68)
+  |> deform(regime="elastic", yield_stress_kpa=6.0, stiffness_kpa=38.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.88, compact_darken=1.0)
+  |> particles(loose_grain=0.01, kind="velvet_pile", wind_drift=0.04)
+  |> cloth(bend_stiffness=0.30, stretch=0.12, density_gsm=310.0, air_drag=0.48, fuzz_sheen=0.92)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.04)
+  |> acoustic(surface="fabric", wear_rate=0.14)

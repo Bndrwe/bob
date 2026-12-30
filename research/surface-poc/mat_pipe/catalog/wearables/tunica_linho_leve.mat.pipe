@@ -1,0 +1,8 @@
+material("tunica_linho_leve")
+  |> base("fabric_weave", tint=#d8ccb8, scale=2.2, rough_bias=0.02, seed=211)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.74)
+  |> deform(regime="elastic", yield_stress_kpa=5.0, stiffness_kpa=30.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.95, compact_darken=1.0)
+  |> particles(loose_grain=0.02, kind="linen_fiber", wind_drift=0.10)
+  |> cloth(bend_stiffness=0.25, stretch=0.14, density_gsm=170.0, air_drag=0.55, fuzz_sheen=0.32)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.05)
+  |> acoustic(surface="fabric", wear_rate=0.18)

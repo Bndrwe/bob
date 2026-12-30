@@ -1,0 +1,8 @@
+material("sofa_couro_conhaque")
+  |> base("leather_grain", tint=#a66032, scale=1.1, rough_bias=-0.08, seed=157)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.28)
+  |> deform(regime="elastic", yield_stress_kpa=15.0, stiffness_kpa=90.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.92, compact_darken=1.0)
+  |> particles(loose_grain=0.0, kind="none", wind_drift=0.0)
+  |> cloth(bend_stiffness=0.72, stretch=0.12, density_gsm=760.0, air_drag=0.10, fuzz_sheen=0.12)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.02)
+  |> acoustic(surface="leather", wear_rate=0.14)

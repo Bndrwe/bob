@@ -1,0 +1,8 @@
+material("sala_porcelanato_acetinado")
+  |> base("tile_ceramic", tint=#e6e2da, scale=1.0, rough_bias=-0.08, seed=107)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.05)
+  |> deform(regime="rigid", yield_stress_kpa=80000.0, stiffness_kpa=260000.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.0, compact_darken=1.0)
+  |> particles(loose_grain=0.0, kind="none", wind_drift=0.0)
+  |> cloth(bend_stiffness=0.0, stretch=0.0, density_gsm=0.0, air_drag=0.0, fuzz_sheen=0.0)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.0)
+  |> acoustic(surface="ceramic", wear_rate=0.02)

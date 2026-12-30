@@ -1,0 +1,8 @@
+material("cota_couro_batido")
+  |> base("leather_grain", tint=#664632, scale=1.3, rough_bias=0.02, seed=229)
+  |> weather(wetness=0.05, puddle=0.0, porosity=0.36)
+  |> deform(regime="elastic", yield_stress_kpa=180.0, stiffness_kpa=620.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.85, compact_darken=1.0)
+  |> particles(loose_grain=0.02, kind="leather_scuff", wind_drift=0.02)
+  |> cloth(bend_stiffness=0.82, stretch=0.06, density_gsm=880.0, air_drag=0.14, fuzz_sheen=0.08)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.05)
+  |> acoustic(surface="leather", wear_rate=0.10)

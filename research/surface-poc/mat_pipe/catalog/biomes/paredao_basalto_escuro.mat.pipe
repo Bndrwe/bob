@@ -1,0 +1,8 @@
+material("paredao_basalto_escuro")
+  |> base("granite", tint=#5a6066, scale=0.95, rough_bias=-0.03, seed=67)
+  |> weather(wetness=0.18, puddle=0.0, porosity=0.28)
+  |> deform(regime="rigid", yield_stress_kpa=80000.0, stiffness_kpa=280000.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.0, compact_darken=1.0, stamp="boot_compare")
+  |> particles(loose_grain=0.05, kind="basalt_dust", wind_drift=0.08)
+  |> cloth(bend_stiffness=0.0, stretch=0.0, density_gsm=0.0, air_drag=0.0, fuzz_sheen=0.0)
+  |> eco(fertility=0.08, crevice_growth=0.25, root_tint=0.12, moisture_bias=0.30)
+  |> acoustic(surface="stone", wear_rate=0.03)

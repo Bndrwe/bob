@@ -1,0 +1,8 @@
+material("tecido_saco_rustico")
+  |> base("fabric_weave", tint=#a6906c, scale=1.2, rough_bias=0.14, seed=251)
+  |> weather(wetness=0.04, puddle=0.0, porosity=0.84)
+  |> deform(regime="elastic", yield_stress_kpa=12.0, stiffness_kpa=60.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.86, compact_darken=1.0)
+  |> particles(loose_grain=0.10, kind="burlap_chaff", wind_drift=0.16)
+  |> cloth(bend_stiffness=0.55, stretch=0.08, density_gsm=420.0, air_drag=0.35, fuzz_sheen=0.58)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.12)
+  |> acoustic(surface="fabric", wear_rate=0.26)

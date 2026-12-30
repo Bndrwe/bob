@@ -1,0 +1,8 @@
+material("parede_gesso_fosco")
+  |> base("weathered_plaster", tint=#ede8df, scale=1.0, rough_bias=0.08, seed=127)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.62)
+  |> deform(regime="rigid", yield_stress_kpa=45000.0, stiffness_kpa=140000.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.0, compact_darken=1.0)
+  |> particles(loose_grain=0.04, kind="gypsum_chalk", wind_drift=0.03)
+  |> cloth(bend_stiffness=0.0, stretch=0.0, density_gsm=0.0, air_drag=0.0, fuzz_sheen=0.0)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.05)
+  |> acoustic(surface="plaster", wear_rate=0.09)

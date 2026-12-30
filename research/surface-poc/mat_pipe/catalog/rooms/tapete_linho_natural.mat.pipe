@@ -1,0 +1,8 @@
+material("tapete_linho_natural")
+  |> base("fabric_weave", tint=#d4c6ae, scale=1.4, rough_bias=0.06, seed=139)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.75)
+  |> deform(regime="elastic", yield_stress_kpa=8.0, stiffness_kpa=65.0, plasticity=0.18, max_indent_mm=5.0, rim_volume_ratio=0.10, recovery_rate=0.88, compact_darken=0.94, stamp="boot")
+  |> particles(loose_grain=0.05, kind="linen_lint", wind_drift=0.08)
+  |> cloth(bend_stiffness=0.62, stretch=0.08, density_gsm=680.0, air_drag=0.15, fuzz_sheen=0.48)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.10)
+  |> acoustic(surface="fabric", wear_rate=0.15)

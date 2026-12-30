@@ -1,0 +1,8 @@
+material("quarto_parquet_escuro")
+  |> base("wood", tint=#5a3e2b, scale=1.4, rough_bias=-0.22, seed=103)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.18)
+  |> deform(regime="rigid", yield_stress_kpa=14000.0, stiffness_kpa=105000.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.0, compact_darken=1.0)
+  |> particles(loose_grain=0.01, kind="house_dust", wind_drift=0.04)
+  |> cloth(bend_stiffness=0.0, stretch=0.0, density_gsm=0.0, air_drag=0.0, fuzz_sheen=0.0)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.04)
+  |> acoustic(surface="wood", wear_rate=0.06)

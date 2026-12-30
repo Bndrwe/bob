@@ -1,0 +1,8 @@
+material("manto_seda_fluida")
+  |> base("fabric_weave", tint=#4c6c8e, scale=3.2, rough_bias=-0.24, seed=239)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.40)
+  |> deform(regime="elastic", yield_stress_kpa=3.0, stiffness_kpa=18.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.98, compact_darken=1.0)
+  |> particles(loose_grain=0.0, kind="none", wind_drift=0.0)
+  |> cloth(bend_stiffness=0.08, stretch=0.10, density_gsm=65.0, air_drag=0.82, fuzz_sheen=0.42)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.02)
+  |> acoustic(surface="fabric", wear_rate=0.12)

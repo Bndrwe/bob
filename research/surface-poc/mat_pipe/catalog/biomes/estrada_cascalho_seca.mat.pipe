@@ -1,0 +1,8 @@
+material("estrada_cascalho_seca")
+  |> base("dirt_gravel", tint=#b6a48c, scale=1.2, rough_bias=0.05, seed=17)
+  |> weather(wetness=0.05, puddle=0.0, porosity=0.72)
+  |> deform(regime="granular", yield_stress_kpa=85.0, stiffness_kpa=180.0, plasticity=0.42, max_indent_mm=18.0, rim_volume_ratio=0.28, recovery_rate=0.05, compact_darken=0.88, angle_of_repose_deg=38.0, stamp="wagon_wheel")
+  |> particles(loose_grain=0.82, kind="dry_gravel_dust", wind_drift=0.45)
+  |> cloth(bend_stiffness=0.0, stretch=0.0, density_gsm=0.0, air_drag=0.0, fuzz_sheen=0.0)
+  |> eco(fertility=0.22, crevice_growth=0.30, root_tint=0.25, moisture_bias=0.18)
+  |> acoustic(surface="gravel", wear_rate=0.28)

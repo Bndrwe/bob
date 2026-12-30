@@ -1,0 +1,8 @@
+material("penugem_base_aveludada")
+  |> base("fabric_weave", tint=#e6dcc8, scale=2.8, rough_bias=0.08, seed=241)
+  |> weather(wetness=0.0, puddle=0.0, porosity=0.58)
+  |> deform(regime="elastic", yield_stress_kpa=2.5, stiffness_kpa=14.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.96, compact_darken=1.0)
+  |> particles(loose_grain=0.06, kind="down_barbule", wind_drift=0.40)
+  |> cloth(bend_stiffness=0.15, stretch=0.20, density_gsm=90.0, air_drag=0.78, fuzz_sheen=0.95)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.08)
+  |> acoustic(surface="fabric", wear_rate=0.20)

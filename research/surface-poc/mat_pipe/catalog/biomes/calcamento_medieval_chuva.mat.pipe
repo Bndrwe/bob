@@ -1,0 +1,8 @@
+material("calcamento_medieval_chuva")
+  |> base("cobblestone_flagstone", tint=#868a8e, scale=1.0, rough_bias=-0.06, seed=47)
+  |> weather(wetness=0.82, puddle=0.48, porosity=0.46)
+  |> deform(regime="rigid", yield_stress_kpa=80000.0, stiffness_kpa=250000.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.0, compact_darken=1.0)
+  |> particles(loose_grain=0.04, kind="wet_silt", wind_drift=0.02)
+  |> cloth(bend_stiffness=0.0, stretch=0.0, density_gsm=0.0, air_drag=0.0, fuzz_sheen=0.0)
+  |> eco(fertility=0.20, crevice_growth=0.45, root_tint=0.25, moisture_bias=0.80)
+  |> acoustic(surface="stone", wear_rate=0.08)

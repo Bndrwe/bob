@@ -1,0 +1,8 @@
+material("bota_couro_envelhecido")
+  |> base("leather_grain", tint=#4e3626, scale=1.5, rough_bias=0.06, seed=233)
+  |> weather(wetness=0.18, puddle=0.0, porosity=0.42)
+  |> deform(regime="elastic", yield_stress_kpa=220.0, stiffness_kpa=740.0, plasticity=0.0, max_indent_mm=0.0, rim_volume_ratio=0.0, recovery_rate=0.82, compact_darken=1.0)
+  |> particles(loose_grain=0.08, kind="dried_mud_flake", wind_drift=0.06)
+  |> cloth(bend_stiffness=0.88, stretch=0.04, density_gsm=950.0, air_drag=0.08, fuzz_sheen=0.06)
+  |> eco(fertility=0.0, crevice_growth=0.0, root_tint=0.0, moisture_bias=0.14)
+  |> acoustic(surface="leather", wear_rate=0.22)
