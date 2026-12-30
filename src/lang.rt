@@ -2829,8 +2829,9 @@ impl Interp {
             let mut warn = Vec::new();
             let fine = ops::remesh(m, look.z, &mut warn);
             free!(warn);
+            let fine = fine?;
             look.z *= 3.0;
-            c = Cloth::new(&fine?, look, solid, unit, way, sc.air);
+            c = Cloth::new(&fine, look, solid, unit, way, sc.air);
         }
         let Some(mut c) = c else {
             return Err(m!("cloth, soft: too many points: say every=, how far they are to be apart").fail());
