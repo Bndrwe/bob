@@ -85,6 +85,17 @@ class Merge(unittest.TestCase):
                     start = view['byteOffset']
                     self.assertEqual(binary[start:start + view['byteLength']], payload)
 
+    def test_normalized_positions_before_placement(self):
+        from test_glb_shapes import quantized
+
+        doc, binary = quantized(['a', 'b'])
+        doc['nodes'][1].update(translation=[5, 0, 0], scale=[2, 3, 1])
+        binary = glb_merge.merge(doc, binary)
+        mesh, = doc['meshes']
+        pos = mesh['primitives'][0]['attributes']['POSITION']
+        self.assertEqual(numbers(doc, binary, pos),
+                         [(-1, 0, 0), (1, 0, 0), (0, 1, 0), (3, 0, 0), (7, 0, 0), (5, 3, 0)])
+
     def test_root_shared_between_scenes_keeps_its_mesh(self):
         from test_glb_shapes import glb, sheet, flat
 

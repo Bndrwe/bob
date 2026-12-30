@@ -59,9 +59,15 @@ def numbers(doc, binary, index):
     form = f"<{PARTS[acc['type']]}{SIZES[acc['componentType']][0]}"
     start, step, _ = _layout(doc, index)
     packed = packed_numbers(binary, form, start, step, acc['count'])
-    if packed is not None:
+    if packed is None:
+        packed = [struct.unpack(form, raw) for raw in items(doc, binary, index)]
+    if not acc.get('normalized'):
         return packed
-    return [struct.unpack(form, raw) for raw in items(doc, binary, index)]
+    # Both -128 and -127 map to -1 for signed bytes, likewise for shorts.
+    top = {5120: 127, 5121: 255, 5122: 32767, 5123: 65535}.get(acc['componentType'])
+    if top is None:
+        raise ValueError(f'accessor {index}: expected normalized bytes or shorts')
+    return [tuple(max(-1.0, x / top) for x in row) for row in packed]
 
 
 def append(doc, binary, raw, target=34962):
@@ -218,7 +224,12 @@ def shape_mesh(doc, binary, mesh, prim, private, still, moved):
     prim['indices'] = private(prim['indices'])
     for index in prim['attributes'].values():
         acc, old = doc['accessors'][index], items(doc, binary, index)
-        acc.update(bufferView=append(doc, binary, b''.join(old[idx[c]] for c in first)), count=len(first))
+        # items() drops interleaved data and padding. Each new vertex still starts on a four-byte boundary.
+        padding = bytes(-len(old[0]) % 4)
+        view = append(doc, binary, padding.join(old[idx[c]] for c in first) + padding)
+        if padding:
+            doc['bufferViews'][view]['byteStride'] = len(old[0]) + len(padding)
+        acc.update(bufferView=view, count=len(first))
         acc.pop('byteOffset', None)
     letter, kind = ('H', 5123) if len(first) <= 65535 else ('I', 5125)
     acc = doc['accessors'][prim['indices']]
