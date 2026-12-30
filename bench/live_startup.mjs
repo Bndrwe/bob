@@ -1,4 +1,4 @@
-// node bench/live_startup.mjs — exercise the viewer with a mock WebGL2 context.
+// node bench/live_startup.mjs: exercise the viewer with a mock WebGL2 context.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {Script} from 'node:vm';
