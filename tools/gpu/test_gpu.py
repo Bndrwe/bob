@@ -15,6 +15,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "bench"))
 from test_fur import unpack  # noqa: E402
+from test_textures import png  # noqa: E402
 import build  # noqa: E402
 
 BOB = Path(os.environ.get("BOB", HERE.parents[1] / "target/bob-gpu")).resolve()
@@ -44,6 +45,22 @@ class Gpu(unittest.TestCase):
         text = (HERE / "scenes/flag.pipe").read_text()
         self.assertIn("world(physical=1, sun=(-0.5,-0.6,0.6))", text)
         self.match(text.replace("world(physical=1, sun=(-0.5,-0.6,0.6))", 'world(hdri="sky24.hdr")'), 40)
+
+    def test_byte_textures_under_an_hdri_sky(self):
+        # The small pictures show individual bytes, the large ones their smaller copies.
+        # Neither grey picture fills its last word. Roughness is linear, the two colours are sRGB.
+        with TemporaryDirectory() as d:
+            rgb, grey, rough = (Path(d, name).as_posix() for name in ("rgb.png", "grey.png", "rough.png"))
+            Path(rough).write_bytes(png(9, 7, lambda x, y: ((29*x + 13*y) % 256,), kind=0))
+            for w, h in ((15, 13), (131, 129)):
+                with self.subTest(size=(w, h)):
+                    Path(rgb).write_bytes(png(w, h, lambda x, y: (3*x % 256, 5*y % 256, (x+y) % 256), kind=2))
+                    Path(grey).write_bytes(png(w, h, lambda x, y: ((7*x + 3*y) % 256,), kind=0))
+                    self.match(f'left = load("flag.obj") | move(-1.05,0,0) | mat(texture="{rgb}", rough_tex="{rough}", metallic=1)\n'
+                               f'right = load("flag.obj") | move(1.05,0,0) | mat(texture="{grey}", rough_tex="{rough}", metallic=1)\n'
+                               'world(hdri="sky24.hdr")\n'
+                               'camera((0,-5.5,1.1), (0,0,1.1), fov=43)\n'
+                               'render(denoise=false, ground=false, studio=false)\n', 40)
 
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
