@@ -260,6 +260,8 @@ More scenes are in [examples/](examples).
   stay planted, automatic skinning, ready-made motions (walk, run, idle, jump, wave, flap) and
   hair, ears and straps that swing. The GLB has the skin and one or more named clips (`bob spec rig`,
   [walk_cycle.pipe](examples/walk_cycle.pipe), [game_character.pipe](examples/game_character.pipe)).
+  Faces blink, talk and smile with `morph()`, which mixes named shapes of a part
+  ([face.pipe](examples/face.pipe)).
 - **Export:** compact GLB with PBR materials, lights and camera (corners that share a position and
   normal share one vertex, 16-bit indices when the mesh fits, and photo-texture paths in the
   material extras), binary FBX with rigs, clips and blend shapes ([`bob-fbx`](docs/FBX.md), a separate download),
@@ -283,8 +285,8 @@ looping GIF, `clip.y4m` a video (`ffmpeg -i clip.y4m clip.mp4`) and `f.png` numb
   and the camera. In Blender: File > Import > glTF. The GLB has UVs for parts
   with `unwrap()`. Bob boxes other textures on in world space; for an engine that needs UVs there too,
   `python3 tools/glb_uv.py in.glb out.glb` adds them with the same box projection.
-  `python3 tools/glb_shapes.py` makes blendshapes (morph targets), such as a blink or a smile, from
-  versions of one model ([how](docs/FAQ.md)).
+  `morph()` gives a part blend shapes (morph targets) with names, such as a blink or a smile, and their
+  animation; `python3 tools/glb_shapes.py` makes them from versions of one model in files ([how](docs/FAQ.md)).
   `python3 tools/glb_merge.py in.glb out.glb` joins the parts of one material into one mesh, for
   fewer draw calls in a game engine; the parts keep their named nodes.
   `bob eval --merge --out f.glb f.pipe` joins parts of any colours into one mesh with one material, and

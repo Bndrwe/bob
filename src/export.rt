@@ -91,7 +91,7 @@ fn bends(root: &mut Vec<u32>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<bool> {
 
 pub fn shade(m: &Mesh) -> Box<Shaded> {
     // UVs and weights are for the triangles as they are.
-    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() { m.even_mesh() } else { m.tri_mesh() };
+    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() && m.mat.shapes().is_none() { m.even_mesh() } else { m.tri_mesh() };
     let nt = ts.len();
     let mut fnorm: Vec<V3> = room(nt);
     let mut farea: Vec<Real> = room(nt);
@@ -870,17 +870,13 @@ fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &
 /// `takes` holds the skeleton of every part that moves with one, pose by pose, at `fps` a second.
 /// The parts that `whole` has are one, where the first of them stands.
 pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Scene>, takes: &Vec<Take>, spans: &mut Vec<Clip>, fps: usize) -> Vec<u8> {
-    let mut bin: Vec<u8> = Vec::new();
+    let mut data = Data { bin: Vec::new(), views: String::new(), accessors: String::new(), n: 0 };
     let mut meshes = String::new();
-    let mut accessors = String::new();
-    let mut views = String::new();
     let mut materials = String::new();
     // Material JSON, to share one glTF material between equal ones of one name.
     let mut mat_keys: Vec<String> = Vec::new();
     let mut nodes = String::new();
     let mut node_ids = String::new();
-    let mut n_acc = 0;
-    let mut n_view = 0;
     let mut pi = 0;
     let groups = match scene {
         Some(sc) => sc.glb_instances.as_ref(),
@@ -926,8 +922,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         // The strands of a part are more of its mesh.
         let coat = furry(i);
         let take = takes.get(i).filter(|t| !t.poses.is_empty());
-        let path = takes.get(i).filter(|t| !t.path.is_empty());
-        let part = take.map_or(part, |t| &t.rest);
+        let path = takes.get(i).filter(|t| !t.path.is_empty() || t.shapes > 0);
+        let shapes = path.filter(|t| t.shapes > 0).and_then(|t| t.rest.mat.shapes());
+        let part = if shapes.is_some() { path } else { take }.map_or(part, |t| &t.rest);
         let mut m = part;
         let mut grp = None;
         if !coat {
@@ -944,7 +941,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
                 }
             }
             if let Some(t) = path {
-                movers.put((pi, pivot, base_p, &t.path));
+                movers.put((pi, pivot, base_p, t));
             }
             pv = pivot;
             put!(nodes, Sep, p!("{\"name\":"), Quoted(name, false));
@@ -981,7 +978,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
-        let still = take.is_none() && m.mat.uv().is_empty();
+        let still = take.is_none() && shapes.is_none() && m.mat.uv().is_empty();
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
         let own_sh;
         let soup = if let Some(a) = one {
@@ -1004,15 +1001,19 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
                 put!(nodes, w!(",\"skin\":"), number(&mut skins, t));
             }
             put!(nodes, '}');
-            put!(meshes, if mi > 0 { p!("]},") } else { p!("") }, p!("{\"name\":"), Quoted(name, false), p!(",\"primitives\":["));
+            put!(meshes, if mi > 0 { p!("]},") } else { p!("") }, p!("{\"name\":"), Quoted(name, false));
+            if let Some(s) = shapes {
+                put!(meshes, t!(",\"extras\":{\"targetNames\":["), s.names, t!("]},\"weights\":["), Jfs(&s.much), ']');
+            }
+            put!(meshes, p!(",\"primitives\":["));
             mi = mi.plus(1);
         }
-        let mut src = take.map_or(Vec::new(), |t| t.corners());
+        let mut src = if take.is_some() || shapes.is_some() { copied(&soup.idx) } else { Vec::new() };
         let mut sh = weld(soup, &mut src);
         let mut from: Vec<u32> = Vec::new();
-        let (mut n_nrm, mut own) = (n_acc.plus(1), true);
+        let mut n_nrm = data.n.plus(1);
         if let Some(i) = as_one {
-            (n_nrm, own) = (kept.at(i).1, false);
+            n_nrm = kept.at(i).1;
             for v in &kept.at(i).0 {
                 sh.pos.put(canon(*m.verts.at(*v as usize)));
             }
@@ -1029,53 +1030,32 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
                 kept.push((from, n_nrm));
             }
         }
-        // min / max as stored: rounding to f32 keeps the order, so round the f64 extremes.
-        let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
-        let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
-        for p in &sh.pos {
-            let p = yup(p.sub(pv));
-            lo = lo.min(p);
-            hi = hi.max(p);
-        }
-        let (lo, hi) = (v3(f(lo.x), f(lo.y), f(lo.z)), v3(f(hi.x), f(hi.y), f(hi.z)));
-        // Positions.
-        let off_p = bin.len();
-        push_points(&mut bin, &sh.pos, pv);
-        let len_p = bin.len().minus(off_p);
-        let off_n = bin.len();
-        push_points(&mut bin, &sh.nrm, V3::zero());
-        let len_n = bin.len().minus(off_n);
-        let off_i = bin.len();
-        // 16-bit indices when every vertex fits, as other exporters do.
-        let short = sh.pos.len() <= 65535;
-        for i in &sh.idx {
-            if short {
-                let v = if *i <= 65535 { *i } else { 65535 };
-                push_u16(&mut bin, (v & 65535) as u16);
-            } else {
-                push_u32(&mut bin, *i);
+        let n_pos = data.points(&sh.pos, &sh.nrm, pv);
+        if as_one.is_none() {
+            let at = data.bin.len();
+            // 16-bit indices when every vertex fits, as other exporters do.
+            let short = sh.pos.len() <= 65535;
+            for i in &sh.idx {
+                if short {
+                    let v = if *i <= 65535 { *i } else { 65535 };
+                    push_u16(&mut data.bin, (v & 65535) as u16);
+                } else {
+                    push_u32(&mut data.bin, *i);
+                }
+            }
+            data.table(at, sh.idx.len(), if short { "5123" } else { "5125" }, ",\"target\":34963", ",\"type\":\"SCALAR\"");
+            while data.bin.len() % 4 != 0 {
+                data.bin.put(0);
             }
         }
-        let len_i = bin.len().minus(off_i);
-        while bin.len() % 4 != 0 {
-            bin.put(0);
-        }
-        let (near, kind) = (",\"target\":34962", ",\"type\":\"VEC3\"");
-        let mut range = cat!(kind, p!(",\"min\":"), &lo, p!(",\"max\":"), &hi);
-        table(&mut views, &mut accessors, n_view, off_p, len_p, sh.pos.len(), "5126", near, &range);
-        free!(range);
-        if own {
-            table(&mut views, &mut accessors, n_view.plus(1), off_n, len_n, sh.nrm.len(), "5126", near, kind);
-            table(&mut views, &mut accessors, n_view.plus(2), off_i, len_i, sh.idx.len(), if short { "5123" } else { "5125" }, ",\"target\":34963", ",\"type\":\"SCALAR\"");
-        }
         if let Some(t) = take {
-            shares(t, src.span(0, sh.pos.len()), &mut bin, &mut views, &mut accessors, n_view.plus(3));
+            shares(t, src.span(0, sh.pos.len()), &mut data);
         }
-        let more = if take.is_some() { 5 } else if own { 3 } else { 1 };
+        let n_uv = data.n;
         if !sh.uv.is_empty() {
-            let at = bin.len();
-            push_uvs(&mut bin, &sh.uv);
-            table(&mut views, &mut accessors, n_view.plus(more), at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
+            let at = data.bin.len();
+            push_uvs(&mut data.bin, &sh.uv);
+            data.table(at, sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
         }
         let mat = material(&m.mat, m.mat.thin && (one.is_some() || is_open(m)), one.is_some(), scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
@@ -1084,16 +1064,32 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(materials, Sep, mat);
             mat_keys.put(mat);
         }
-        put!(meshes, Sep, t!("{\"attributes\":{\"POSITION\":"), n_acc, p!(",\"NORMAL\":"), n_nrm);
+        put!(meshes, Sep, t!("{\"attributes\":{\"POSITION\":"), n_pos, p!(",\"NORMAL\":"), n_nrm);
         if take.is_some() {
-            put!(meshes, p!(",\"JOINTS_0\":"), n_acc.plus(3), p!(",\"WEIGHTS_0\":"), n_acc.plus(4));
+            put!(meshes, p!(",\"JOINTS_0\":"), n_pos.plus(3), p!(",\"WEIGHTS_0\":"), n_pos.plus(4));
         }
         if !sh.uv.is_empty() {
-            put!(meshes, p!(",\"TEXCOORD_0\":"), n_acc.plus(more));
+            put!(meshes, p!(",\"TEXCOORD_0\":"), n_uv);
         }
-        put!(meshes, p!("},\"indices\":"), n_nrm.plus(1), p!(",\"material\":"), mat_i, '}');
-        n_acc = n_acc.plus(more).plus(if sh.uv.is_empty() { 0 } else { 1 });
-        n_view = n_acc;
+        put!(meshes, p!("},\"indices\":"), n_nrm.plus(1), p!(",\"material\":"), mat_i);
+        if let Some(s) = shapes {
+            let mut all = String::new();
+            let mut to = m.dup();
+            for k in 0..s.much.len() {
+                to.version(s, k.up());
+                let to = shade(&to);
+                let (mut by, mut turn) = (copied(&sh.pos), copied(&sh.nrm));
+                for (c, v) in sh.idx.iter().enumerate() {
+                    let v = *v as usize;
+                    *by.at_mut(v) = to.at(c).sub(*sh.pos.at(v));
+                    *turn.at_mut(v) = to.nrm.at(c).sub(*sh.nrm.at(v));
+                }
+                let at = data.points(&by, &turn, V3::zero());
+                put!(all, Sep, t!("{\"POSITION\":"), at, p!(",\"NORMAL\":"), at.up(), '}');
+            }
+            put!(meshes, t!(",\"targets\":["), all, ']');
+        }
+        put!(meshes, '}');
         free!(src);
     }
     // Lights and camera.
@@ -1143,7 +1139,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             let c = &sc.camera;
             cams = cat!(t!("\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":"), Jf(deg(c.fov)), t!(",\"znear\":0.01,\"aspectRatio\":"), Jf(rl(sc.render.width.f64()) / sc.render.height.f64()), w!("}}],"));
             if let Some(t) = takes.last() {
-                movers.put((node_count, V3::zero(), V3::zero(), &t.path));
+                movers.put((node_count, V3::zero(), V3::zero(), t));
             }
             put!(nodes, Sep, t!("{\"name\":\"camera\",\"camera\":0"), Looks(c.pos, c.target.sub(c.pos).norm()), '}');
             put!(node_ids, Sep, node_count);
@@ -1183,14 +1179,15 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         }
         free!(kids);
     }
-    let rigs = skeletons(&skins, &movers, spans, fps, node_count.plus(paths.len()), &mut n_acc, &mut bin, &mut views, &mut accessors, &mut nodes, &mut node_ids);
+    let rigs = skeletons(&skins, &movers, spans, fps, node_count.plus(paths.len()), &mut data, &mut nodes, &mut node_ids);
     if metres != rl(1.0) && !node_ids.is_empty() {
         // One node above all others: points, pivots, bones and clips stay as the script has them.
         put!(nodes, t!(",{\"name\":\"units\",\"scale\":"), &V3::splat(metres), p!(",\"children\":["), node_ids, w!("]}"));
         node_ids.clear();
         put!(node_ids, skins.iter().fold(node_count.plus(paths.len()), |n, t| n.up().plus(t.pose(0).bones.len().times(2))));
     }
-    let images = pictures(scene, whole, &pics, n_acc, &mut bin, &mut views);
+    let images = pictures(scene, whole, &pics, data.n, &mut data.bin, &mut data.views);
+    let Data { mut bin, mut views, mut accessors, .. } = data;
     while bin.len() % 4 != 0 {
         bin.put(0);
     }
@@ -1246,10 +1243,13 @@ pub struct Take {
     pub key: u64,
     pub path: Vec<Moved>,
     pub spread: crate::anim::Spread,
+    /// How many shapes it has, and how much of each frame after frame. `rest` is without them.
+    pub shapes: usize,
+    pub much: Vec<Real>,
 }
 
-/// A node that moves: its number, its origin and that of the node above it, and how it moves.
-type Mover<'a> = (usize, V3, V3, &'a Vec<Moved>);
+/// A node that moves: its number, its origin and that of the node above it, and how it does.
+type Mover<'a> = (usize, V3, V3, &'a Take);
 
 impl Take {
     #[inline(never)]
@@ -1257,16 +1257,6 @@ impl Take {
         rig_of(self.poses.far(f)).expect("a take holds skeletons")
     }
 
-    /// The vertex of each corner of the rest shape, as shade() has them.
-    fn corners(&self) -> Vec<u32> {
-        let mut out = Vec::new();
-        for t in &self.rest.tri_mesh().1 {
-            for i in t {
-                out.put(*i);
-            }
-        }
-        out
-    }
 }
 
 /// The number of the skin for `t`. Parts that move alike share it.
@@ -1283,10 +1273,10 @@ fn number<'a>(skins: &mut Vec<&'a Take>, t: &'a Take) -> usize {
     k
 }
 
-/// The bones and shares of the vertices `src`, as views and accessors `k` and `k` + 1.
-fn shares(t: &Take, src: &[u32], bin: &mut Vec<u8>, views: &mut String, accessors: &mut String, k: usize) {
+/// The bones and then the shares of the vertices `src`.
+fn shares(t: &Take, src: &[u32], data: &mut Data) {
     let n = src.len();
-    let at = bin.len();
+    let at = data.bin.len();
     let Some(b) = t.rest.mat.bind() else { return };
     for i in src {
         // The bones as four bytes. Those without a share are 0.
@@ -1295,30 +1285,70 @@ fn shares(t: &Take, src: &[u32], bin: &mut Vec<u8>, views: &mut String, accessor
         for (b, w) in s.b.iter().zip(s.some()) {
             four = (four >> 8) | (if *w > rl(0.0) { *b as u32 } else { 0 }) << 24;
         }
-        push_u32(bin, four);
+        push_u32(&mut data.bin, four);
     }
+    data.table(at, n, "5121,\"type\":\"VEC4\"", ",\"target\":34962", "");
+    let at = data.bin.len();
     for i in src {
         for w in b.rest.at(*i as usize).s.some() {
-            push_f32(bin, *w);
+            push_f32(&mut data.bin, *w);
         }
     }
-    table(views, accessors, k, at, n.times(4), n, "5121,\"type\":\"VEC4\"", ",\"target\":34962", "");
-    table(views, accessors, k.plus(1), at.plus(n.times(4)), n.times(16), n, "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
+    data.table(at, n, "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
 }
 
-/// Buffer view `k` of the `len` bytes at `at`, and accessor `k` of its `count` items of `kind`; `more` and
-/// `last` stand at the end of the two.
+/// A corner of a box as a file has it. Rounding to f32 keeps the order, so the f64 extremes are rounded.
 #[inline(never)]
-fn table(views: &mut String, accessors: &mut String, k: usize, at: usize, len: usize, count: usize, kind: &str, more: &str, last: &str) {
-    put!(*views, Sep, t!("{\"buffer\":0,\"byteOffset\":"), at, p!(",\"byteLength\":"), len, more, '}');
-    put!(*accessors, Sep, p!("{\"bufferView\":"), k, p!(",\"componentType\""), ':', kind, p!(",\"count\":"), count, last, '}');
+fn stored(p: V3) -> V3 {
+    let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
+    v3(f(p.x), f(p.y), f(p.z))
+}
+
+/// The binary part of a GLB as it is written, and its `n` buffer views and accessors: each has one of its own.
+#[derive(Drop)]
+struct Data {
+    bin: Vec<u8>,
+    views: String,
+    accessors: String,
+    n: usize,
+}
+
+impl Data {
+    /// A view of all from byte `at` on and its accessor, of `count` items of `kind`; `more` and `last` stand at
+    /// the end of the two. Gives their number.
+    #[inline(never)]
+    fn table(&mut self, at: usize, count: usize, kind: &str, more: &str, last: &str) -> usize {
+        let k = self.n;
+        put!(self.views, Sep, t!("{\"buffer\":0,\"byteOffset\":"), at, p!(",\"byteLength\":"), self.bin.len().minus(at), more, '}');
+        put!(self.accessors, Sep, p!("{\"bufferView\":"), k, p!(",\"componentType\""), ':', kind, p!(",\"count\":"), count, last, '}');
+        self.n = k.up();
+        k
+    }
+
+    /// Places as seen from `from`, with the box round them, and then normals if there are any. Y up.
+    #[inline(never)]
+    fn points(&mut self, ps: &Vec<V3>, ns: &Vec<V3>, from: V3) -> usize {
+        let (lo, hi) = extent(ps);
+        let (a, b) = (yup(lo.sub(from)), yup(hi.sub(from)));
+        let mut last = cat!(",\"type\":\"VEC3\"", p!(",\"min\":"), &stored(a.min(b)), p!(",\"max\":"), &stored(a.max(b)));
+        let first = self.n;
+        for (ps, from) in [(ps, from), (ns, V3::zero())] {
+            if !ps.is_empty() {
+                let at = self.bin.len();
+                push_points(&mut self.bin, ps, from);
+                self.table(at, ps.len(), "5126", ",\"target\":34962", &last);
+            }
+            last.truncate(14);
+        }
+        first
+    }
 }
 
 /// The nodes, skins and animation of skeletons, whose nodes start at number `node`: each skeleton is
 /// a node `skeleton` over its bones, then their half bones `NAME_half`. All rest with the axes of the
 /// world, so an inverse bind matrix only moves the joint to the origin.
 #[inline(never)]
-fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps: usize, node: usize, n_acc: &mut usize, bin: &mut Vec<u8>, views: &mut String, accessors: &mut String, nodes: &mut String, node_ids: &mut String) -> String {
+fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps: usize, node: usize, data: &mut Data, nodes: &mut String, node_ids: &mut String) -> String {
     let mut out = String::new();
     let mut top = node;
     // With named clips the nodes are at rest, as game engines want it, else in the first pose.
@@ -1330,7 +1360,7 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
         put!(*node_ids, Sep, top);
         let (mut kids, mut joints) = (String::new(), String::new());
         let mut bones = String::new();
-        let at = bin.len();
+        let at = data.bin.len();
         for i in 0..n.times(2) {
             calm();
             let half = i >= n;
@@ -1339,7 +1369,7 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
             put!(joints, Sep, me);
             let p = yup(b.head);
             for x in [rl(1.0), rl(0.0), rl(0.0), rl(0.0), rl(0.0), rl(1.0), rl(0.0), rl(0.0), rl(0.0), rl(0.0), rl(1.0), rl(0.0), -p.x, -p.y, -p.z, rl(1.0)] {
-                push_f32(bin, x);
+                push_f32(&mut data.bin, x);
             }
             let mut under = String::new();
             for k in 0..n.times(2) {
@@ -1360,9 +1390,8 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
             free!(under);
         }
         put!(*nodes, t!(",{\"name\":\"skeleton\",\"children\":["), kids, w!("]}"), bones);
-        table(views, accessors, *n_acc, at, bin.len().minus(at), n.times(2), "5126,\"type\":\"MAT4\"", "", "");
-        put!(out, Sep, p!("{\"skeleton\":"), top, t!(",\"inverseBindMatrices\":"), *n_acc, p!(",\"joints\":["), joints, w!("]}"));
-        *n_acc = n_acc.up();
+        let back = data.table(at, n.times(2), "5126,\"type\":\"MAT4\"", "", "");
+        put!(out, Sep, p!("{\"skeleton\":"), top, t!(",\"inverseBindMatrices\":"), back, p!(",\"joints\":["), joints, w!("]}"));
         top = top.up().plus(n.times(2));
         free!(kids, joints, bones);
     }
@@ -1383,11 +1412,12 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
                 for f in 0..span.n {
                     q.put(track(t.pose(span.at.plus(f)), k, path));
                 }
-                curve(&mut clip, span, k.modulo(n) == rig.base(), top.up().plus(k), path, track(rig, k, path), q, n_acc, bin, views, accessors);
+                curve(&mut clip, span, k.modulo(n) == rig.base(), top.up().plus(k), path, track(rig, k, path), q, data);
             }
             top = top.up().plus(n.times(2));
         }
-        for (node, origin, above, path) in movers {
+        for (node, origin, above, t) in movers {
+            let path = &t.path;
             for what in 0..if path.is_empty() { 0 } else { 3 } {
                 calm();
                 let at = |f: usize| by(&|| {
@@ -1399,7 +1429,25 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
                 for f in 0..span.n {
                     q.put(at(span.at.plus(f)));
                 }
-                curve(&mut clip, span, false, *node, what, at(0), q, n_acc, bin, views, accessors);
+                curve(&mut clip, span, false, *node, what, at(0), q, data);
+            }
+            // How much there is of each shape, in all frames.
+            let n = t.shapes;
+            let (mut still, mut keys, mut q) = (true, Vec::new(), Vec::new());
+            for f in 0..if n > 0 { span.n } else { 0 } {
+                keys.put(f);
+                for i in 0..n {
+                    calm();
+                    let x = *t.much.at(span.at.plus(f).times(n).plus(i));
+                    q.put(x);
+                    still = still && x == *t.much.at(i);
+                    if span.loops && f.up() == span.n {
+                        span.open = fmax(span.open, (x - *q.at(i)).abs());
+                    }
+                }
+            }
+            if !still {
+                keyed(&mut clip, *node, 3, &keys, &q, data);
             }
         }
         if !clip.samplers.is_empty() {
@@ -1432,7 +1480,7 @@ struct Film {
 /// Animates the rotation (`path` 0), translation (1) or scale (2) of a node, which is `q` in the frames
 /// and else rests at `home`, if it moves. A `free` one need not end where it starts. Keys that lie between their neighbours are left out.
 #[inline(never)]
-fn curve(c: &mut Film, span: &mut Clip, free: bool, node: usize, path: usize, home: [Real; 4], mut q: Vec<[Real; 4]>, n_acc: &mut usize, bin: &mut Vec<u8>, views: &mut String, accessors: &mut String) {
+fn curve(c: &mut Film, span: &mut Clip, free: bool, node: usize, path: usize, home: [Real; 4], mut q: Vec<[Real; 4]>, data: &mut Data) {
     let n = 4usize.minus(path.min(1));
     let mut near = home;
     for p in q.iter_mut() {
@@ -1473,39 +1521,48 @@ fn curve(c: &mut Film, span: &mut Clip, free: bool, node: usize, path: usize, ho
             keys.put(f);
         }
     }
-    // The accessor of times that an earlier curve has too, or a new one.
-    let from = bin.len();
+    let mut some = Vec::new();
     for k in &keys {
-        push_f32(bin, rl(k.f64()) / c.fps);
+        for x in q.at(*k).iter().take(n) {
+            some.put(*x);
+        }
     }
-    let len = bin.len().minus(from);
-    let mut times = *n_acc;
+    keyed(c, node, path, &keys, &some, data);
+}
+
+/// The channel for `path` (as `curve` has it, 3 = shapes) of a node, which is `q` at the `keys`.
+#[inline(never)]
+fn keyed(c: &mut Film, node: usize, path: usize, keys: &Vec<usize>, q: &Vec<Real>, data: &mut Data) {
+    // The accessor of times that an earlier curve has too, or a new one.
+    let from = data.bin.len();
+    for k in keys {
+        push_f32(&mut data.bin, rl(k.f64()) / c.fps);
+    }
+    let len = data.bin.len().minus(from);
+    let mut times = usize::MAX;
     for (at, had, acc) in &c.times {
         calm();
-        if *had == len && bin.span(*at, at.plus(len)) == bin.span(from, bin.len()) {
+        if *had == len && data.bin.span(*at, at.plus(len)) == data.bin.span(from, data.bin.len()) {
             times = *acc;
         }
     }
-    if times == *n_acc {
+    if times == usize::MAX {
+        times = data.table(from, keys.len(), "5126,\"type\":\"SCALAR\"", "", "");
         c.times.put((from, len, times));
-        table(views, accessors, times, from, len, keys.len(), "5126,\"type\":\"SCALAR\"", "", "");
         // The accessor of times must give its range.
-        accessors.pop();
-        put!(*accessors, t!(",\"min\":[0],\"max\":["), Jf(rl(keys.at(keys.len().minus(1)).f64()) / c.fps), w!("]}"));
-        *n_acc = n_acc.plus(1);
+        data.accessors.pop();
+        put!(data.accessors, t!(",\"min\":[0],\"max\":["), Jf(rl(keys.at(keys.len().minus(1)).f64()) / c.fps), w!("]}"));
     } else {
-        bin.truncate(from);
+        data.bin.truncate(from);
     }
-    let from = bin.len();
-    for k in &keys {
-        for x in q.at(*k).iter().take(n) {
-            push_f32(bin, *x);
-        }
+    let from = data.bin.len();
+    for x in q {
+        push_f32(&mut data.bin, *x);
     }
-    table(views, accessors, *n_acc, from, bin.len().minus(from), keys.len(), if path == 0 { "5126,\"type\":\"VEC4\"" } else { "5126,\"type\":\"VEC3\"" }, "", "");
-    put!(c.samplers, Sep, p!("{\"input\":"), times, p!(",\"output\":"), *n_acc, '}');
-    put!(c.channels, Sep, p!("{\"sampler\":"), c.samples, t!(",\"target\":{\"node\":"), node, p!(",\"path\":\""), ["rotation", "translation", "scale"][path % 3], w!("\"}}"));
-    *n_acc = n_acc.plus(1);
+    let (kind, n) = if path == 0 { ("5126,\"type\":\"VEC4\"", 4) } else if path == 3 { ("5126,\"type\":\"SCALAR\"", 1) } else { ("5126,\"type\":\"VEC3\"", 3) };
+    let values = data.table(from, q.len() / n, kind, "", "");
+    put!(c.samplers, Sep, p!("{\"input\":"), times, p!(",\"output\":"), values, '}');
+    put!(c.channels, Sep, p!("{\"sampler\":"), c.samples, t!(",\"target\":{\"node\":"), node, p!(",\"path\":\""), ["rotation", "translation", "scale", "weights"][path % 4], w!("\"}}"));
     c.samples = c.samples.plus(1);
 }
 

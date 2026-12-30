@@ -454,8 +454,10 @@ mod heat {
                 b.q = b.q.half();
             }
             rig.settle(n);
+            // With shapes, the rest is without what they do now.
+            let own = m.mat.shapes().is_some();
             for (o, r) in m.verts.iter_mut().zip(rest.iter()) {
-                *o = r.bent(rig);
+                r.bent(rig, o, own);
             }
             rig.bones.truncate(n);
         }
@@ -642,17 +644,18 @@ mod heat {
     }
 
     impl Rest {
-        /// Where the pose takes the vertex: the sum of the moves rather than of the places, so a rest
-        /// pose moves nothing.
+        /// Takes the vertex, from where it is at rest or, with `own`, from `to`, to where the pose has it: the sum of the
+        /// moves rather than of the places, so a rest pose moves nothing.
         #[inline(never)]
-        fn bent(&self, rig: &Rig) -> V3 {
-            let mut o = self.p;
+        fn bent(&self, rig: &Rig, to: &mut V3, own: bool) {
+            let p = if own { *to } else { self.p };
+            let mut o = p;
             for (k, w) in self.s.some().iter().enumerate() {
                 if *w > rl(0.0) {
-                    o = o.add(rig.bones.at(self.s.b[k % 4] as usize).motion.moved(self.p).sub(self.p).mul(*w));
+                    o = o.add(rig.bones.at(self.s.b[k % 4] as usize).motion.moved(p).sub(p).mul(*w));
                 }
             }
-            o
+            *to = o;
         }
 
         /// Gives the vertex to the bone it is nearest to.

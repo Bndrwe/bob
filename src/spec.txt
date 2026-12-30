@@ -82,7 +82,7 @@ slider(part, to, axis=z, limits=(lo,hi), speed=|target=, force=, stiffness=): th
 cord = rope([(0,0,2),(0,0,1)], on, to, length=1.2, r=0.01): from the first point, held by the part on or the air, to the last, held by to (free=true: by nothing). A lamp hangs on it with drop(lamp). on and to cannot be ropes. move() does nothing to it
  link=part along x, every=m: a chain. Through more points: a curve, as long. What it lies on must be thicker than length/40
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video (ffmpeg -i f.y4m f.mp4)
---out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ, 3MF have frame 0
+--out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still, but for morph() (rig). STL, OBJ, 3MF have frame 0
 each frame is a full render: try --fast, or --preview --frames 4, first
 Example:
  render(frames=72, fps=24, shutter=0.5)
@@ -113,6 +113,9 @@ p = jiggle(p,["tail","ear_l"],stiffness=3,damping=0.2): these bones and those af
 bone(pose,"hand_l",along=0): the point of a posed bone, 0 its joint, 1 its end
 part | bind(pose): bends the part, modelled around the skeleton at rest, with automatic weights: best for one closed mesh (remesh() makes one). bind(pose,"head") or a list: with those bones only (eyes, hats)
  bind after every change of shape; smooth() and mat() can follow
+morph(_face,blink=x,smile=y): for faces: the part that def _face(blink=0,smile=0) makes, mixed of its shapes: each parameter is one, 0 at rest, 1 in full
+ face = morph(_face, blink=keys(t,[(0,0),(0.1,1),(0.2,0)]), smile=0.4) | mat("skin") | bind(p,"head"). A GLB has them as morph targets by name
+ shapes only move points: cuts, remesh() and segs alike in all; after it only move, rot, scale, mat, smooth, bind
 --out f.glb writes all bound parts with a skin and a clip of the frames, at rest facing +z; it loops if the pose repeats after frames/fps seconds
 Example (waves):
  render(frames=24, fps=24)

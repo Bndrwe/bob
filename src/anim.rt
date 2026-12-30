@@ -290,7 +290,7 @@ pub struct Moved {
 /// or from the plane through it across `e` (2). If it is `new`, `spread` gets which one that is, and how
 /// far.
 #[inline(never)]
-fn farthest(rest: &Vec<V3>, a: V3, k: usize, e: V3, spread: &mut Spread, new: bool) -> V3 {
+fn farthest(rest: &[V3], a: V3, k: usize, e: V3, spread: &mut Spread, new: bool) -> V3 {
     let Some(most) = spread.get_mut(k) else { return a };
     if new {
         let e = e.norm();
@@ -317,7 +317,7 @@ pub type Spread = [(usize, Real); 3];
 /// How `now` is `rest` moved without a change of shape, if it is. `spread` is that of `rest`, or gets it if
 /// it is `new`.
 #[inline(never)]
-pub fn motion(rest: &Vec<V3>, spread: &mut Spread, new: bool, now: &Vec<V3>) -> Option<Moved> {
+pub fn motion(rest: &[V3], spread: &mut Spread, new: bool, now: &[V3]) -> Option<Moved> {
     let (a, fa) = (*rest.first()?, *now.first()?);
     if rest.len() != now.len() {
         return None;
