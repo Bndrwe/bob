@@ -135,8 +135,9 @@ pub struct Material {
     pub vary: Real,
     /// Brush grooves: 0 along the height, 1 spun round the vertical axis, 2 sunburst out from it.
     pub brush: u8,
-    /// Made as one layer or by mesh(), which can be open: seen from both sides in a GLB too, if it is.
-    pub thin: bool,
+    /// Not 0: seen from both sides in a GLB too, if it is open. 1 = made by mesh(), which can be; 2 = made as one
+    /// layer, which is; 3 = leaves (see leaf.rt).
+    pub thin: u8,
     /// Photo textures: colour, roughness, height, clearcoat, normal and glow maps, each 1 + its
     /// index in `Scene::tex` (0 = none), boxed onto the surface in world space in tiles `tscale`
     /// metres wide, or by the part's UVs.
@@ -182,10 +183,14 @@ pub struct Fur {
     /// Colours at the root and the tip; x below 0: the part's own.
     pub color: V3,
     pub tip: V3,
-    /// In a render: the middle of the part at rest, and the record of its first triangle in `Ctx::edges`.
+    /// In a render: the middle of the part at rest, and the record of its first triangle in `Ctx::edges`. Leaves have
+    /// their own numbers here (see leaf.rt), from LEAF on in `first`.
     pub mid: V3,
     pub first: u32,
 }
+
+/// `Fur::first` of leaves is this and the number of their kind.
+pub const LEAF: u32 = 1 << 31;
 
 impl Clone for Material {
     /// Field by field, with the two names copied through `st` (a derived clone inlines an
@@ -287,7 +292,7 @@ impl Material {
     fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>) {
         let bind = bind.or(self.bind().cloned());
         let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| copied(&m.uv)));
-        let fur = fur.or(self.fur().cloned());
+        let fur = fur.or(self.coat().cloned());
         let tags = st(self.tags());
         renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, tags })));
     }
@@ -305,9 +310,15 @@ impl Material {
         }
     }
 
+    /// The strands or the leaves on it.
+    #[inline(never)]
+    pub fn coat(&self) -> Option<&Arc<Fur>> {
+        self.more.as_ref().and_then(|m| m.fur.as_ref())
+    }
+
     #[inline(never)]
     pub fn fur(&self) -> Option<&Arc<Fur>> {
-        self.more.as_ref().and_then(|m| m.fur.as_ref())
+        self.coat().filter(|f| f.first < LEAF)
     }
 
     #[inline(never)]
@@ -423,7 +434,7 @@ impl Material {
             rest: 0,
             vary: rl(-1.0),
             brush: 0,
-            thin: false,
+            thin: 0,
             tscale: rl(1.0),
             ti: [0; 6],
             gl: 0,
@@ -593,6 +604,15 @@ impl Mesh {
         }
     }
 
+    /// To be called before `m` joins it: of a layer and what is closed only the layer is open.
+    #[inline(never)]
+    pub fn thin_with(&mut self, m: &Mesh) {
+        let two = [self.mat.thin, m.mat.thin].map(|t| t > 1);
+        if two[0] != two[1] {
+            self.mat.thin = if is_watertight(if two[0] { m } else { self }) { 2 } else { 1 };
+        }
+    }
+
     /// `append` that takes the faces away from `o`.
     #[inline(never)]
     pub fn take(&mut self, o: &mut Mesh) {
@@ -615,6 +635,12 @@ impl Mesh {
         shifted(&mut self.round, m);
         self.drape(None);
         if m.det() < rl(0.0) { self.invert(); }
+        if let Some(f) = self.mat.coat().filter(|f| f.first >= LEAF) {
+            // Leaves are as large as the part is.
+            let mut f = **f;
+            f.num[0] = f.num[0] * m.det().abs().powf(rl(1.0 / 3.0));
+            self.mat.set_fur(f);
+        }
         if let Some(p) = &mut self.pivot {
             p.at = m.point(p.at);
         }
@@ -2244,7 +2270,7 @@ pub fn thicken(g: &Vec<Vec<V3>>, a: Real, b: Real, wrap: bool) -> BoxMesh {
     }
     if thin {
         m.mat.set(None, uv);
-        m.mat.thin = true;
+        m.mat.thin = 2;
         crate::cli::close(&mut m);
     } else {
         m.orient();

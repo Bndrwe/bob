@@ -304,6 +304,10 @@ in `bob live` and in a GLB written again. A part has one material, so a file wit
 CMYK (save them as PNG first), PNG with less than 8 bits or interlaced, and maps that lie on the part in another way
 than the first map of the material. Occlusion maps are not read.
 
+Leaves need no picture: `leaves("ivy")` on a part and `tree("maple")` draw their own, and `mat(texture="leaf:oak")`
+puts one on a card. In a GLB each kind is one 384 px PNG with alpha (`MASK`, both sides), all leaves of a part
+are one mesh, and the part they grow on is another. STL, OBJ, STEP and the other formats leave the leaves out and say so.
+
 The alpha of a PNG, one of these or one of `texture=`, cuts holes for the camera, for light and for shadows: leaves,
 fences, lace. If much of it is in between, the picture is see-through there. The GLB gets `MASK` or `BLEND`.
 
@@ -362,6 +366,8 @@ Every `bob eval` already checks each part. The text line looks like:
 ```
 
 - `WT=ok` means watertight (closed). `WT=NO` means a leak.
+- `WT=layer` means that it is open because it was made so: `plane()`, `sheet()` or `loft()` with `t=0`, or leaves.
+  It has its area instead of a volume. An edge that three faces share still gives `WT=NO`.
 - A leaky part adds `NM` (non-manifold edges), `B` (boundary, open edges) and `open_at`, a point on the
   first of them.
 - `pieces` is there when a part is not in one piece, and `g` (genus) when it has holes through it (a mug
@@ -371,7 +377,8 @@ Every `bob eval` already checks each part. The text line looks like:
 - `vol` and `bbox` are volume and size.
 
 `--json` always includes `watertight`, `volume` and the bounding box. A leaky part also gets
-`boundary_edges`, `non_manifold_edges` and `open_at` (a point on the first bad edge). Warnings
+`boundary_edges`, `non_manifold_edges` and `open_at` (a point on the first bad edge), and a part made as one layer
+`"layer":true` instead of these (`--full` has all). Warnings
 name likely mistakes: a cut that misses, pieces left apart, parts that almost touch, a dropped
 material.
 

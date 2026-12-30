@@ -3044,13 +3044,15 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             tint = tint.hadamard(V3::splat(m.f0).lerp(m.base, m.metallic));
         }
         let (mut n, mut wo, mut sp, mut sng) = (n, wo, s.p, s.ng);
-        if raw.sss > rl(0.0) && s.front && raw.sss_radius.max_comp() > travel * c.pix * 4.0 {
+        // One layer, as a leaf, has light go straight through to its other side.
+        let thin = raw.thin > 1;
+        if raw.sss > rl(0.0) && (thin || s.front && raw.sss_radius.max_comp() > travel * c.pix * 4.0) {
             // Subsurface, where a pixel is fine enough to show it: half the time the light goes in and walks (weight 2 x the diffuse
             // share), else the surface keeps only its gloss and the non-subsurface diffuse.
             let sw = clamp(raw.sss, rl(0.0), rl(1.0)) * (1.0 - m.metallic);
             if rng.f() < 0.5 * sw {
                 let alb = if raw.sss_color.max_comp() > rl(0.0) { raw.sss_color } else { m.base };
-                match walk(c, raw, alb, s.p, s.ng, n, wo, m.ior, rng, st) {
+                match if thin { Some((s.p, s.ng.neg(), n.neg(), alb)) } else { walk(c, raw, alb, s.p, s.ng, n, wo, m.ior, rng, st) } {
                     Some((p, g, ns, w)) => {
                         beta = beta.hadamard(w).mul(rl(2.0));
                         (sp, sng, n, wo) = (p, g, ns, ns);

@@ -1077,7 +1077,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             push_uvs(&mut bin, &sh.uv);
             table(&mut views, &mut accessors, n_view.plus(more), at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
         }
-        let mat = material(&m.mat, m.mat.thin && (one.is_some() || is_open(m)), one.is_some(), scene, &mut pics, &mut ext_used);
+        let mat = material(&m.mat, m.mat.thin > 0 && (one.is_some() || is_open(m)), one.is_some(), scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
         let mat_i = mat_keys.iter().position(|k| is(k, &mat)).unwrap_or(mat_keys.len());
         if mat_i == mat_keys.len() {

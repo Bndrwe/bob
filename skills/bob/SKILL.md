@@ -12,7 +12,7 @@ which shows you the PNG.) What the spec does not say:
 1. A part has one material: keep differently coloured pieces as separate parts.
 2. `bob eval s.pipe` takes milliseconds. Fix until there are no warnings (they name likely mistakes: a
    cut that misses, parts that almost touch, a piece held twice) and every part is `WT=ok` (`NO` leaks near
-   `open_at`), in as many `pieces` and with as many holes `g` as you meant (a mug with a handle has 1).
+   `open_at`; `layer` is open on purpose, as leaves are), in as many `pieces` and with as many holes `g` as you meant (a mug with a handle has 1).
    An error gives line and column: fix exactly that. Sizes and contact are in the boxes, no render
    needed: a cup stands on a table when their z values meet.
 3. Look once, with `--preview` (400 px, 8 samples), then make the final files.

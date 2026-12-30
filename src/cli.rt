@@ -294,6 +294,11 @@ fn jv(p: V3, full: bool) -> String {
     cat!('[', G(p.x, full), ',', G(p.y, full), ',', G(p.z, full), ']')
 }
 
+/// Whether `m` is open because it was made as one layer, as a leaf is, and has no edge that is wrong in one.
+fn layer(m: &Mesh, r: &Report) -> bool {
+    m.mat.thin > 1 && !r.watertight && r.nonmanifold_edges == 0
+}
+
 /// A part's checks as JSON and as a text line. Compact JSON leaves out what is plain
 /// (vertex and triangle counts, area, the default material, one component, genus 0, zero leak
 /// counts); `full` keeps every field, exact.
@@ -305,7 +310,11 @@ fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, was: Option<&V3>) -> 
     if full || r.shells != 1 {
         put!(json, t!(",\"components\":"), r.shells);
     }
-    if full || r.genus != 0 {
+    let thin = layer(m, r);
+    if thin {
+        put!(json, t!(",\"layer\":true"));
+    }
+    if full || r.genus != 0 && !thin {
         put!(json, t!(",\"genus\":"), r.genus);
     }
     put!(json, t!(",\"volume\":"), G(r.volume, full), t!(",\"bbox_min\":"), jv(lo, full), t!(",\"bbox_max\":"), jv(hi, full));
@@ -318,10 +327,10 @@ fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, was: Option<&V3>) -> 
     if full || !w!("default").is(&m.mat.name) {
         put!(json, t!(",\"material\":"), Quoted(&m.mat.name, true));
     }
-    if full || !tight {
+    if full || !tight && !thin {
         put!(json, t!(",\"boundary_edges\":"), r.boundary_edges, t!(",\"non_manifold_edges\":"), r.nonmanifold_edges);
     }
-    if !tight {
+    if !tight && !thin {
         put!(json, t!(",\"open_at\":"), jv(r.open_at, full));
     }
     put!(json, '}');
@@ -343,17 +352,18 @@ struct Line {
 #[inline(never)]
 fn line_of(name: &str, m: &Mesh, r: &Report) -> Line {
     let (lo, hi) = m.bbox();
-    let mut checks = cat!(w!(": F="), r.faces, w!(" WT="), if r.watertight { t!("ok") } else { t!("NO") });
+    let thin = layer(m, r);
+    let mut checks = cat!(w!(": F="), r.faces, w!(" WT="), if thin { t!("layer") } else if r.watertight { t!("ok") } else { t!("NO") });
     if r.shells != 1 {
         put!(checks, w!(" pieces="), r.shells);
     }
-    if r.genus != 0 {
+    if r.genus != 0 && !thin {
         put!(checks, w!(" g="), r.genus);
     }
-    if !r.watertight {
+    if !r.watertight && !thin {
         put!(checks, w!(" NM="), r.nonmanifold_edges, w!(" B="), r.boundary_edges, t!(" open_at="), jv(r.open_at, false));
     }
-    put!(checks, w!(" vol="), G(r.volume, false), w!(" bbox="));
+    put!(checks, if thin { w!(" area=") } else { w!(" vol=") }, G(if thin { r.area } else { r.volume }, false), w!(" bbox="));
     let mut k = name.len();
     while k > 0 && (*name.as_bytes().at(k - 1)).is_ascii_digit() {
         k -= 1;
@@ -613,13 +623,16 @@ fn among_all(threads: usize, all: &Share) {
 #[unconfined]
 fn read_image(path: &str, how: usize) -> Result<Box<read::Loaded>, Fail> {
     let mut im = Img::default();
+    if starts(path, "leaf:") && !crate::leaf::draw(path, &mut im) {
+        return Err(words!(path, m!(": there is no such leaf; bob spec leaves names all")));
+    }
     let (file, at) = read::place(path);
     let key = path_key(file, true);
     im.wrap = at[2] & 63;
-    let mut all = read_bytes("can't read the picture ", file)?;
+    let mut all = if im.cut > 0 { Vec::new() } else { read_bytes("can't read the picture ", file)? };
     let mut d = if at[2] > 0 || at[1] > 0 { read::part(&all, at) } else { std::mem::take(&mut all) };
     free!(all);
-    if !(if byte(&d, 0) == 35 { decode_hdr(&d, &mut im) } else { decode_png(&d, how & 1 == 1, &mut im) }) {
+    if im.cut == 0 && !(if byte(&d, 0) == 35 { decode_hdr(&d, &mut im) } else { decode_png(&d, how & 1 == 1, &mut im) }) {
         return Err(words!(m!("can't read the picture "), path, m!(": not a whole Radiance .hdr, JPEG or PNG of 8 or 16 bits (tools/totex.py converts others)")));
     }
     free!(d);
@@ -1328,26 +1341,37 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
                 chosen.put(i);
             }
         }
-    } else if let Some(i) = sc.parts.iter().position(|p| is(&p.0, &sc.last)) {
-        chosen.put(i);
+    } else {
+        // The last part, and its leaves.
+        let leaves = cat!(&sc.last, w!(".leaves"));
+        for (i, p) in sc.parts.iter().enumerate() {
+            if is(&p.0, &sc.last) || is(&p.0, &leaves) {
+                chosen.put(i);
+            }
+        }
     }
     let many = it.scene.parts.len();
     let mut all = coats(&mut it.scene, chosen, t0, &mut Held::new(), &mut it.assets)?;
+    // Without their picture leaves are but squares.
+    let mut bare = copied(&all);
+    bare.retain(|i| it.scene.parts.at(*i).1.mat.thin < 3);
+    let mut lost = false;
     for path in &o.outs {
         calm();
         let name = if o.format.is_empty() { st(path) } else { cat!('.', o.format) };
         let to = kind(&name, WRITES);
+        lost = lost || to != 2 && bare.len() < all.len();
         let data = if to == 0 {
-            export::stl(&picked(&it.scene, &all).iter().map(|p| p.1).collect())
+            export::stl(&picked(&it.scene, &bare).iter().map(|p| p.1).collect())
         } else if to == 1 {
-            export::obj(&picked(&it.scene, &all))
+            export::obj(&picked(&it.scene, &bare))
         } else if to == 2 {
             if it.scene.uv_maps() {
                 load_images(&mut it.scene, &mut it.assets)?;
             }
             animated(&mut it, &all, src, o, n, fps)?
         } else if to < 99 {
-            files::write(to, &picked(&it.scene, &all), &it.scene.units)?
+            files::write(to, &picked(&it.scene, &bare), &it.scene.units)?
         } else {
             return Err(words!(m!("unsupported output format: "), path));
         };
@@ -1357,7 +1381,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     while it.scene.parts.len() > many {
         let_go(it.scene.parts.pop());
     }
-    free!(all);
+    free!(all, bare);
     if !o.scene && !o.outs.is_empty() {
         left_out(&mut it.scene, &chosen);
     }
@@ -1372,6 +1396,9 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     }
     if !o.outs.is_empty() && picked(sc, &chosen).iter().any(|p| p.1.mat.fur().map_or(false, |f| f.num[7] <= rl(0.0))) {
         warns.put(cat!(m!("fur() shows in renders only: the file has the part without its strands. fur(export=true) puts them in")));
+    }
+    if lost {
+        warns.put(cat!(m!("only a GLB has the leaves; the other files have the parts that they grow on")));
     }
     let r = &sc.render;
     if r.fast && !o.renders.is_empty() && (r.shutter > rl(0.0) || sc.air.much > rl(0.0) || sc.camera.aperture > rl(0.0)) {

@@ -1,0 +1,233 @@
+// Leaves: cards with a picture that has holes, which Bob draws itself, and where they grow on a part.
+
+use crate::at::cold::{At, AtMut};
+use crate::conv::{ToF64, ToU32, ToUsize, Strict};
+use crate::lang::{lin, rand};
+use crate::math::*;
+use crate::mesh::*;
+use crate::num::parse_f64;
+use crate::render::turned;
+use crate::inset::picked;
+use crate::text::{nth, word, which};
+
+/// Which faces they are on, as `picked` has them.
+pub const FACES: &str = "all top bottom left right front back sides";
+pub const KINDS: &str = "leaf beech oak maple ivy willow box fern palm spruce monstera grass";
+
+/// Of each kind in hundredths: how wide a card is to its length; the leaflets on it, below 0 as a fan; how long the bare
+/// stalk is; how far they spread, in degrees; how long they are, and how wide, to that; two powers for how round they
+/// are at the foot and at the tip; how many lobes they have, and how deep; and the colour, sRGB.
+fn numbers(kind: usize) -> [Real; 13] {
+    let all = cat!(m!("55 100 12 0 88 30 60 90 0 0 27 44 16 85 700 12 52 42 30 60 80 0 0 29 45 16 95 500 10 50 50 30 120 45 400 55 26 39 15 100 -500 30 150 68 24 90 80 250 45 35 47 16 100 -500 34 190 60 34 50 90 0 0 17 33 14 60 1100 5 30 42 9 70 90 0 0 42 52 28 70 1300 5 50 22 34 60 60 0 0 22 36 13 45 3600 12 68 23 11 30 80 0 0 30 46 16 75 4400 15 48 48 3.5 40 90 0 0 31 43 18 50 7000 2 48 20 3.5 20 30 0 0 15 26 16 95 100 26 0 74 60 42 62 500 80 17 37 14 8 100 0 0 100 3.5 12 70 0 0 36 50 19"));
+    let mut at = 0;
+    let mut out = [rl(0.0); 13];
+    for i in 0..kind.up().times(13) {
+        *out.at_mut(i % 13) = rl(parse_f64(word(&all, &mut at)).unwrap_or(0.0) / 100.0);
+    }
+    out
+}
+
+/// Draws the picture `name`, "leaf:oak", or with more after it: how many leaves there are on it to a side, the veins (0 to 1),
+/// and two colours, linear, that they lie between. False if there is no such kind.
+pub fn draw(name: &str, im: &mut Img) -> bool {
+    let mut at = 5;
+    let kind = which(word(name, &mut at), KINDS);
+    if kind > 11 {
+        return false;
+    }
+    let mut given = [rl(-1.0); 8];
+    for x in given.iter_mut() {
+        *x = rl(parse_f64(word(name, &mut at)).unwrap_or(-1.0));
+    }
+    let [side, veins, r, g, b, r2, g2, b2] = given;
+    let of = numbers(kind);
+    let of = |k: usize| *of.at(k);
+    let own = lin(v3(of(10), of(11), of(12))).mul(rl(1.35));
+    let (one, two) = (if r < rl(0.0) { own } else { v3(r, g, b) }, if r2 < rl(0.0) { own } else { v3(r2, g2, b2) });
+    let veins = if veins < rl(0.0) { rl(1.0) } else { veins };
+    let side = fmax(side, rl(1.0)).to_usize().min(4);
+    let n = 384 / side.max(1);
+    (im.w, im.h, im.cut) = (n.times(side), n.times(side), 1);
+    im.raw = filled(im.w.times(im.h), 0);
+    let many = of(1).abs().to_usize();
+    let fan = of(1) < rl(0.0);
+    let (wide, a, b) = (of(5), of(6), of(7));
+    let peak = (a / (a + b)).powf(a) * (b / (a + b)).powf(b);
+    for cell in 0..side.times(side) {
+        // Each leaflet: where it starts on the stalk, which way it goes, and how long and how bright it is.
+        let mut all = Vec::new();
+        let any = |i: usize, k: f64| rand(rl(i.f64()), rl(k + cell.f64()));
+        for i in 0..many {
+            let f = rl(i.f64()) / rl(many.max(2).minus(1).f64());
+            let out = (f * 2.0 - 1.0).abs();
+            let (mut foot, mut turn, mut long) = (of(2), (f - 0.5) * of(3), of(4));
+            if fan {
+                long = long * (1.0 - 0.55 * out * out);
+            } else if many > 1 {
+                foot += (0.97 - if many < 20 { long * 0.75 } else { rl(0.0) } - foot) * f;
+                long = long * if many < 20 { 1.0 - 0.25 * out } else { fmin(1.05 - f, rl(0.6)) * fmin(1.0 + 5.0 * f, rl(2.0)) } * (0.88 + 0.2 * any(i, 20.0));
+                turn = if i.plus(1) == many { rl(0.0) } else { (of(3) + (any(i, 40.0) - 0.5) * 0.16) * if i % 2 > 0 { 1.0 } else { -1.0 } };
+            }
+            // Hundreds of degrees.
+            let (s, c) = sin_cos(turn * (100.0 * PI / 180.0));
+            all.put([foot, s, c, long, 0.82 + 0.3 * any(i, 60.0)]);
+        }
+        let look = one.lerp(two, rl((cell % 4).f64() / 3.0));
+        let look = look.mul(0.85 + 0.3 * any(cell, 80.0));
+        for j in 0..n.times(n) {
+            calm();
+            let (px, py) = (j % n.max(1), j / n.max(1));
+            let (x, y) = (((rl(px.f64()) + 0.5) / n.f64() - 0.5) * of(0), 1.0 - (rl(py.f64()) + 1.5) / n.f64());
+            // How far inside it is, in pixels, and how bright there.
+            let (mut best, mut tone) = ((0.01 * (1.2 - y) - x.abs()) * n.f64(), rl(1.1));
+            if y > if many == 1 || fan { of(2) + 0.03 } else { rl(0.95) } {
+                best = rl(-1.0);
+            }
+            for p in &all {
+                let [foot, dx, dy, long, light] = *p;
+                let (s, q) = ((x * dx + (y - foot) * dy) / long, ((x * dy - (y - foot) * dx) / long).abs());
+                if s <= rl(0.0) || s >= rl(1.0) || q >= wide || best > rl(0.5) {
+                    continue;
+                }
+                let u = s - 0.6 * q;
+                let mut w = wide * s.powf(a) * (1.0 - s).powf(b) / peak;
+                let wave = 0.5 + 0.5 * (of(8) * u * (2.0 * PI)).cos();
+                // Deep ones are slits that do not reach the middle.
+                w = w * (1.0 - of(9) * if of(9) > rl(0.7) { wave.powf(rl(6.0)) * clamp(q * 30.0 - 2.0, rl(0.0), rl(1.0)) } else { wave });
+                let d = (w - q) * long * n.f64();
+                if d > best {
+                    best = d;
+                    let rib = fmax(1.0 - q * long * 100.0, rl(0.0));
+                    let v = u * 7.0 - (u * 7.0 + 0.5).floor();
+                    let vein = fmax(1.0 - v.abs() * long * 12.0, rl(0.0));
+                    tone = light * (1.0 + veins * fmax(rib * 0.45, vein * 0.22) - 0.12 * q / fmax(w, rl(1e-6)));
+                }
+            }
+            let c = look.mul(tone);
+            // Few steps of colour, so that the file is small.
+            let of = |x: Real| u32::from(crate::export::level(x, true) & 252);
+            let there = u32::from(crate::export::level(best + 0.5, false));
+            let to = (cell / side).times(n).plus(py).times(im.w).plus((cell % side.max(1)).times(n)).plus(px);
+            *im.raw.at_mut(to) = if there > 0 { of(c.x) | of(c.y) << 8 | of(c.z) << 16 | there << 24 } else { of(look.x) | of(look.y) << 8 | of(look.z) << 16 };
+        }
+        free!(all);
+    }
+    crate::uv::tones(im, true);
+    true
+}
+
+/// The leaves on the part `m` as `f` has them, one mesh of cards with UVs, and for each vertex the one of `m` where it grows.
+/// `f.num`: how long a card is, how many there are, the widest strip of a twig that has them (0: all of the part does), how
+/// they stand up, how much of the part has some from its foot up, how they hang, how they differ, and the seed. `f.mid.y`
+/// is how far the wind turns each.
+pub fn grow(m: &Mesh, f: &Fur, time: Real) -> (BoxMesh, Vec<u32>) {
+    let [size, many, twig, lift, cover, hang, vary, seed] = f.num;
+    let axes = m.mat.axes();
+    let sel = nth(FACES, f.mid.z.to_usize());
+    let up = axes[2];
+    let wide = numbers(f.first.wrapping_sub(LEAF) as usize)[0] * size;
+    let (mut vs, mut ts) = m.tri_mesh();
+    let mut mid = V3::zero();
+    let (mut low, mut high) = (rl(1e300), rl(-1e300));
+    for p in &m.verts {
+        mid = mid.add(p.mul(rl(1.0) / m.verts.len().f64()));
+        low = fmin(low, p.dot(up));
+        high = fmax(high, p.dot(up));
+    }
+    // The room for leaves up to the end of each triangle: along twigs, or by area.
+    let (mut ends, mut all) = (Vec::new(), rl(0.0));
+    let three = |t: &[u32; 3]| t.map(|i| *vs.at(i as usize));
+    for t in &ts {
+        let [a, b, c] = three(t);
+        let ls = [a.to(b), b.to(c), c.to(a)];
+        let (least, most) = (ls[0].min(ls[1]).min(ls[2]), ls[0].max(ls[1]).max(ls[2]));
+        let n = tri_normal(a, b, c);
+        all += if !picked(sel, turned(n.norm(), &axes, &AXES)) { rl(0.0) } else if twig <= rl(0.0) { n.len() * 0.5 } else if least < twig { most } else { rl(0.0) };
+        ends.put(all);
+    }
+    let mut n = if many > rl(0.0) { many } else { 2.5 * all / (size * wide) }.min(rl(2e5)).to_usize();
+    if !(all > rl(0.0)) {
+        n = 0;
+    }
+    let mut o = Mesh::new();
+    let (mut vt, mut from) = (Vec::new(), Vec::new());
+    let rows = if n > 800 { 1 } else if n > 100 { 3 } else { 6usize };
+    let mut k = 0;
+    for i in 0..n {
+        calm();
+        let any = |j: usize| rand(rl(i.times(12).plus(j).f64()), seed);
+        let at = all * (rl(i.f64()) + any(0)) / n.f64();
+        while k.plus(1) < ts.len() && *ends.at(k) <= at {
+            k = k.plus(1);
+        }
+        let t = ts.at(k);
+        let [a, b, c] = three(t);
+        let (r, s) = (any(1).sqrt(), any(2));
+        let mut p = a.mul(1.0 - r).add(b.mul(r * (1.0 - s))).add(c.mul(r * s));
+        let far = (p.dot(up) - low) / fmax(high - low, rl(1e-9));
+        let own = turned(p.sub(mid), &axes, &AXES);
+        if cover < rl(1.0) && far + 0.8 * (crate::mend::noise(own.mul(0.4 / size), seed, 3) - 0.5) > cover {
+            continue;
+        }
+        let nn = tri_normal(a, b, c).norm();
+        let mess = v3(any(3), any(4), any(5)).sub(V3::splat(rl(0.5))).mul(vary);
+        // Along a twig, away from the middle; on a surface down it, and on one that faces up outward.
+        let (mut way, mut face) = (turned(f.lie, &AXES, &axes), nn);
+        let mut rise = lift;
+        if twig > rl(0.0) {
+            let e = [b.sub(a), c.sub(b), a.sub(c)];
+            way = if e[0].len2() > e[1].len2().max(e[2].len2()) { e[0] } else if e[1].len2() > e[2].len2() { e[1] } else { e[2] }.norm();
+            way = way.mul(if way.dot(p.sub(mid)) < rl(0.0) { rl(-1.0) } else { rl(1.0) });
+            face = up;
+        } else {
+            if f.lie == V3::zero() {
+                way = p.sub(mid).norm().mul(rl(0.6)).sub(up);
+            }
+            way = way.sub(nn.mul(way.dot(nn))).norm();
+            if lift < rl(0.0) {
+                rise = 0.25 + 0.5 * fmax(nn.dot(up), rl(0.0));
+            }
+        }
+        way = way.mul(1.0 - rise).add(nn.mul(rise)).add(mess.mul(rl(1.6))).norm();
+        let mut across = way.cross(face.add(mess.mul(rl(1.2)))).norm();
+        // The wind turns it about its foot.
+        let sway = f.mid.y * (time * (2.0 * PI) * (1.5 + any(6)) + any(7) * 6.3).sin();
+        way = way.add(across.mul(sway)).norm();
+        across = across.sub(way.mul(across.dot(way))).add(way.cross(across).mul(sway)).norm();
+        let s = 1.0 + vary * (any(8) - 0.7);
+        let (step, w) = (size * s / rows.f64(), wide * s * 0.5);
+        let cell = (any(9) * 4.0).to_usize().min(3);
+        let first = o.verts.len().u32();
+        for j in 0..rows.plus(1) {
+            let back = across.cross(way);
+            for x in [-1.0, 0.0, 1.0] {
+                let mut q = p.add(across.mul(w * x)).add(back.mul(w * 0.25 * x * x));
+                // None goes into the ground.
+                q = q.add(up.mul(fmax(low - q.dot(up), rl(0.0))));
+                o.verts.put(q);
+                from.put(t[0]);
+                vt.put(v3((rl((cell % 2).f64()) + 0.5 + 0.5 * x) * 0.5, (rl((cell / 2).f64()) + rl(j.f64()) / rows.f64()) * 0.5, rl(1.0)));
+            }
+            p = p.add(way.mul(step));
+            way = way.sub(up.mul(hang / rows.f64())).norm();
+            across = across.sub(way.mul(across.dot(way))).norm();
+        }
+        for j in 0..rows.u32().times(2) {
+            // The left and the right half of each row.
+            let q = first.plus(j / 2 * 3).plus(j % 2);
+            o.quad(q, q.plus(1), q.plus(4), q.plus(3));
+        }
+    }
+    let mut uv = Vec::new();
+    for q in &o.faces {
+        crate::uv::face(&o, q, q, &vt, &mut uv);
+    }
+    o.mat.set(None, uv);
+    o.mat.color = V3::splat(rl(1.0));
+    o.mat.thin = 3;
+    // Half of the light that they do not mirror goes through.
+    (o.mat.sss, o.mat.fin) = (rl(0.5), FN_NONE);
+    o.smooth = rl(180.0);
+    free!(vs, ts, ends, vt);
+    (o, from)
+}
