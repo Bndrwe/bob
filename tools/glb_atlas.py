@@ -75,7 +75,7 @@ def why_not(doc, binary, node, moving):
             return 'vertex colours'
         # --merge has its clearcoat in the red of the picture of the metal, as here.
         coat = {k: v for k, v in ext.get(COAT, {}).items() if k == 'clearcoatTexture'}
-        if coat and coat['clearcoatTexture']['index'] != m['pbrMetallicRoughness'].get('metallicRoughnessTexture', {}).get('index'):
+        if coat and coat['clearcoatTexture']['index'] != m.get('pbrMetallicRoughness', {}).get('metallicRoughnessTexture', {}).get('index'):
             return 'clearcoat picture'
         other = ext.keys() - PLAIN - {COAT}
         if other:
