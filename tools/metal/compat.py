@@ -121,7 +121,6 @@ def convert(name: str, source: str) -> str:
         source = re.sub(r"simd_swizzle!\((\w+), (\w+), ", r"swizzle_two(\1, \2, ", source)
         edit("use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};", "use std::sync::atomic::{AtomicUsize, Ordering};")
         edit("scope.spawn_with_stack(1 << 18, run);", "scope.spawn(run);")
-        edit("Small::new(", "f32::from(")
     elif name == "real":
         # Rust f64 already admits NaNs and float-to-integer casts saturate.
         edit("use std::num::MaybeNan;", "")

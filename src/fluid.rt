@@ -110,12 +110,12 @@ fn last(v: Lane) -> Small {
 /// `x` rounded down, of a number from 0 on.
 #[inline(never)]
 fn whole(x: Small) -> usize {
-    bare(x) as usize
+    real(x).to_usize()
 }
 
 #[inline(never)]
 fn num(x: usize) -> Small {
-    Small::new(x as f32)
+    small(rl(x.f64()))
 }
 
 #[inline(always)]
@@ -575,7 +575,7 @@ impl Fluid {
         let t = w.time() - real(h);
         while self.count == 0 || t < self.flow {
             calm();
-            let late = t - self.every * (self.count / self.seeds.len()).f64();
+            let late = t - self.every * self.count.over(self.seeds.len()).f64();
             if late < rl(0.0) {
                 break;
             }
