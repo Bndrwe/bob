@@ -805,10 +805,13 @@ impl<'a> Fill<'a> {
     #[inline(never)]
     fn about(&mut self, at: V3, up: V3, to: V3, word: &'static str, a: Real, b: Real) -> usize {
         self.spot(POINT, at);
+        // An ellipse can be long, and a little off is much at its end.
+        self.fine = rl(1e14);
         self.spot(WAY, up);
         if b != rl(0.0) {
             self.spot(WAY, to);
         }
+        self.fine = rl(1e9);
         self.at = v3(a, b, rl(0.0));
         self.word = word;
         self.put(if b == rl(0.0) { ABOUT } else { ABOUT + 1 }, 0)
