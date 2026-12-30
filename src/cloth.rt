@@ -169,15 +169,15 @@ impl Cloth {
         let (u, gap) = (small(unit), small(each.sqrt()));
         // From silk to canvas: what a square metre weighs in kg, how it takes a pull across its threads in N/m, and a fold in N m.
         let mut mass = small((look.x * 0.45 + 0.05) * each) * u * u;
-        let mut shear = small((look.x * -4.0).exp()) * 0.05;
-        let mut fold = small((look.x * -8.5).exp()) * gap * gap * u * u * 4e3;
+        let mut shear = dies(look.x, rl(-4.0)) * 0.05;
+        let mut fold = dies(look.x, rl(-8.5)) * gap * gap * u * u * 4e3;
         let (mut hard, mut full) = (O, O);
         if solid {
             // From jelly to rubber: how fast a wave runs through it, in m/s. What is as thick as that runs in a second swings once.
             full = small(m.volume()) * 6.0;
             let dense = parts(fly[3])[0];
             mass = high(dense, -dense) * full / 6.0 * u * u * u / small(rl(mesh.verts.len().f64()));
-            hard = small((look.x * -6.0).exp()) * u * u / (mass * 9.0);
+            hard = dies(look.x, rl(-6.0)) * u * u / (mass * 9.0);
             (shear, fold) = (hard, hard);
         }
         free!(vs, ts);
@@ -391,6 +391,12 @@ impl Cloth {
     }
 }
 
+/// How little is left of 1 at the stiffness `x`.
+#[inline(never)]
+fn dies(x: Real, k: Real) -> Small {
+    small((x * k).exp())
+}
+
 /// The points `ps`, which no bone moves.
 #[inline(never)]
 fn stills(ps: &Vec<V3>) -> Arc<Vec<Rest>> {
@@ -546,7 +552,7 @@ impl Tumble {
                         o.gap -= c.gap * 0.06;
                         if o.gap < reach {
                             o.arm = [at, to];
-                            self.mark(j, c, o, &q);
+                            self.mark(j, c, &o, &q);
                         }
                     }
                 }
@@ -560,7 +566,7 @@ impl Tumble {
                     for o in new.iter_mut() {
                         o.who[0] = t;
                         o.arm = [o.arm[0] + mid, o.arm[1] + at];
-                        self.mark(j, c, *o, &q);
+                        self.mark(j, c, o, &q);
                     }
                     new.clear();
                 }
@@ -571,7 +577,8 @@ impl Tumble {
 
     /// Adds `o`, whose `arm` are places, to what `c` may touch with the triangle `q`.
     #[inline(never)]
-    fn mark(&mut self, j: &mut Joint, c: &mut Cloth, mut o: Touch, q: &Four) {
+    fn mark(&mut self, j: &mut Joint, c: &mut Cloth, o: &Touch, q: &Four) {
+        let mut o = *o;
         let owner = self.owner(o.id);
         let bit = 1usize << (owner % 64);
         if -o.gap > c.gap && j.through & bit == 0 {
