@@ -619,14 +619,14 @@ impl Piece for Yup {
     }
 }
 
-/// The place and the turn of a node at the first that looks along the second.
+/// The place and the turn of a node at the first that looks along the second, turned about that by the degrees.
 #[derive(Clone, Copy)]
-struct Looks(V3, V3);
+struct Looks(V3, V3, Real);
 
 impl Piece for Looks {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        put!(*out, p!(",\"translation\":"), Yup(self.0), p!(",\"rotation\":["), Jfs(&quat_look(yup(self.1))), ']');
+        put!(*out, p!(",\"translation\":"), Yup(self.0), p!(",\"rotation\":["), Jfs(&quat_look(yup(self.1), self.2)), ']');
     }
 }
 
@@ -1109,7 +1109,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
                 put!(lights_json, t!(",\"spot\":{\"innerConeAngle\":"), Jf(rl(inner.get())), t!(",\"outerConeAngle\":"), Jf(rl(outer.get())), '}');
             }
             put!(lights_json, '}');
-            put!(nodes, Sep, p!("{\"name\":\"light_"), li, '"', Looks(l.pos, l.dir), t!(",\"extensions\":{\"KHR_lights_punctual\":{\"light\":"), li, w!("}}}"));
+            put!(nodes, Sep, p!("{\"name\":\"light_"), li, '"', Looks(l.pos, l.dir, rl(0.0)), t!(",\"extensions\":{\"KHR_lights_punctual\":{\"light\":"), li, w!("}}}"));
             put!(node_ids, Sep, node_count);
             node_count = node_count.plus(1);
             li = li.plus(1);
@@ -1123,7 +1123,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             if let Some(t) = takes.last() {
                 movers.put((node_count, V3::zero(), V3::zero(), &t.path));
             }
-            put!(nodes, Sep, t!("{\"name\":\"camera\",\"camera\":0"), Looks(c.pos, c.target.sub(c.pos).norm()), '}');
+            put!(nodes, Sep, t!("{\"name\":\"camera\",\"camera\":0"), Looks(c.pos, c.target.sub(c.pos).norm(), c.roll), '}');
             put!(node_ids, Sep, node_count);
             node_count = node_count.plus(1);
         }
@@ -1519,7 +1519,7 @@ fn rest(t: &Take, named: bool) -> Rig {
 
 /// How a camera that rests at the origin, looking down, is moved to `c`.
 pub fn seen(c: &Camera) -> Moved {
-    let q = quat_look(yup(c.target.sub(c.pos).norm()));
+    let q = quat_look(yup(c.target.sub(c.pos).norm()), c.roll);
     Moved { q: rig::Quat { w: q[3], v: v3(q[0], -q[2], q[1]) }, s: V3::splat(rl(1.0)), by: c.pos }
 }
 
@@ -1556,15 +1556,15 @@ pub fn yup(p: V3) -> V3 {
     v3(p.x, p.z, -p.y)
 }
 
-/// Quaternion (x, y, z, w) of a node looking along `d` with no roll
+/// Quaternion (x, y, z, w) of a node looking along `d`, turned by `roll` degrees
 /// (glTF cameras and lights look down -Z with +Y up).
-fn quat_look(d: V3) -> [Real; 4] {
+fn quat_look(d: V3, roll: Real) -> [Real; 4] {
     let f = d.norm();
     let mut r = f.cross(vf(0.0, 1.0, 0.0));
     if r.len() < rl(1e-6) {
         r = vf(1.0, 0.0, 0.0);
     }
-    let r = r.norm_in();
+    let r = crate::render::rolled(r.norm_in(), f, roll);
     let u = r.cross(f);
     quat_of(r, u, f.neg())
 }
