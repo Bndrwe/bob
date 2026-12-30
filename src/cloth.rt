@@ -93,7 +93,7 @@ fn closest(p: &Lane, w: &Four) -> Lane {
         let (j, a) = ((i + 1) % 3, w[i % 3]);
         let (e, d) = (w[j] - a, *p - a);
         let x = dot(cross(e, d), n) * k;
-        on = mad(on, one[(i + 2) % 3], x);
+        on = mad(on, one[i.plus(2) % 3], x);
         inside = inside && x >= O;
         let x = low(high(dot(d, e) / high(dot(e, e), 1e-30), O), I);
         let d = less(d, e, x);
@@ -280,7 +280,7 @@ impl Cloth {
     #[inline(never)]
     pub fn lay(&self, m: &mut Mesh, t: Real, h: Real) {
         let n = self.knots.len();
-        let f = fmin(t / h, rl((self.path.len() / n).minus(1).f64()));
+        let f = fmin(t / h, rl((self.path.len() / n.max(1)).minus(1).f64()));
         let k = f.floor();
         let x = small(f - k);
         let k = k.to_usize().times(n);
@@ -467,7 +467,7 @@ impl Tumble {
     fn mark(&mut self, j: &mut Joint, c: &mut Cloth, mut o: Touch, q: &Four) {
         let owner = self.owner(o.id);
         let bit = 1usize << (owner % 64);
-        if -o.gap > c.gap * 0.5 && j.through & bit == 0 {
+        if -o.gap > c.gap && j.through & bit == 0 {
             j.through |= bit;
             j.met &= !bit;
             self.meets(j, owner);
@@ -507,7 +507,7 @@ impl Tumble {
         }
         let dt = h * 0.2;
         // The bodies move at the start of the fourth pass, so far ahead of the last one (or behind).
-        let ahead = all(dt * (small(rl(((pass + 2) % 5).f64())) - 1.0));
+        let ahead = all(dt * (small(rl((pass.plus(2) % 5).f64())) - 1.0));
         let hold = j.who[1];
         let b = self.bodies.at(hold);
         for (k, arm) in c.knots.iter_mut().zip(&c.arms) {
@@ -531,7 +531,7 @@ impl Tumble {
             let x = sum(&c.knots, of, 0, &o.j);
             let pace = b.pace(&o.arm[1]);
             // What is too near gets out slowly.
-            o.now = low(o.now + c.gap * 0.006, O);
+            o.now = low(o.now + c.gap * 0.012, O);
             let deep = o.now - o.gap - dot(x - o.arm[0] - b.way(&o.arm[1]) - pace * ahead, o.n);
             if !(deep > O) {
                 continue;

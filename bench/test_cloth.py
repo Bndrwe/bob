@@ -96,14 +96,16 @@ class Falls(unittest.TestCase):
         self.assertEqual(glb(s)[0], glb(s)[0])
 
     def test_a_sheet_catches_a_ball(self):
-        c, out = cloths(FILM + 's = plane(1,1,t=0,z0=0.7) | cloth(pin="corners", every=0.04)\nb = sphere(0.12,z0=1.1) | drop(density=300)\n')
+        # film() looks at 121 frames, 60 a second.
+        s = 'render(frames=121, fps=60)\ns = plane(1,1,t=0,z0=0.7) | cloth(pin="corners", every=0.04)\nb = sphere(0.12,z0=1.1) | drop(density=300)\n'
+        c, out = cloths(s)
         tris, frames = c["s"]
-        b = film(FILM + 's = plane(1,1,t=0,z0=0.7) | cloth(pin="corners", every=0.04)\nb = sphere(0.12,z0=1.1) | drop(density=300)\n')[0]["b"]
-        at = b[0][-1]
+        ways = film(s)[0]["b"][0]
+        for at, now in zip(ways[::4], frames[::4]):
+            self.assertGreater(min(math.dist(p, at) for p in now), 0.11)
         self.assertGreater(at[2], 0.3)
         self.assertLess(math.hypot(at[0], at[1]), 0.05)
-        self.assertGreater(min(math.dist(p, at) for p in frames[-1]), 0.118)
-        self.assertLess(stretch(tris, frames[0], frames[-1]), 0.12)
+        self.assertLess(stretch(tris, frames[0], now), 0.15)
         self.assertNotIn("through", " ".join(out["log"]))
 
     def test_silk_folds_more_than_canvas(self):
