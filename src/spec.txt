@@ -49,7 +49,7 @@ part | fur(length=m, density=1, thick=m, lift=0.5, clump=0.5, curl=0, jitter=0.4
  grass: fur(length=0.05, thick=0.0015, density=0.6, lift=0.9, jitter=0.7, tip=); carpet: lift=1, curl=0.5; plush: length=0.01, lift=0.8, clump=0.8. It follows bind() and rot(); render on the CPU
  export=true: files get about 20000 of the strands too, thicker, as closed tubes (export=N: about N, 100000 for all parts); without it they have the bare part
 @scene
-light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend=, size=m|(w,h) area w across, h up) sun(dir, strength=); camera(at, look, fov=40, aperture=, focus=, ortho=false)
+light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend=, size=m|(w,h) area w across, h up) sun(dir, strength=); camera(at, look, fov=40, aperture=, focus=, roll=deg, ortho=false)
  a sun shines along dir=, power=3; others need 10 W at 0.5 m, 40 at 1 m, 1000 at 5 m; keep them outside solids
 world(top=, horizon=, bottom=, color=, strength=, sun=(x,y,z), sun_strength=, sun_color=, sun_size=deg, fog=density, fog_color=, fog_height=m, glow=(r,g,b), glow_height=0.12)
  sun= points toward the sun (low z: sunset); glow= is city light near the horizon

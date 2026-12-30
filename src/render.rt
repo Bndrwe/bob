@@ -3743,6 +3743,12 @@ pub fn travel(a: &Scene, b: &Scene, held: &Held) -> Real {
     most.sqrt() * h * 0.5
 }
 
+/// What is to the right of one that looks along `fwd`, after a turn by `roll` degrees counterclockwise.
+#[inline(never)]
+pub fn rolled(right: V3, fwd: V3, roll: Real) -> V3 {
+    if roll == rl(0.0) { right } else { right.mul(deg(roll).cos()).add(right.cross(fwd).mul(deg(roll).sin())) }
+}
+
 #[inline(never)]
 fn frame_camera(sc: &Scene, tris: &Vec<Tri>, lo: V3, hi: V3, aspect: Real) -> Cam {
     let c = &sc.camera;
@@ -3770,7 +3776,7 @@ fn frame_camera(sc: &Scene, tris: &Vec<Tri>, lo: V3, hi: V3, aspect: Real) -> Ca
     if right.len() < rl(1e-6) {
         right = vf(1.0, 0.0, 0.0);
     }
-    let right = right.norm();
+    let right = rolled(right.norm(), fwd, c.roll);
     let up = right.cross(fwd).norm();
     let focus = if c.focus > rl(0.0) { c.focus } else { target.sub(pos).len() };
     let mut pos = pos;
