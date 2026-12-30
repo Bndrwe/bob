@@ -404,13 +404,15 @@ pub fn rope(m: &mut Mesh, rig: &Value, ps: &Vec<V3>, l: Real, soft: Real, key: u
         rest.put(Rest { p: *p, n: V3::zero(), own: (0, rl(0.0)), hot: false, s: Share { b: [k, k.saturating_sub(1), k.up().min(last), 0].map(|k| k as u8), w: [1.0 - a - b, a, b, rl(0.0)] } });
     }
     m.hold();
-    lay(m, key, Arc::new(rest), rig, ps);
+    m.drape(Some(Arc::new(Bind { key, rest: Arc::new(rest), rig: rig.clone(), mark: 0 })));
+    lay(m, ps);
 }
 
-/// Lays the bones of `rig`, each the child of the one before, from each of the points `ps` to the next, and bends `m` so.
+/// Lays the bones of `m`, each the child of the one before, from each of the points `ps` to the next, and bends `m` so.
 #[inline(never)]
-pub fn lay(m: &mut Mesh, key: u64, rest: Arc<Vec<Rest>>, rig: &Value, ps: &Vec<V3>) {
-    let mut r = rig.clone();
+pub fn lay(m: &mut Mesh, ps: &Vec<V3>) {
+    let Some(b) = m.mat.bind().cloned() else { return };
+    let mut r = b.rig.clone();
     if let Value::Rig(r) = &mut r {
         // With the turn of the one before, so that nothing twists.
         let mut q = Quat::one();
@@ -424,7 +426,7 @@ pub fn lay(m: &mut Mesh, key: u64, rest: Arc<Vec<Rest>>, rig: &Value, ps: &Vec<V
         }
         r.settle(0);
     }
-    bend(m, key, rest, r);
+    bend(m, b.key, b.rest.clone(), r);
 }
 
 pub use heat::{bend, mark, mix, rebind, weights};

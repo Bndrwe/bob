@@ -2691,7 +2691,7 @@ impl Interp {
     /// rope(points, on, to, length=, r=, free=, link=, every=): the part, and that it hangs between them. It is modelled straight and laid
     /// along the points, by the same bones that move it later.
     #[inline(never)]
-    fn rope(&mut self, a: &Args) -> Result<Value, Fail> {
+    fn rope(&mut self, a: &mut Args) -> Result<Value, Fail> {
         let v = self.own("_rope", Some(a)).unwrap_or(Value::None);
         let [m, rig, ps, l, r] = items(&v) else {
             return Err(m!("rope: takes two or more points, [(0, 0, 2), (0, 0, 1)], and r= and every= above 0").fail());
@@ -2828,8 +2828,17 @@ impl Interp {
         }
         let Some(w) = &mut self.world else { return Ok(()) };
         let sc = &mut self.scene;
+        let (mut ps, mut whole) = (Vec::new(), true);
         for (k, name) in w.who.iter().enumerate() {
-            if k > 0 && is(w.who.at(k.minus(1)), name) {
+            let t = if film { f / fps } else { end };
+            let m = w.moved(k, t);
+            // A rope is all the bodies of its name.
+            if whole {
+                ps.clear();
+            }
+            ps.put(v3(m.m[3], m.m[7], m.m[11]));
+            whole = !w.who.get(k.up()).is_some_and(|x| is(x, name));
+            if !whole {
                 continue;
             }
             let Some(i) = sc.place(name) else { continue };
@@ -2839,20 +2848,14 @@ impl Interp {
                 replace_by(&mut p.1, c);
             }
             let Some(c) = Arc::get_mut(&mut p.1) else { continue };
-            let t = if film { f / fps } else { end };
-            // A rope: the knots of one name.
-            let ps = w.knots(k, t);
             if ps.len() > 1 {
-                if let Some(b) = c.mat.bind().cloned() {
-                    rig::lay(c, b.key, b.rest.clone(), &b.rig, &ps);
-                }
+                rig::lay(c, &ps);
                 continue;
             }
             if c.pivot.is_none() {
                 // Its node turns about its middle, so that it goes straight from key to key.
                 c.pivot = Some(Box::new(Pivot { mode: 1, at: w.middle(k) }));
             }
-            let m = w.moved(k, t);
             c.turn(&m);
             if let Some(p) = sc.glb_instances.as_mut().and_then(|g| g.placements.at_mut(i).as_mut()) {
                 p.transform = m.mul(&p.transform);
@@ -3488,7 +3491,7 @@ impl Interp {
 
     /// What the function `name` of Bob's own gives for the arguments `a`. The script's own functions stay out of it.
     #[inline(never)]
-    fn own(&mut self, name: &str, a: Option<&Args>) -> Result<Value, Fail> {
+    fn own(&mut self, name: &str, a: Option<&mut Args>) -> Result<Value, Fail> {
         std::mem::swap(&mut self.funcs, &mut self.moves);
         self.defs = [self.defs[1], self.defs[0]];
         self.moving = true;
@@ -3499,10 +3502,7 @@ impl Interp {
             free!(p);
         }
         let v = match a {
-            Some(a) => {
-                let i = self.funcs.iter().take_while(|f| !is(&f.name, name)).count();
-                self.call_user(i, a)
-            }
+            Some(a) => self.call_in(name, a, &Cell::new(0)),
             None => self.eval_text(&cat!(name, w!("()")), usize::MAX),
         };
         self.moving = false;

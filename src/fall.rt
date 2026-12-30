@@ -978,29 +978,24 @@ impl Tumble {
         // It weighs a hundredth of what hangs on it, or more: what is lighter would tremble.
         let own = small(rl(n.f64()));
         let mut most = I * 1e30;
-        for k in j.who {
-            calm();
-            let b = self.bodies.at_mut(k);
+        for i in 0..count(3) {
+            let b = self.bodies.at_mut(*j.who.at(i));
             b.hung = true;
             most = low(most, if b.light > O { b.light * own * 100.0 } else { most });
         }
-        let told = std::mem::take(&mut j.told);
-        for (k, p) in told.as_flattened().iter().take(n.up()).enumerate() {
+        for (k, p) in j.told.as_flattened().iter().take(n.up()).enumerate() {
             calm();
             let tied = j.knot(k) != a.plus(k);
             *j.off.at_mut(usize::from(k > 0)) = *p;
             let b = self.bodies.at_mut(a.plus(k));
             // What it is tied to moves it.
             b.light = if tied { O } else { low(b.light * own, most) };
-            (b.out[3], b.from, b.mid) = (*p, *p, *p);
+            // So `moved` gives where it is.
+            (b.out[3], b.from) = (*p, all(O));
             (b.skin, b.thin, b.size, b.many) = (r, r, l * 0.5 + r, 2);
             (b.hung, b.knot, b.free, b.go[4]) = (true, true, [all(O); 4], all(O));
-            for _ in 0..count(3) {
-                calm();
-                j.told.put([all(O); 4]);
-            }
         }
-        discard(told);
+        j.told = filled(n.up().times(3), [all(O); 4]);
         // Its shape for the first step.
         self.pull(j, I, 3);
     }
@@ -1013,11 +1008,15 @@ impl Tumble {
         let ks = told.as_chunks_mut::<3>().0;
         // For each knot: the way of the link before it, how much too long that is, how hard it pulls and all of that pull. Then what `turn`
         // makes the pull of from that of the next link. Then how fast a push along each axis moves the knot, and how fast it goes.
+        // It and what it is tied to sleep only together.
+        let (mut lies, mut driven) = (I * 1e30, false);
         let mut last = all(O);
         for (k, [t, _, m]) in ks.iter_mut().enumerate() {
             calm();
             let o = j.knot(k);
             let b = self.bodies.at(o);
+            driven = driven || b.driven;
+            lies = low(lies, if b.light > O { b.calm } else { lies });
             let mut at = self.bodies.at(j.who[0].plus(k)).out[3];
             if !b.knot {
                 *m = j.ways;
@@ -1089,8 +1088,13 @@ impl Tumble {
             t[2] += all(dot(f, t[0]));
             let o = j.knot(k);
             let arm = self.bodies.at(j.who[0].plus(k)).out[3] - self.bodies.at(o).out[3];
-            self.bodies.at_mut(o).push(&arm, &(old - f), false, false);
+            let b = self.bodies.at_mut(o);
+            if b.light > O {
+                (b.calm, b.driven) = (lies, driven);
+            }
+            b.push(&arm, &(old - f), false, false);
         }
+        j.x = len(&(last - self.bodies.at(j.who[0]).out[3]));
         j.told = told;
     }
 
@@ -1178,19 +1182,6 @@ impl Tumble {
             let b = self.bodies.at(i);
             self.path.put(b.out);
         }
-    }
-
-    /// Where all bodies are after `t` that have the name of body `i`.
-    #[inline(never)]
-    pub fn knots(&self, i: usize, t: Real) -> Vec<V3> {
-        let mut out = Vec::new();
-        for (k, x) in self.who.iter().enumerate() {
-            calm();
-            if is(x, self.who.at(i)) {
-                out.put(self.moved(k, t).point(self.middle(k)));
-            }
-        }
-        out
     }
 
     /// How body `i` has moved after `t`.
@@ -1605,9 +1596,6 @@ impl Tumble {
     #[inline(never)]
     fn tell(&mut self, j: &mut Joint, ts: &mut Vec<Touch>) {
         let a = j.who[0];
-        if j.links > 0 {
-            self.wake(j);
-        }
         if j.hit != O {
             let k = *j.by.at(usize::from(j.hit < O));
             match ts.get_mut(k) {
@@ -1633,25 +1621,6 @@ impl Tumble {
             self.bodies.at_mut(a).driven = true;
         }
         j.goal = to;
-    }
-
-    /// Lets the rope `j` and what it is tied to sleep only together.
-    #[inline(never)]
-    fn wake(&mut self, j: &mut Joint) {
-        let a = j.who[0];
-        j.x = len(&(self.bodies.at(a.plus(j.links)).out[3] - self.bodies.at(a).out[3]));
-        let (mut lies, mut driven) = (I * 1e30, false);
-        // Twice, as the first has to know of the last.
-        let n = j.links.up();
-        for k in 0..n.times(2) {
-            calm();
-            let b = self.bodies.at_mut(j.knot(k % n));
-            driven = driven || b.driven;
-            if b.light > O {
-                lies = low(lies, b.calm);
-                (b.calm, b.driven) = (lies, driven);
-            }
-        }
     }
 
     /// What there is to say of the joints, a line each.
