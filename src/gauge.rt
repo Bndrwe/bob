@@ -1,7 +1,7 @@
 // How far two parts are from each other, as they are and while one of them moves.
 
-use crate::at::At;
-use crate::conv::{Strict, ToF64};
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64, ToU32};
 use crate::csg::*;
 use crate::lang::clearance;
 use crate::math::*;
@@ -63,7 +63,7 @@ pub fn gap_on_way(a: &Mesh, b: &Mesh, end: Real, steps: usize, more: Real, to: &
     let more = if end < rl(0.0) { -more } else { more };
     let mut best = (rl(1e300), rl(0.0));
     for i in 0..steps.plus(3) {
-        let t = if i == 0 { -more } else if i > steps.up() { end + more } else { end * i.minus(1).f64() / steps.f64() };
+        let t = if i == 0 { -more } else if i > steps.up() { end + more } else { end * (i.minus(1).f64() / steps.f64()) };
         let mut m = a.dup();
         for p in m.verts.iter_mut() {
             calm();
@@ -79,4 +79,224 @@ pub fn gap_on_way(a: &Mesh, b: &Mesh, end: Real, steps: usize, more: Real, to: &
         }
     }
     best
+}
+
+/// Intersect the time interval with the times when the two triangles overlap
+/// on this axis. Orient it so the moving interval always travels to the right.
+#[inline(never)]
+fn on_axis(a: &[V3; 3], b: &[V3; 3], travel: V3, axis: V3, eps: V3, start: Real, span: &mut (Real, Real, Real)) -> bool {
+    // Bound the sum of absolute axis components below one so even a
+    // finite translation near the floating-point limit can be projected.
+    let scale = axis.max(axis.neg()).max_comp();
+    let axis = if scale > rl(0.25) { axis.mul(rl(0.25) / scale) } else { axis };
+    let speed = travel.dot(axis);
+    let axis = if speed < rl(0.0) { axis.neg() } else { axis };
+    let speed = speed.abs();
+    let range = |p: &[V3; 3]| {
+        let (x, y, z) = (p[0].dot(axis), p[1].dot(axis), p[2].dot(axis));
+        (fmin(x, fmin(y, z)), fmax(x, fmax(y, z)))
+    };
+    let ((l, r), (u, v)) = (range(a), range(b));
+    let (enter, leave) = (u - r, v - l);
+    let pad = eps.dot(axis.max(axis.neg()));
+    if enter > speed + pad || leave < start * speed - pad {
+        return false;
+    }
+    // A stationary projection (including a zero cross product) needs no division.
+    if speed > rl(0.0) && enter > start * speed + pad {
+        // Keep the unpadded entry for the reported contact fraction.
+        // Only the overlap test needs the projection error on both sides.
+        span.0 = fmax(span.0, fmin(enter / speed, rl(1.0)));
+        span.1 = fmax(span.1, (enter - pad) / speed);
+    }
+    if speed > rl(0.0) && leave < speed - pad {
+        span.2 = fmin(span.2, (leave + pad) / speed);
+    }
+    // Relative slack: extending a slide must not turn an early near miss
+    // into a hit just because both fractions became small.
+    span.1 <= span.2 + span.1.abs() * 1e-15
+}
+
+/// First contact as a fraction of a straight translation. With no rotation
+/// the separating axes stay fixed, so each one gives a single interval.
+#[inline(never)]
+fn triangle_hit(a: [V3; 3], b: [V3; 3], travel: V3, start: Real) -> Option<Real> {
+    let edges = |p: &[V3; 3]| [p[1].sub(p[0]), p[2].sub(p[1]), p[0].sub(p[2])];
+    let (e, f) = (edges(&a), edges(&b));
+    let (n, m) = (e[0].cross(e[1]), f[0].cross(f[1]));
+    // Work in local coordinates, allowing for rounding of positions that
+    // were already rounded in world space. Keep the axes independent.
+    let origin = a[0];
+    let world = origin.max(origin.neg()).max(b[0]).max(b[0].neg());
+    let (a, b) = (a.map(|p| p.sub(origin)), b.map(|p| p.sub(origin)));
+    let size = |p: &[V3; 3]| {
+        let (lo, hi) = tri_box(p[0], p[1], p[2]);
+        hi.sub(lo)
+    };
+    let eps = size(&a).add(size(&b)).mul(rl(1e-15)).add(world.mul(rl(1e-16)));
+    let mut span = (start, start, rl(1.0));
+    let test = |axis: V3, span: &mut (Real, Real, Real)| on_axis(&a, &b, travel, axis, eps, start, span);
+    if !test(n, &mut span) || !test(m, &mut span) {
+        return None;
+    }
+    for edge in &e {
+        for other in &f {
+            if !test(edge.cross(*other), &mut span) {
+                return None;
+            }
+        }
+    }
+    // Coplanar faces also need in-plane axes perpendicular to their edges.
+    for i in 0..3 {
+        if !test(n.cross(e[i]), &mut span) || !test(m.cross(f[i]), &mut span) {
+            return None;
+        }
+    }
+    Some(span.0)
+}
+
+type Surface = (Vec<V3>, Vec<[u32; 3]>);
+
+/// Validate the same triangles that will be swept, including the open and
+/// empty cases where an inside/outside test would not describe a solid.
+fn solid((vs, ts): &Surface) -> bool {
+    if ts.is_empty() || !paired(ts, vs.len()) {
+        return false;
+    }
+    let volume = tri_volume(vs, ts);
+    volume.is_finite() && volume != rl(0.0) && ts.iter().all(|t| {
+        let [a, b, c] = tri_points(vs, t);
+        let area = tri_normal(a, b, c).len2();
+        area > rl(0.0) && area.is_finite()
+    })
+}
+
+#[inline(never)]
+fn triangle_grid((vs, ts): &Surface) -> Box<Grid> {
+    let mut boxes = room(ts.len());
+    for t in ts {
+        let [x, y, z] = tri_points(vs, t);
+        boxes.put(tri_box(x, y, z));
+    }
+    Grid::new(boxes)
+}
+
+/// Count crossings along +x. Use a half-open edge rule in the yz plane:
+/// opposite sides of a shared edge break ties in opposite directions.
+/// Offsetting the ray can move the test point through a narrow gap.
+#[inline(never)]
+fn inside(p: V3, (vs, ts): &Surface, grid: &mut Grid, x: Real, near: &mut Vec<u32>) -> bool {
+    let side = |a: V3, b: V3| {
+        let d = a.y * b.z - a.z * b.y;
+        if d != rl(0.0) { d > rl(0.0) } else if a.z != b.z { a.z < b.z } else { a.y < b.y }
+    };
+    grid.candidates(p, v3(x, p.y, p.z), rl(0.0), near);
+    // Inner walls of a cavity cancel, overlapping shells from join() add.
+    let mut winding = 0i64;
+    for i in &*near {
+        let [a, b, c] = tri_points(vs, ts.at(*i as usize)).map(|v| v.sub(p));
+        let s = side(a, b);
+        if s == side(b, c) && s == side(c, a) {
+            let n = tri_normal(a, b, c);
+            if n.x != rl(0.0) && n.dot(a) / n.x > rl(0.0) {
+                winding = winding.wrapping_add(if n.x > rl(0.0) { 1 } else { -1 });
+            }
+        }
+    }
+    winding != 0
+}
+
+/// With disjoint surfaces, a single vertex per connected component suffices.
+#[inline(never)]
+fn enclosed((vs, ts): &Surface, other: &Surface, grid: &mut Grid, offset: V3) -> bool {
+    let (lo, hi) = extent(&other.0);
+    let mut parent = iota32(vs.len().u32());
+    for t in ts {
+        unite(&mut parent, t[0] as usize, t[1] as usize);
+        unite(&mut parent, t[1] as usize, t[2] as usize);
+    }
+    let mut seen = filled(vs.len(), false);
+    let mut near = Vec::new();
+    for t in ts {
+        calm();
+        let k = find(&mut parent, t[0] as usize);
+        if !*seen.at(k) {
+            *seen.at_mut(k) = true;
+            let p = vs.at(k).add(offset);
+            if boxes_overlap(p, p, lo, hi, rl(0.0)) && inside(p, other, grid, hi.x, &mut near) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[inline(never)]
+fn first_surface_hit(a: &Surface, b: &Surface, grid: &mut Grid, travel: V3, start: Real, pad: Real) -> Real {
+    let mut near = Vec::new();
+    let mut best = rl(2.0);
+    let offset = travel.mul(start);
+    for t in &a.1 {
+        calm();
+        let p = tri_points(&a.0, t);
+        let (lo, hi) = tri_box(p[0], p[1], p[2]);
+        // A closer contact shortens the remaining swept boxes.
+        let d = travel.mul(fmin(best, rl(1.0)));
+        grid.candidates(lo.add(offset.min(d)), hi.add(offset.max(d)), pad, &mut near);
+        for i in &near {
+            let q = tri_points(&b.0, b.1.at(*i as usize));
+            if let Some(f) = triangle_hit(p, q, travel, start) {
+                best = fmin(best, f);
+                if best == start { return best; }
+            }
+        }
+    }
+    best
+}
+
+/// None for an invalid solid, -1 for a miss, 0..1 for first contact.
+#[inline(never)]
+pub fn slide_hit(a: &Mesh, b: &Mesh, travel: V3) -> Option<Real> {
+    sweep(a, b, travel, rl(0.0)).map(|t| if t > rl(1.0) { rl(-1.0) } else { t })
+}
+
+/// Sweep over [start, 1]. Negative times cover the extension before the
+/// original position. Keep the vertices local even for very large extensions.
+/// A time above 1 means no contact.
+#[inline(never)]
+fn sweep(a: &Mesh, b: &Mesh, travel: V3, start: Real) -> Option<Real> {
+    let (p, q) = (a.tri_mesh(), b.tri_mesh());
+    if !solid(&p) || !solid(&q) {
+        return None;
+    }
+    let ((al, ah), (bl, bh)) = (a.bbox(), b.bbox());
+    let world = ah.max(al.neg()).max(bh).max(bl.neg());
+    let pad = (al.to(ah) + bl.to(bh)) * 1e-13 + world.max_comp() * 4e-16;
+    let offset = travel.mul(start);
+    if !boxes_overlap(al.add(offset.min(travel)), ah.add(offset.max(travel)), bl, bh, pad) {
+        return Some(rl(2.0));
+    }
+    let mut grid = triangle_grid(&q);
+    let first = first_surface_hit(&p, &q, &mut grid, travel, start, pad);
+    if first != start && boxes_overlap(al.add(offset), ah.add(offset), bl, bh, rl(0.0)) {
+        if enclosed(&p, &q, &mut grid, offset) || enclosed(&q, &p, &mut triangle_grid(&p), offset.neg()) {
+            return Some(start);
+        }
+    }
+    Some(first)
+}
+
+/// A narrow obstacle can fall between samples. Test the whole extended
+/// slide first. Keep the sampled gap for misses and for open surfaces.
+#[inline(never)]
+pub fn slide_gap(a: &Mesh, b: &Mesh, dir: V3, end: Real, steps: usize, tol: Real) -> (Real, Real) {
+    let more = if end < rl(0.0) { -tol } else { tol };
+    let length = end + more;
+    let start = if tol == rl(0.0) { rl(0.0) } else { -tol / length.abs() };
+    if let Some(t) = sweep(a, b, dir.mul(length), start) {
+        if t <= rl(1.0) {
+            return (rl(0.0), length * t);
+        }
+    }
+    gap_on_way(a, b, end, steps, tol, &|p: V3, t: Real| p.add(dir.mul(t)))
 }

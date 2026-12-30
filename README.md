@@ -220,6 +220,21 @@ More scenes are in [examples/](examples).
   into each other ([sketch_hinge.pipe](examples/sketch_hinge.pipe)).
 - **Checks in the script:** `assert clearance(lid, box) >= 0.2` stops with a message when parts do not fit; also
   `connected`, `grounded`, `swing_clear`, `slide_clear` and sizes, volumes and sections.
+  For the first contact on a straight slide use `slide_hit` (see `bob spec slide_hit`).
+
+  ```python
+  pin = box(0.01, 0.1, 0.1)
+  stop = box(0.01, 0.1, 0.1, at=(0.1875, 0, 0))
+  print(slide_hit(pin, stop, dir=x, dist=1))  # 0.1775 of the way
+  assert slide_clear(pin, stop, steps=1) == 0
+  ```
+
+  For two closed solids, `slide_hit(a,b,dir=x,dist=1)` returns a fraction from 0 (already
+  touching or overlapping) to 1 (contact at the end), or −1 for a clear path. Check
+  `assert slide_hit(a,b) < 0` for a clear slide. A negative distance reverses the direction.
+  `slide_clear` checks the whole translation for contact, including the extra travel at both
+  ends with `tol=`. When clear it still reports the least **sampled** gap. Open surfaces
+  and rotations (`swing_clear`) still use samples alone.
 - **UVs:** `unwrap()` lays a part flat for picture textures; the GLB carries the UVs.
 - **Fur and grass:** `part | fur(length=, density=, curl=)` grows strands when the picture is made: coats, grass,
   carpet or plush. They follow poses and bend in the `wind()`. Files have the bare part, unless `fur(export=true)`
