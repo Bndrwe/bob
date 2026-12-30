@@ -371,11 +371,14 @@ pub struct Bind {
     pub mark: u64,
 }
 
-/// `h` with a skeleton mixed in: its shape and which bones are on, or with `posed` also its pose.
+/// `h` with a skeleton mixed in: its shape and which bones are on, or with `posed` also its pose and what a GLB calls the bones.
 pub fn key(rig: &Value, h: u64, posed: bool) -> u64 {
     let mut h = h;
     if let Value::Rig(r) = rig {
-        for b in &r.bones {
+        for (i, b) in r.bones.iter().enumerate() {
+            if posed {
+                h = cat!(r.alias(i), ' ').bytes().fold(h, |h, c| mix(h, V3::splat(rl(c as f64))));
+            }
             for p in [b.head, b.tail, V3::splat(rl(b.up.min(255).f64()) + if b.on && !posed { 0.5 } else { 0.0 }), b.q.v, V3::splat(b.q.w), b.mv].iter().take(if posed { 6 } else { 3 }) {
                 h = mix(h, *p);
             }

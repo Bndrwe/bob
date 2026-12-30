@@ -24,7 +24,8 @@ use crate::packed;
 use crate::export::unit_mm;
 use crate::cli::close;
 use crate::read::Loaded;
-use crate::text::{fail, Fail, Packed, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, pack, st, Fixed, which, Word};
+use crate::uv::byte;
+use crate::text::{fail, Fail, Packed, Quoted, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, pack, st, Fixed, which, Word};
 
 // ------------------------------------------------------------------ lexer
 
@@ -2429,7 +2430,14 @@ impl Interp {
                 _ => return Ok(v),
             },
         };
-        match self.err_at.take() {
+        let at = self.err_at.take();
+        if !self.missing_assets.is_empty() {
+            // The script runs again once its files are there. Until then the rest of it says which those are, but behind
+            // this mark that is a guess (see `fetch`).
+            self.missing_assets.put((String::new(), usize::MAX));
+            return Ok(mesh_val(Mesh::new()));
+        }
+        match at {
             Some(p) => Err(words!(p, w!(": "), msg)),
             None => Err(words!(Line(line), w!(": "), msg)),
         }
@@ -4351,7 +4359,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4544,6 +4552,12 @@ impl Interp {
             }
             /* flip */ 44 => {
                 m.invert();
+                m
+            }
+            /* tag */ 45 => {
+                if !tag(&mut m.mat, a) {
+                    return Err(m!("tag: takes node= and material=, lists of up to 128 (\"key\", value): keys of 1 to 64 bytes that do not start with bob_, and numbers or text of up to 1024 bytes").fail());
+                }
                 m
             }
             /* repair */ 39 => {
@@ -4850,6 +4864,56 @@ fn fur(m: &mut Material, a: &Args) {
         c.num[7] = rl(20000.0);
     }
     m.set_fur(c);
+}
+
+/// tag(node=[("key", value), ...], material=[...]): adds to `Material::tags`. False if one is not as it should be.
+fn tag(m: &mut Material, a: &Args) -> bool {
+    let mut all = st(m.tags());
+    for (k, name) in [("n", w!("node")), ("m", w!("material"))] {
+        let v = a.kw(name).unwrap_or(&Value::None);
+        let list = matches!(v, Value::None | Value::List(_));
+        for x in if list { items(v) } else { std::slice::from_ref(v) } {
+            let [Value::Str(key), v] = items(x) else { return false };
+            let mut ok = !key.is_empty() && key.len() <= 64 && !starts(key, "bob_");
+            let mut one = cat!(k, Quoted(key, false), ':');
+            let n = one.len();
+            match v {
+                Value::Num(x) if x.is_finite() => put!(one, *x),
+                Value::Str(s) if s.len() <= 1024 => put!(one, Quoted(s, false)),
+                _ => ok = false,
+            }
+            put!(one, '\n');
+            // Before the first line that comes after it, in the place of its own.
+            let (mut at, mut to, mut from, mut count) = (0, 0, 0, 1);
+            while let Some(end) = find(&all, "\n", from) {
+                let mut i = 0;
+                while i < n && byte(all.as_bytes(), from.plus(i)) == byte(one.as_bytes(), i) {
+                    calm();
+                    i = i.up();
+                }
+                let less = byte(all.as_bytes(), from.plus(i)) < byte(one.as_bytes(), i);
+                from = end.up();
+                if i == n {
+                    to = from;
+                } else {
+                    count = count.plus(usize::from(i > 0));
+                    if less {
+                        (at, to) = (from, from);
+                    }
+                }
+            }
+            if !ok || count > 128 {
+                return false;
+            }
+            let old = all.as_str();
+            let new = cat!(old.span(0, at), one, old.span(to, old.len()));
+            renew(&mut all, new);
+        }
+    }
+    if !all.is_empty() {
+        m.set_tags(all);
+    }
+    true
 }
 
 /// Applies mat()'s arguments; false when a name that is no preset is all it gives.
@@ -6512,7 +6576,9 @@ fn gear_prim(a: &Args) -> Result<BoxMesh, Fail> {
         // even a round hole cannot touch it; only check near-root bores.
         fits = bore < rf * half_pitch.cos() || !bore_touches_outline(&pts, &hole, rf);
         hole.reverse();
-        flat::extrude(&vec![pts, hole], -h * 0.5, h * 0.5)
+        let mut g = flat::extrude(&vec![pts, hole], -h * 0.5, h * 0.5);
+        g.round_side((bore, -h * 0.5), (bore, h * 0.5), 32);
+        g
     } else {
         extrude2d(&pts, -h * 0.5, h * 0.5)
     };
@@ -6556,6 +6622,11 @@ fn rev_profile(prof: &Vec<(Real, Real)>, strict: bool, warn: &mut Vec<String>, l
         p.pop();
         p.put(f);
     } else {
+        // Points on flat ends that a solid part has no need of, and nothing nearer to the axis.
+        if n > 3 && f.0 > rl(1e-7) && (f.0 - e.0).abs() < rl(1e-7) && (f.1 - p.at(1).1).abs() < rl(1e-7)
+            && (e.1 - p.at(n - 2).1).abs() < rl(1e-7) && (1..n - 1).all(|i| p.at(i).0 > f.0) {
+            once(warn, cat!(Line(line), w!(": "), m!("revolve filled the profile to the axis; for a ring, end on the first point")));
+        }
         if e.0 > rl(1e-7) {
             l.put((rl(0.0), e.1));
         }

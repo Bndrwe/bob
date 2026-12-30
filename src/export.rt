@@ -10,7 +10,7 @@ use crate::math::*;
 use crate::merge::Merged;
 use crate::mesh::*;
 use crate::rig::{self, Rig};
-use crate::text::{fail, Fail, is, nth, same as same_text, lower, Packed, st, trim, Piece, Quoted, Sep};
+use crate::text::{fail, Fail, is, nth, same as same_text, lower, Packed, st, trim, Piece, Quoted, Sep, starts};
 
 /// Render-ready triangle soup with crease-aware vertex normals.
 #[derive(Drop)]
@@ -803,6 +803,20 @@ fn picture(im: &Img, k: u32, alpha: Option<&std::sync::Arc<Img>>, bin: &mut Vec<
     free!(px);
 }
 
+/// What tag() has for the extras of the node (`k` n) or the material (m) of a part.
+#[inline(never)]
+fn extras(mt: &Material, k: &str) -> String {
+    let (mut out, mut from, all) = (String::new(), 0, mt.tags());
+    while let Some(end) = crate::text::find(all, "\n", from) {
+        let t = all.span(from, end);
+        if starts(t, k) {
+            put!(out, Sep, t.span(1, t.len()));
+        }
+        from = end.up();
+    }
+    out
+}
+
 /// The JSON of a material, of `Merged` if `one`; `pics` and `ext_used` take the pictures and extensions it needs.
 #[inline(never)]
 fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &mut Vec<u32>, ext_used: &mut Vec<usize>) -> String {
@@ -851,7 +865,8 @@ fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &
     }
     let boxed = |k: usize| tex_path(scene, if sheet { 0 } else { *mt.ti.at(k) });
     let some = (0..3).any(|k| !boxed(k).is_empty());
-    if !mt.shader.is_empty() || some {
+    let mut own = extras(mt, "m");
+    if !mt.shader.is_empty() || some || !own.is_empty() {
         put!(mat, p!(",\"extras\":{"));
         if !mt.shader.is_empty() {
             put!(mat, p!("\"bob_shader\":"), Quoted(&mt.shader, false), p!(",\"bob_color\":"), &mt.color, p!(",\"bob_color2\":"), &mt.color2, p!(",\"bob_scale\":"), Jf(mt.shader_scale.abs()));
@@ -864,10 +879,13 @@ fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &
                 }
             }
         }
+        if !own.is_empty() {
+            put!(mat, Sep, own);
+        }
         put!(mat, '}');
     }
     put!(mat, '}');
-    free!(ext);
+    free!(ext, own);
     mat
 }
 
@@ -954,6 +972,10 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             }
             pv = pivot;
             put!(nodes, Sep, p!("{\"name\":"), Quoted(name, false));
+            let own = extras(&part.mat, "n");
+            if !own.is_empty() {
+                put!(nodes, p!(",\"extras\":{"), own, '}');
+            }
             let shift = pivot.sub(base_p);
             if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
                 put!(nodes, p!(",\"translation\":"), Yup(shift));

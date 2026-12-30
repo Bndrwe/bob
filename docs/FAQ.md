@@ -290,8 +290,17 @@ mesh; each level turns every face into one quad per corner (4 per face on a quad
 `icosphere(r, subdiv)` does the same for a sphere.
 
 `bob eval --json` reports `faces` (polygon count) for every part. `--full` adds `verts`, `tris`
-and `surface_area`. The text report prints `V=` (vertices) and `F=` (faces). `bob inspect` on an
-STL counts triangles, because STL stores triangles.
+and `surface_area`. The text report prints `V=` (vertices) and `F=` (faces).
+
+`bob inspect` checks the mesh as `load()` would use it, without changing the file. If joining
+nearby vertices (welding) removes faces, the text also gives the face count before welding.
+`bob inspect --json` adds `before_weld` to each part. Its `verts` and `faces` count entries
+after decoding and placing that part. Its `tolerance` is the merge distance in the same units
+as the bounds. The outer counts, volume and `watertight` describe the result after welding.
+
+A box in binary STL can have 36 vertex entries but only eight corners. Joining repeated entries
+is normal. Losing faces can mean a small feature collapsed. STL faces are triangles, as are
+GLB strips and fans after decoding. OBJ polygons count as faces, not triangles.
 
 `tris` counts the evaluated part, not necessarily the triangles in the file. For instance, a
 GLB can use fewer triangles on a flat face, or add strands from `fur(export=true)`. Run
@@ -340,10 +349,11 @@ lights and the camera; `--scene` only makes it carry every part instead of the l
 3D printing. OBJ is the plain mesh. 3MF is for 3D printing too: it keeps each part's name and base
 colour, and its size in millimetres, converted from `units()` (metres unless the script says
 otherwise). Every part in it must be watertight. STEP is for CAD programs, with the same names, colours,
-units and rule. The sides of `cyl` and `pipe`, upright sides of `revolve` and holes cut with them are true
-cylinders there, so a CAD program can measure a hole. A prism stays one: `polygon`, an extruded outline,
-`flat()`, or a `cyl` with 10 segments or fewer. What is curved in another way has many plane faces: cones,
-spheres, rounded edges, a cylinder scaled to an oval, and one of two cylinders that cross.
+units and rule. The sides of `cyl`, `pipe`, `cone` and `revolve`, the bore of a `gear` and holes cut with them
+are true cylinders and cones there, so a CAD program can measure a hole. A prism stays one: `polygon`, an extruded outline,
+`flat()`, or a `cyl` with 10 segments or fewer. What is curved in another way has many plane faces:
+spheres, rounded edges, a cylinder scaled to an oval, one of two cylinders that cross, and a cone that ends in
+anything but a circle, as with a hole through its side.
 USDZ opens on an iPhone or iPad, USDA is the same as text; they have names, plain materials and metres.
 The rest is for programs that ask for them.
 
@@ -356,6 +366,12 @@ matching UVs to a GLB, and the Blender add-on rebuilds the shaders.
 
 [`bob-fbx`](FBX.md), a separate download, also writes binary FBX with `--out file.fbx`: UVs, embedded maps,
 hierarchy, rigs and animation. `--shape blink=1` adds a named blend shape for a top-level `blink` parameter.
+
+A GLB can also carry your own data, in the standard `extras` of a part's node and of its material:
+`door | tag(node=[("part_id", 12), ("room", "hall")], material=[("finish", "matte"), ("coats", 2)])`.
+three.js has them as `userData`. Copies keep them, a key given again replaces its old value, and
+`--merge` leaves such parts on their own. The values are numbers or text (`true` is
+1), and keys that start with `bob_` are Bob's.
 
 ## How do I check manifold or watertight meshes and geometry quality?
 

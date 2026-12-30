@@ -106,11 +106,22 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
                 const device float4 *v = sc.vertices + 3u * tri;
                 float3 e1 = v[1].xyz - v[0].xyz, e2 = v[2].xyz - v[0].xyz;
                 float3 sides = float3(length(e2-e1), length(e2), length(e1));
-                float3 dist = bary * length(cross(e1,e2)) / max(sides, 1e-30f);
+                float3 high = length(cross(e1,e2)) / max(sides, 1e-30f);
                 for (uint k = 0; k < 3; ++k) {
                     float3 nb = sc.edges[3u*edge+k].xyz;
-                    if (dist[k] < radius && dot(nb,nb) > 0.0f)
-                        n = mix(n, nb, 0.5f - 0.5f * dist[k] / radius);
+                    float at = bary[k] * high[k], r = radius, len = length(nb);
+                    if (len > 1.5f) {
+                        // A strip turns to the nearer of its two sides, up to its middle at most.
+                        r = len > 2.5f ? -1.0f : min(r, high[k] * 0.5f);
+                        if (at > high[k] * 0.5f) {
+                            at = high[k] - at;
+                            nb = sc.edges[3u*edge+(k+1u)%3u].xyz;
+                            if (length(nb) < 2.5f) nb = sc.edges[3u*edge+(k+2u)%3u].xyz;
+                        }
+                        nb = unit(nb);
+                    }
+                    if (at < r && len > 0.0f)
+                        n = mix(n, nb, 0.5f - 0.5f * at / r);
                 }
                 n = unit(n);
             }

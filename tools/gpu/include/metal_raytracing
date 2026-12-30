@@ -39,6 +39,8 @@ FN float tree_inverse(float d) { return abs(d) < 1e-20f ? copysign(1e20f, d) : 1
 // may shrink on the way; `again` widens it a little. A test that gives true ends the walk.
 template <class Test>
 FN void tree_walk(const thread ray &r, const device TreeNode *nodes, const thread float &best, float again, Test test) {
+    // A ray that is no number would meet every box, and take seconds in a tree of millions.
+    if (!isfinite(r.o.x + r.o.y + r.o.z + r.d.x + r.d.y + r.d.z)) return;
     float3 inv = float3(tree_inverse(r.d.x), tree_inverse(r.d.y), tree_inverse(r.d.z));
     uint2 stack[TREE_STACK];
     uint n = 0, at = 0;

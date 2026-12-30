@@ -166,6 +166,8 @@ pub struct More {
     /// Where rot() took the axes since the part was made, so that patterns turn with it.
     pub axes: [V3; 3],
     pub fur: Option<Arc<Fur>>,
+    /// What tag() has for the extras of a GLB: sorted lines of n (its node) or m (its material) and `"key":value`.
+    pub tags: String,
 }
 
 /// A coat of hair, grass or pile, as fur() was told of it. `render` makes the strands.
@@ -286,7 +288,21 @@ impl Material {
         let bind = bind.or(self.bind().cloned());
         let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| copied(&m.uv)));
         let fur = fur.or(self.fur().cloned());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur })));
+        let tags = st(self.tags());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, tags })));
+    }
+
+    #[inline(never)]
+    pub fn tags(&self) -> &str {
+        self.more.as_ref().map_or("", |m| &m.tags)
+    }
+
+    #[inline(never)]
+    pub fn set_tags(&mut self, t: String) {
+        self.keep(None, None, self.axes(), None);
+        if let Some(m) = self.more.as_mut().and_then(Arc::get_mut) {
+            renew(&mut m.tags, t);
+        }
     }
 
     #[inline(never)]
@@ -437,8 +453,8 @@ pub struct Mesh {
     /// often and this is seldom set.
     pub pivot: Option<Box<Pivot>>,
     /// The round sides that the script asked for, here or in what the part was made of: a STEP file has
-    /// each as one that is still there. Of a cylinder made of flat strips the middle of both ends, a point of
-    /// the first and how far the middle of a strip is off there.
+    /// each as one that is still there. Of a cylinder or cone made of flat strips the middle of both ends, the
+    /// wider first, a point of that, how far the middle of a strip is off there, and a point of the other.
     pub round: Vec<V3>,
 }
 
@@ -1534,14 +1550,16 @@ fn cap_ring(m: &mut Mesh, (from, step): (u32, u32), segs: usize, first: bool) {
 }
 
 impl Mesh {
-    /// Adds the round side about z from `a` to `b`, radii and heights, if that is a cylinder.
+    /// Adds the round side about z from `a` to `b`, radii and heights, unless it is flat.
     #[inline(never)]
-    fn round_side(&mut self, a: (Real, Real), b: (Real, Real), segs: usize) {
-        if a.0 == b.0 {
+    pub fn round_side(&mut self, a: (Real, Real), b: (Real, Real), segs: usize) {
+        let (a, b) = if a.0 < b.0 { (b, a) } else { (a, b) };
+        if a.1 != b.1 {
             self.spot(rl(0.0), a.1);
             self.spot(rl(0.0), b.1);
             self.spot(a.0, a.1);
             self.spot(a.0 * (PI / segs.f64()).cos(), a.1);
+            self.spot(b.0, b.1);
         }
     }
 

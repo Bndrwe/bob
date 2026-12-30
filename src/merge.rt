@@ -61,6 +61,8 @@ pub fn merge(parts: &Vec<(&str, &Mesh)>, takes: &Vec<Take>, told: &mut String) -
             w!("fur")
         } else if !(take.poses.is_empty() && take.path.is_empty()) {
             w!("moving")
+        } else if !mt.tags().is_empty() {
+            w!("tag")
         } else if mt.alpha < one || mt.transmission > rl(0.0) {
             w!("see-through")
         } else if mt.sheen > rl(0.0) {

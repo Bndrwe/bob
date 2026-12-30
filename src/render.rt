@@ -2495,8 +2495,19 @@ impl<'a> Ctx<'a> {
             let mut much = rl(-1.0);
             let mut k = 0;
             while k < 3 {
-                let nb = (*c.edges.at((at.edge as usize).times(3).plus(k)));
-                let dd = bs[k] * a2 / fmax(ls[k], rl(1e-30));
+                let side = |k: usize| *c.edges.at((at.edge as usize).times(3).plus(k.modulo(3)));
+                let (mut nb, high) = (side(k), a2 / fmax(ls[k], rl(1e-30)));
+                let (mut dd, mut r) = (bs[k] * high, r);
+                if nb.len2() > rl(2.0) {
+                    // A strip turns to the nearer of its two sides, up to its middle at most.
+                    r = if nb.len2() > rl(5.0) { rl(-1.0) } else { fmin(r, high * 0.5) };
+                    if dd > high * 0.5 {
+                        dd = high - dd;
+                        nb = side(k.plus(1));
+                        if nb.len2() < rl(5.0) { nb = side(k.plus(2)); }
+                    }
+                    nb = nb.norm();
+                }
                 if dd < r && nb.len2() > rl(0.0) {
                     if much < rl(0.0) {
                         // Of what is finer than a pixel no side is seen more than the other.
@@ -4808,7 +4819,9 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
 
 /// Puts in `edges`, for each edge of a triangle, the normal of the face across it if the two meet at more
 /// than `crease` degrees, else zero. Gives how many triangles are in it before these.
-fn hard_edges(sh: &Shaded, crease: Real, edges: &mut Vec<V3>) -> u32 {
+/// Where two triangles make a strip less than `wide` between two such edges, each has one of them only. There that
+/// normal gets length 2, and the place of the side they share that of the edge of the other, of length 3.
+fn hard_edges(sh: &Shaded, crease: Real, wide: Real, edges: &mut Vec<V3>) -> u32 {
     let mut sides: Vec<V3> = Vec::new();
     // The side across from each corner.
     let mut keys: Vec<u64> = Vec::new();
@@ -4822,19 +4835,44 @@ fn hard_edges(sh: &Shaded, crease: Real, edges: &mut Vec<V3>) -> u32 {
         edges.put(V3::zero());
     }
     let cs = deg(fmax(crease, rl(1.0))).cos();
-    let mut last = usize::MAX;
-    for e in &sort_order(&keys) {
-        if last != usize::MAX && *keys.at(last) == *keys.at(*e) {
-            let (n1, n2) = (*sides.at(last / 3), *sides.at(*e / 3));
-            if n1.dot(n2) < cs {
-                *edges.at_mut(base.plus(last)) = n2;
-                *edges.at_mut(base.plus(*e)) = n1;
+    let mut order = sort_order(&keys);
+    for strips in [false, true] {
+        let mut last = usize::MAX;
+        for e in &order {
+            if last != usize::MAX && *keys.at(last) == *keys.at(*e) {
+                let (n1, n2) = (*sides.at(last / 3), *sides.at(*e / 3));
+                let hard = n1.dot(n2) < cs;
+                if hard && !strips {
+                    *edges.at_mut(base.plus(last)) = n2;
+                    *edges.at_mut(base.plus(*e)) = n1;
+                }
+                if !hard && strips {
+                    let (j, k) = (hard_side(sh, edges, base, last, wide), hard_side(sh, edges, base, *e, wide));
+                    if j != usize::MAX && k != usize::MAX && *sh.idx.at(j) != *sh.idx.at(k) {
+                        let (n, m) = (*edges.at(base.plus(j)), *edges.at(base.plus(k)));
+                        for (i, n) in [(last, m.mul(rl(3.0))), (*e, n.mul(rl(3.0))), (j, n.mul(rl(2.0))), (k, m.mul(rl(2.0)))] {
+                            *edges.at_mut(base.plus(i)) = n;
+                        }
+                    }
+                }
             }
+            last = *e;
         }
-        last = *e;
     }
+    free!(order);
     free!(keys, sides);
     (base / 3).u32_in()
+}
+
+/// The hard side of a triangle, the longer one of two, by the corner across from it: if the triangle is lower
+/// than `wide` on it, and the side across from corner `e` the longest, as the one that two in a strip share.
+#[inline(never)]
+fn hard_side(sh: &Shaded, edges: &Vec<V3>, base: usize, e: usize, wide: Real) -> usize {
+    let (a, b) = (next(e), next(next(e)));
+    let (y, z) = (sh.at(b).sub(sh.at(e)), sh.at(a).sub(sh.at(e)));
+    let (m, n) = (edges.at(base.plus(a)).len2() * y.len2(), edges.at(base.plus(b)).len2() * z.len2());
+    let thin = 2.0 * y.dot(z) < fmin(y.len2(), z.len2()) && y.cross(z).len2() < wide * wide * fmax(m, n);
+    if !thin { usize::MAX } else if m > n { a } else { b }
 }
 
 /// x, from 0 to 255, as a byte.
@@ -5131,7 +5169,7 @@ impl Made {
                 mt.fx.x = fmin(s * 0.008, rl(0.005) / unit + s * 0.002);
             }
         }
-        let mut eb = if mt.fx.x > rl(0.0) || mt.fur().is_some() || film && mt.emissive.max_comp() > rl(0.0) { hard_edges(&sh, m.crease(), edges) } else { u32::MAX };
+        let mut eb = if mt.fx.x > rl(0.0) || mt.fur().is_some() || film && mt.emissive.max_comp() > rl(0.0) { hard_edges(&sh, m.crease(), mt.fx.x * 4.0, edges) } else { u32::MAX };
         eb = uv_records(&mut mt, &sh.uv, eb, edges);
         let mut flat: Vec<Tri> = Vec::new();
         if bent {

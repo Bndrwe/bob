@@ -113,6 +113,8 @@ def shell_volume(s, shell):
         kind, a = s[surface]
         at, up, x, y = frame(s, a[1])
         r = float(a[2]) if len(a) > 2 else 0
+        k = math.tan(float(a[3])) if kind == "CONICAL_SURFACE" else 0
+        assert k > 0 or kind != "CONICAL_SURFACE"
         outer = [s[b][0] for b in bounds].count("FACE_OUTER_BOUND")
         assert outer == (kind == "PLANE")
         turned = 0
@@ -131,12 +133,14 @@ def shell_volume(s, shell):
                         assert abs(z) < 1e-3
                         area += back * dot(cross(v, d), up) / 2
                         continue
-                    # On a cylinder: what is under the line.
-                    cx, cy = dot(v, x), dot(v, y)
-                    assert abs(math.hypot(cx, cy) - r) < 1e-5 * max(1, r)
-                    angle = back * (cx * dot(d, y) - cy * dot(d, x)) / r ** 2
-                    volume -= angle * z * r * (r + (cx * dot(at, x) + cy * dot(at, y)) / r) / 3
-                    turned -= angle * z
+                    # On a cylinder what is under the line, on a cone from its tip.
+                    cx, cy, wide = dot(v, x), dot(v, y), r + k * z
+                    assert abs(math.hypot(cx, cy) - wide) < 1e-5 * max(1, r)
+                    if wide > 1e-9 * r:
+                        angle = back * (cx * dot(d, y) - cy * dot(d, x)) / wide ** 2
+                        under = wide ** 2 / 2 / k if k else r * z
+                        volume -= angle * under * (r - k * dot(at, up) + (cx * dot(at, x) + cy * dot(at, y)) / wide) / 3
+                        turned -= angle * under
             assert all(a[1] == b[0] for a, b in zip(ends, ends[1:] + ends[:1]))
             if kind == "PLANE":
                 assert (area > 0) == (s[b][0] == "FACE_OUTER_BOUND")
@@ -247,6 +251,28 @@ class StepExport(unittest.TestCase):
         self.round("cyl(100000,200000) | cut(cyl(30000,300000))", 1.82e15 * pi, 30000, 100000, faces=4)
         self.round("pipe(3,2,5) | scale(2) | rot(0,90,0)", 200 * pi, 4, 6, faces=4)
         self.round("cyl(30,5) | cut(cyl(3,9,at=(20,0,0)) | radial(6))", (4500 - 270) * pi, 30, *[3] * 6, faces=9)
+
+    def test_cones_are_round(self):
+        pi = math.pi
+        for script, volume, radii, faces in (
+                ("cone(10,5,20)", 3500 * pi / 3, (), 3), ("cone(5,10,20) | rot(20,30,40) | move(5,6,7)", 3500 * pi / 3, (), 3),
+                ("cone(6,0,9)", 108 * pi, (), 2), ("cone(10,5,20) | cut(cyl(2,30))", 3260 * pi / 3, (2,), 4),
+                ("cone(10,5,20) | bisect(normal=(1,0,0),offset=0)", 1750 * pi / 3, (), 4),
+                ("box(30,30,10) | cut(cone(6,3,10))", 9000 - 210 * pi, (), 7),
+                ("revolve([(3,0),(8,0),(10,2),(10,8),(8,10),(3,10),(3,0)])", (600 + 976 / 3 - 90) * pi, (3, 10), 6)):
+            _, found = self.round(script, volume, *radii, faces=faces)
+            self.assertIn("CONICAL_SURFACE", [f[0] for f in found])
+        # Only between circles: others stay strips.
+        for script in ("cone(10,5,20) | cut(cyl(2,30,axis=x))", "cone(10,5,20) | scale(1,2,1)", "cone(10,5,20,segs=6)"):
+            self.assertEqual(self.round(script, None)[1], [])
+
+    def test_many_cones(self):
+        holes = "box(300,300,10) | cut(cone(3,2,10), at=[(10*(k%25)-120,10*floor(k/25)-120,0) for k in range(500)])"
+        self.assertEqual(len(self.surfaces(self.export('units("mm"); p = ' + holes))), 500)
+
+    def test_the_bore_of_a_gear_is_round(self):
+        self.round("gear(16, bore=3)", None, 3)
+        self.round("gear(20, module=2, h=8, bore=6) | rot(90,0,0) | move(1,2,3)", None, 6)
 
     def test_parts_of_cylinders_are_round(self):
         pi = math.pi

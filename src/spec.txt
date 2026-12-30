@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope cloth
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope cloth tag
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -48,6 +48,7 @@ part | fur(length=m, density=1, thick=m, lift=0.5, clump=0.5, curl=0, jitter=0.4
  lie= the way it lies, lift=0 flat..1 on end, clump= in locks, curl=, jitter= how uneven: 0..1. density=1 hides the skin (to 20). Without color= each strand has the colour of the skin under it (texture and shader too); tip= the colour at its end
  grass: fur(length=0.05, thick=0.0015, density=0.6, lift=0.9, jitter=0.7, tip=); carpet: lift=1, curl=0.5; plush: length=0.01, lift=0.8, clump=0.8. It follows bind() and rot(); render on the CPU
  export=true: files get about 20000 of the strands too, thicker, as closed tubes (export=N: about N, 100000 for all parts); without it they have the bare part
+part | tag(node=[("key", value)], material=[...]): extras in a GLB: numbers (true is 1) or text. A key given again replaces; --merge leaves these parts out
 @scene
 light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend=, size=m|(w,h) area w across, h up) sun(dir, strength=); camera(at, look, fov=40, aperture=, focus=, ortho=false)
  a sun shines along dir=, power=3; others need 10 W at 0.5 m, 40 at 1 m, 1000 at 5 m; keep them outside solids
@@ -175,7 +176,7 @@ bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant "a=1;b=2"]... 
  --full: every field (verts tris surface_area eval_ms), exact. --out writes the last part or all bound to a skeleton, --scene all (GLB keeps lights, camera). --preview: 400 px, 8 spp
  --merge: --scene, but a GLB is one mesh of one material, its colours a small picture (for games). A warning names the rest
  convert reads what load() does and takes the other options. --from: the unit of the numbers in IN (else what a 3MF says, m for GLB, mm); --to: scales them to this unit
- 3MF, STEP, AMF: watertight parts only, in mm (from units()), each with its name and colour. STEP keeps cylinders round, but only one of two that cross
+ 3MF, STEP, AMF: watertight parts only, in mm (from units()), each with its name and colour. STEP keeps cylinders round, but only one of two that cross, and cones between circles
  SVG (--draw f.svg): front (from -y), right and top view, the longest side 120 mm, with hidden lines and sizes
  GLB: in metres (from units()). USDZ, USDA, DAE, X3D, WRL: also metres, Y up, names and plain materials; no textures, lights or clips. PLY, OFF, OBJ, STL: the numbers as they are
  --no-strict builds a self-crossing extrude2d/revolve outline with a warning instead of an error
