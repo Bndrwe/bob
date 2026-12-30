@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Bob Procedural Biome Generation (Layers 1 + 2 + 3) 1080p Metal Benchmark & Visual Gate CLI.
+"""Bob Procedural Biome Generation (Onda 3B: 0->200m Anti-Pop-In + GPU Physics) 1080p Metal Benchmark & Visual Gate CLI.
 
-Compiles biome_field.slang + grass_gpu.slang + groundcover_props_gpu.slang across Metal/SPIR-V/HLSL,
-builds metallibs, renders 3x 1080p shots, benchmarks 60 frames on M4 Pro, and optionally runs vps-visual-judge.
-License: MIT / Apache-2.0. Zero external Python dependencies.
+Compiles biome_field.slang + ground_interaction.slang + grass_gpu.slang + groundcover_props_gpu.slang
+across Metal/SPIR-V/HLSL, builds metallibs, renders 5x 1080p proof shots, benchmarks 60 frames on M4 Pro,
+and optionally runs vps-visual-judge. License: MIT / Apache-2.0. Zero external Python dependencies.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ DEFAULT_REF = Path.home() / ".cache" / "bob-refs" / "biome-north-star" / "layer4
 
 
 def _slangc() -> str:
-    return shutil.which("slangc") or str(Path.home() / ".local" / "bin" / "slangc")
+    return shutil.which("slangc") or str(Path.home() / ".local/bin/slangc")
 
 
 def ensure_biome_host() -> bool:
@@ -61,49 +61,56 @@ def ensure_biome_host() -> bool:
     return True
 
 
-def compile_slang_and_metallibs(build_dir: Path, verify_cross_api: bool = True) -> tuple[Path, Path, Path]:
+def compile_slang_and_metallibs(build_dir: Path, verify_cross_api: bool = True) -> tuple[Path, Path, Path, Path]:
     build_dir.mkdir(parents=True, exist_ok=True)
     sc = _slangc()
     inc = ["-I", str(SURFACE_DIR), "-I", str(MAT_DIR), "-I", str(BIOME_DIR)]
-    field_slang = BIOME_DIR / "biome_field.slang"
-    grass_slang = BIOME_DIR / "grass_gpu.slang"
-    props_slang = BIOME_DIR / "groundcover_props_gpu.slang"
+    mods = ["biome_field", "ground_interaction", "grass_gpu", "groundcover_props_gpu"]
+    libs: list[Path] = []
+    cmds: list[list[str]] = []
 
-    field_metal, field_air, field_lib = build_dir / "biome_field.metal", build_dir / "biome_field.air", build_dir / "biome_field.metallib"
-    grass_metal, grass_air, grass_lib = build_dir / "grass_gpu.metal", build_dir / "grass_gpu.air", build_dir / "grass_gpu.metallib"
-    props_metal, props_air, props_lib = build_dir / "groundcover_props_gpu.metal", build_dir / "groundcover_props_gpu.air", build_dir / "groundcover_props_gpu.metallib"
-
-    cmds: list[list[str]] = [
-        [sc, str(field_slang), *inc, "-target", "metal", "-o", str(field_metal)],
-        [sc, str(grass_slang), *inc, "-target", "metal", "-o", str(grass_metal)],
-        [sc, str(props_slang), *inc, "-target", "metal", "-o", str(props_metal)],
-        ["xcrun", "-sdk", "macosx", "metal", "-O2", "-c", str(field_metal), "-o", str(field_air)],
-        ["xcrun", "-sdk", "macosx", "metallib", str(field_air), "-o", str(field_lib)],
-        ["xcrun", "-sdk", "macosx", "metal", "-O2", "-c", str(grass_metal), "-o", str(grass_air)],
-        ["xcrun", "-sdk", "macosx", "metallib", str(grass_air), "-o", str(grass_lib)],
-        ["xcrun", "-sdk", "macosx", "metal", "-O2", "-c", str(props_metal), "-o", str(props_air)],
-        ["xcrun", "-sdk", "macosx", "metallib", str(props_air), "-o", str(props_lib)],
-    ]
-    if verify_cross_api:
+    for m in mods:
+        sl = BIOME_DIR / f"{m}.slang"
+        mt, air, lib = build_dir / f"{m}.metal", build_dir / f"{m}.air", build_dir / f"{m}.metallib"
+        libs.append(lib)
         cmds += [
-            [sc, str(field_slang), *inc, "-target", "spirv", "-o", str(build_dir / "biome_field.spv")],
-            [sc, str(field_slang), *inc, "-target", "hlsl", "-entry", "cs_bake_surface_clipmap", "-stage", "compute", "-o", str(build_dir / "biome_field.hlsl")],
-            [sc, str(grass_slang), *inc, "-target", "spirv", "-o", str(build_dir / "grass_gpu.spv")],
-            [sc, str(grass_slang), *inc, "-target", "hlsl", "-entry", "cs_scatter_grass", "-stage", "compute", "-o", str(build_dir / "grass_cs.hlsl")],
-            [sc, str(grass_slang), *inc, "-target", "hlsl", "-entry", "vs_grass_blade", "-stage", "vertex", "-o", str(build_dir / "grass_vs.hlsl")],
-            [sc, str(grass_slang), *inc, "-target", "hlsl", "-entry", "fs_grass_blade", "-stage", "fragment", "-o", str(build_dir / "grass_fs.hlsl")],
-            [sc, str(props_slang), *inc, "-target", "spirv", "-o", str(build_dir / "groundcover_props_gpu.spv")],
-            [sc, str(props_slang), *inc, "-target", "hlsl", "-entry", "cs_clear_props_indirect", "-stage", "compute", "-o", str(build_dir / "props_clear.hlsl")],
-            [sc, str(props_slang), *inc, "-target", "hlsl", "-entry", "cs_scatter_props", "-stage", "compute", "-o", str(build_dir / "props_cs.hlsl")],
-            [sc, str(props_slang), *inc, "-target", "hlsl", "-entry", "vs_prop_shadow", "-stage", "vertex", "-o", str(build_dir / "props_vs_shd.hlsl")],
-            [sc, str(props_slang), *inc, "-target", "hlsl", "-entry", "vs_prop", "-stage", "vertex", "-o", str(build_dir / "props_vs.hlsl")],
-            [sc, str(props_slang), *inc, "-target", "hlsl", "-entry", "fs_prop", "-stage", "fragment", "-o", str(build_dir / "props_fs.hlsl")],
+            [sc, str(sl), *inc, "-target", "metal", "-o", str(mt)],
+            ["xcrun", "-sdk", "macosx", "metal", "-O2", "-c", str(mt), "-o", str(air)],
+            ["xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(lib)],
         ]
+        if verify_cross_api:
+            cmds.append([sc, str(sl), *inc, "-target", "spirv", "-o", str(build_dir / f"{m}.spv")])
+
+    if verify_cross_api:
+        hlsl_entries = [
+            ("biome_field", "cs_bake_surface_clipmap", "compute"),
+            ("ground_interaction", "cs_clear_leaf_indirect", "compute"),
+            ("ground_interaction", "cs_init_loose_leaves", "compute"),
+            ("ground_interaction", "cs_update_loose_leaves", "compute"),
+            ("ground_interaction", "vs_loose_leaf_shadow", "vertex"),
+            ("ground_interaction", "vs_loose_leaf", "vertex"),
+            ("ground_interaction", "fs_loose_leaf", "fragment"),
+            ("grass_gpu", "cs_clear_indirect", "compute"),
+            ("grass_gpu", "cs_scatter_grass", "compute"),
+            ("grass_gpu", "vs_grass_shadow", "vertex"),
+            ("grass_gpu", "vs_grass_blade", "vertex"),
+            ("grass_gpu", "fs_grass_blade", "fragment"),
+            ("grass_gpu", "vs_ground", "vertex"),
+            ("grass_gpu", "fs_ground", "fragment"),
+            ("groundcover_props_gpu", "cs_clear_props_indirect", "compute"),
+            ("groundcover_props_gpu", "cs_scatter_props", "compute"),
+            ("groundcover_props_gpu", "vs_prop_shadow", "vertex"),
+            ("groundcover_props_gpu", "vs_prop", "vertex"),
+            ("groundcover_props_gpu", "fs_prop", "fragment"),
+        ]
+        for m, entry, stage in hlsl_entries:
+            cmds.append([sc, str(BIOME_DIR / f"{m}.slang"), *inc, "-target", "hlsl", "-entry", entry, "-stage", stage, "-o", str(build_dir / f"{m}_{entry}.hlsl")])
+
     for cmd in cmds:
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"Shader build failed ({' '.join(cmd)}):\n{r.stderr}\n{r.stdout}")
-    return field_lib, grass_lib, props_lib
+    return libs[0], libs[1], libs[2], libs[3]
 
 
 def run_vps_judge(image_path: Path, prompt: str, reference: Path | None = None) -> dict[str, Any]:
@@ -124,16 +131,17 @@ def run_vps_judge(image_path: Path, prompt: str, reference: Path | None = None) 
             "pass": (r.returncode == 0 and int(data.get("hard_gate_exit_code", r.returncode)) == 0),
             "composite_0_10": data.get("composite_0_10"),
             "verdict": data.get("verdict"),
-            "flags": data.get("flags") or [],
-            "summary": data.get("summary") or data.get("issues"),
+            "flags": data.get("deterministic", {}).get("flags") or data.get("blocking_reasons") or [],
+            "tiling_peak_ratio": data.get("deterministic", {}).get("tiling_peak_ratio"),
+            "summary": data.get("vlm_critic") or data.get("summary"),
         }
     except json.JSONDecodeError:
         return {"available": True, "exit_code": r.returncode, "pass": r.returncode == 0, "raw": r.stdout[:300]}
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Bob Biome GPU Layers 1+2+3 1080p Metal Benchmark")
-    ap.add_argument("--out", type=Path, default=Path("/tmp/bob-runs/biome-w3a/final"))
+    ap = argparse.ArgumentParser(description="Bob Biome GPU Onda 3B 1080p Metal Benchmark")
+    ap.add_argument("--out", type=Path, default=Path("/tmp/bob-runs/biome-w3b/final"))
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--wetness", type=float, default=0.62)
     ap.add_argument("--puddle", type=float, default=0.42)
@@ -146,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     host_rebuilt = ensure_biome_host()
     t_cmp = time.perf_counter()
-    field_lib, grass_lib, props_lib = compile_slang_and_metallibs(args.out / "build", verify_cross_api=not args.skip_cross_api)
+    field_lib, leaves_lib, grass_lib, props_lib = compile_slang_and_metallibs(args.out / "build", verify_cross_api=not args.skip_cross_api)
     compile_s = time.perf_counter() - t_cmp
 
     r_host = subprocess.run(
@@ -155,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             "--field-lib", str(field_lib),
             "--grass-lib", str(grass_lib),
             "--props-lib", str(props_lib),
+            "--leaves-lib", str(leaves_lib),
             "--out", str(args.out),
             "--seed", str(args.seed),
             "--wetness", str(args.wetness),
@@ -167,14 +176,17 @@ def main(argv: list[str] | None = None) -> int:
 
     metrics = json.loads((args.out / "biome_metrics.json").read_text(encoding="utf-8"))
     shots = {
-        "pass_c_layer3_props": str((args.out / "pass_c_layer3_props.png").resolve()),
-        "pass_d_biome_complete_oblique": str((args.out / "pass_d_biome_complete_oblique.png").resolve()),
-        "pass_d_biome_complete_closeup": str((args.out / "pass_d_biome_complete_closeup.png").resolve()),
+        "pass_e_panorama_200m": str((args.out / "pass_e_panorama_200m.png").resolve()),
+        "pass_e_walk_t0": str((args.out / "pass_e_walk_t0.png").resolve()),
+        "pass_e_walk_t1": str((args.out / "pass_e_walk_t1.png").resolve()),
+        "pass_e_walk_t2": str((args.out / "pass_e_walk_t2.png").resolve()),
+        "pass_e_closeup_interaction": str((args.out / "pass_e_closeup_interaction.png").resolve()),
     }
     vps: dict[str, Any] = {}
     if args.run_vps:
         prompts = {
-            "pass_d_biome_complete_oblique": "Photorealistic medieval forest cobblestone trail biome with arching 3D emerald ferns, dense trifoliate clover mats, forest mushrooms, white wildflowers, fallen twigs, loose pebbles, lush procedural grass tufts, mossy stone crevices, and real golden-hour shadows with zero floating props",
+            "pass_e_panorama_200m": "Photorealistic medieval forest cobblestone trail valley panorama from 0m to 200m with lush continuous swaying grass volume at 120m, seamless transition into distant sunlit forest hills with zero bald ring, natural olive ferns, clover mats, and golden-hour atmospheric lighting",
+            "pass_e_closeup_interaction": "Photorealistic grazing close-up of medieval forest cobblestone trail with bent grass footprint trail, dry ochre autumn leaves fluttering in the air, natural olive forest ferns with veins, trifoliate clover mats, speckled chestnut mushrooms, and real golden-hour shadows",
         }
         for k, prompt in prompts.items():
             vps[k] = run_vps_judge(Path(shots[k]), prompt, reference=args.reference)

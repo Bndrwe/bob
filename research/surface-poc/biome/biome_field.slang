@@ -115,7 +115,10 @@ static float biome_macro_height(float2 xz, uint seed, out float out_path_dist, o
     float bank_h = bank * bank * asym * (0.48f + 0.48f * bf_fbm2(xz * 0.26f, seed ^ 0x55AA33u));
     float slope_z = 0.078f * max(-xz.y + 2.5f, 0.0f) + 0.080f * sin(xz.y * 0.24f + xz.x * 0.12f);
     float swell = (bf_fbm2(xz * 0.68f, seed ^ 0x998877u) - 0.5f) * 0.11f * (1.0f - out_path_mask * 0.60f);
-    return slope_z + crown - rut + bank_h + swell;
+    // Rolling forested valley hills beyond 5.5m from trail (0 impact on close-up trail!)
+    float valley_w = smoothstep(5.5f, 42.0f, out_path_dist);
+    float valley_h = valley_w * valley_w * (2.6f + 6.5f * bf_fbm2(xz * 0.024f + float2(1.7f, -2.3f), seed ^ 0x771234u));
+    return slope_z + crown - rut + bank_h + swell + valley_h;
 }
 
 public BiomeFieldEval eval_biome_field(float2 world_xz, uint seed) {
@@ -309,6 +312,24 @@ public SurfaceClipmapSample sample_surface_clipmap(
         t1.r, saturate(t1.a), eval_biome_moisture_fast(world_xz, seed), eval_biome_sun_fast(world_xz, seed)
     };
     return s;
+}
+
+// Rule 5 (150m -> 2km): Matches distant F_v3 fertile ground albedo 1:1 with grass canopy + wind wave modulation
+public float3 biome_eval_far_grass_match(
+    float3 ground_alb, float fertility, float dist_m, float2 world_xz,
+    float2 wind_dir, float wind_str, float time_s, uint seed, out float out_wave_lum
+) {
+    out_wave_lum = 1.0f;
+    if (dist_m <= 18.0f || fertility <= 0.22f) return ground_alb;
+    float far_w = smoothstep(18.0f, 88.0f, dist_m) * smoothstep(0.22f, 0.68f, fertility);
+    float patch_v = bf_vnoise2(world_xz * 0.065f + float2(3.1f, -2.7f), seed ^ 0x4F2A11u);
+    float micro_v = bf_vnoise2(world_xz * 0.42f + float2(-5.2f, 1.9f), seed ^ 0x9B3C77u);
+    float3 grass_avg = lerp(float3(0.020f, 0.044f, 0.010f), float3(0.056f, 0.080f, 0.017f), patch_v)
+                     * (0.80f + 0.40f * micro_v);
+    float wave = sin(dot(world_xz, wind_dir) * 0.24f + time_s * 1.45f) * 0.5f + 0.5f;
+    float wave2 = sin(dot(world_xz, float2(-wind_dir.y, wind_dir.x)) * 0.14f + time_s * 0.9f) * 0.5f + 0.5f;
+    out_wave_lum = lerp(1.0f, 0.88f + 0.24f * (wave * 0.7f + wave2 * 0.3f) * saturate(wind_str * 4.0f), far_w);
+    return lerp(ground_alb, grass_avg * out_wave_lum, far_w * 0.92f);
 }
 
 [shader("compute")] [numthreads(8, 8, 1)]
