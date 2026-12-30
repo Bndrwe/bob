@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope cloth
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -80,6 +80,9 @@ slider(part, to, axis=z, limits=(lo,hi), speed=|target=, force=, stiffness=): th
  a joined part is loose without drop(); drop(part, density=600) says more. The log tells what it hits, at which limit it stops and where it ends. Leave a gap to what it must not rub on; what overlaps at the start passes through. Loose parts are hulls: a drawer holds things if drop(drawer, hollow=true)
 cord = rope([(0,0,2),(0,0,1)], on, to, length=1.2, r=0.01): from the first point, held by the part on or the air, to the last, held by to (free=true: by nothing). A lamp hangs on it with drop(lamp). on and to cannot be ropes. move() does nothing to it
  link=part along x, every=m: a chain. Through more points: a curve, as long. What it lies on must be thicker than length/40
+sheet = plane(1.5,1.2,t=0,z0=1) | cloth(): falls and drapes over what is there, loose parts too. cloth(pole) hangs where it touches that part, cloth(pin="corners"|z|-x|(x,y,z)|[points]) there; pin=0 lets go: pin="z" if t<1 else 0
+ stiffness=0.3 (0 silk, 1 canvas), wind=(x,y,z) in m/s, gust=0..1 (else as in wind()), friction=0.5, every=m between its points (about 40 x 40 of them, at most some 10000). A part of thin triangles drapes badly: make a round one with mesh() of even squares
+ It passes through itself. The log tells what it hits or goes through and how far it is stretched. In a GLB it is one morph target a frame
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video (ffmpeg -i f.y4m f.mp4)
 --out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ, 3MF have frame 0
 each frame is a full render: try --fast, or --preview --frames 4, first

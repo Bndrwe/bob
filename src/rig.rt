@@ -386,7 +386,7 @@ pub fn key(rig: &Value, h: u64, posed: bool) -> u64 {
 
 /// Whether two skeletons have the same bones.
 pub fn alike(a: &Value, b: &Value) -> bool {
-    match (a, b) { (Value::Rig(a), Value::Rig(b)) => is(&a.names, &b.names), _ => false }
+    match (a, b) { (Value::Rig(a), Value::Rig(b)) => is(&a.names, &b.names), (Value::Mesh(_), Value::Mesh(_)) => true, _ => false }
 }
 
 /// Lays the bones of `m`, each the child of the one before, from each of the points `ps` to the next, and bends `m` so.
@@ -639,6 +639,11 @@ mod heat {
     }
 
     impl Rest {
+        /// One at `p` that no bone moves.
+        pub fn still(p: V3) -> Rest {
+            Rest { p, n: V3::zero(), own: (0, rl(0.0)), hot: false, s: NONE }
+        }
+
         /// Where the pose takes the vertex: the sum of the moves rather than of the places, so a rest
         /// pose moves nothing.
         #[inline(never)]

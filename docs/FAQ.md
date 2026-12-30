@@ -81,7 +81,7 @@ As a still, this is a bowl with apples lying in it. With `render(frames=75, fps=
 `--out f.glb` writes it as an animated GLB. `speed=` and `spin=` throw a part; `bounce=`, `friction=`, `density=` or
 `mass=` and `gravity=` say how it behaves (`bob spec drop`).
 
-Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. There are no springs, ropes, cloth or
+Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. For ropes and cloth see below; there are no
 liquids. A hollow part that falls counts as closed. Up to 1,000 parts fall;
 200 boxes take one to two seconds to work out, lumpy shapes longer. Keep lengths in metres, or set `gravity=` to match.
 
@@ -140,6 +140,26 @@ chain = rope([(0.4,0,2.16),(0.4,0,1.3)], beam, link=torus(0.03,0.007)|scale(1.5,
 - `bob eval` gives a line for each: `rope cord on beam to lamp: ends at 0.96 of 0.96`, how far apart its ends are and how long it is.
 
 See [swing.pipe](../examples/swing.pipe) and `bob spec rope`.
+
+## Can it do cloth?
+
+Yes. `cloth()` makes a sheet of a flat part, which falls, drapes over what is there and hangs from where it is held:
+
+```
+render(frames=90, fps=30)
+table = cyl(0.4,0.7,z0=0)
+cover = plane(1.4,1.4,t=0,z0=0.9) | mat("fabric", color="#c23b3b") | cloth()
+pole = cyl(0.02,2.4,at=(2,0,1.2))
+flag = plane(1.2,0.8,t=0) | rot(90,0,0) | move(2.6,0,2) | cloth(pole, wind=(6,2,0), gust=0.5)
+```
+
+- `cloth(pole)` holds it where it touches the pole, which may move or be loose. `pin=` holds it in the air: `"corners"`, a side
+  (`"z"` is its upper one, `"-x"` that at the lowest x), a point or a list of points. `pin="z" if t<1 else 0` lets it go.
+- `stiffness=` goes from 0, silk, to 1, canvas. `wind=` is in m/s; `gust=` makes it uneven, in the same way each time.
+- It lies on fixed, pushed and loose parts and holds loose ones up. It passes through itself.
+- It has about 40 by 40 points; `every=` says how far they are apart. Three seconds take one to ten seconds to work out.
+- In a GLB it is a mesh with one morph target for each frame, as skins allow too few bones for it: some 40 KB a frame.
+- `bob eval` gives a line for each: `cloth cover: hits table (0.2 s), 1681 points, 0 held, stretched by 4.5 % (at most 6.1 %), lies still`.
 
 ## Does Bob have rigging and joints?
 

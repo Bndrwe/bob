@@ -367,6 +367,29 @@ fn push_points(b: &mut Vec<u8>, ps: &Vec<V3>, from: V3) {
     }
 }
 
+/// The points `ps` as seen from `from` in accessor `k`, with the box around them.
+#[inline(never)]
+fn places(b: &mut Vec<u8>, views: &mut String, accessors: &mut String, k: usize, ps: &Vec<V3>, from: V3) {
+    // As stored: rounding to f32 keeps the order, so round the f64 extremes.
+    let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
+    let (lo, hi) = extent(ps);
+    let (lo, hi) = (lo.sub(from), hi.sub(from));
+    let (lo, hi) = (v3(f(lo.x), f(lo.z), f(-hi.y)), v3(f(hi.x), f(hi.z), f(-lo.y)));
+    let at = b.len();
+    push_points(b, ps, from);
+    table(views, accessors, k, at, ps.len().times(12), ps.len(), "5126", ",\"target\":34962", &cat!(",\"type\":\"VEC3\"", p!(",\"min\":"), &lo, p!(",\"max\":"), &hi));
+}
+
+/// How far each of `was` is from the point of `now` that `src` says.
+#[inline(never)]
+fn moves(now: &Vec<V3>, src: &Vec<u32>, was: &Vec<V3>) -> Vec<V3> {
+    let mut out = Vec::new();
+    for (i, q) in src.iter().zip(was) {
+        out.put(now.at(*i as usize).sub(*q));
+    }
+    out
+}
+
 /// Notes a glTF extension that the file uses, by its place in `EXTENSIONS`, once.
 #[inline(never)]
 fn uses(all: &mut Vec<usize>, k: usize) {
@@ -907,7 +930,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         }
         // The strands of a part are more of its mesh.
         let coat = furry(i);
-        let take = takes.get(i).filter(|t| !t.poses.is_empty());
+        let flow = takes.get(i).filter(|t| t.flows());
+        let take = takes.get(i).filter(|t| !t.poses.is_empty() && !t.flows());
         let path = takes.get(i).filter(|t| !t.path.is_empty());
         let part = take.map_or(part, |t| &t.rest);
         let mut m = part;
@@ -959,7 +983,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
-        let still = take.is_none() && m.mat.uv().is_empty();
+        let still = take.is_none() && flow.is_none() && m.mat.uv().is_empty();
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
         let own_sh;
         let soup = if let Some(a) = one {
@@ -985,7 +1009,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(meshes, if mi > 0 { p!("]},") } else { p!("") }, p!("{\"name\":"), Quoted(name, false), p!(",\"primitives\":["));
             mi = mi.plus(1);
         }
-        let mut src = take.map_or(Vec::new(), |t| t.corners());
+        let mut src = take.or(flow).map_or(Vec::new(), |t| t.corners());
         let mut sh = weld(soup, &mut src);
         let mut from: Vec<u32> = Vec::new();
         let (mut n_nrm, mut own) = (n_acc.plus(1), true);
@@ -1007,19 +1031,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
                 kept.push((from, n_nrm));
             }
         }
-        // min / max as stored: rounding to f32 keeps the order, so round the f64 extremes.
-        let f = |x: Real| rl(crate::cli::wide_f32(x.to_f32().to_bits()));
-        let (mut lo, mut hi) = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
-        for p in &sh.pos {
-            let p = yup(p.sub(pv));
-            lo = lo.min(p);
-            hi = hi.max(p);
-        }
-        let (lo, hi) = (v3(f(lo.x), f(lo.y), f(lo.z)), v3(f(hi.x), f(hi.y), f(hi.z)));
-        // Positions.
-        let off_p = bin.len();
-        push_points(&mut bin, &sh.pos, pv);
-        let len_p = bin.len().minus(off_p);
+        places(&mut bin, &mut views, &mut accessors, n_view, &sh.pos, pv);
         let off_n = bin.len();
         push_points(&mut bin, &sh.nrm, V3::zero());
         let len_n = bin.len().minus(off_n);
@@ -1039,9 +1051,6 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             bin.put(0);
         }
         let (near, kind) = (",\"target\":34962", ",\"type\":\"VEC3\"");
-        let mut range = cat!(kind, p!(",\"min\":"), &lo, p!(",\"max\":"), &hi);
-        table(&mut views, &mut accessors, n_view, off_p, len_p, sh.pos.len(), "5126", near, &range);
-        free!(range);
         if own {
             table(&mut views, &mut accessors, n_view.plus(1), off_n, len_n, sh.nrm.len(), "5126", near, kind);
             table(&mut views, &mut accessors, n_view.plus(2), off_i, len_i, sh.idx.len(), if short { "5123" } else { "5125" }, ",\"target\":34963", ",\"type\":\"SCALAR\"");
@@ -1055,6 +1064,14 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             push_uvs(&mut bin, &sh.uv);
             table(&mut views, &mut accessors, n_view.plus(more), at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
         }
+        let first = n_acc;
+        n_acc = n_acc.plus(more).plus(if sh.uv.is_empty() { 0 } else { 1 });
+        let mut shapes = String::new();
+        if let Some(t) = flow {
+            // Its node has no place of its own, but so many shapes.
+            movers.put((pi.minus(1), V3::splat(rl(t.poses.len().f64())), V3::splat(rl(f64::INFINITY)), &t.path));
+            n_acc = t.shapes(&src, &sh, &mut bin, &mut views, &mut accessors, n_acc, &mut shapes);
+        }
         let mat = material(&m.mat, m.mat.thin && (one.is_some() || is_open(m)), one.is_some(), scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
         let mat_i = mat_keys.iter().position(|k| is(k, &mat)).unwrap_or(mat_keys.len());
@@ -1062,15 +1079,14 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(materials, Sep, mat);
             mat_keys.put(mat);
         }
-        put!(meshes, Sep, t!("{\"attributes\":{\"POSITION\":"), n_acc, p!(",\"NORMAL\":"), n_nrm);
+        put!(meshes, Sep, t!("{\"attributes\":{\"POSITION\":"), first, p!(",\"NORMAL\":"), n_nrm);
         if take.is_some() {
-            put!(meshes, p!(",\"JOINTS_0\":"), n_acc.plus(3), p!(",\"WEIGHTS_0\":"), n_acc.plus(4));
+            put!(meshes, p!(",\"JOINTS_0\":"), first.plus(3), p!(",\"WEIGHTS_0\":"), first.plus(4));
         }
         if !sh.uv.is_empty() {
-            put!(meshes, p!(",\"TEXCOORD_0\":"), n_acc.plus(more));
+            put!(meshes, p!(",\"TEXCOORD_0\":"), first.plus(more));
         }
-        put!(meshes, p!("},\"indices\":"), n_nrm.plus(1), p!(",\"material\":"), mat_i, '}');
-        n_acc = n_acc.plus(more).plus(if sh.uv.is_empty() { 0 } else { 1 });
+        put!(meshes, p!("},\"indices\":"), n_nrm.plus(1), p!(",\"material\":"), mat_i, shapes, '}');
         n_view = n_acc;
         free!(src);
     }
@@ -1235,6 +1251,32 @@ impl Take {
         rig_of(self.poses.far(f)).expect("a take holds skeletons")
     }
 
+    /// Whether it is a cloth, whose poses are its shapes.
+    fn flows(&self) -> bool {
+        matches!(self.poses.first(), Some(Value::Mesh(_)))
+    }
+
+    /// Adds the shapes of a cloth from accessor `k` on, as how far the points of `sh`, which are the vertices `src`, and their normals are from
+    /// what they are in that: `out` gets the list. Gives the number of the next accessor.
+    #[inline(never)]
+    fn shapes(&self, src: &Vec<u32>, sh: &Shaded, bin: &mut Vec<u8>, views: &mut String, accessors: &mut String, mut k: usize, out: &mut String) -> usize {
+        let mut one = self.rest.dup();
+        for p in &self.poses {
+            let Value::Mesh(m) = p else { continue };
+            one.verts = copied(&m.verts);
+            let mut ns = crate::mend::normals(&one);
+            for n in ns.iter_mut() {
+                *n = n.norm();
+            }
+            put!(*out, Sep, p!("{\"POSITION\":"), k, p!(",\"NORMAL\":"), k.up(), '}');
+            places(bin, views, accessors, k, &moves(&one.verts, src, &sh.pos), V3::zero());
+            places(bin, views, accessors, k.up(), &moves(&ns, src, &sh.nrm), V3::zero());
+            k = k.plus(2);
+        }
+        *out = cat!(t!(",\"targets\":["), *out, ']');
+        k
+    }
+
     /// The vertex of each corner of the rest shape, as shade() has them.
     fn corners(&self) -> Vec<u32> {
         let mut out = Vec::new();
@@ -1366,6 +1408,14 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
             top = top.up().plus(n.times(2));
         }
         for (node, origin, above, path) in movers {
+            if !above.x.is_finite() {
+                // One shape for each frame: which it is.
+                let mut q = Vec::new();
+                for f in 0..span.n {
+                    q.put([rl((f % 2).f64()); 4]);
+                }
+                curve(&mut clip, span, true, *node, 3, [origin.x; 4], q, n_acc, bin, views, accessors);
+            }
             for what in 0..if path.is_empty() { 0 } else { 3 } {
                 calm();
                 let at = |f: usize| by(&|| {
@@ -1475,14 +1525,22 @@ fn curve(c: &mut Film, span: &mut Clip, free: bool, node: usize, path: usize, ho
         bin.truncate(from);
     }
     let from = bin.len();
+    let mut many = keys.len();
     for k in &keys {
         for x in q.at(*k).iter().take(n) {
-            push_f32(bin, *x);
+            if path < 3 {
+                push_f32(bin, *x);
+            }
+        }
+        // Of the shapes of a cloth, `home` of them, only its own.
+        for i in 0..if path < 3 { 0 } else { home[0].to_usize() } {
+            push_f32(bin, rl(if i == k.plus(span.at) { 1.0 } else { 0.0 }));
+            many = i.up().times(keys.len());
         }
     }
-    table(views, accessors, *n_acc, from, bin.len().minus(from), keys.len(), if path == 0 { "5126,\"type\":\"VEC4\"" } else { "5126,\"type\":\"VEC3\"" }, "", "");
+    table(views, accessors, *n_acc, from, bin.len().minus(from), many, ["5126,\"type\":\"VEC4\"", "5126,\"type\":\"VEC3\"", "5126,\"type\":\"VEC3\"", "5126,\"type\":\"SCALAR\""][path % 4], "", "");
     put!(c.samplers, Sep, p!("{\"input\":"), times, p!(",\"output\":"), *n_acc, '}');
-    put!(c.channels, Sep, p!("{\"sampler\":"), c.samples, t!(",\"target\":{\"node\":"), node, p!(",\"path\":\""), ["rotation", "translation", "scale"][path % 3], w!("\"}}"));
+    put!(c.channels, Sep, p!("{\"sampler\":"), c.samples, t!(",\"target\":{\"node\":"), node, p!(",\"path\":\""), ["rotation", "translation", "scale", "weights"][path % 4], w!("\"}}"));
     *n_acc = n_acc.plus(1);
     c.samples = c.samples.plus(1);
 }

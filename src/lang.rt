@@ -10,6 +10,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::anim::{self, Path, Spring, Swing, Tip};
 use crate::blend::blend;
+use crate::cloth::{self, Cloth};
 use crate::fall::{self, Tumble};
 use crate::flat;
 use crate::gauge::*;
@@ -2717,6 +2718,60 @@ impl Interp {
         Ok(mesh_val(m))
     }
 
+    /// cloth(part, to, pin=, wind=, gust=, stiffness=, friction=, every=): notes that the part is one, and where it is held.
+    #[inline(never)]
+    fn cloth(&mut self, a: &Args) {
+        self.shifts = self.shifts || self.timed;
+        (self.timed, self.inst) = (true, true);
+        let pin = a.get(2, w!("pin")).cloned();
+        let held = !matches!(pin, Some(Value::Num(_)));
+        let pin = pin.unwrap_or(Value::None);
+        let none = rl(-1.0);
+        let wind = if let Some(Value::Num(x)) = a.get(3, w!("wind")) { v3(*x, rl(0.0), rl(0.0)) } else { a.vec3(3, w!("wind"), V3::splat(rl(f64::INFINITY))) };
+        let more = v3(a.num(99, w!("gust"), none), rl(if held { 1.0 } else { 0.0 }), rl(0.0));
+        let look = v3(a.num(99, w!("stiffness"), rl(0.3)), a.num(99, w!("friction"), rl(0.5)), a.num(99, w!("every"), rl(0.0)));
+        if !(look.x >= rl(0.0) && look.x <= rl(1.0) && look.y >= rl(0.0) && look.z >= rl(0.0)) {
+            let _ = a.fail(m!("cloth: takes stiffness= from 0 (silk) to 1 (canvas), and friction= and every= from 0 on").fail(), 0);
+        }
+        let (who, said) = self.ties(a, &[w!("part"), w!("to")]);
+        let mut j = fall::Joint::new(who, true, said, &[wind, more, look, V3::zero()]);
+        j.pin = Some(pin);
+        self.joints.put(j);
+    }
+
+    /// Adds the cloth that `m` is, as `j` says.
+    #[inline(never)]
+    fn sheet(&self, w: &mut Tumble, name: &str, m: &Mesh, j: &mut fall::Joint, way: &fall::Four) -> Result<(), Fail> {
+        let sc = &self.scene;
+        let Some(mut c) = Cloth::new(m, fall::thin(j.told.at(0)[2]), unit_mm(&sc.units) * 0.001, way, sc.air) else {
+            return Err(m!("cloth: too many points: say every=, how far they are to be apart").fail());
+        };
+        // The boxes that hold what is nearest to them: far off on a side, points, or that round what it is tied to.
+        let (lo, hi) = m.bbox();
+        let pin = j.pin.as_ref().unwrap_or(&Value::None);
+        let side = which(word(pin), "x y z -x -y -z corners");
+        let ps = if side == 6 {
+            copied(&m.verts)
+        } else if side < 6 {
+            one(ops::put(lo.lerp(hi, rl(0.5)), side % 3, rl(if side > 2 { -1e9 } else { 1e9 })))
+        } else {
+            placements(pin).unwrap_or(Vec::new())
+        };
+        let mut lost = ps.is_empty() && !matches!(pin, Value::None | Value::Num(_));
+        for p in &ps {
+            lost = c.hold(&(*p, *p)) || lost;
+        }
+        if let (Value::None, Some(m)) = (pin, self.drops.get(j.who[1]).and_then(|x| sc.part(x))) {
+            lost = c.hold(&m.bbox());
+        }
+        if lost {
+            return Err(words!(m!("cloth: nothing of '"), name, m!("' is where it is to be held: it goes from "), &lo, w!(" to "), &hi, m!("; pin= takes x, -x, ..., corners or points, else it must touch what holds it")));
+        }
+        w.sheet(name, lo.z);
+        j.cloth = Some(c);
+        Ok(())
+    }
+
     /// push("part" or [parts]): notes the names of what pushes as the script moves it.
     #[inline(never)]
     fn push(&mut self, a: &Args) {
@@ -2798,13 +2853,19 @@ impl Interp {
                     if sc.shown(name) && if pass > 0 { it.pushes(name) } else { way.is_none_or(|w| fall::falls(w)) } {
                         // The last line that names it counts.
                         let mut links = 0;
-                        for j in &joints {
+                        for j in joints.iter_mut() {
                             calm();
                             if it.drops.get(j.who[0]).is_some_and(|x| is(x, name)) {
                                 links = links.max(j.links);
+                                if let (Some(_), Some(way)) = (&j.pin, way) {
+                                    it.sheet(&mut w, name, m, j, way)?;
+                                    links = usize::MAX;
+                                }
                             }
                         }
-                        w.add(name, m, way, links);
+                        if links < usize::MAX {
+                            w.add(name, m, way, links);
+                        }
                     }
                 }
                 if pass == 0 {
@@ -2826,18 +2887,19 @@ impl Interp {
                         lost = x;
                     }
                     // Nothing holds on to a rope: it has no one place that turns and pulls.
-                    if let Some(x) = x.filter(|x| *k != j.who[0] && joints.iter().any(|r| r.links > 0 && it.drops.get(r.who[0]).is_some_and(|y| is(x, y)))) {
-                        return Err(words!(m!("nothing can hold on to a rope: tie both to a small part, not to '"), x.as_str(), '\''));
+                    if let Some(x) = x.filter(|x| *k != j.who[0] && joints.iter().any(|r| (r.links > 0 || r.pin.is_some()) && it.drops.get(r.who[0]).is_some_and(|y| is(x, y)))) {
+                        return Err(words!(m!("nothing can hold on to a rope or cloth: tie both to a small part, not to '"), x.as_str(), '\''));
                     }
                 }
             }
             if let Some(x) = lost {
-                return Err(words!(m!("drop, push, hinge, slider, rope: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
+                return Err(words!(m!("drop, push, hinge, slider, rope, cloth: no part, as it is at the end and shown, is '"), x.as_str(), m!("', or more than 1000 fall")));
             }
             w.run(&mut joints, &it.drops, end);
             let_go(first);
             self.scene.log.put(cat!(if w.rest { m!("drop: at rest after ") } else { m!("drop: still moving after ") }, Fixed(w.time(), 2), w!(" s")));
             w.report(&mut joints, &mut self.scene.log);
+            w.sheets = joints;
             renew(&mut self.world, Some(w));
         }
         let Some(w) = &mut self.world else { return Ok(()) };
@@ -2857,13 +2919,13 @@ impl Interp {
             }
             let Some(i) = sc.place(name) else { continue };
             let p = sc.parts.at_mut(i);
-            if Arc::strong_count(&p.1) > 1 {
-                let c = shared(p.1.dup());
-                replace_by(&mut p.1, c);
-            }
-            let Some(c) = Arc::get_mut(&mut p.1) else { continue };
+            let Some(c) = Arc::get_mut(alone(&mut p.1)) else { continue };
             if ps.len() > 1 {
                 rig::lay(c, &ps);
+                continue;
+            }
+            if let Some(x) = w.sheets.iter().find_map(|j| if j.who[0] == k { j.cloth.as_deref() } else { None }) {
+                x.lay(c, t, w.step_time());
                 continue;
             }
             if c.pivot.is_none() {
@@ -3180,7 +3242,7 @@ impl Interp {
                     kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
                 // A part that is only measured is still shown and written.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope cloth") || among(name, CHECKS)) {
                     self.unuse(mark);
                 }
                 if let (true, Some(Expr::Name(n))) = (w!("inst").is(name) || w!("instance").is(name), args.first()) {
@@ -3348,14 +3410,15 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        let k = which(name, "drop push hinge slider rope");
+        let k = which(name, "drop push hinge slider rope cloth");
         if k == 4 {
             return self.rope(a);
         }
-        if k < 4 {
+        if k < 6 {
             match k {
                 0 => self.drop(a)?,
                 1 => self.push(a),
+                5 => self.cloth(a),
                 _ => self.joint(a, k > 2)?,
             }
             return Ok(a.pos.first().map_or(Value::None, |v| v.clone()));
@@ -5746,6 +5809,16 @@ fn add_loops(v: &Value, out: &mut flat::Loops) -> bool {
         None => return !items(v).is_empty() && items(v).iter().all(|x| add_loops(x, out)),
     }
     true
+}
+
+/// `m`, which nothing else has: a copy if something did.
+#[inline(never)]
+fn alone(m: &mut Shared) -> &mut Shared {
+    if Arc::strong_count(m) > 1 {
+        let c = shared(m.dup());
+        replace_by(m, c);
+    }
+    m
 }
 
 /// A direction: x, y, z, -x, -y, -z or a vector.

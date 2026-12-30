@@ -29,7 +29,7 @@ line](#how-to-use-it). If you want to support future work on Bob,
   `mat("windows")` puts lit rooms behind the glass of a whole street of houses.
 - **Things that fall:** `drop("brick")` and a wall of bricks comes down. Bob works out every hit, bounce and roll,
   so nobody animates it by hand. `hinge()`, `slider()` and `push()` make doors, drawers, motors, springs and pistons,
-  and `rope()` makes ropes and chains.
+  `rope()` makes ropes and chains, and `cloth()` tablecloths, flags and curtains.
 - **Moving characters:** skeletons, walk cycles, hair and straps that swing, and GLB files with
   named clips for game engines.
 - **Made for agents:** the core language fits on one screen (`bob spec`, about 1,200 tokens), the

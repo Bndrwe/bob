@@ -3354,6 +3354,7 @@ fn wet(a: &Air, m: &mut Mat, p: V3, n: V3) -> V3 {
 
 /// The wind at the time `t` near p (in metres): how far its swirls have shifted what hangs in the air
 /// there from its way, and how fast it blows. All that the wind moves asks here.
+#[inline(never)]
 fn blow(a: &Air, p: f64x4, t: Real) -> (f64x4, f64x4) {
     let mut now = (f64x4::splat(0.0), wide(a.wind));
     let mut k = 1u32;
@@ -3363,6 +3364,12 @@ fn blow(a: &Air, p: f64x4, t: Real) -> (f64x4, f64x4) {
         k = k.up();
     }
     now
+}
+
+/// How fast that is, for cloth().
+#[inline(never)]
+pub fn gale(a: &Air, p: Lane, t: Real) -> Lane {
+    crate::fall::wide(&thin(blow(a, wide(crate::fall::thin(p)), t).1))
 }
 
 /// Adds the wave `k` of the wind. It shoves its own way, more along the wind than across it.

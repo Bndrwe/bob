@@ -1,0 +1,585 @@
+// What cloth() makes of a flat part: a sheet of points that keep their distances.
+//
+// The solver is that of fall.rt, whose passes these points go along with: thirty short steps in each of its own, and in each of them
+// every distance is put right once ("small steps", Macklin 2019). So it needs no more passes the finer it is, and what is soft (the way across the
+// threads, folds) is so by the same amount at any length of a step. What it touches is looked up once a step, a triangle at a time, as for all else
+// that falls.
+
+use std::simd::num::SimdFloat;
+use std::sync::Arc;
+
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64, ToU32, ToUsize};
+use crate::fall::*;
+use crate::lang::{Air, Value};
+use crate::math::*;
+use crate::mesh::*;
+use crate::ops::{deform_grid, longest_edge};
+use crate::render::gale;
+use crate::rig::{mark, Bind, Rest};
+use crate::text::Fixed;
+
+/// 1 in all lanes but the last.
+#[inline(always)]
+fn way() -> Lane {
+    Lane::from_array([1.0, 1.0, 1.0, 0.0])
+}
+
+/// Two points, how far apart they are, and how much what is between them gives in metres a newton: below 0 it only keeps them from getting farther
+/// apart.
+#[derive(Clone, Copy)]
+struct Tie {
+    ends: [u32; 2],
+    long: Small,
+    soft: Small,
+}
+
+#[derive(Drop)]
+pub struct Cloth {
+    /// As it is modelled, in triangles, its UVs as `Mesh::hold` leaves them, and the same for bind().
+    mesh: BoxMesh,
+    rest: Arc<Vec<Rest>>,
+    air: Air,
+    /// How far its points are apart, its friction, and how large a unit is.
+    gap: Small,
+    rub: Small,
+    u: Small,
+    /// Of each point: where it is, with 0 in the last lane if it is held, else 1, and was before this pass, how fast it goes, or how it is pulled if
+    /// it is held, and what the weight and the air add to that in a second.
+    knots: Vec<Four>,
+    /// Where each is on what holds it.
+    arms: Vec<Lane>,
+    tris: Vec<[u32; 3]>,
+    ties: Vec<Tie>,
+    /// Where it touches something: `j` has the parts of the corners of triangle `who[0]`, `arm` where that was and where it is on body `who[1]`, and
+    /// `now` how far in it still may be.
+    hits: Vec<Touch>,
+    /// The mass of a point, and that with what lies on it.
+    mass: Small,
+    load: Small,
+    g: Small,
+    /// What is left of its speeds after a step.
+    slow: Small,
+    /// The owners that it passes through from the start, a bit for each (see `Joint::through`).
+    skip: usize,
+    /// Which points are held at first.
+    pins: Vec<u32>,
+    /// How far it is stretched, now and at most, and how long it has been calm: it lies after a second.
+    long: [Small; 2],
+    pub calm: Small,
+    /// Whether the last pass went over the ties from the last to the first.
+    back: bool,
+    /// Where all points were after each step.
+    path: Vec<Lane>,
+}
+
+/// The way that the triangle `w` faces, as long as twice its area.
+#[inline(never)]
+fn facing(w: &Four) -> Lane {
+    cross(w[1] - w[0], w[2] - w[0])
+}
+
+/// The place of the point of triangle `w` nearest to `p`, as parts of its corners, and a 1 if it is over the inside.
+#[inline(never)]
+fn closest(p: &Lane, w: &Four) -> Lane {
+    let mut one = *w;
+    basis(&mut one);
+    let n = facing(w);
+    let k = I / high(dot(n, n), 1e-30);
+    let (mut on, mut rim, mut best) = (all(I) - way(), all(O), I * 1e30);
+    let mut inside = true;
+    for i in 0..count(3) {
+        calm();
+        let (j, a) = ((i + 1) % 3, w[i % 3]);
+        let (e, d) = (w[j] - a, *p - a);
+        let x = dot(cross(e, d), n) * k;
+        on = mad(on, one[(i + 2) % 3], x);
+        inside = inside && x >= O;
+        let x = low(high(dot(d, e) / high(dot(e, e), 1e-30), O), I);
+        let d = less(d, e, x);
+        if dot(d, d) < best {
+            best = dot(d, d);
+            rim = mad(one[i % 3], one[j] - one[i % 3], x);
+        }
+    }
+    if inside { on } else { rim }
+}
+
+/// The place of the point of triangle `w` nearest to `p`, and whether that is over the inside.
+#[inline(never)]
+fn onto(p: &Lane, w: &Four, to: &mut Lane) -> bool {
+    *to = closest(p, w);
+    let inside = free(*to);
+    crate::fall::turn(w, to);
+    inside
+}
+
+/// The sum of what the corners `t` have at `k` in `knots`, each times a lane of `by`.
+#[inline(never)]
+fn sum(knots: &Vec<Four>, t: &[u32; 3], k: usize, by: &Lane) -> Lane {
+    let mut p = all(O);
+    for i in 0..count(3) {
+        calm();
+        p = mad(p, knots.at(t[i % 3] as usize)[k % 4], parts(*by)[i % 4]);
+    }
+    p
+}
+
+/// Adds `d` to what the corners `t` have at `k` in `knots`, each times a lane of `by`.
+#[inline(never)]
+fn give(knots: &mut Vec<Four>, t: &[u32; 3], k: usize, d: &Lane, by: &Lane) {
+    for i in 0..count(3) {
+        calm();
+        let x = &mut knots.at_mut(t[i % 3] as usize)[k % 4];
+        *x = mad(*x, *d, parts(*by)[i % 4]);
+    }
+}
+
+/// How far `p` is from a box.
+#[inline(never)]
+fn off(p: &V3, b: &(V3, V3)) -> Real {
+    p.to(p.max(b.0).min(b.1))
+}
+
+/// Whether `x` is a point that nothing holds.
+#[inline(always)]
+fn free(x: Lane) -> bool {
+    parts(x)[3] > O
+}
+
+impl Cloth {
+    /// One of the part `m`, whose triangles are cut until its points are `every` apart or, if that is 0, some 40 by 40 of them. `look` is its
+    /// stiffness, friction and `every`. For `fly` see `Tumble::add`. Nothing if that is too many.
+    #[inline(never)]
+    pub fn new(m: &Mesh, look: V3, unit: Real, fly: &Four, air: Air) -> Option<Box<Cloth>> {
+        let (mut vs, mut ts) = m.tri_mesh();
+        let area = m.area();
+        let gap = if look.z > rl(0.0) { look.z } else { area.sqrt() * 0.025 };
+        // The longest side of a triangle is across the threads.
+        let cut = (longest_edge(&vs, &ts) / gap * 0.7).round();
+        if !(cut * cut * ts.len().f64() < rl(2e4)) {
+            return None;
+        }
+        let mut mesh = deform_grid(m, &vs, &ts, cut.to_usize().max(1), gap * 1e-3);
+        mesh.hold();
+        let each = area / mesh.verts.len().f64();
+        let (u, gap) = (small(unit), small(each.sqrt()));
+        // From silk to canvas: what a square metre weighs in kg, how it takes a pull across its threads in N/m, and a fold in N m.
+        let mass = small((look.x * 0.45 + 0.05) * each) * u * u;
+        let shear = small((look.x * -4.0).exp()) * 0.05;
+        let fold = small((look.x * -8.5).exp()) * gap * gap * u * u * 4e3;
+        free!(vs, ts);
+        let (_, tris) = mesh.tri_mesh();
+        let mut rest = Vec::new();
+        for p in &mesh.verts {
+            rest.put(Rest::still(*p));
+        }
+        let mut c = Box::new(Cloth {
+            mesh, rest: Arc::new(rest), air, gap, rub: small(look.y), u, knots: Vec::new(), arms: Vec::new(), tris, ties: Vec::new(), hits: Vec::new(),
+            mass, load: mass, g: parts(fly[2])[2] / u, slow: I * 0.998, skip: 0, pins: Vec::new(), long: [O; 2], calm: O, back: false, path: Vec::new(),
+        });
+        let c1 = &mut *c;
+        for p in &c1.mesh.verts {
+            let at = wide(p);
+            c1.knots.put([at, at, fly[0] * way() * all(I / u), at]);
+        }
+        // Each edge from both sides: what has the same number is next to each other.
+        let mut keys = Vec::new();
+        for t in &c1.tris {
+            for i in 0..count(3) {
+                let (a, b) = (t[i % 3], t[(i + 1) % 3]);
+                keys.put((a.min(b) as u64) << 32 | a.max(b) as u64);
+            }
+        }
+        let mut last = (u64::MAX, 0);
+        for k in &sort_order(&keys) {
+            let key = *keys.at(*k);
+            let (a, b) = ((key >> 32).u32_in(), (key & 0xffff_ffff).u32_in());
+            let [x, y, z] = *c1.tris.at(*k / 3);
+            let x = x ^ y ^ z ^ a ^ b;
+            let soft = if c1.far(a, b) > high(c1.far(a, x), c1.far(b, x)) * 1.02 { shear } else { O };
+            if key != last.0 {
+                c1.tie(a, b, I, soft);
+            } else {
+                // What a fold brings nearer to each other.
+                c1.tie(x, last.1, I, if soft > O { shear } else { fold });
+            }
+            last = (key, x);
+        }
+        free!(keys);
+        Some(c)
+    }
+
+    /// How far points `a` and `b` are apart.
+    #[inline(never)]
+    fn far(&self, a: u32, b: u32) -> Small {
+        len(&(self.knots.at(a as usize)[0] - self.knots.at(b as usize)[0]))
+    }
+
+    /// Ties points `a` and `b` to each other, `k` times as far apart as they are.
+    #[inline(never)]
+    fn tie(&mut self, a: u32, b: u32, k: Small, soft: Small) {
+        let long = self.far(a, b) * k;
+        if long > O {
+            self.ties.put(Tie { ends: [a, b], long, soft });
+        }
+    }
+
+    /// Holds the points in the box `b`, or those nearest to it, and gives whether it is far from all. What is farther than any size is only a way.
+    #[inline(never)]
+    pub fn hold(&mut self, b: &(V3, V3)) -> bool {
+        let gap = real(self.gap);
+        let mut least = rl(1e300);
+        for p in &self.mesh.verts {
+            least = fmin(least, off(p, b));
+        }
+        for (i, p) in self.mesh.verts.iter().enumerate() {
+            if off(p, b) <= least + gap * 0.3 && free(self.knots.at(i)[0]) {
+                self.knots.at_mut(i)[0] *= way();
+                self.pins.put(i.u32());
+            }
+        }
+        least > gap * 2.0 && least < rl(1e8)
+    }
+
+    /// Puts all distances right, once. `m` is the mass by the square of the time.
+    #[inline(never)]
+    fn even(&mut self, m: Small) {
+        self.back = !self.back;
+        let n = self.ties.len();
+        for i in 0..n {
+            let t = *self.ties.at(if self.back { n.minus(1).minus(i) } else { i });
+            let [a, b] = t.ends.map(|i| i as usize);
+            let ([p, was, ..], [q, from, ..]) = (*self.knots.at(a), *self.knots.at(b));
+            let (x, y) = (parts(p)[3], parts(q)[3]);
+            let mut d = q - p;
+            let l = len(&d);
+            if t.soft < O && l < t.long {
+                continue;
+            }
+            // What this pass has added counts twice: else it swings back and forth.
+            unit(&mut d);
+            d *= all((l * 2.0 - t.long - len(&(from - was))) / high((x + y) * 2.0 + high(t.soft, O) * m, 1e-6));
+            let k = self.knots.at_mut(a);
+            k[0] = mad(k[0], d, x);
+            k[2] += d;
+            let k = self.knots.at_mut(b);
+            k[0] = less(k[0], d, y);
+            k[2] -= d;
+        }
+    }
+
+    /// What there is to say of it at the end.
+    #[inline(never)]
+    pub fn tell(&self, out: &mut String) {
+        let [now, most] = self.long.map(|x| real(x) * 100.0);
+        put!(*out, ' ', self.knots.len(), w!(" points, "), self.pins.len(), w!(" held,"), w!(" stretched by "), Fixed(now, 1), w!(" % (at most "), Fixed(most, 1), w!(" %),"), if self.calm > I { w!(" lies still") } else { w!(" still moves") });
+    }
+
+    /// Puts the shape that it has at the time `t` in `m`. A step takes `h`.
+    #[inline(never)]
+    pub fn lay(&self, m: &mut Mesh, t: Real, h: Real) {
+        let n = self.knots.len();
+        let f = fmin(t / h, rl((self.path.len() / n).minus(1).f64()));
+        let k = f.floor();
+        let x = small(f - k);
+        let k = k.to_usize().times(n);
+        m.verts.clear();
+        for i in k..k.plus(n) {
+            let a = *self.path.at(i);
+            m.verts.put(thin(mad(a, *self.path.get(i.plus(n)).unwrap_or(&a) - a, x)));
+        }
+        m.faces = self.mesh.faces.clone();
+        m.mat.set(None, copied(self.mesh.mat.uv()));
+        m.mat.thin = true;
+        if m.smooth == rl(0.0) {
+            m.smooth = rl(180.0);
+        }
+        // Its patterns stay on it as on what bind() bends. For the GLB the pose is where its points are.
+        let mut now = Mesh::new();
+        now.verts = copied(&m.verts);
+        m.drape(Some(Arc::new(Bind { key: 0, rest: self.rest.clone(), rig: Value::Mesh(Arc::new(now)), mark: mark(&m.verts, 0) })));
+    }
+}
+
+impl Tumble {
+    /// Ties the cloth `c` to what holds it, now that all is there.
+    #[inline(never)]
+    pub fn hang(&mut self, j: &Joint, c: &mut Cloth) {
+        let b = self.bodies.at_mut(j.who[1]);
+        b.hung = true;
+        for k in &c.knots {
+            let mut p = k[0] - b.out[3];
+            unturn(&b.out, &mut p);
+            c.arms.put(p * way() + all(I) - way());
+        }
+        // What hangs from a few points would stretch there: each is also tied to the nearest one that is held, or to all of a few.
+        let pins = std::mem::take(&mut c.pins);
+        for i in 0..c.knots.len().u32() {
+            let mut least = I * 1e30;
+            for pass in 0..count(2) {
+                for k in &pins {
+                    let x = c.far(i, *k);
+                    if pass == 0 {
+                        least = low(least, x);
+                    } else if pins.len() < 5 || x <= least {
+                        c.tie(*k, i, I * 1.05, -I);
+                    }
+                }
+            }
+        }
+        c.pins = pins;
+        // It stands for one triangle after the other.
+        let b = self.bodies.at_mut(j.who[0]);
+        (b.hung, b.knot, b.g, b.size, b.thin, b.skin, b.touch) = (true, true, I * 1e9, c.gap, c.gap, c.gap * 0.06, usize::MAX);
+        self.follow(c);
+    }
+
+    /// Notes where all of `c` is.
+    #[inline(never)]
+    fn follow(&mut self, c: &mut Cloth) {
+        for k in &c.knots {
+            c.path.put(k[0]);
+        }
+        self.work = self.work.plus(c.knots.len() / 8);
+    }
+
+    /// Finds how the air pushes `c` and what it may touch in the next step.
+    #[inline(never)]
+    pub fn feel(&mut self, j: &mut Joint, c: &mut Cloth) {
+        let last = self.who.len();
+        let [wind, more, ..] = *self.order(j);
+        if parts(wind)[0] < 1e30 {
+            c.air.wind = thin(wind);
+        }
+        let [gust, holds, ..] = parts(more);
+        if gust >= O {
+            c.air.gust = real(gust);
+        }
+        for k in c.knots.iter_mut() {
+            calm();
+            if holds == O && !free(k[0]) {
+                k[0] += all(I) - way();
+                c.calm = O;
+            }
+            k[3] = Lane::from_array([0.0, 0.0, bare(-c.g), 0.0]);
+        }
+        let mut stirs = c.air.wind.len2() > rl(0.0);
+        for b in &self.bodies {
+            calm();
+            stirs = stirs || b.light > O && !b.idle || b.driven;
+        }
+        if stirs {
+            c.calm = low(c.calm, I);
+        }
+        if c.calm > I {
+            return;
+        }
+        c.hits.clear();
+        let (me, hold) = (j.who[0], j.who[1]);
+        let mut o = Touch { n: all(O), j: all(O), arm: [all(O); 2], who: [0; 2], id: 0, most: [O; 2], gap: O, now: O, mass: O, back: O, hit: false };
+        let (mut new, mut some) = (Vec::new(), Vec::new());
+        for t in 0..c.tris.len() {
+            let of = *c.tris.at(t);
+            let q = [c.knots.at(of[0] as usize)[0], c.knots.at(of[1] as usize)[0], c.knots.at(of[2] as usize)[0], all(O)];
+            let third = all(I / 3.0);
+            let mid = sum(&c.knots, &of, 0, &third) * way();
+            let go = sum(&c.knots, &of, 2, &third);
+            // Half the density of air times what a plate across the wind has, over three corners. At most half of the way in a step.
+            let mut n = facing(&q);
+            let area = len(&n);
+            unit(&mut n);
+            let v = gale(&c.air, mid * all(c.u), self.time()) * all(I / c.u) - go;
+            let k = low(len(&v) * c.u * c.u * c.u * area * 0.12 / c.mass, I * 0.08 / self.h);
+            let f = (n * all(dot(v, n)) + v * all(0.03)) * all(k);
+            give(&mut c.knots, &of, 3, &f, &all(I));
+            let x = self.bodies.at_mut(me);
+            let reach = (len(&go) * 1.5 + c.g * self.h) * self.h + c.gap * 0.12;
+            (x.out[3], x.reach) = (mid, reach);
+            for i in 0..count(3) {
+                point(x.pts.as_chunks_mut::<3>().0, i, &(q[i % 4] - mid));
+            }
+            for k in 0..self.movers.len() {
+                let b = last.plus(k);
+                // What holds it lets it alone.
+                if k > 0 && (b == hold || self.bodies.at(b).real == hold) {
+                    continue;
+                }
+                some.clear();
+                self.near(me, k, &mut some);
+                for x in &some {
+                    let y = self.bodies.at(b);
+                    (o.who, o.id) = ([t, b], y.touch.plus(*x as usize));
+                    let mut w = *self.walls.at(o.id);
+                    then(&y.out, &mut w);
+                    let reach = reach + y.reach;
+                    let mut up = facing(&w);
+                    unit(&mut up);
+                    for i in 0..count(3) {
+                        // From a corner to and fro, to where they are nearest.
+                        let (mut at, mut to) = (q[i % 4], up);
+                        o.n = up;
+                        o.gap = dot(at - w[0], up);
+                        if onto(&at, &w, &mut to) {
+                            // The place before this pass is not needed before the next one: it tells which corner had its turn.
+                            if !free(c.knots.at(of[i % 3] as usize)[1]) || o.gap < -c.gap && o.id.up() < self.walls.len() {
+                                continue;
+                            }
+                        } else {
+                            for _ in 0..count(3) {
+                                let _ = (onto(&to, &q, &mut at), onto(&at, &w, &mut to));
+                            }
+                            o.n = at - to;
+                            o.gap = len(&o.n);
+                            unit(&mut o.n);
+                            if dot(o.n, up) < O {
+                                continue;
+                            }
+                        }
+                        o.gap -= c.gap * 0.06;
+                        if o.gap < reach {
+                            o.arm = [at, to];
+                            self.mark(j, c, o, &q);
+                        }
+                    }
+                }
+            }
+            give(&mut c.knots, &of, 1, &(way() - all(I)), &all(I));
+            for b in 0..last {
+                let y = self.bodies.at(b);
+                if y.light > O && y.real >= last && b != hold {
+                    let at = y.out[3];
+                    self.pair(me, b, self.walls.len().plus(b), &mut new);
+                    for o in new.iter_mut() {
+                        o.who[0] = t;
+                        o.arm = [o.arm[0] + mid, o.arm[1] + at];
+                        self.mark(j, c, *o, &q);
+                    }
+                    new.clear();
+                }
+            }
+        }
+        free!(new, some);
+    }
+
+    /// Adds `o`, whose `arm` are places, to what `c` may touch with the triangle `q`.
+    #[inline(never)]
+    fn mark(&mut self, j: &mut Joint, c: &mut Cloth, mut o: Touch, q: &Four) {
+        let owner = self.owner(o.id);
+        let bit = 1usize << (owner % 64);
+        if -o.gap > c.gap * 0.5 && j.through & bit == 0 {
+            j.through |= bit;
+            j.met &= !bit;
+            self.meets(j, owner);
+            if self.steps == 0 {
+                c.skip |= bit;
+            }
+        }
+        if c.skip & bit != 0 {
+            return;
+        }
+        let last = self.who.len();
+        // What is hollow moves as its body does.
+        let real = self.bodies.at(o.who[1]).real;
+        if real < last {
+            o.who[1] = real;
+        }
+        let b = self.bodies.at_mut(o.who[1]);
+        if o.who[1] < last {
+            // As heavy as what lies on it, or it would stretch.
+            c.load = high(c.load, I * 3.0 / b.light / small(rl(c.knots.len().f64())));
+        }
+        // It may sleep there.
+        b.hung = true;
+        o.j = closest(&o.arm[0], q);
+        o.arm = [o.j, o.arm[1] - b.out[3]];
+        crate::fall::turn(q, &mut o.arm[0]);
+        (o.now, o.hit) = (low(o.gap, O), false);
+        c.slow = I * 0.98;
+        c.hits.put(o);
+    }
+
+    /// One pass for `c`, a fifth of a part of a step, which takes `h`. See `press`.
+    #[inline(never)]
+    pub fn wave(&mut self, j: &Joint, c: &mut Cloth, h: Small, pass: usize) {
+        if c.calm > I {
+            return;
+        }
+        let dt = h * 0.2;
+        // The bodies move at the start of the fourth pass, so far ahead of the last one (or behind).
+        let ahead = all(dt * (small(rl(((pass + 2) % 5).f64())) - 1.0));
+        let hold = j.who[1];
+        let b = self.bodies.at(hold);
+        for (k, arm) in c.knots.iter_mut().zip(&c.arms) {
+            k[1] = k[0];
+            if free(k[0]) {
+                k[2] = mad(k[2], k[3], dt);
+                k[0] = mad(k[0], k[2], dt);
+            } else {
+                let mut p = *arm;
+                crate::fall::turn(&b.out, &mut p);
+                k[0] = (p + b.pace(&(p - b.out[3])) * ahead) * way();
+                k[2] = all(O);
+            }
+        }
+        let mass = c.load;
+        c.even(mass / (dt * dt));
+        for o in c.hits.iter_mut() {
+            let [t, who] = o.who;
+            let b = self.bodies.at_mut(who);
+            let of = c.tris.at(t);
+            let x = sum(&c.knots, of, 0, &o.j);
+            let pace = b.pace(&o.arm[1]);
+            // What is too near gets out slowly.
+            o.now = low(o.now + c.gap * 0.006, O);
+            let deep = o.now - o.gap - dot(x - o.arm[0] - b.way(&o.arm[1]) - pace * ahead, o.n);
+            if !(deep > O) {
+                continue;
+            }
+            let k = I / high(dot(o.j, o.j) + if who < self.who.len() { b.ease(&o.arm[1], &o.n) * mass } else { O }, 1e-6);
+            let mut slip = x - sum(&c.knots, of, 1, &o.j) - pace * all(dt);
+            slip = less(slip, o.n, dot(slip, o.n));
+            let grip = low(low(c.rub, b.rub) * deep / high(len(&slip), 1e-30), I);
+            let e = less(o.n * all(deep), slip, grip) * all(k) * way();
+            give(&mut c.knots, of, 0, &e, &o.j);
+            o.hit = true;
+            b.push(&o.arm[1], &(e * all(-mass / dt)), false, false);
+        }
+        let b = self.bodies.at_mut(hold);
+        for k in c.knots.iter_mut() {
+            if free(k[0]) {
+                k[2] = (k[0] - k[1]) * all(I / dt);
+            } else {
+                // What holds it feels all the pull.
+                b.push(&(k[0] - b.out[3]), &(k[2] * all(mass / dt)), false, false);
+            }
+        }
+    }
+
+    /// Ends a step for `c`.
+    #[inline(never)]
+    pub fn settle(&mut self, j: &mut Joint, c: &mut Cloth) {
+        for o in &c.hits {
+            if o.hit {
+                self.meets(j, self.owner(o.id));
+            }
+        }
+        c.long[0] = O;
+        for t in &c.ties {
+            if t.soft == O {
+                c.long[0] = high(c.long[0], c.far(t.ends[0], t.ends[1]) / t.long - I);
+            }
+        }
+        c.long[1] = high(c.long[1], c.long[0]);
+        // How far it got in this step, not how it trembles from pass to pass.
+        let mut v = O;
+        for (k, q) in c.knots.iter_mut().rev().zip(c.path.iter().rev()) {
+            calm();
+            let d = k[0] - *q;
+            v += dot(d, d);
+            k[2] *= all(if c.calm > 0.3 { I * 0.95 } else { c.slow });
+        }
+        c.calm = if v < c.g * c.gap * self.h * self.h * 0.003 * small(rl(c.knots.len().f64())) { c.calm + self.h } else { O };
+        self.follow(c);
+    }
+}

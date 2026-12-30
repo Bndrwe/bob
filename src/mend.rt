@@ -141,6 +141,20 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
     free!(near);
 }
 
+/// For each point the sum of the ways that its faces face.
+#[inline(never)]
+pub fn normals(m: &Mesh) -> Vec<V3> {
+    let mut out = filled(m.verts.len(), V3::zero());
+    for f in &m.faces {
+        let d = m.face_normal(f);
+        for v in f {
+            let c = out.far_mut(*v as usize);
+            *c = c.add_far(&d);
+        }
+    }
+    out
+}
+
 /// Moves each point of m along its normal by up to `by`, as fractal noise with features of about
 /// 1 / `scale` has it. With `n`, edges are first cut to no more than an n-th of the size.
 #[inline(never)]
@@ -155,14 +169,7 @@ pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n:
         o = deform_grid(&o, &t.0, &t.1, clamp(k, rl(1.0), most.max(rl(1.0))).to_usize(), lo.to(hi) * 1e-9);
     }
     free!(t);
-    let mut normals = filled(o.verts.len(), V3::zero());
-    for f in &o.faces {
-        let d = o.face_normal(f);
-        for v in f {
-            let c = normals.far_mut(*v as usize);
-            *c = c.add_far(&d);
-        }
-    }
+    let mut normals = normals(&o);
     o.hold();
     for (p, d) in o.verts.iter_mut().zip(&normals) {
         *p = p.add_far(&d.norm().mul_far(by * (noise(p.mul_far(scale), seed, octaves) * 2.0 - 1.0)));
