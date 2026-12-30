@@ -20,10 +20,10 @@ static constexpr uint32_t kShadowSize     = 2048;
 static constexpr uint32_t kGroundGridRes  = 160;
 static constexpr float    kForestSpanM    = 112.0f;
 
-static constexpr uint32_t kNumArchetypes  = 4; // 0=HeroOak, 1=SpreadOak, 2=TruePine, 3=Understory
+static constexpr uint32_t kNumArchetypes  = 3; // 0=HeroOak, 1=SpreadOak, 2=TruePine (understory via Biome Onda 3C)
 static constexpr uint32_t kNumLods        = 3; // 0=LOD0, 1=LOD1, 2=LOD2/Impostor
 static constexpr uint32_t kNumBuckets     = kNumArchetypes * kNumLods;
-static constexpr uint32_t kMaxTrees       = 420;
+static constexpr uint32_t kMaxTrees       = 360;
 
 // Shared undulating forest floor heightfield (identical to forest_render.slang)
 static inline float forest_terrain_y(float x, float z) {
@@ -179,11 +179,13 @@ static inline double mean_ms(const std::vector<double>& v) {
 
 struct ForestMetrics {
     const char* gpu_name;
-    double bake_bark_ms, bake_floor_ms, bake_leaf_ms;
-    std::vector<double> shadow_ms, ground_ms, trunk_ms, canopy_ms, total_ms;
+    double bake_bark_ms, bake_floor_ms, bake_leaf_ms, bake_prop_mats_ms;
+    std::vector<double> shadow_ms, ground_ms, grass_ms, props_ms, trunk_ms, canopy_ms, total_ms;
     uint32_t total_trees, visible_trees, lod0_count, lod1_count, lod2_count;
-    uint32_t visible_trunk_tris, visible_canopy_tris, instanced_draw_calls;
-    uint64_t vram_bark_bytes, vram_floor_bytes, vram_leaf_bytes, vram_mesh_bytes;
+    uint32_t visible_grass_blades, total_props, visible_props, loose_leaves_count;
+    uint32_t visible_trunk_tris, visible_canopy_tris, visible_grass_tris, visible_props_tris, visible_leaves_tris;
+    uint32_t instanced_draw_calls;
+    uint64_t vram_bark_bytes, vram_floor_bytes, vram_leaf_bytes, vram_prop_mats_bytes, vram_mesh_bytes, vram_understory_bytes;
     float wind_root_disp_m, wind_crown_disp_m, wind_pixel_diff_pct;
 };
 
@@ -191,7 +193,11 @@ static inline void write_forest_metrics_json(const std::string& path, const Fore
     double tot_avg = mean_ms(m.total_ms);
     double can_avg = mean_ms(m.canopy_ms);
     double overdraw_pct = (tot_avg > 1e-6) ? (100.0 * can_avg / tot_avg) : 0.0;
-    double vram_mb = (double)(m.vram_bark_bytes + m.vram_floor_bytes + m.vram_leaf_bytes + m.vram_mesh_bytes) / (1024.0 * 1024.0);
+    uint64_t vram_tot = m.vram_bark_bytes + m.vram_floor_bytes + m.vram_leaf_bytes
+                      + m.vram_prop_mats_bytes + m.vram_mesh_bytes + m.vram_understory_bytes;
+    double vram_mb = (double)vram_tot / (1024.0 * 1024.0);
+    uint32_t tot_tris = m.visible_trunk_tris + m.visible_canopy_tris + m.visible_grass_tris
+                      + m.visible_props_tris + m.visible_leaves_tris;
     std::ofstream(path) << std::fixed << std::setprecision(4)
         << "{\n"
         << "  \"gpu_device\": \"" << m.gpu_name << "\",\n"
@@ -199,22 +205,31 @@ static inline void write_forest_metrics_json(const std::string& path, const Fore
         << "  \"bake_bark_2048_ms\": " << m.bake_bark_ms << ",\n"
         << "  \"bake_floor_2048_ms\": " << m.bake_floor_ms << ",\n"
         << "  \"bake_leaf_1024_ms\": " << m.bake_leaf_ms << ",\n"
+        << "  \"bake_prop_mats_512_ms\": " << m.bake_prop_mats_ms << ",\n"
         << "  \"shadow_avg_ms\": " << mean_ms(m.shadow_ms) << ", \"shadow_p95_ms\": " << percentile_ms(m.shadow_ms, 95.0) << ",\n"
         << "  \"ground_avg_ms\": " << mean_ms(m.ground_ms) << ", \"ground_p95_ms\": " << percentile_ms(m.ground_ms, 95.0) << ",\n"
-        << "  \"trunk_avg_ms\": "  << mean_ms(m.trunk_ms)  << ", \"trunk_p95_ms\": "  << percentile_ms(m.trunk_ms, 95.0) << ",\n"
+        << "  \"grass_avg_ms\": "  << mean_ms(m.grass_ms)  << ", \"grass_p95_ms\": "  << percentile_ms(m.grass_ms, 95.0)  << ",\n"
+        << "  \"props_avg_ms\": "  << mean_ms(m.props_ms)  << ", \"props_p95_ms\": "  << percentile_ms(m.props_ms, 95.0)  << ",\n"
+        << "  \"trunk_avg_ms\": "  << mean_ms(m.trunk_ms)  << ", \"trunk_p95_ms\": "  << percentile_ms(m.trunk_ms, 95.0)  << ",\n"
         << "  \"canopy_avg_ms\": " << can_avg              << ", \"canopy_p95_ms\": " << percentile_ms(m.canopy_ms, 95.0) << ",\n"
         << "  \"canopy_overdraw_share_pct\": " << overdraw_pct << ",\n"
-        << "  \"total_avg_ms\": "  << tot_avg              << ", \"total_p95_ms\": "  << percentile_ms(m.total_ms, 95.0) << ",\n"
+        << "  \"total_avg_ms\": "  << tot_avg              << ", \"total_p95_ms\": "  << percentile_ms(m.total_ms, 95.0)  << ",\n"
         << "  \"total_trees\": "   << m.total_trees        << ", \"visible_trees\": " << m.visible_trees << ",\n"
         << "  \"lod0_trees\": "    << m.lod0_count         << ", \"lod1_trees\": "    << m.lod1_count << ", \"lod2_trees\": " << m.lod2_count << ",\n"
-        << "  \"visible_trunk_tris\": " << m.visible_trunk_tris << ", \"visible_canopy_tris\": " << m.visible_canopy_tris << ",\n"
-        << "  \"visible_total_tris\": " << (m.visible_trunk_tris + m.visible_canopy_tris) << ",\n"
+        << "  \"visible_grass_blades\": " << m.visible_grass_blades << ",\n"
+        << "  \"total_props\": "   << m.total_props        << ", \"visible_props\": " << m.visible_props << ",\n"
+        << "  \"loose_leaves_count\": " << m.loose_leaves_count << ",\n"
+        << "  \"visible_trunk_tris\": "  << m.visible_trunk_tris  << ", \"visible_canopy_tris\": " << m.visible_canopy_tris << ",\n"
+        << "  \"visible_grass_tris\": "  << m.visible_grass_tris  << ", \"visible_props_tris\": "  << m.visible_props_tris  << ",\n"
+        << "  \"visible_leaves_tris\": " << m.visible_leaves_tris << ", \"visible_total_tris\": "  << tot_tris << ",\n"
         << "  \"instanced_draw_calls\": " << m.instanced_draw_calls << ",\n"
-        << "  \"vram_bark_mb\": "  << (double)m.vram_bark_bytes  / (1024.0 * 1024.0) << ",\n"
-        << "  \"vram_floor_mb\": " << (double)m.vram_floor_bytes / (1024.0 * 1024.0) << ",\n"
-        << "  \"vram_leaf_mb\": "  << (double)m.vram_leaf_bytes  / (1024.0 * 1024.0) << ",\n"
-        << "  \"vram_mesh_mb\": "  << (double)m.vram_mesh_bytes  / (1024.0 * 1024.0) << ",\n"
-        << "  \"vram_total_mb\": " << vram_mb << ",\n"
+        << "  \"vram_bark_mb\": "       << (double)m.vram_bark_bytes       / (1024.0 * 1024.0) << ",\n"
+        << "  \"vram_floor_mb\": "      << (double)m.vram_floor_bytes      / (1024.0 * 1024.0) << ",\n"
+        << "  \"vram_leaf_mb\": "       << (double)m.vram_leaf_bytes       / (1024.0 * 1024.0) << ",\n"
+        << "  \"vram_prop_mats_mb\": "  << (double)m.vram_prop_mats_bytes  / (1024.0 * 1024.0) << ",\n"
+        << "  \"vram_mesh_mb\": "       << (double)m.vram_mesh_bytes       / (1024.0 * 1024.0) << ",\n"
+        << "  \"vram_understory_mb\": " << (double)m.vram_understory_bytes / (1024.0 * 1024.0) << ",\n"
+        << "  \"vram_total_mb\": "      << vram_mb << ",\n"
         << "  \"wind_root_lock_disp_m\": " << m.wind_root_disp_m << ",\n"
         << "  \"wind_crown_sway_disp_m\": " << m.wind_crown_disp_m << ",\n"
         << "  \"wind_frame_diff_pct\": " << m.wind_pixel_diff_pct << "\n"
@@ -244,12 +259,12 @@ static inline std::vector<TreeInstance> generate_forest_instances(uint32_t seed)
         t.pos_scale        = simd::make_float4(x, y, z, sc);
         t.yaw_lean_seed_sp = simd::make_float4(yaw, lean, rng.next_f(), (float)sp);
         float h_shift = rng.range(-0.10f, 0.12f);
-        float v_shift = (sp == 3u) ? rng.range(0.72f, 1.05f) : rng.range(0.80f, 1.14f);
+        float v_shift = rng.range(0.80f, 1.14f);
         // Cool darker blue-green conifer tint vs natural olive-oak variation
         if (sp == 2u) t.tint_lod = simd::make_float4(v_shift * 0.68f, v_shift * 0.92f, v_shift * 1.08f, 1.0f);
         else          t.tint_lod = simd::make_float4(v_shift * (1.0f + h_shift), v_shift, v_shift * (1.0f - h_shift * 0.7f), 1.0f);
-        float base_h = (sp == 2) ? 16.0f : ((sp == 3) ? 1.5f : 12.6f);
-        float base_r = (sp == 2) ? 4.4f  : ((sp == 3) ? 1.6f : 5.8f);
+        float base_h = (sp == 2u) ? 16.0f : 12.6f;
+        float base_r = (sp == 2u) ? 4.4f  : 5.8f;
         t.meta = simd::make_float4(base_h * sc, base_r * sc, 0.0f, 0.0f);
         out.push_back(t);
     };
@@ -259,8 +274,8 @@ static inline std::vector<TreeInstance> generate_forest_instances(uint32_t seed)
     add_tree( 3.85f, -8.80f, 1u, 1.08f, 2.15f, -0.02f);  // Hero Oak #1 (interior right)
     add_tree(-5.00f, -13.5f, 2u, 1.06f, 0.85f, 0.01f);   // True Conifer Pine left-mid
     add_tree( 5.20f, -15.4f, 2u, 1.12f, 1.90f, -0.01f);  // True Conifer Pine right-mid
-    add_tree(-6.20f,  1.80f, 0u, 1.12f, 1.20f, 0.02f);   // Overhead canopy shadow caster left
-    add_tree( 6.40f,  0.80f, 1u, 1.10f, 3.80f, -0.02f);  // Overhead canopy shadow caster right
+    add_tree(-7.40f,  2.20f, 0u, 1.12f, 1.20f, 0.02f);   // Overhead canopy shadow caster left (opens golden glade sunbeam!)
+    add_tree( 7.60f,  1.20f, 1u, 1.10f, 3.80f, -0.02f);  // Overhead canopy shadow caster right
     // Dense multi-layered background forest wall closing the horizon completely (ZERO bare gap!)
     const float wall[][4] = {
         {-0.9f,-20.5f,0,1.15f}, { 2.1f,-22.5f,2,1.18f}, {-3.4f,-24.5f,1,1.14f}, { 0.4f,-26.0f,0,1.20f},
@@ -270,24 +285,13 @@ static inline std::vector<TreeInstance> generate_forest_instances(uint32_t seed)
     };
     for (auto& w : wall) add_tree(w[0], w[1], (uint32_t)w[2], w[3], rng.range(0.0f, 6.28f), rng.range(-0.03f, 0.03f));
 
-    // Lush fern rosettes organically clustered around hero trunk bases, buttress roots & glade shoulders
-    const float ferns[][3] = {
-        {-3.55f,-4.85f,0.92f}, {-1.65f,-6.25f,0.78f}, {-3.40f,-6.45f,1.05f}, {-4.20f,-3.20f,1.10f},
-        { 2.85f,-7.95f,0.85f}, { 4.65f,-7.60f,1.08f}, { 3.50f,-5.10f,0.95f}, { 4.55f,-4.10f,1.12f},
-        {-2.10f,-10.2f,0.96f}, {-4.15f,-9.40f,1.15f}, { 2.55f,-11.4f,0.90f}, { 4.60f,-12.0f,1.18f},
-        {-1.40f,-14.2f,1.02f}, { 1.80f,-15.5f,1.05f}, {-3.60f,-16.0f,1.15f}, { 3.70f,-16.8f,1.10f},
-        {-0.40f,-18.0f,1.08f}, {-2.60f,-19.2f,1.12f}, { 2.20f,-19.5f,1.15f}, {-5.40f,-11.8f,1.20f},
-        { 5.60f,-9.80f,1.12f}, {-5.60f,-6.80f,1.08f}, { 5.80f,-6.20f,1.05f}, {-1.20f,-3.80f,0.68f}
-    };
-    for (auto& fn : ferns) add_tree(fn[0], fn[1], 3u, fn[2], rng.range(0.0f, 6.28f), rng.range(-0.04f, 0.04f));
-
-    // Dense closed-canopy forest patch (~100m x 100m) + organic understory fern clumps near trunks
-    const int gx_n = 16, gz_n = 16;
-    const float cell = 6.1f;
-    for (int iz = 0; iz < gz_n && out.size() < 340; ++iz) {
-        for (int ix = 0; ix < gx_n && out.size() < 340; ++ix) {
-            float x = -48.5f + ((float)ix + rng.range(0.14f, 0.86f)) * cell;
-            float z = -58.0f + ((float)iz + rng.range(0.14f, 0.86f)) * cell;
+    // Dense closed-canopy forest patch (~102m x 102m, ~286 canopy trees; understory via Biome Onda 3C)
+    const int gx_n = 17, gz_n = 17;
+    const float cell = 5.9f;
+    for (int iz = 0; iz < gz_n && out.size() < 286; ++iz) {
+        for (int ix = 0; ix < gx_n && out.size() < 286; ++ix) {
+            float x = -49.5f + ((float)ix + rng.range(0.14f, 0.86f)) * cell;
+            float z = -59.0f + ((float)iz + rng.range(0.14f, 0.86f)) * cell;
             float glade_x = x - 1.2f * std::sin(z * 0.08f);
             if (z > -18.0f && z < 6.0f && std::abs(glade_x) < 3.5f) continue;
             if (z > -5.5f && z < 5.0f && std::abs(x) < 4.5f) continue;
@@ -298,15 +302,95 @@ static inline std::vector<TreeInstance> generate_forest_instances(uint32_t seed)
             }
             if (too_close) continue;
             float r = rng.next_f();
-            uint32_t sp = (r < 0.36f) ? 0u : ((r < 0.62f) ? 1u : ((r < 0.86f) ? 2u : 3u));
-            float sc = (sp == 3u) ? rng.range(0.85f, 1.35f) : rng.range(0.84f, 1.26f);
+            uint32_t sp = (r < 0.42f) ? 0u : ((r < 0.72f) ? 1u : 2u);
+            float sc = rng.range(0.84f, 1.26f);
             add_tree(x, z, sp, sc, rng.range(0.0f, 6.283185f), rng.range(-0.045f, 0.045f));
-            // Scatter a companion woodland fern rosette beside nearby canopy trunks
-            if (sp != 3u && z > -28.0f && z < 4.0f && std::abs(x) < 22.0f && out.size() < 340 && rng.next_f() < 0.55f) {
-                float fa = rng.range(0.0f, 6.283f), fd = rng.range(1.1f, 2.2f);
-                add_tree(x + std::cos(fa) * fd, z + std::sin(fa) * fd, 3u, rng.range(0.80f, 1.28f), rng.range(0.0f, 6.28f), 0.02f);
-            }
         }
     }
     return out;
+}
+
+struct TreeBucketSpan { uint32_t offset, count; };
+
+static inline void cull_and_bucket_trees(
+    const std::vector<TreeInstance>& all_trees, const MeshSlice* trunk_slices, const MeshSlice* canopy_slices,
+    simd::float3 eye, const simd::float4x4& vp, bool for_shadow,
+    TreeInstance* dst, TreeBucketSpan* spans,
+    uint32_t& out_vis, uint32_t& out_l0, uint32_t& out_l1, uint32_t& out_l2,
+    uint32_t& out_t_tris, uint32_t& out_c_tris, uint32_t& out_dc
+) {
+    Frustum fr = extract_frustum(vp);
+    std::vector<TreeInstance> buckets[kNumBuckets];
+    uint32_t vis_cnt = 0, l0 = 0, l1 = 0, l2 = 0;
+    for (const TreeInstance& src : all_trees) {
+        simd::float3 p = simd::make_float3(src.pos_scale.x, src.pos_scale.y, src.pos_scale.z);
+        float h = src.meta.x, cr = src.meta.y;
+        simd::float3 ctr = p + simd::make_float3(0.0f, h * 0.48f, 0.0f);
+        float bound_r = std::max(h * 0.58f, cr * 1.15f);
+        if (!for_shadow && !sphere_in_frustum(fr, ctr, bound_r)) continue;
+        float dist = simd::length(p - eye);
+        if (for_shadow && dist > 58.0f) continue;
+        uint32_t sp = (uint32_t)(src.yaw_lean_seed_sp.w + 0.5f);
+        if (dist < 38.0f) {
+            TreeInstance ti = src;
+            ti.tint_lod.w = (dist > 35.0f) ? (1.0f - (dist - 35.0f) / 3.0f) : 1.0f;
+            buckets[sp * kNumLods + 0].push_back(ti); ++l0;
+        }
+        if (dist >= 35.0f && dist < 68.0f) {
+            TreeInstance ti = src;
+            ti.tint_lod.w = (dist < 38.0f) ? -((dist - 35.0f) / 3.0f) : ((dist > 64.0f) ? (1.0f - (dist - 64.0f) / 4.0f) : 1.0f);
+            buckets[sp * kNumLods + 1].push_back(ti); if (dist >= 38.0f) ++l1;
+        }
+        if (dist >= 64.0f) {
+            TreeInstance ti = src;
+            ti.tint_lod.w = (dist < 68.0f) ? -((dist - 64.0f) / 4.0f) : 1.0f;
+            buckets[sp * kNumLods + 2].push_back(ti); if (dist >= 68.0f) ++l2;
+        }
+        ++vis_cnt;
+    }
+    uint32_t cursor = 0, t_tris = 0, c_tris = 0, d_calls = 0;
+    for (uint32_t b = 0; b < kNumBuckets; ++b) {
+        spans[b].offset = cursor; spans[b].count = (uint32_t)buckets[b].size();
+        for (const TreeInstance& ti : buckets[b]) dst[cursor++] = ti;
+        if (!for_shadow && spans[b].count > 0) {
+            t_tris += (trunk_slices[b].idx_count / 3u) * spans[b].count;
+            c_tris += (canopy_slices[b].idx_count / 3u) * spans[b].count;
+            d_calls += 2u;
+        }
+    }
+    if (!for_shadow) {
+        out_vis = vis_cnt; out_l0 = l0; out_l1 = l1; out_l2 = l2;
+        out_t_tris = t_tris; out_c_tris = c_tris; out_dc = d_calls;
+    }
+}
+
+static inline ForestUniforms make_forest_uniforms(
+    const std::vector<TreeInstance>& all_trees, simd::float3 eye, simd::float3 target,
+    float fov, float wind_t, float fog_d, float shd_span,
+    simd::float3 sun_dir_raw = simd::make_float3(0.46f, 0.54f, -0.70f),
+    float sun_intensity = 22.5f, float exposure = 2.32f
+) {
+    simd::float3 r, u, f; float aspect = (float)kWidth / (float)kHeight;
+    simd::float4x4 V = make_look_at(eye, target, simd::make_float3(0, 1, 0), r, u, f);
+    simd::float4x4 P = make_persp(fov, aspect, 0.12f, 260.0f);
+    simd::float4x4 VP = simd_mul(P, V);
+    simd::float3 sun_d = simd::normalize(sun_dir_raw);
+    simd::float3 shd_ctr = eye + f * (shd_span * 0.42f);
+    shd_ctr.y = forest_terrain_y(shd_ctr.x, shd_ctr.z) + 3.5f;
+    simd::float3 lr, lu, lf;
+    simd::float4x4 LV = make_look_at(shd_ctr + sun_d * 38.0f, shd_ctr, simd::make_float3(0, 1, 0), lr, lu, lf);
+    simd::float4x4 LP = make_ortho(-shd_span, shd_span, -shd_span, shd_span, 2.0f, 95.0f);
+    ForestUniforms fu = {};
+    fu.view_proj = VP; fu.light_view_proj = simd_mul(LP, LV);
+    fu.camera_pos_exp   = simd::make_float4(eye.x, eye.y, eye.z, exposure);
+    fu.camera_fwd_time  = simd::make_float4(f.x, f.y, f.z, wind_t);
+    fu.light_dir_sun    = simd::make_float4(sun_d.x, sun_d.y, sun_d.z, sun_intensity);
+    fu.light_col_amb    = simd::make_float4(1.00f, 0.80f, 0.46f, 0.78f);
+    fu.sky_right_aspect = simd::make_float4(r.x, r.y, r.z, aspect);
+    fu.sky_up_tanfov    = simd::make_float4(u.x, u.y, u.z, std::tan(fov * 0.5f * 3.14159265f / 180.0f));
+    fu.wind_fog_cfg     = simd::make_float4(0.85f, 0.52f, 1.0f, fog_d);
+    fu.terrain_cfg      = simd::make_float4(kForestSpanM, kForestSpanM * 0.5f, 3.60f, 1.85f);
+    for (int k = 0; k < 4; ++k)
+        fu.hero_root_pos[k] = simd::make_float4(all_trees[k].pos_scale.x, all_trees[k].pos_scale.y, all_trees[k].pos_scale.z, 1.65f * all_trees[k].pos_scale.w);
+    return fu;
 }

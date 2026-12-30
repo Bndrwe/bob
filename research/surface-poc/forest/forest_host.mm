@@ -1,10 +1,11 @@
-// Bob Dense Closed-Canopy Forest AAA PoC — Native Metal 1080p Host & GPU Profiler
+// Bob Unified Closed-Canopy Forest + Biome Onda 3C — Native Metal 1080p Host & GPU Profiler
 // Compiles once into ~/.cache/bob-forest-bench/forest_host. License: MIT / Apache-2.0.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "arena_image.hpp"
 #include "forest_math.hpp"
 #include "forest_mesh.hpp"
+#include "forest_understory.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -19,16 +20,18 @@ namespace fs = std::filesystem;
 
 int main(int argc, const char** argv) {
 @autoreleasepool {
-    std::string bakeLibPath, renderLibPath, outDir;
+    std::string bakeLibPath, renderLibPath, underLibPath, propMatLibPath, outDir;
     uint32_t seed = 42u;
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
         if (a == "--bake-lib") bakeLibPath = argv[i + 1];
         else if (a == "--render-lib") renderLibPath = argv[i + 1];
+        else if (a == "--understory-lib") underLibPath = argv[i + 1];
+        else if (a == "--propmat-lib") propMatLibPath = argv[i + 1];
         else if (a == "--out") outDir = argv[i + 1];
         else if (a == "--seed") seed = (uint32_t)std::stoul(argv[i + 1]);
     }
-    if (bakeLibPath.empty() || renderLibPath.empty() || outDir.empty()) return 2;
+    if (bakeLibPath.empty() || renderLibPath.empty() || underLibPath.empty() || propMatLibPath.empty() || outDir.empty()) return 2;
     fs::create_directories(outDir);
 
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
@@ -40,6 +43,7 @@ int main(int argc, const char** argv) {
         return l;
     };
     id<MTLLibrary> bakeLib = loadLib(bakeLibPath), renderLib = loadLib(renderLibPath);
+    id<MTLLibrary> underLib = loadLib(underLibPath), propMatLib = loadLib(propMatLibPath);
 
     auto mkC = [&](id<MTLLibrary> lib, NSString* n) {
         id<MTLFunction> fn = [lib newFunctionWithName:n];
@@ -59,15 +63,23 @@ int main(int argc, const char** argv) {
         return p;
     };
 
-    id<MTLComputePipelineState> psoBakeBark  = mkC(bakeLib, @"cs_bake_bark_atlas");
-    id<MTLComputePipelineState> psoBakeFloor = mkC(bakeLib, @"cs_bake_floor_atlas");
-    id<MTLComputePipelineState> psoBakeLeaf  = mkC(bakeLib, @"cs_bake_leaf_atlas");
-    id<MTLRenderPipelineState>  psoSky       = mkR(renderLib, @"vs_sky", @"fs_sky", true);
-    id<MTLRenderPipelineState>  psoGround    = mkR(renderLib, @"vs_ground", @"fs_ground", true);
-    id<MTLRenderPipelineState>  psoTrunkShd  = mkR(renderLib, @"vs_trunk_shadow", nil, false);
-    id<MTLRenderPipelineState>  psoCanShd    = mkR(renderLib, @"vs_canopy_shadow", @"fs_canopy_shadow", false);
-    id<MTLRenderPipelineState>  psoTrunk     = mkR(renderLib, @"vs_tree", @"fs_trunk", true);
-    id<MTLRenderPipelineState>  psoCanopy    = mkR(renderLib, @"vs_tree", @"fs_canopy", true);
+    id<MTLComputePipelineState> psoBakeBark   = mkC(bakeLib,    @"cs_bake_bark_atlas");
+    id<MTLComputePipelineState> psoBakeFloor  = mkC(bakeLib,    @"cs_bake_floor_atlas");
+    id<MTLComputePipelineState> psoBakeLeaf   = mkC(bakeLib,    @"cs_bake_leaf_atlas");
+    id<MTLComputePipelineState> psoBakePropM  = mkC(propMatLib, @"cs_bake_prop_materials");
+    id<MTLComputePipelineState> psoGrassClr   = mkC(underLib,   @"cs_clear_grass_indirect");
+    id<MTLComputePipelineState> psoGrassScat  = mkC(underLib,   @"cs_scatter_forest_grass");
+
+    id<MTLRenderPipelineState>  psoSky        = mkR(renderLib,  @"vs_sky", @"fs_sky", true);
+    id<MTLRenderPipelineState>  psoGround     = mkR(renderLib,  @"vs_ground", @"fs_ground", true);
+    id<MTLRenderPipelineState>  psoTrunkShd   = mkR(renderLib,  @"vs_trunk_shadow", nil, false);
+    id<MTLRenderPipelineState>  psoCanShd     = mkR(renderLib,  @"vs_canopy_shadow", @"fs_canopy_shadow", false);
+    id<MTLRenderPipelineState>  psoTrunk      = mkR(renderLib,  @"vs_tree", @"fs_trunk", true);
+    id<MTLRenderPipelineState>  psoCanopy     = mkR(renderLib,  @"vs_tree", @"fs_canopy", true);
+    id<MTLRenderPipelineState>  psoGrass      = mkR(underLib,   @"vs_forest_grass", @"fs_forest_grass", true);
+    id<MTLRenderPipelineState>  psoPropShd    = mkR(underLib,   @"vs_forest_prop_shadow", nil, false);
+    id<MTLRenderPipelineState>  psoProp       = mkR(underLib,   @"vs_forest_prop", @"fs_forest_prop", true);
+    id<MTLRenderPipelineState>  psoLooseLeaf  = mkR(underLib,   @"vs_forest_loose_leaf", @"fs_forest_loose_leaf", true);
 
     MTLDepthStencilDescriptor* ds = [MTLDepthStencilDescriptor new];
     ds.depthCompareFunction = MTLCompareFunctionLessEqual; ds.depthWriteEnabled = YES;
@@ -75,23 +87,15 @@ int main(int argc, const char** argv) {
     ds.depthWriteEnabled = NO;
     id<MTLDepthStencilState> dsOff = [dev newDepthStencilStateWithDescriptor:ds];
 
-    MTLSamplerDescriptor* asd = [MTLSamplerDescriptor new];
-    asd.minFilter = asd.magFilter = MTLSamplerMinMagFilterLinear;
-    asd.mipFilter = MTLSamplerMipFilterLinear;
-    asd.sAddressMode = asd.tAddressMode = MTLSamplerAddressModeRepeat;
-    asd.maxAnisotropy = 8;
-    id<MTLSamplerState> anisoSamp = [dev newSamplerStateWithDescriptor:asd];
-
-    MTLSamplerDescriptor* csd = [MTLSamplerDescriptor new];
-    csd.minFilter = csd.magFilter = MTLSamplerMinMagFilterLinear;
-    csd.mipFilter = MTLSamplerMipFilterLinear;
-    csd.sAddressMode = csd.tAddressMode = MTLSamplerAddressModeClampToEdge;
-    id<MTLSamplerState> clampSamp = [dev newSamplerStateWithDescriptor:csd];
-
-    MTLSamplerDescriptor* ssd = [MTLSamplerDescriptor new];
-    ssd.minFilter = ssd.magFilter = MTLSamplerMinMagFilterNearest;
-    ssd.sAddressMode = ssd.tAddressMode = MTLSamplerAddressModeClampToEdge;
-    id<MTLSamplerState> shdSamp = [dev newSamplerStateWithDescriptor:ssd];
+    auto mkSamp = [&](bool lin, bool rep, int aniso) {
+        MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
+        sd.minFilter = sd.magFilter = lin ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        if (lin) sd.mipFilter = MTLSamplerMipFilterLinear;
+        sd.sAddressMode = sd.tAddressMode = rep ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+        if (aniso > 1) sd.maxAnisotropy = aniso;
+        return [dev newSamplerStateWithDescriptor:sd];
+    };
+    id<MTLSamplerState> anisoSamp = mkSamp(true, true, 8), clampSamp = mkSamp(true, false, 1), shdSamp = mkSamp(false, false, 1);
 
     auto mkT = [&](MTLPixelFormat f, uint32_t w, uint32_t h, bool mip, MTLTextureUsage u, MTLStorageMode s) {
         MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:w height:h mipmapped:mip];
@@ -108,134 +112,83 @@ int main(int argc, const char** argv) {
     id<MTLTexture> flrTex1  = mkT(MTLPixelFormatRGBA16Float,   kFloorAtlasSize, kFloorAtlasSize, YES, rw, MTLStorageModePrivate);
     id<MTLTexture> leafTex0 = mkT(MTLPixelFormatRGBA8Unorm,    kLeafAtlasSize,  kLeafAtlasSize,  YES, rw, MTLStorageModePrivate);
     id<MTLTexture> leafTex1 = mkT(MTLPixelFormatRGBA16Float,   kLeafAtlasSize,  kLeafAtlasSize,  YES, rw, MTLStorageModePrivate);
+    id<MTLTexture> pBarkT0  = mkT(MTLPixelFormatRGBA8Unorm,    kPropMatSize,    kPropMatSize,    YES, rw, MTLStorageModePrivate);
+    id<MTLTexture> pBarkT1  = mkT(MTLPixelFormatRGBA8Unorm,    kPropMatSize,    kPropMatSize,    YES, rw, MTLStorageModePrivate);
+    id<MTLTexture> pGranT0  = mkT(MTLPixelFormatRGBA8Unorm,    kPropMatSize,    kPropMatSize,    YES, rw, MTLStorageModePrivate);
+    id<MTLTexture> pGranT1  = mkT(MTLPixelFormatRGBA8Unorm,    kPropMatSize,    kPropMatSize,    YES, rw, MTLStorageModePrivate);
+    id<MTLTexture> pMossT0  = mkT(MTLPixelFormatRGBA8Unorm,    kPropMatSize,    kPropMatSize,    YES, rw, MTLStorageModePrivate);
+    id<MTLTexture> pMossT1  = mkT(MTLPixelFormatRGBA8Unorm,    kPropMatSize,    kPropMatSize,    YES, rw, MTLStorageModePrivate);
 
     id<MTLCommandQueue> q = [dev newCommandQueue];
 
-    // 1. Startup GPU-bake 2048px Bark, 2048px Floor, 1024px Leaf Atlases + Mipmaps
-    auto bake_atlas = [&](id<MTLComputePipelineState> pso, uint32_t sz, float span,
-                          uint32_t bufIdx, uint32_t t0Idx, uint32_t t1Idx,
-                          id<MTLTexture> t0, id<MTLTexture> t1) -> double {
+    // 1. Startup GPU-bake 2048px Bark, 2048px Floor, 1024px Leaf + 512px Onda 3C Prop Material LUTs
+    auto bake_atlas = [&](id<MTLComputePipelineState> pso, uint32_t sz, float span, uint32_t bufIdx, uint32_t t0Idx, uint32_t t1Idx, id<MTLTexture> t0, id<MTLTexture> t1) -> double {
         id<MTLCommandBuffer> cb = [q commandBuffer];
         id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
         BakeParams bp = { sz, seed, span, 0.0f };
-        [ce setComputePipelineState:pso];
-        [ce setBytes:&bp length:sizeof(bp) atIndex:bufIdx];
+        [ce setComputePipelineState:pso]; [ce setBytes:&bp length:sizeof(bp) atIndex:bufIdx];
         [ce setTexture:t0 atIndex:t0Idx]; [ce setTexture:t1 atIndex:t1Idx];
         [ce dispatchThreads:MTLSizeMake(sz, sz, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         [ce endEncoding];
         id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-        [be generateMipmapsForTexture:t0]; [be generateMipmapsForTexture:t1];
-        [be endEncoding];
+        [be generateMipmapsForTexture:t0]; [be generateMipmapsForTexture:t1]; [be endEncoding];
         [cb commit]; [cb waitUntilCompleted];
         return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
     };
-    double bake_bark_ms  = bake_atlas(psoBakeBark,  kBarkAtlasSize,  1.85f, 0, 0, 1, barkTex0, barkTex1);
-    double bake_floor_ms = bake_atlas(psoBakeFloor, kFloorAtlasSize, 3.60f, 1, 2, 3, flrTex0,  flrTex1);
-    double bake_leaf_ms  = bake_atlas(psoBakeLeaf,  kLeafAtlasSize,  1.00f, 2, 4, 5, leafTex0, leafTex1);
+    auto bake_prop_mat = [&](uint32_t mat_id, id<MTLTexture> t0, id<MTLTexture> t1) -> double {
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+        PropMatBakeParams bp = { kPropMatSize, seed, mat_id, 0u };
+        [ce setComputePipelineState:psoBakePropM]; [ce setBytes:&bp length:sizeof(bp) atIndex:2];
+        [ce setTexture:t0 atIndex:0]; [ce setTexture:t1 atIndex:1];
+        [ce dispatchThreads:MTLSizeMake(kPropMatSize, kPropMatSize, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [ce endEncoding];
+        id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+        [be generateMipmapsForTexture:t0]; [be generateMipmapsForTexture:t1]; [be endEncoding];
+        [cb commit]; [cb waitUntilCompleted];
+        return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    };
+    double bake_bark_ms = bake_atlas(psoBakeBark, kBarkAtlasSize, 1.85f, 0, 0, 1, barkTex0, barkTex1);
+    double bake_floor_ms = bake_atlas(psoBakeFloor, kFloorAtlasSize, 3.60f, 1, 2, 3, flrTex0, flrTex1);
+    double bake_leaf_ms = bake_atlas(psoBakeLeaf, kLeafAtlasSize, 1.00f, 2, 4, 5, leafTex0, leafTex1);
+    double bake_prop_mats_ms = bake_prop_mat(0u, pBarkT0, pBarkT1) + bake_prop_mat(1u, pGranT0, pGranT1) + bake_prop_mat(2u, pMossT0, pMossT1);
 
-    // 2. Build procedural 3D tree/shrub meshes + 260+ forest instances
+    // 2. Build procedural 3D tree meshes (286 canopy trees) + Biome Onda 3C understory (grass + 8 prop species + loose leaves)
     ForestMeshLibrary meshes = build_forest_mesh_library(seed);
     std::vector<TreeInstance> all_trees = generate_forest_instances(seed);
+    ForestUnderstoryData ud = build_forest_understory(all_trees, seed);
 
-    id<MTLBuffer> trunkVBuf = [dev newBufferWithBytes:meshes.trunk.verts.data()   length:meshes.trunk.verts.size() * sizeof(ForestVertex)  options:MTLResourceStorageModeShared];
-    id<MTLBuffer> trunkIBuf = [dev newBufferWithBytes:meshes.trunk.indices.data() length:meshes.trunk.indices.size() * sizeof(uint32_t)    options:MTLResourceStorageModeShared];
-    id<MTLBuffer> canVBuf   = [dev newBufferWithBytes:meshes.canopy.verts.data()  length:meshes.canopy.verts.size() * sizeof(ForestVertex) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> canIBuf   = [dev newBufferWithBytes:meshes.canopy.indices.data() length:meshes.canopy.indices.size() * sizeof(uint32_t)  options:MTLResourceStorageModeShared];
-    id<MTLBuffer> instBuf   = [dev newBufferWithLength:sizeof(TreeInstance) * kMaxTrees * 2 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> trunkVBuf  = [dev newBufferWithBytes:meshes.trunk.verts.data()    length:meshes.trunk.verts.size() * sizeof(ForestVertex)    options:MTLResourceStorageModeShared];
+    id<MTLBuffer> trunkIBuf  = [dev newBufferWithBytes:meshes.trunk.indices.data()  length:meshes.trunk.indices.size() * sizeof(uint32_t)      options:MTLResourceStorageModeShared];
+    id<MTLBuffer> canVBuf    = [dev newBufferWithBytes:meshes.canopy.verts.data()   length:meshes.canopy.verts.size() * sizeof(ForestVertex)   options:MTLResourceStorageModeShared];
+    id<MTLBuffer> canIBuf    = [dev newBufferWithBytes:meshes.canopy.indices.data() length:meshes.canopy.indices.size() * sizeof(uint32_t)     options:MTLResourceStorageModeShared];
+    id<MTLBuffer> instBuf    = [dev newBufferWithLength:sizeof(TreeInstance) * kMaxTrees * 2 options:MTLResourceStorageModeShared];
     id<MTLBuffer> shdInstBuf = [dev newBufferWithLength:sizeof(TreeInstance) * kMaxTrees * 2 options:MTLResourceStorageModeShared];
 
-    struct BucketSpan { uint32_t offset, count; };
-    BucketSpan visSpans[kNumBuckets] = {}, shdSpans[kNumBuckets] = {};
+    id<MTLBuffer> propVBuf    = [dev newBufferWithBytes:ud.prop_meshes.vertices.data() length:ud.prop_meshes.vertices.size() * sizeof(PropVertex) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> propIBuf    = [dev newBufferWithBytes:ud.prop_meshes.indices.data()  length:ud.prop_meshes.indices.size() * sizeof(uint32_t)    options:MTLResourceStorageModeShared];
+    id<MTLBuffer> propInstBuf = [dev newBufferWithLength:sizeof(ForestPropInstance) * kMaxPropsTotal options:MTLResourceStorageModeShared];
+    id<MTLBuffer> propShdBuf  = [dev newBufferWithLength:sizeof(ForestPropInstance) * kMaxPropsTotal options:MTLResourceStorageModeShared];
+    id<MTLBuffer> exclBuf     = [dev newBufferWithBytes:ud.exclusions.data()   length:ud.exclusions.size() * sizeof(simd::float4)       options:MTLResourceStorageModeShared];
+    id<MTLBuffer> grassBuf    = [dev newBufferWithLength:sizeof(ForestGrassBlade) * kMaxGrassPerTier * kGrassNumTiers options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> grassArgBuf = [dev newBufferWithLength:sizeof(GrassIndirectArgs) * kGrassNumTiers options:MTLResourceStorageModeShared];
+    id<MTLBuffer> looseLeafBuf = [dev newBufferWithBytes:ud.loose_leaves.data() length:ud.loose_leaves.size() * sizeof(ForestLooseLeaf) options:MTLResourceStorageModeShared];
+
+    TreeBucketSpan visSpans[kNumBuckets] = {}, shdSpans[kNumBuckets] = {};
+    PropBucketSpan propVisSpans[kNumPropBuckets] = {}, propShdSpans[kNumPropBuckets] = {};
     uint32_t last_vis_trees = 0, last_lod0 = 0, last_lod1 = 0, last_lod2 = 0;
-    uint32_t last_trunk_tris = 0, last_canopy_tris = 0, last_draw_calls = 0;
+    uint32_t last_trunk_tris = 0, last_canopy_tris = 0, last_tree_dc = 0;
+    uint32_t last_vis_props = 0, last_prop_tris = 0, last_prop_dc = 0;
 
-    auto cull_and_bucket = [&](simd::float3 eye, const simd::float4x4& vp, bool for_shadow,
-                               id<MTLBuffer> dstBuf, BucketSpan* spans) {
-        Frustum fr = extract_frustum(vp);
-        std::vector<TreeInstance> buckets[kNumBuckets];
-        uint32_t vis_cnt = 0, l0 = 0, l1 = 0, l2 = 0;
-        for (const TreeInstance& src : all_trees) {
-            simd::float3 p = simd::make_float3(src.pos_scale.x, src.pos_scale.y, src.pos_scale.z);
-            float h = src.meta.x, cr = src.meta.y;
-            simd::float3 ctr = p + simd::make_float3(0.0f, h * 0.48f, 0.0f);
-            float bound_r = std::max(h * 0.58f, cr * 1.15f);
-            if (!for_shadow && !sphere_in_frustum(fr, ctr, bound_r)) continue;
-            float dist = simd::length(p - eye);
-            if (for_shadow && dist > 58.0f) continue;
-
-            uint32_t sp = (uint32_t)(src.yaw_lean_seed_sp.w + 0.5f);
-            // Smooth dithered LOD bands pushed past hero midground: LOD0 [0..38m], LOD1 [35..68m], LOD2 [64m+]
-            if (dist < 38.0f) {
-                TreeInstance ti = src;
-                ti.tint_lod.w = (dist > 35.0f) ? (1.0f - (dist - 35.0f) / 3.0f) : 1.0f;
-                buckets[sp * kNumLods + 0].push_back(ti);
-                ++l0;
-            }
-            if (dist >= 35.0f && dist < 68.0f) {
-                TreeInstance ti = src;
-                if (dist < 38.0f)      ti.tint_lod.w = -((dist - 35.0f) / 3.0f);
-                else if (dist > 64.0f) ti.tint_lod.w = (1.0f - (dist - 64.0f) / 4.0f);
-                else                   ti.tint_lod.w = 1.0f;
-                buckets[sp * kNumLods + 1].push_back(ti);
-                if (dist >= 38.0f) ++l1;
-            }
-            if (dist >= 64.0f) {
-                TreeInstance ti = src;
-                ti.tint_lod.w = (dist < 68.0f) ? -((dist - 64.0f) / 4.0f) : 1.0f;
-                buckets[sp * kNumLods + 2].push_back(ti);
-                if (dist >= 68.0f) ++l2;
-            }
-            ++vis_cnt;
-        }
-        auto* dst = (TreeInstance*)dstBuf.contents;
-        uint32_t cursor = 0, t_tris = 0, c_tris = 0, d_calls = 0;
-        for (uint32_t b = 0; b < kNumBuckets; ++b) {
-            spans[b].offset = cursor;
-            spans[b].count  = (uint32_t)buckets[b].size();
-            for (const TreeInstance& ti : buckets[b]) dst[cursor++] = ti;
-            if (!for_shadow && spans[b].count > 0) {
-                t_tris += (meshes.trunk.slices[b].idx_count / 3u) * spans[b].count;
-                c_tris += (meshes.canopy.slices[b].idx_count / 3u) * spans[b].count;
-                d_calls += 2u; // 1 instanced trunk draw + 1 instanced canopy draw
-            }
-        }
-        if (!for_shadow) {
-            last_vis_trees = vis_cnt; last_lod0 = l0; last_lod1 = l1; last_lod2 = l2;
-            last_trunk_tris = t_tris; last_canopy_tris = c_tris; last_draw_calls = d_calls + 2u; // +ground +sky
-        }
-    };
-
-    auto make_uniforms = [&](simd::float3 eye, simd::float3 target, float fov, float wind_t, float fog_d, float shd_span,
-                             simd::float3 sun_dir_raw = simd::make_float3(0.46f, 0.54f, -0.70f)) {
-        simd::float3 r, u, f;
-        float aspect = (float)kWidth / (float)kHeight;
-        simd::float4x4 V = make_look_at(eye, target, simd::make_float3(0, 1, 0), r, u, f);
-        simd::float4x4 P = make_persp(fov, aspect, 0.12f, 260.0f);
-        simd::float4x4 VP = simd_mul(P, V);
-
-        simd::float3 sun_d = simd::normalize(sun_dir_raw);
-        simd::float3 shd_ctr = eye + f * (shd_span * 0.42f);
-        shd_ctr.y = forest_terrain_y(shd_ctr.x, shd_ctr.z) + 3.5f;
-        simd::float3 lr, lu, lf;
-        simd::float4x4 LV = make_look_at(shd_ctr + sun_d * 38.0f, shd_ctr, simd::make_float3(0, 1, 0), lr, lu, lf);
-        simd::float4x4 LP = make_ortho(-shd_span, shd_span, -shd_span, shd_span, 2.0f, 95.0f);
-
-        ForestUniforms fu = {};
-        fu.view_proj        = VP;
-        fu.light_view_proj  = simd_mul(LP, LV);
-        fu.camera_pos_exp   = simd::make_float4(eye.x, eye.y, eye.z, 2.22f);
-        fu.camera_fwd_time  = simd::make_float4(f.x, f.y, f.z, wind_t);
-        fu.light_dir_sun    = simd::make_float4(sun_d.x, sun_d.y, sun_d.z, 19.5f);
-        fu.light_col_amb    = simd::make_float4(1.00f, 0.78f, 0.44f, 0.76f);
-        fu.sky_right_aspect = simd::make_float4(r.x, r.y, r.z, aspect);
-        fu.sky_up_tanfov    = simd::make_float4(u.x, u.y, u.z, std::tan(fov * 0.5f * 3.14159265f / 180.0f));
-        fu.wind_fog_cfg     = simd::make_float4(0.85f, 0.52f, 1.0f, fog_d);
-        fu.terrain_cfg      = simd::make_float4(kForestSpanM, kForestSpanM * 0.5f, 3.60f, 1.85f);
-        for (int k = 0; k < 4; ++k) {
-            fu.hero_root_pos[k] = simd::make_float4(all_trees[k].pos_scale.x, all_trees[k].pos_scale.y,
-                                                    all_trees[k].pos_scale.z, 1.55f * all_trees[k].pos_scale.w);
-        }
-        return fu;
+    auto mkRP = [&](bool clearCol) {
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = colTex; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].loadAction = clearCol ? MTLLoadActionClear : MTLLoadActionLoad;
+        if (clearCol) rp.colorAttachments[0].clearColor = MTLClearColorMake(0.12, 0.16, 0.14, 1.0);
+        rp.depthAttachment.texture = depTex; rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.loadAction = clearCol ? MTLLoadActionClear : MTLLoadActionLoad;
+        if (clearCol) rp.depthAttachment.clearDepth = 1.0;
+        return rp;
     };
 
     auto run_shadow = [&](const ForestUniforms& u) -> double {
@@ -245,29 +198,25 @@ int main(int argc, const char** argv) {
         rp.depthAttachment.storeAction = MTLStoreActionStore; rp.depthAttachment.clearDepth = 1.0;
         id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
         [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
-
-        [re setRenderPipelineState:psoTrunkShd];
-        [re setVertexBytes:&u length:sizeof(u) atIndex:3];
-        [re setVertexBuffer:trunkVBuf offset:0 atIndex:4];
+        [re setRenderPipelineState:psoTrunkShd]; [re setVertexBytes:&u length:sizeof(u) atIndex:3]; [re setVertexBuffer:trunkVBuf offset:0 atIndex:4];
         for (uint32_t b = 0; b < kNumBuckets; ++b) {
             if (shdSpans[b].count == 0 || meshes.trunk.slices[b].idx_count == 0) continue;
             [re setVertexBuffer:shdInstBuf offset:shdSpans[b].offset * sizeof(TreeInstance) atIndex:5];
-            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:meshes.trunk.slices[b].idx_count
-                            indexType:MTLIndexTypeUInt32 indexBuffer:trunkIBuf
-                    indexBufferOffset:meshes.trunk.slices[b].idx_offset * sizeof(uint32_t)
-                        instanceCount:shdSpans[b].count];
+            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:meshes.trunk.slices[b].idx_count indexType:MTLIndexTypeUInt32 indexBuffer:trunkIBuf indexBufferOffset:meshes.trunk.slices[b].idx_offset * sizeof(uint32_t) instanceCount:shdSpans[b].count];
         }
-        [re setRenderPipelineState:psoCanShd];
-        [re setVertexBytes:&u length:sizeof(u) atIndex:6];
-        [re setVertexBuffer:canVBuf offset:0 atIndex:7];
+        [re setRenderPipelineState:psoCanShd]; [re setVertexBytes:&u length:sizeof(u) atIndex:6]; [re setVertexBuffer:canVBuf offset:0 atIndex:7];
         [re setFragmentTexture:leafTex0 atIndex:3]; [re setFragmentSamplerState:clampSamp atIndex:2];
         for (uint32_t b = 0; b < kNumBuckets; ++b) {
             if (shdSpans[b].count == 0 || meshes.canopy.slices[b].idx_count == 0) continue;
             [re setVertexBuffer:shdInstBuf offset:shdSpans[b].offset * sizeof(TreeInstance) atIndex:8];
-            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:meshes.canopy.slices[b].idx_count
-                            indexType:MTLIndexTypeUInt32 indexBuffer:canIBuf
-                    indexBufferOffset:meshes.canopy.slices[b].idx_offset * sizeof(uint32_t)
-                        instanceCount:shdSpans[b].count];
+            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:meshes.canopy.slices[b].idx_count indexType:MTLIndexTypeUInt32 indexBuffer:canIBuf indexBufferOffset:meshes.canopy.slices[b].idx_offset * sizeof(uint32_t) instanceCount:shdSpans[b].count];
+        }
+        [re setRenderPipelineState:psoPropShd]; [re setVertexBytes:&u length:sizeof(u) atIndex:12]; [re setVertexBuffer:propVBuf offset:0 atIndex:13];
+        for (uint32_t b = 0; b < kNumPropBuckets; ++b) {
+            if (propShdSpans[b].count == 0 || ud.prop_meshes.ranges[b].indexCount == 0) continue;
+            const auto& rng = ud.prop_meshes.ranges[b];
+            [re setVertexBuffer:propShdBuf offset:propShdSpans[b].offset * sizeof(ForestPropInstance) atIndex:14];
+            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:rng.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:propIBuf indexBufferOffset:rng.indexStart * sizeof(uint32_t) instanceCount:propShdSpans[b].count baseVertex:rng.baseVertex baseInstance:0];
         }
         [re endEncoding]; [cb commit]; [cb waitUntilCompleted];
         return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
@@ -275,19 +224,11 @@ int main(int argc, const char** argv) {
 
     auto run_ground_sky = [&](const ForestUniforms& u) -> double {
         id<MTLCommandBuffer> cb = [q commandBuffer];
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = colTex; rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore; rp.colorAttachments[0].clearColor = MTLClearColorMake(0.12, 0.16, 0.14, 1.0);
-        rp.depthAttachment.texture = depTex; rp.depthAttachment.loadAction = MTLLoadActionClear;
-        rp.depthAttachment.storeAction = MTLStoreActionStore; rp.depthAttachment.clearDepth = 1.0;
-        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
+        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:mkRP(true)];
         [re setRenderPipelineState:psoSky]; [re setDepthStencilState:dsOff]; [re setCullMode:MTLCullModeNone];
-        [re setFragmentBytes:&u length:sizeof(u) atIndex:0];
-        [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-
+        [re setFragmentBytes:&u length:sizeof(u) atIndex:0]; [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [re setRenderPipelineState:psoGround]; [re setDepthStencilState:dsOn];
-        [re setVertexBytes:&u length:sizeof(u) atIndex:1];
-        [re setFragmentBytes:&u length:sizeof(u) atIndex:2];
+        [re setVertexBytes:&u length:sizeof(u) atIndex:1]; [re setFragmentBytes:&u length:sizeof(u) atIndex:2];
         [re setFragmentTexture:flrTex0 atIndex:0]; [re setFragmentTexture:flrTex1 atIndex:1]; [re setFragmentTexture:shdTex atIndex:2];
         [re setFragmentSamplerState:anisoSamp atIndex:0]; [re setFragmentSamplerState:shdSamp atIndex:1];
         [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:kGroundGridRes * kGroundGridRes * 6];
@@ -295,12 +236,77 @@ int main(int argc, const char** argv) {
         return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
     };
 
+    auto run_grass = [&](const ForestUniforms& u) -> double {
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        Frustum fr = extract_frustum(u.view_proj);
+        simd::float3 eye = simd::make_float3(u.camera_pos_exp.x, u.camera_pos_exp.y, u.camera_pos_exp.z);
+        simd::float3 fwd = simd::make_float3(u.camera_fwd_time.x, u.camera_fwd_time.y, u.camera_fwd_time.z);
+
+        id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+        [ce setComputePipelineState:psoGrassClr]; [ce setBuffer:grassArgBuf offset:0 atIndex:2];
+        [ce dispatchThreads:MTLSizeMake(2, 1, 1) threadsPerThreadgroup:MTLSizeMake(2, 1, 1)];
+        [ce setComputePipelineState:psoGrassScat];
+        [ce setBytes:&u length:sizeof(u) atIndex:3];
+        [ce setBuffer:exclBuf offset:0 atIndex:5]; [ce setBuffer:grassBuf offset:0 atIndex:6]; [ce setBuffer:grassArgBuf offset:0 atIndex:7];
+        const float cells[2] = { 0.088f, 0.25f }, dmin[2] = { 0.35f, 13.5f }, dmax[2] = { 14.5f, 38.0f };
+        const uint32_t gdim[2] = { 208u, 192u };
+        for (uint32_t t = 0; t < kGrassNumTiers; ++t) {
+            float half_s = 0.5f * (float)gdim[t] * cells[t];
+            float cx = eye.x + fwd.x * (half_s * 0.72f), cz = eye.z + fwd.z * (half_s * 0.72f);
+            GrassScatterParams sp = {};
+            sp.base_cell_dims = simd::make_int4((int)std::floor((cx - half_s) / cells[t]), (int)std::floor((cz - half_s) / cells[t]), (int)gdim[t], (int)gdim[t]);
+            sp.cell_dist_tier = simd::make_float4(cells[t], dmin[t], dmax[t], (float)t);
+            sp.cfg_excl_seed  = simd::make_uint4(kMaxGrassPerTier, (uint32_t)ud.exclusions.size(), seed, 0u);
+            for (int p = 0; p < 6; ++p) sp.frustum_planes[p] = fr.planes[p];
+            [ce setBytes:&sp length:sizeof(sp) atIndex:4];
+            [ce dispatchThreads:MTLSizeMake(gdim[t], gdim[t], 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
+        [ce endEncoding];
+
+        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:mkRP(false)];
+        [re setRenderPipelineState:psoGrass]; [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
+        [re setVertexBytes:&u length:sizeof(u) atIndex:8]; [re setVertexBuffer:grassBuf offset:0 atIndex:10];
+        [re setFragmentBytes:&u length:sizeof(u) atIndex:11];
+        [re setFragmentTexture:shdTex atIndex:0]; [re setFragmentSamplerState:shdSamp atIndex:0];
+        for (uint32_t t = 0; t < kGrassNumTiers; ++t) {
+            simd::uint4 tcfg = simd::make_uint4(t, kMaxGrassPerTier, 0u, 0u);
+            [re setVertexBytes:&tcfg length:sizeof(tcfg) atIndex:9];
+            [re drawPrimitives:MTLPrimitiveTypeTriangleStrip indirectBuffer:grassArgBuf indirectBufferOffset:t * sizeof(GrassIndirectArgs)];
+        }
+        [re endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    };
+
+    auto run_props_and_leaves = [&](const ForestUniforms& u) -> double {
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:mkRP(false)];
+        [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
+        [re setRenderPipelineState:psoProp];
+        [re setVertexBytes:&u length:sizeof(u) atIndex:15]; [re setVertexBuffer:propVBuf offset:0 atIndex:16];
+        [re setFragmentBytes:&u length:sizeof(u) atIndex:18];
+        [re setFragmentTexture:shdTex atIndex:1]; [re setFragmentSamplerState:shdSamp atIndex:1];
+        [re setFragmentTexture:pBarkT0 atIndex:2]; [re setFragmentTexture:pBarkT1 atIndex:3];
+        [re setFragmentTexture:pGranT0 atIndex:4]; [re setFragmentTexture:pGranT1 atIndex:5];
+        [re setFragmentTexture:pMossT0 atIndex:6]; [re setFragmentTexture:pMossT1 atIndex:7];
+        [re setFragmentSamplerState:anisoSamp atIndex:2];
+        for (uint32_t b = 0; b < kNumPropBuckets; ++b) {
+            if (propVisSpans[b].count == 0 || ud.prop_meshes.ranges[b].indexCount == 0) continue;
+            const auto& rng = ud.prop_meshes.ranges[b];
+            [re setVertexBuffer:propInstBuf offset:propVisSpans[b].offset * sizeof(ForestPropInstance) atIndex:17];
+            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:rng.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:propIBuf indexBufferOffset:rng.indexStart * sizeof(uint32_t) instanceCount:propVisSpans[b].count baseVertex:rng.baseVertex baseInstance:0];
+        }
+        [re setRenderPipelineState:psoLooseLeaf];
+        [re setVertexBytes:&u length:sizeof(u) atIndex:19]; [re setVertexBuffer:looseLeafBuf offset:0 atIndex:20];
+        [re setFragmentBytes:&u length:sizeof(u) atIndex:21];
+        [re setFragmentTexture:shdTex atIndex:8]; [re setFragmentSamplerState:shdSamp atIndex:3];
+        [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:18 instanceCount:ud.loose_leaves.size()];
+        [re endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    };
+
     auto run_trunks = [&](const ForestUniforms& u) -> double {
         id<MTLCommandBuffer> cb = [q commandBuffer];
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = colTex; rp.colorAttachments[0].loadAction = MTLLoadActionLoad; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        rp.depthAttachment.texture = depTex; rp.depthAttachment.loadAction = MTLLoadActionLoad; rp.depthAttachment.storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
+        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:mkRP(false)];
         [re setRenderPipelineState:psoTrunk]; [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
         [re setVertexBytes:&u length:sizeof(u) atIndex:9]; [re setVertexBuffer:trunkVBuf offset:0 atIndex:10];
         [re setFragmentBytes:&u length:sizeof(u) atIndex:12];
@@ -309,10 +315,7 @@ int main(int argc, const char** argv) {
         for (uint32_t b = 0; b < kNumBuckets; ++b) {
             if (visSpans[b].count == 0 || meshes.trunk.slices[b].idx_count == 0) continue;
             [re setVertexBuffer:instBuf offset:visSpans[b].offset * sizeof(TreeInstance) atIndex:11];
-            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:meshes.trunk.slices[b].idx_count
-                            indexType:MTLIndexTypeUInt32 indexBuffer:trunkIBuf
-                    indexBufferOffset:meshes.trunk.slices[b].idx_offset * sizeof(uint32_t)
-                        instanceCount:visSpans[b].count];
+            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:meshes.trunk.slices[b].idx_count indexType:MTLIndexTypeUInt32 indexBuffer:trunkIBuf indexBufferOffset:meshes.trunk.slices[b].idx_offset * sizeof(uint32_t) instanceCount:visSpans[b].count];
         }
         [re endEncoding]; [cb commit]; [cb waitUntilCompleted];
         return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
@@ -320,10 +323,7 @@ int main(int argc, const char** argv) {
 
     auto run_canopy = [&](const ForestUniforms& u) -> double {
         id<MTLCommandBuffer> cb = [q commandBuffer];
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = colTex; rp.colorAttachments[0].loadAction = MTLLoadActionLoad; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        rp.depthAttachment.texture = depTex; rp.depthAttachment.loadAction = MTLLoadActionLoad; rp.depthAttachment.storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
+        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:mkRP(false)];
         [re setRenderPipelineState:psoCanopy]; [re setDepthStencilState:dsOn]; [re setCullMode:MTLCullModeNone];
         [re setVertexBytes:&u length:sizeof(u) atIndex:9]; [re setVertexBuffer:canVBuf offset:0 atIndex:10];
         [re setFragmentBytes:&u length:sizeof(u) atIndex:13];
@@ -332,13 +332,23 @@ int main(int argc, const char** argv) {
         for (uint32_t b = 0; b < kNumBuckets; ++b) {
             if (visSpans[b].count == 0 || meshes.canopy.slices[b].idx_count == 0) continue;
             [re setVertexBuffer:instBuf offset:visSpans[b].offset * sizeof(TreeInstance) atIndex:11];
-            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:meshes.canopy.slices[b].idx_count
-                            indexType:MTLIndexTypeUInt32 indexBuffer:canIBuf
-                    indexBufferOffset:meshes.canopy.slices[b].idx_offset * sizeof(uint32_t)
-                        instanceCount:visSpans[b].count];
+            [re drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:meshes.canopy.slices[b].idx_count indexType:MTLIndexTypeUInt32 indexBuffer:canIBuf indexBufferOffset:meshes.canopy.slices[b].idx_offset * sizeof(uint32_t) instanceCount:visSpans[b].count];
         }
         [re endEncoding]; [cb commit]; [cb waitUntilCompleted];
         return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    };
+
+    auto prepare_view = [&](simd::float3 eye, const simd::float4x4& vp) {
+        uint32_t d1 = 0, d2 = 0, d3 = 0, d4 = 0, d5 = 0, d6 = 0, d7 = 0;
+        cull_and_bucket_trees(all_trees, meshes.trunk.slices, meshes.canopy.slices, eye, vp, false, (TreeInstance*)instBuf.contents, visSpans,
+                              last_vis_trees, last_lod0, last_lod1, last_lod2, last_trunk_tris, last_canopy_tris, last_tree_dc);
+        cull_and_bucket_trees(all_trees, meshes.trunk.slices, meshes.canopy.slices, eye, vp, true, (TreeInstance*)shdInstBuf.contents, shdSpans,
+                              d1, d2, d3, d4, d5, d6, d7);
+        cull_and_bucket_props(ud, eye, vp, false, (ForestPropInstance*)propInstBuf.contents, propVisSpans, last_vis_props, last_prop_tris, last_prop_dc);
+        cull_and_bucket_props(ud, eye, vp, true,  (ForestPropInstance*)propShdBuf.contents, propShdSpans, d1, d2, d3);
+    };
+    auto render_frame = [&](const ForestUniforms& u) {
+        run_shadow(u); run_ground_sky(u); run_grass(u); run_props_and_leaves(u); run_trunks(u); run_canopy(u);
     };
 
     std::vector<uint8_t> rgba((size_t)kWidth * kHeight * 4), rgba_t0((size_t)kWidth * kHeight * 4);
@@ -347,28 +357,29 @@ int main(int argc, const char** argv) {
         if (!png_name.empty()) save_rgba_png(outDir + "/" + png_name, dst.data(), kWidth, kHeight);
     };
 
-    // Shot 1: Forest Interior (eye-level inside closed forest looking down sunlit mossy glade)
+    // Shot 1: Unified Forest Interior (backlit golden-hour glade + GPU grass + 8 prop species + loose leaves + 286 trees)
     float y_int = forest_terrain_y(0.35f, 2.2f);
-    ForestUniforms u_int = make_uniforms(simd::make_float3(0.35f, y_int + 1.65f, 2.20f),
-                                         simd::make_float3(-0.20f, y_int + 2.25f, -18.0f), 44.0f, 0.0f, 0.0085f, 26.0f,
-                                         simd::make_float3(0.32f, 0.70f, -0.64f));
-    cull_and_bucket(simd::make_float3(0.35f, y_int + 1.68f, 2.20f), u_int.view_proj, false, instBuf, visSpans);
-    cull_and_bucket(simd::make_float3(0.35f, y_int + 1.68f, 2.20f), u_int.view_proj, true,  shdInstBuf, shdSpans);
-    run_shadow(u_int); run_ground_sky(u_int); run_trunks(u_int); run_canopy(u_int);
+    simd::float3 int_eye = simd::make_float3(0.35f, y_int + 1.65f, 2.20f);
+    ForestUniforms u_int = make_forest_uniforms(all_trees, int_eye, simd::make_float3(-0.20f, y_int + 2.20f, -18.0f), 44.0f, 0.0f, 0.0085f, 26.0f, simd::make_float3(0.48f, 0.58f, -0.66f), 27.5f, 2.52f);
+    prepare_view(int_eye, u_int.view_proj);
+    render_frame(u_int);
     readback_and_save("forest_interior.png", rgba_t0);
 
-    // GPU Wind Validation: re-render at t = 1.2s and compute frame diff + exact root_lock == 0.0 vs crown sway
+    // Readback exact GPU-scattered visible grass blades from indirect args
+    auto* gargs = (const GrassIndirectArgs*)grassArgBuf.contents;
+    uint32_t vis_grass_t0 = std::min(gargs[0].instanceCount, kMaxGrassPerTier);
+    uint32_t vis_grass_t1 = std::min(gargs[1].instanceCount, kMaxGrassPerTier);
+    uint32_t vis_grass_total = vis_grass_t0 + vis_grass_t1;
+    uint32_t vis_grass_tris  = vis_grass_t0 * 5u + vis_grass_t1 * 3u;
+
+    // GPU Wind Validation at t=1.2s + exact root_lock == 0.0 proof
     u_int.camera_fwd_time.w = 1.2f;
-    run_shadow(u_int); run_ground_sky(u_int); run_trunks(u_int); run_canopy(u_int);
-    readback_and_save("", rgba);
+    render_frame(u_int); readback_and_save("", rgba);
     uint64_t diff_px = 0;
-    for (size_t i = 0; i < rgba.size(); i += 4) {
-        int dr = std::abs((int)rgba[i] - (int)rgba_t0[i]) + std::abs((int)rgba[i+1] - (int)rgba_t0[i+1]) + std::abs((int)rgba[i+2] - (int)rgba_t0[i+2]);
-        if (dr > 12) ++diff_px;
-    }
+    for (size_t i = 0; i < rgba.size(); i += 4)
+        if (std::abs((int)rgba[i] - (int)rgba_t0[i]) + std::abs((int)rgba[i+1] - (int)rgba_t0[i+1]) + std::abs((int)rgba[i+2] - (int)rgba_t0[i+2]) > 12) ++diff_px;
     float wind_diff_pct = 100.0f * (float)diff_px / (float)(kWidth * kHeight);
 
-    // Verify exact root_lock == 0.0 on trunk base vertex vs crown tip vertex at t=1.2s
     simd::float3 wp0 = simd::make_float3(all_trees[0].pos_scale.x, all_trees[0].pos_scale.y, all_trees[0].pos_scale.z);
     float s0 = all_trees[0].yaw_lean_seed_sp.z;
     float root_disp  = simd::length(eval_wind_cpu(simd::make_float3(0.4f, 0.1f, 0.0f), simd::make_float4(0.0f, 0.0f, 0.0f, 0.0f), wp0, s0, 1.2f)
@@ -376,52 +387,51 @@ int main(int argc, const char** argv) {
     float crown_disp = simd::length(eval_wind_cpu(simd::make_float3(1.2f, 10.5f, 0.8f), simd::make_float4(0.92f, 0.85f, 0.4f, 0.0f), wp0, s0, 1.2f)
                                   - eval_wind_cpu(simd::make_float3(1.2f, 10.5f, 0.8f), simd::make_float4(0.92f, 0.85f, 0.4f, 0.0f), wp0, s0, 0.0f));
 
-    // Benchmark 60 frames @ 100% 1080p on forest_interior (10 warmup + 60 timed)
-    for (int w = 0; w < 10; ++w) {
-        u_int.camera_fwd_time.w = 0.0167f * w;
-        run_shadow(u_int); run_ground_sky(u_int); run_trunks(u_int); run_canopy(u_int);
-    }
+    // Benchmark 60 frames @ 100% 1080p on unified forest_interior (10 warmup + 60 timed)
+    for (int w = 0; w < 10; ++w) { u_int.camera_fwd_time.w = 0.0167f * w; render_frame(u_int); }
     ForestMetrics fm = {};
     fm.gpu_name = dev.name.UTF8String;
-    fm.bake_bark_ms = bake_bark_ms; fm.bake_floor_ms = bake_floor_ms; fm.bake_leaf_ms = bake_leaf_ms;
+    fm.bake_bark_ms = bake_bark_ms; fm.bake_floor_ms = bake_floor_ms; fm.bake_leaf_ms = bake_leaf_ms; fm.bake_prop_mats_ms = bake_prop_mats_ms;
     fm.total_trees = (uint32_t)all_trees.size(); fm.visible_trees = last_vis_trees;
     fm.lod0_count = last_lod0; fm.lod1_count = last_lod1; fm.lod2_count = last_lod2;
+    fm.visible_grass_blades = vis_grass_total; fm.total_props = (uint32_t)ud.all_props.size();
+    fm.visible_props = last_vis_props; fm.loose_leaves_count = (uint32_t)ud.loose_leaves.size();
     fm.visible_trunk_tris = last_trunk_tris; fm.visible_canopy_tris = last_canopy_tris;
-    fm.instanced_draw_calls = last_draw_calls;
-    fm.vram_bark_bytes  = (uint64_t)kBarkAtlasSize * kBarkAtlasSize * (4 + 8) * 4 / 3;
-    fm.vram_floor_bytes = (uint64_t)kFloorAtlasSize * kFloorAtlasSize * (4 + 8) * 4 / 3;
-    fm.vram_leaf_bytes  = (uint64_t)kLeafAtlasSize * kLeafAtlasSize * (4 + 8) * 4 / 3;
-    fm.vram_mesh_bytes  = trunkVBuf.length + trunkIBuf.length + canVBuf.length + canIBuf.length + instBuf.length;
+    fm.visible_grass_tris = vis_grass_tris; fm.visible_props_tris = last_prop_tris;
+    fm.visible_leaves_tris = (uint32_t)ud.loose_leaves.size() * 6u;
+    fm.instanced_draw_calls = last_tree_dc + last_prop_dc + 5u; // +sky +ground +2grass +1loose_leaves
+    fm.vram_bark_bytes       = (uint64_t)kBarkAtlasSize * kBarkAtlasSize * 12 * 4 / 3;
+    fm.vram_floor_bytes      = (uint64_t)kFloorAtlasSize * kFloorAtlasSize * 12 * 4 / 3;
+    fm.vram_leaf_bytes       = (uint64_t)kLeafAtlasSize * kLeafAtlasSize * 12 * 4 / 3;
+    fm.vram_prop_mats_bytes  = (uint64_t)kPropMatSize * kPropMatSize * 8 * 3 * 4 / 3;
+    fm.vram_mesh_bytes       = trunkVBuf.length + trunkIBuf.length + canVBuf.length + canIBuf.length + instBuf.length;
+    fm.vram_understory_bytes = propVBuf.length + propIBuf.length + propInstBuf.length + grassBuf.length + looseLeafBuf.length + exclBuf.length;
     fm.wind_root_disp_m = root_disp; fm.wind_crown_disp_m = crown_disp; fm.wind_pixel_diff_pct = wind_diff_pct;
 
     for (int f = 0; f < 60; ++f) {
         u_int.camera_fwd_time.w = 0.25f + 0.0167f * (float)f;
-        double ms_s = run_shadow(u_int), ms_g = run_ground_sky(u_int), ms_t = run_trunks(u_int), ms_c = run_canopy(u_int);
-        fm.shadow_ms.push_back(ms_s); fm.ground_ms.push_back(ms_g);
-        fm.trunk_ms.push_back(ms_t);  fm.canopy_ms.push_back(ms_c);
-        fm.total_ms.push_back(ms_s + ms_g + ms_t + ms_c);
+        double ms_s = run_shadow(u_int), ms_g = run_ground_sky(u_int), ms_gr = run_grass(u_int);
+        double ms_p = run_props_and_leaves(u_int), ms_t = run_trunks(u_int), ms_c = run_canopy(u_int);
+        fm.shadow_ms.push_back(ms_s); fm.ground_ms.push_back(ms_g); fm.grass_ms.push_back(ms_gr);
+        fm.props_ms.push_back(ms_p);  fm.trunk_ms.push_back(ms_t);  fm.canopy_ms.push_back(ms_c);
+        fm.total_ms.push_back(ms_s + ms_g + ms_gr + ms_p + ms_t + ms_c);
     }
 
-    // Shot 2: Tight Closeup of Hero Oak #0 bark (F_v2 2048px) + fused buttress roots in leaf litter + ferns
+    // Shot 2: Tight Macro Closeup of Hero Oak #0 smooth root flare + mushrooms + mossy fallen log + ferns + clover + grass + loose leaves
     float y_hero = all_trees[0].pos_scale.y;
-    simd::float3 cu_eye = simd::make_float3(0.15f, y_hero + 1.18f, -2.00f);
-    simd::float3 cu_tgt = simd::make_float3(-2.38f, y_hero + 1.02f, -5.35f);
-    ForestUniforms u_cu = make_uniforms(cu_eye, cu_tgt, 40.0f, 0.45f, 0.0075f, 18.0f, simd::make_float3(0.38f, 0.62f, 0.68f));
-    u_cu.camera_pos_exp.w = 2.35f;
-    cull_and_bucket(cu_eye, u_cu.view_proj, false, instBuf, visSpans);
-    cull_and_bucket(cu_eye, u_cu.view_proj, true,  shdInstBuf, shdSpans);
-    run_shadow(u_cu); run_ground_sky(u_cu); run_trunks(u_cu); run_canopy(u_cu);
-    readback_and_save("forest_closeup.png", rgba);
+    simd::float3 cu_eye = simd::make_float3(0.55f, y_hero + 0.88f, -2.55f);
+    simd::float3 cu_tgt = simd::make_float3(-1.85f, y_hero + 0.54f, -5.35f);
+    ForestUniforms u_cu = make_forest_uniforms(all_trees, cu_eye, cu_tgt, 42.0f, 0.45f, 0.0070f, 18.0f, simd::make_float3(0.76f, 0.36f, 0.54f), 30.0f, 2.65f);
+    prepare_view(cu_eye, u_cu.view_proj);
+    render_frame(u_cu); readback_and_save("forest_closeup.png", rgba);
 
-    // Shot 3: Elevated 3/4 Overview filling 100% of frame with undulating closed canopy (oaks + conical pines)
-    float y_ov = forest_terrain_y(14.0f, 18.0f);
-    simd::float3 ov_eye = simd::make_float3(15.0f, y_ov + 27.5f, 19.0f);
-    simd::float3 ov_tgt = simd::make_float3(-2.0f, -1.5f, -20.0f);
-    ForestUniforms u_ov = make_uniforms(ov_eye, ov_tgt, 43.0f, 0.65f, 0.0058f, 48.0f);
-    cull_and_bucket(ov_eye, u_ov.view_proj, false, instBuf, visSpans);
-    cull_and_bucket(ov_eye, u_ov.view_proj, true,  shdInstBuf, shdSpans);
-    run_shadow(u_ov); run_ground_sky(u_ov); run_trunks(u_ov); run_canopy(u_ov);
-    readback_and_save("forest_overview.png", rgba);
+    // Shot 3: Elevated 3/4 Overview filling 100% of frame with undulating closed canopy (286 oaks + conical pines)
+    float y_ov = forest_terrain_y(11.5f, 13.5f);
+    simd::float3 ov_eye = simd::make_float3(11.5f, y_ov + 24.5f, 13.5f);
+    simd::float3 ov_tgt = simd::make_float3(-2.0f, -0.5f, -24.0f);
+    ForestUniforms u_ov = make_forest_uniforms(all_trees, ov_eye, ov_tgt, 42.0f, 0.65f, 0.0068f, 48.0f, simd::make_float3(0.62f, 0.46f, -0.64f), 28.0f, 2.55f);
+    prepare_view(ov_eye, u_ov.view_proj);
+    render_frame(u_ov); readback_and_save("forest_overview.png", rgba);
 
     write_forest_metrics_json(outDir + "/forest_metrics.json", fm);
 }

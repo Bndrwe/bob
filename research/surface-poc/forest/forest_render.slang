@@ -15,7 +15,7 @@ public struct ForestUniforms {
 public struct TreeInstance { public float4 pos_scale, yaw_lean_seed_sp, tint_lod, meta; };
 public struct ForestVertex { public float4 pos_u, norm_v, tang_ao, color0; };
 
-static float forest_terrain_y(float2 xz) {
+public float forest_terrain_y(float2 xz) {
     float h = 0.42f * sin(xz.x * 0.055f + 0.4f) * cos(xz.y * 0.052f - 0.3f)
             + 0.24f * sin(xz.x * 0.12f - xz.y * 0.09f + 1.1f)
             + 0.10f * cos(xz.x * 0.24f + xz.y * 0.21f);
@@ -24,22 +24,22 @@ static float forest_terrain_y(float2 xz) {
     return h * (1.0f - 0.35f * glade) - 0.18f * glade + 0.028f * max(-xz.y - 12.0f, 0.0f);
 }
 
-static float3 forest_terrain_normal(float2 xz) {
+public float3 forest_terrain_normal(float2 xz) {
     const float e = 0.12f;
     float hx = forest_terrain_y(xz + float2(e, 0.0f)) - forest_terrain_y(xz - float2(e, 0.0f));
     float hz = forest_terrain_y(xz + float2(0.0f, e)) - forest_terrain_y(xz - float2(0.0f, e));
     return normalize(float3(-hx, 2.0f * e, -hz));
 }
 
-static float fr_hash21(float2 p) {
+public float fr_hash21(float2 p) {
     p = frac(p * float2(123.34f, 456.21f)); p += dot(p, p + 45.32f); return frac(p.x * p.y);
 }
-static float fr_vnoise(float2 p) {
+public float fr_vnoise(float2 p) {
     float2 i = floor(p), f = frac(p); f = f * f * (3.0f - 2.0f * f);
     return lerp(lerp(fr_hash21(i), fr_hash21(i + float2(1, 0)), f.x),
                 lerp(fr_hash21(i + float2(0, 1)), fr_hash21(i + float2(1, 1)), f.x), f.y);
 }
-static float fr_ign(float2 sv_xy) {
+public float fr_ign(float2 sv_xy) {
     return frac(52.9829189f * frac(dot(sv_xy, float2(0.06711056f, 0.00583715f))));
 }
 
@@ -61,7 +61,7 @@ static float3x3 make_tree_rot(float yaw, float lean) {
     return float3x3(cy * cl, -cy * sl, sy, sl, cl, 0.0f, -sy * cl, sy * sl, cy);
 }
 
-static float sample_shadow_pcf(Texture2D<float> smap, SamplerState ssamp, float4 lclip, float bias, float2 sv_xy, float oob_vis) {
+public float sample_shadow_pcf(Texture2D<float> smap, SamplerState ssamp, float4 lclip, float bias, float2 sv_xy, float oob_vis) {
     float3 p = lclip.xyz / max(lclip.w, 1e-5f);
     float2 uv = float2(p.x * 0.5f + 0.5f, 0.5f - p.y * 0.5f);
     if (uv.x < 0.008f || uv.x > 0.992f || uv.y < 0.008f || uv.y > 0.992f || p.z <= 0.0f || p.z >= 1.0f) return oob_vis;
@@ -79,7 +79,7 @@ static float sample_shadow_pcf(Texture2D<float> smap, SamplerState ssamp, float4
 }
 
 // AgX filmic tonemapping (polynomial already outputs sRGB-encoded signal — NO double gamma!)
-static float3 agx_tonemap(float3 col, float exposure) {
+public float3 agx_tonemap(float3 col, float exposure) {
     float3 x = max(col * exposure, float3(0.0f));
     float3x3 inset = float3x3(0.84247906f, 0.07843360f, 0.07922375f,
                               0.04232824f, 0.87846864f, 0.07916613f,
@@ -99,7 +99,7 @@ static float3 agx_tonemap(float3 col, float exposure) {
 }
 
 // Cohesive height-aware exponential woodland mist (cool blue-green forest depth -> warm golden sun glow)
-static float3 apply_forest_atmosphere(float3 col, float3 wp, float3 eye, float3 sun_dir, float fog_d) {
+public float3 apply_forest_atmosphere(float3 col, float3 wp, float3 eye, float3 sun_dir, float fog_d) {
     float3 v = wp - eye;
     float dist = length(v);
     float3 vd = v / max(dist, 1e-4f);
@@ -108,11 +108,11 @@ static float3 apply_forest_atmosphere(float3 col, float3 wp, float3 eye, float3 
     float fog = 1.0f - exp(-d_eff * fog_d * (0.55f + 0.85f * height_fade));
     float sun_amt = pow(saturate(dot(vd, sun_dir)), 4.0f);
     float3 cool_mist = float3(0.055f, 0.095f, 0.120f);
-    float3 warm_glow = float3(0.45f, 0.34f, 0.16f);
-    return lerp(col, lerp(cool_mist, warm_glow, sun_amt * 0.72f), saturate(fog * 0.88f));
+    float3 warm_glow = float3(0.58f, 0.42f, 0.18f);
+    return lerp(col, lerp(cool_mist, warm_glow, sun_amt * 0.78f), saturate(fog * 0.88f));
 }
 
-static float3 eval_ggx_spec(float3 N, float3 V, float3 L, float rough, float3 sun_col) {
+public float3 eval_ggx_spec(float3 N, float3 V, float3 L, float rough, float3 sun_col) {
     float3 H = normalize(V + L);
     float NoH = saturate(dot(N, H)), NoV = max(dot(N, V), 1e-4f), NoL = saturate(dot(N, L)), VoH = saturate(dot(V, H));
     float a = max(rough * rough, 0.04f), a2 = a * a, d = NoH * NoH * (a2 - 1.0f) + 1.0f;
@@ -173,10 +173,10 @@ static void sample_floor_aperiodic(
     out float4 out0, out float4 out1
 ) {
     float2 p = xz / tile_m;
-    float2 warp = float2(fr_vnoise(p * 0.42f + float2(1.7f, 3.2f)), fr_vnoise(p * 0.42f + float2(8.3f, 2.1f))) - 0.5f;
-    float2 uv0 = p + warp * 0.62f;
-    float2 uv1 = float2(p.x * 0.67f - p.y * 0.74f, p.x * 0.74f + p.y * 0.67f) * 1.31f + float2(0.37f, 0.61f) - warp * 0.42f;
-    float blend = smoothstep(0.24f, 0.76f, fr_vnoise(p * 0.58f + float2(4.1f, 9.7f)));
+    float2 warp = float2(fr_vnoise(p * 0.37f + float2(1.7f, 3.2f)), fr_vnoise(p * 0.41f + float2(8.3f, 2.1f))) - 0.5f;
+    float2 uv0 = p + warp * 0.85f;
+    float2 uv1 = float2(p.x * 0.61f - p.y * 0.79f, p.x * 0.79f + p.y * 0.61f) * 1.43f + float2(0.37f, 0.61f) - warp * 0.58f;
+    float blend = smoothstep(0.20f, 0.80f, fr_vnoise(p * 0.53f + float2(4.1f, 9.7f)));
     out0 = lerp(t0.Sample(samp, uv0), t0.Sample(samp, uv1), blend);
     out1 = lerp(t1.Sample(samp, uv0), t1.Sample(samp, uv1), blend);
 }
@@ -309,7 +309,7 @@ public float4 fs_trunk(
     float2 buv = i.uv_ao_ly.xy + b_warp * 0.035f;
     float4 b0 = barkTex0.Sample(anisoSamp, buv), b1 = barkTex1.Sample(anisoSamp, buv);
     float macro_b = fr_vnoise(i.wp.xy * 1.4f + i.wp.z * 0.8f);
-    float3 alb = b0.rgb * lerp(0.84f, 1.20f, macro_b) * ((i.extra.y > 1.5f && i.extra.y < 2.5f) ? float3(1.14f, 0.90f, 0.72f) : lerp(float3(0.90f), float3(1.15f), i.extra.w));
+    float3 alb = b0.rgb * lerp(0.84f, 1.20f, macro_b) * ((i.extra.y > 1.5f && i.extra.y < 2.5f) ? float3(0.62f, 0.54f, 0.46f) : lerp(float3(0.90f), float3(1.15f), i.extra.w));
     float rough = clamp(b0.a, 0.80f, 0.96f), fiss_ao = 1.0f - b1.w * 0.48f;
 
     // Damp velvety moss creeping 0.35-0.85m up the root crevices & upward-facing buttress shelves
@@ -323,13 +323,13 @@ public float4 fs_trunk(
     float3 L = normalize(u.light_dir_sun.xyz), V = normalize(u.camera_pos_exp.xyz - i.wp);
     float shd = sample_shadow_pcf(shdTex, shdSamp, i.lclip, 0.0016f, i.pos.xy, 0.22f);
     float NoL = saturate(dot(N, L));
-    // Single-pass Contact AO (0.25..1.0 baked into i.uv_ao_ly.z + buttress crevice AO) — no double darkening!
-    float ao = saturate(i.uv_ao_ly.z * fiss_ao);
+    // Single-pass Contact AO with rich readable bark micro-detail in shadow crevices (no crushed black!)
+    float ao = max(saturate(i.uv_ao_ly.z * fiss_ao), 0.26f);
 
     float3 sun_col = u.light_col_amb.rgb * u.light_dir_sun.w;
-    float3 sky_amb = lerp(float3(0.095f, 0.110f, 0.088f), float3(0.185f, 0.245f, 0.305f), N.y * 0.5f + 0.5f) * u.light_col_amb.w;
-    float shd_eff = lerp(0.14f, 1.0f, shd);
-    float3 col = alb * (sun_col * NoL * shd_eff * (1.0f / 3.14159f) + sky_amb * ao) + eval_ggx_spec(N, V, L, rough, sun_col) * shd * 0.22f;
+    float3 sky_amb = lerp(float3(0.115f, 0.130f, 0.105f), float3(0.215f, 0.275f, 0.335f), N.y * 0.5f + 0.5f) * u.light_col_amb.w;
+    float shd_eff = lerp(0.18f, 1.0f, shd);
+    float3 col = alb * (sun_col * NoL * shd_eff * (1.0f / 3.14159f) + sky_amb * ao) + eval_ggx_spec(N, V, L, rough, sun_col) * shd * 0.18f;
     return float4(agx_tonemap(apply_forest_atmosphere(col, i.wp, u.camera_pos_exp.xyz, L, u.wind_fog_cfg.w), u.camera_pos_exp.w), 1.0f);
 }
 
@@ -353,9 +353,9 @@ public float4 fs_canopy(
     float2 tn = l1.xy * 0.95f;
     float3 N = normalize(T * tn.x + B * tn.y + N0 * sqrt(max(1.0f - dot(tn, tn), 0.12f)));
 
-    // Deep Inner Canopy AO (0.18..1.0) + natural per-cluster hue/value shift (dark olive interior -> warm tips)
+    // Deep Inner Canopy AO (0.18..1.0) + natural photographic olive/forest green (less chartreuse, richer shadow depth!)
     float ao = saturate(i.uv_ao_ly.z), cid = i.extra.x;
-    float3 alb = l0.rgb * i.tint_lod.rgb * lerp(float3(0.60f, 0.72f, 0.66f), float3(1.28f, 1.18f, 0.76f), saturate(cid * 0.50f + ao * 0.50f));
+    float3 alb = l0.rgb * i.tint_lod.rgb * lerp(float3(0.46f, 0.58f, 0.52f), float3(1.12f, 1.06f, 0.68f), saturate(cid * 0.45f + ao * 0.55f));
     float3 L = normalize(u.light_dir_sun.xyz), V = normalize(u.camera_pos_exp.xyz - i.wp);
     float shd = sample_shadow_pcf(shdTex, shdSamp, i.lclip, 0.0022f, i.pos.xy, 0.75f);
 
@@ -369,6 +369,6 @@ public float4 fs_canopy(
     float3 sky_amb = lerp(float3(0.028f, 0.052f, 0.036f), float3(0.115f, 0.185f, 0.235f), N.y * 0.5f + 0.5f) * u.light_col_amb.w;
     float3 diff = alb * (sun_col * NoL * shd * (0.22f + 0.78f * ao) * (1.0f / 3.14159f) + sky_amb * (0.18f + 0.82f * ao));
     float3 sss  = sss_col * sun_col * back_dot * sss_mask * (0.18f + 0.82f * shd);
-    float3 spec = eval_ggx_spec(N, V, L, clamp(l1.z, 0.38f, 0.55f), sun_col) * shd * ao * 0.42f;
+    float3 spec = eval_ggx_spec(N, V, L, clamp(l1.z, 0.50f, 0.68f), sun_col) * shd * ao * 0.14f;
     return float4(agx_tonemap(apply_forest_atmosphere(diff + sss + spec, i.wp, u.camera_pos_exp.xyz, L, u.wind_fog_cfg.w), u.camera_pos_exp.w), 1.0f);
 }

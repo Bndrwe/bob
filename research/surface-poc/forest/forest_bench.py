@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Bob Dense Closed-Canopy Forest AAA PoC — Slang Cross-API Compiler, Metal Host Runner,
-JPEG Exporter (<= 150 KB), and VPS Visual Gate CLI.
+"""Bob Unified Closed-Canopy Forest + Biome Onda 3C — Slang Cross-API Compiler,
+Metal Host Runner, JPEG Exporter (<= 150 KB), and VPS Visual Gate CLI.
 License: MIT / Apache-2.0. Zero external Python dependencies.
 """
 from __future__ import annotations
@@ -19,12 +19,14 @@ FOREST_DIR = Path(__file__).resolve().parent
 SURFACE_DIR = FOREST_DIR.parent
 ARENA_DIR = SURFACE_DIR / "arena"
 MAT_DIR = SURFACE_DIR / "materials"
+BIOME_DIR = SURFACE_DIR / "biome"
 CACHE_DIR = Path.home() / ".cache" / "bob-forest-bench"
 HOST_BIN = CACHE_DIR / "forest_host"
 HOST_HASH_FILE = CACHE_DIR / "forest_host.sha256"
 HOST_SRC = FOREST_DIR / "forest_host.mm"
 MATH_HDR = FOREST_DIR / "forest_math.hpp"
 MESH_HDR = FOREST_DIR / "forest_mesh.hpp"
+UNDER_HDR = FOREST_DIR / "forest_understory.hpp"
 
 
 def _slangc() -> str:
@@ -34,44 +36,58 @@ def _slangc() -> str:
 def compile_slang_and_metallibs(build_dir: Path, verify_cross_api: bool = True) -> dict[str, Any]:
     build_dir.mkdir(parents=True, exist_ok=True)
     sc = _slangc()
-    inc = ["-I", str(SURFACE_DIR), "-I", str(MAT_DIR), "-I", str(FOREST_DIR)]
-    mods = ["forest_bake", "forest_render"]
+    inc = ["-I", str(SURFACE_DIR), "-I", str(MAT_DIR), "-I", str(BIOME_DIR), "-I", str(FOREST_DIR)]
+    mods = [
+        ("forest_bake", FOREST_DIR / "forest_bake.slang"),
+        ("forest_render", FOREST_DIR / "forest_render.slang"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang"),
+        ("biome_props_shading", BIOME_DIR / "biome_props_shading.slang"),
+    ]
     libs: dict[str, Path] = {}
     cmds: list[list[str]] = []
 
-    for m in mods:
-        sl = FOREST_DIR / f"{m}.slang"
-        mt, air, lib = build_dir / f"{m}.metal", build_dir / f"{m}.air", build_dir / f"{m}.metallib"
-        libs[m] = lib
+    for name, sl in mods:
+        mt, air, lib = build_dir / f"{name}.metal", build_dir / f"{name}.air", build_dir / f"{name}.metallib"
+        libs[name] = lib
         cmds += [
             [sc, str(sl), *inc, "-target", "metal", "-o", str(mt)],
             ["xcrun", "-sdk", "macosx", "metal", "-O2", "-c", str(mt), "-o", str(air)],
             ["xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(lib)],
         ]
         if verify_cross_api:
-            cmds.append([sc, str(sl), *inc, "-target", "spirv", "-o", str(build_dir / f"{m}.spv")])
+            cmds.append([sc, str(sl), *inc, "-target", "spirv", "-o", str(build_dir / f"{name}.spv")])
 
     hlsl_entries = [
-        ("forest_bake", "cs_bake_bark_atlas", "compute"),
-        ("forest_bake", "cs_bake_floor_atlas", "compute"),
-        ("forest_bake", "cs_bake_leaf_atlas", "compute"),
-        ("forest_render", "vs_sky", "vertex"),
-        ("forest_render", "fs_sky", "fragment"),
-        ("forest_render", "vs_ground", "vertex"),
-        ("forest_render", "fs_ground", "fragment"),
-        ("forest_render", "vs_trunk_shadow", "vertex"),
-        ("forest_render", "vs_canopy_shadow", "vertex"),
-        ("forest_render", "fs_canopy_shadow", "fragment"),
-        ("forest_render", "vs_tree", "vertex"),
-        ("forest_render", "fs_trunk", "fragment"),
-        ("forest_render", "fs_canopy", "fragment"),
+        ("forest_bake", FOREST_DIR / "forest_bake.slang", "cs_bake_bark_atlas", "compute"),
+        ("forest_bake", FOREST_DIR / "forest_bake.slang", "cs_bake_floor_atlas", "compute"),
+        ("forest_bake", FOREST_DIR / "forest_bake.slang", "cs_bake_leaf_atlas", "compute"),
+        ("biome_props_shading", BIOME_DIR / "biome_props_shading.slang", "cs_bake_prop_materials", "compute"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "vs_sky", "vertex"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "fs_sky", "fragment"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "vs_ground", "vertex"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "fs_ground", "fragment"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "vs_trunk_shadow", "vertex"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "vs_canopy_shadow", "vertex"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "fs_canopy_shadow", "fragment"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "vs_tree", "vertex"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "fs_trunk", "fragment"),
+        ("forest_render", FOREST_DIR / "forest_render.slang", "fs_canopy", "fragment"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "cs_clear_grass_indirect", "compute"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "cs_scatter_forest_grass", "compute"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "vs_forest_grass", "vertex"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "fs_forest_grass", "fragment"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "vs_forest_prop_shadow", "vertex"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "vs_forest_prop", "vertex"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "fs_forest_prop", "fragment"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "vs_forest_loose_leaf", "vertex"),
+        ("forest_understory", FOREST_DIR / "forest_understory.slang", "fs_forest_loose_leaf", "fragment"),
     ]
     if verify_cross_api:
-        for m, entry, stage in hlsl_entries:
+        for name, sl, entry, stage in hlsl_entries:
             cmds.append([
-                sc, str(FOREST_DIR / f"{m}.slang"), *inc,
+                sc, str(sl), *inc,
                 "-target", "hlsl", "-entry", entry, "-stage", stage,
-                "-o", str(build_dir / f"{m}_{entry}.hlsl"),
+                "-o", str(build_dir / f"{name}_{entry}.hlsl"),
             ])
 
     for cmd in cmds:
@@ -82,6 +98,8 @@ def compile_slang_and_metallibs(build_dir: Path, verify_cross_api: bool = True) 
     return {
         "bake_lib": libs["forest_bake"],
         "render_lib": libs["forest_render"],
+        "understory_lib": libs["forest_understory"],
+        "propmat_lib": libs["biome_props_shading"],
         "cross_api_status": {
             "metal_msl": "OK (0 errors)",
             "vulkan_spirv": "OK (0 errors)" if verify_cross_api else "skipped",
@@ -93,7 +111,7 @@ def compile_slang_and_metallibs(build_dir: Path, verify_cross_api: bool = True) 
 def ensure_forest_host() -> bool:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     h = hashlib.sha256(HOST_SRC.read_bytes())
-    for hdr in (MATH_HDR, MESH_HDR, ARENA_DIR / "arena_image.hpp"):
+    for hdr in (MATH_HDR, MESH_HDR, UNDER_HDR, BIOME_DIR / "biome_props_mesh.hpp", BIOME_DIR / "biome_natural_mesh.hpp", ARENA_DIR / "arena_image.hpp"):
         if hdr.is_file():
             h.update(hdr.read_bytes())
     want = h.hexdigest()
@@ -102,7 +120,7 @@ def ensure_forest_host() -> bool:
     tmp = CACHE_DIR / f"forest_host.tmp.{os.getpid()}"
     cmd = [
         "clang++", "-std=c++23", "-ObjC++", "-O2", "-Wall", "-Wextra",
-        "-I", str(ARENA_DIR), "-I", str(FOREST_DIR), str(HOST_SRC),
+        "-I", str(ARENA_DIR), "-I", str(BIOME_DIR), "-I", str(FOREST_DIR), str(HOST_SRC),
         "-framework", "Metal", "-framework", "Foundation",
         "-framework", "CoreGraphics", "-framework", "ImageIO",
         "-framework", "UniformTypeIdentifiers",
@@ -164,8 +182,8 @@ def run_vps_judge(image_path: Path, prompt: str, domain: str = "material_pbr") -
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Bob Dense Closed-Canopy Forest AAA PoC Bench & Visual Gate")
-    ap.add_argument("--out", type=Path, default=Path("/tmp/bob-runs/forest-poc"))
+    ap = argparse.ArgumentParser(description="Bob Unified Forest + Biome Onda 3C Bench & Visual Gate")
+    ap.add_argument("--out", type=Path, default=Path("/tmp/bob-runs/forest-unified"))
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--skip-cross-api", action="store_true")
     ap.add_argument("--compile-only", action="store_true")
@@ -187,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
             str(HOST_BIN),
             "--bake-lib", str(shader_info["bake_lib"]),
             "--render-lib", str(shader_info["render_lib"]),
+            "--understory-lib", str(shader_info["understory_lib"]),
+            "--propmat-lib", str(shader_info["propmat_lib"]),
             "--out", str(args.out),
             "--seed", str(args.seed),
         ],
@@ -207,9 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     vps: dict[str, Any] = {}
     if args.run_vps:
         prompts = {
-            "forest_interior": "Photorealistic AAA dense closed-canopy temperate forest interior at eye level looking down a sunlit mossy leaf-litter glade with rich dappled sunlight shadows, foreground gnarled oak trunk with organic buttress roots buried in soil, 3D layered curved oak foliage canopy, conical pines, understory shrubs, and soft golden-afternoon aerial perspective",
-            "forest_closeup": "Photorealistic macro close-up of mature gnarled oak tree bark with deep vertical fissures and crisp micro-fibers, thick organic buttress roots blending smoothly into autumn leaf-litter forest floor with dark contact ambient occlusion, and backlit translucent 3D curved oak leaf clusters overhead",
-            "forest_overview": "Photorealistic elevated 3/4 aerial overview of a dense closed-canopy temperate forest with 260 varied spreading oak trees, true conical pines with single straight central trunks and tiered branch whorls, undulating leaf-litter terrain, sunlit dappled glade, and smooth depth aerial perspective",
+            "forest_interior": "Photorealistic AAA dense closed-canopy temperate forest interior at eye level looking down a sunlit mossy leaf-litter glade with dappled sunlight shadows, dense 3D woodland grass tufts, lanceolate ferns with dry fronds, V-clover patches, mossy fallen logs, granite boulders, scattered loose autumn leaves, gnarled oak buttress roots, conical pines with drooping lower boughs, and soft woodland aerial perspective",
+            "forest_closeup": "Photorealistic macro close-up of a mature gnarled oak tree trunk and smooth organic buttress roots nested seamlessly into forest floor soil with strong contact AO, clustered woodland mushrooms in root crevices and beside a mossy fallen log, lanceolate ferns with dry fronds, V-clover with silver chevron, dense woodland grass tufts, and scattered 3D fallen leaves",
+            "forest_overview": "Photorealistic elevated 3/4 aerial overview of a dense closed-canopy temperate forest with 286 varied spreading oak trees, true conical pines with single straight central trunks and organically drooping tiered branch whorls, undulating mossy leaf-litter glade with understory groundcover, and smooth woodland aerial perspective",
         }
         for name, prompt in prompts.items():
             vps[name] = run_vps_judge(Path(shots[name]["png"]), prompt, domain="material_pbr")
