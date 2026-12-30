@@ -260,6 +260,21 @@ floor = box(20,20,0.1,at=(0,0,-0.05))
         self.assertAlmostEqual(*gap, delta=0.03)
         self.assertLess(mean(g.points("leaves-jelly", 8 / 24)), mean(g.points("leaves-jelly", 0)) - 0.03)
 
+    def test_normals_where_only_the_shape_has_a_crease(self):
+        # Flat at rest and folded by 90 degrees in the shape: a point on the fold is one for both sides.
+        g, _ = self.glb("def _f(up=0) = mesh([(-1,0,up),(-1,1,up),(0,0,0),(0,1,0),(1,0,up),(1,1,up)],[[0,2,3],[0,3,1],[2,4,5],[2,5,3]])\n"
+                        "sheet = morph(_f, up=0)\n")
+        prim, = g.mesh("sheet")["primitives"]
+        ps, ns = (g.read(prim["attributes"][k]) for k in ("POSITION", "NORMAL"))
+        some = 0
+        for p, n, d in zip(ps, ns, g.read(prim["targets"][0]["NORMAL"])):
+            now = [a + b for a, b in zip(n, d)]
+            self.assertAlmostEqual(math.dist(now, (0, 0, 0)), 1, 5)
+            if abs(p[0]) < 1e-6:
+                some += 1
+                self.assertGreater(now[1], 0.9)
+        self.assertGreater(some, 0)
+
     def test_errors(self):
         for line, text in (
                 ("face = morph(_face)", "morph: takes a function"),
