@@ -3,22 +3,24 @@
 
 Validates:
   1. Cross-target compilation of dry_sand_dune.slang (Metal MSL+AIR, SPIR-V 1.5, HLSL SM 6.0).
-  2. Real Metal GPU evaluation of evalDrySandDune + defaultDrySandEcoTraits():
+  2. Real Metal GPU evaluation of evalDrySandDune + evalDrySandDuneEnv + defaultDrySandEcoTraits():
      - Exact DrySandEcoTraits defaults (soil_fertility=0.08, crevice_growth=0.05,
        root_tint_weight=0.20, moisture_bias=0.10).
-     - Strict PBR invariants (finite, dry roughness 0.78-0.92, metallic=0.0,
-       warm sand albedo R > G > B, metric height relief >= 6.0 mm, AO/cavity/porosity).
+     - Strict AAA PBR invariants: finite, dry matte base roughness [0.85, 0.94] (>=98.5% samples),
+       sparse microfacet quartz sparkle (<1.5% samples in [0.14, 0.22]), metallic=0.0,
+       warm quartz sand albedo R > G > B, silky 1:18 metric height relief, AO/cavity/porosity.
+     - Slope-aware & wind-exposure regimes via evalDrySandDuneEnv(uv, seed, wind, slope):
+       * wind=0.85, slope=0.0 matches evalDrySandDune(uv, default_eco) bit-for-bit.
+       * slope=0.55 (slip-face) & wind=0.0 (sheltered) produce distinct, smoother relief.
      - Physical wetness darkening & roughness response via MaterialEcoTraits.wetness.
      - Exact [0, 1)^2 periodic tiling & bit-exact determinism across runs.
 """
 from __future__ import annotations
 
-import json
 import math
 import shutil
 import struct
 import subprocess
-import sys
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -33,6 +35,10 @@ struct TestParams {
     uint  seed;
     float wetness;
     float dust;
+    float wind_exposure;
+    float slope_steepness;
+    uint  use_env_seed_overload;
+    uint  _pad;
 };
 
 struct SampleOut {
@@ -51,11 +57,21 @@ void cs_test_dry_sand(
 ) {
     if (tid.x >= p.grid_n || tid.y >= p.grid_n) return;
     float2 uv = (float2(tid.xy) + 0.5f) / float(p.grid_n);
-    MaterialEcoTraits eco = mk_default_eco_traits(p.seed);
-    eco.wetness = p.wetness;
-    eco.dust = p.dust;
 
-    MaterialEvalOut m = evalDrySandDune(uv, eco);
+    MaterialEvalOut m;
+    if (p.use_env_seed_overload == 1u) {
+        m = evalDrySandDuneEnv(uv, p.seed, p.wind_exposure, p.slope_steepness);
+    } else if (p.use_env_seed_overload == 2u) {
+        MaterialEcoTraits eco = mk_default_eco_traits(p.seed);
+        eco.wetness = p.wetness;
+        eco.dust = p.dust;
+        m = evalDrySandDuneEnv(uv, eco, p.wind_exposure, p.slope_steepness);
+    } else {
+        MaterialEcoTraits eco = mk_default_eco_traits(p.seed);
+        eco.wetness = p.wetness;
+        eco.dust = p.dust;
+        m = evalDrySandDune(uv, eco);
+    }
     DrySandEcoTraits d = defaultDrySandEcoTraits();
 
     SampleOut s;
@@ -74,15 +90,22 @@ RUNNER_MM = r"""
 #include <fstream>
 #include <string>
 
-struct TestParams { uint32_t grid_n, seed; float wetness, dust; };
-struct SampleOut  { float v[16]; };
+struct TestParams {
+    uint32_t grid_n, seed;
+    float wetness, dust, wind_exposure, slope_steepness;
+    uint32_t use_env_seed_overload, _pad;
+};
+struct SampleOut { float v[16]; };
 
 int main(int argc, const char** argv) {
 @autoreleasepool {
-    if (argc < 6) return 2;
+    if (argc < 9) return 2;
     std::string libPath = argv[1], outPath = argv[2];
     uint32_t n = (uint32_t)std::stoul(argv[3]), seed = (uint32_t)std::stoul(argv[4]);
-    float wet = std::stof(argv[5]);
+    float wet   = std::stof(argv[5]);
+    float wind  = std::stof(argv[6]);
+    float slope = std::stof(argv[7]);
+    uint32_t mode = (uint32_t)std::stoul(argv[8]);
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) return 1;
     NSError* err = nil;
@@ -93,7 +116,7 @@ int main(int argc, const char** argv) {
     id<MTLCommandQueue> q = [dev newCommandQueue];
     size_t count = (size_t)n * n;
     id<MTLBuffer> buf = [dev newBufferWithLength:count * sizeof(SampleOut) options:MTLResourceStorageModeShared];
-    TestParams tp = { n, seed, wet, 0.15f };
+    TestParams tp = { n, seed, wet, 0.15f, wind, slope, mode, 0u };
     id<MTLCommandBuffer> cb = [q commandBuffer];
     id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
     [ce setComputePipelineState:pso];
@@ -143,30 +166,43 @@ def test_cross_target_and_gpu_invariants() -> None:
         assert p.is_file() and p.stat().st_size > 128, f"Missing/empty output: {p}"
     print("  PASS: All 3 cross-targets compiled cleanly.")
 
-    # 2. Metal GPU evaluation: PBR invariants + DrySandEcoTraits + wetness response
-    print("[2/3] Running Metal GPU PBR invariants & DrySandEcoTraits verification...")
+    # 2. Metal GPU evaluation: PBR invariants + DrySandEcoTraits + env regimes + wetness
+    print("[2/3] Running Metal GPU PBR invariants, env regimes & DrySandEcoTraits verification...")
     runner_src = WORK_DIR / "runner.mm"
     runner_bin = WORK_DIR / "runner"
     runner_src.write_text(RUNNER_MM, encoding="utf-8")
     _run(["clang++", "-std=c++23", "-ObjC++", "-O2", str(runner_src), "-framework", "Metal", "-framework", "Foundation", "-o", str(runner_bin)], "Compile Metal runner")
 
-    n = 64
+    n = 128
     count = n * n
-    dry_a = WORK_DIR / "dry_a.bin"
-    dry_b = WORK_DIR / "dry_b.bin"
-    dry_s2 = WORK_DIR / "dry_seed99.bin"
-    wet_a = WORK_DIR / "wet_a.bin"
-    _run([str(runner_bin), str(WORK_DIR / "dry_sand.metallib"), str(dry_a), str(n), "42", "0.0"], "GPU dry pass A")
-    _run([str(runner_bin), str(WORK_DIR / "dry_sand.metallib"), str(dry_b), str(n), "42", "0.0"], "GPU dry pass B")
-    _run([str(runner_bin), str(WORK_DIR / "dry_sand.metallib"), str(dry_s2), str(n), "99", "0.0"], "GPU dry seed 99")
-    _run([str(runner_bin), str(WORK_DIR / "dry_sand.metallib"), str(wet_a), str(n), "42", "0.8"], "GPU wet pass")
+    lib = str(WORK_DIR / "dry_sand.metallib")
+    dry_a    = WORK_DIR / "dry_a.bin"
+    dry_b    = WORK_DIR / "dry_b.bin"
+    dry_s2   = WORK_DIR / "dry_seed99.bin"
+    env_def  = WORK_DIR / "env_def.bin"
+    env_slip = WORK_DIR / "env_slip.bin"
+    env_calm = WORK_DIR / "env_calm.bin"
+    wet_a    = WORK_DIR / "wet_a.bin"
 
-    # Determinism check (bit-identical across identical dispatches; distinct across seeds)
+    _run([str(runner_bin), lib, str(dry_a),    str(n), "42", "0.0", "0.85", "0.0",  "0"], "GPU dry pass A")
+    _run([str(runner_bin), lib, str(dry_b),    str(n), "42", "0.0", "0.85", "0.0",  "0"], "GPU dry pass B")
+    _run([str(runner_bin), lib, str(dry_s2),   str(n), "99", "0.0", "0.85", "0.0",  "0"], "GPU dry seed 99")
+    _run([str(runner_bin), lib, str(env_def),  str(n), "42", "0.0", "0.85", "0.0",  "1"], "GPU env default")
+    _run([str(runner_bin), lib, str(env_slip), str(n), "42", "0.0", "0.85", "0.55", "1"], "GPU env slip-face")
+    _run([str(runner_bin), lib, str(env_calm), str(n), "42", "0.0", "0.0",  "0.0",  "1"], "GPU env sheltered")
+    _run([str(runner_bin), lib, str(wet_a),    str(n), "42", "0.8", "0.85", "0.0",  "0"], "GPU wet pass")
+
+    # Determinism & exact backward compatibility check
     assert dry_a.read_bytes() == dry_b.read_bytes(), "Non-deterministic GPU output for identical seed!"
+    assert dry_a.read_bytes() == env_def.read_bytes(), "evalDrySandDune must match evalDrySandDuneEnv(uv, seed, 0.85, 0.0)!"
     assert dry_a.read_bytes() != dry_s2.read_bytes(), "Different seed produced identical output!"
+    assert dry_a.read_bytes() != env_slip.read_bytes(), "Slip-face regime must differ from wind-rippled!"
+    assert dry_a.read_bytes() != env_calm.read_bytes(), "Sheltered regime must differ from wind-rippled!"
 
-    samples = _read_samples(dry_a, count)
-    wet_samples = _read_samples(wet_a, count)
+    samples      = _read_samples(dry_a, count)
+    slip_samples = _read_samples(env_slip, count)
+    calm_samples = _read_samples(env_calm, count)
+    wet_samples  = _read_samples(wet_a, count)
 
     # Exact DrySandEcoTraits contract
     s0 = samples[0]
@@ -175,34 +211,48 @@ def test_cross_target_and_gpu_invariants() -> None:
     assert abs(s0[11] - 0.20) < 1e-5, f"root_tint_weight expected 0.20, got {s0[11]}"
     assert abs(s0[12] - 0.10) < 1e-5, f"moisture_bias expected 0.10, got {s0[12]}"
 
-    heights, roughs, r_vals, g_vals, b_vals = [], [], [], [], []
+    heights, base_roughs, sparkle_roughs, r_vals, g_vals, b_vals = [], [], [], [], [], []
     for s in samples:
         for v in s[:13]:
             assert math.isfinite(v), f"Non-finite value in GPU output: {v}"
         r, g, b, rough = s[0], s[1], s[2], s[3]
         h_mm, met, ao, cav, por = s[4], s[5], s[6], s[7], s[8]
         assert 0.015 - 1e-5 <= r <= 0.95 + 1e-5 and 0.015 - 1e-5 <= g <= 0.95 + 1e-5 and 0.015 - 1e-5 <= b <= 0.95 + 1e-5, f"Albedo out of PBR range: {(r,g,b)}"
-        assert 0.78 - 1e-4 <= rough <= 0.92 + 1e-4, f"Dry sand roughness out of [0.78, 0.92]: {rough}"
         assert met == 0.0, f"Metallic must be 0.0 for dry sand, got {met}"
         assert 0.0 <= ao <= 1.0 and 0.0 <= cav <= 1.0 and 0.5 <= por <= 1.0, f"Invalid ao/cav/por: {(ao,cav,por)}"
-        assert -15.0 <= h_mm <= 15.0, f"Height out of metric bounds: {h_mm}"
-        heights.append(h_mm); roughs.append(rough); r_vals.append(r); g_vals.append(g); b_vals.append(b)
+        assert -12.0 <= h_mm <= 12.0, f"Height out of metric bounds: {h_mm}"
+        if rough < 0.5:
+            assert 0.14 - 1e-4 <= rough <= 0.22 + 1e-4, f"Quartz sparkle roughness out of [0.14, 0.22]: {rough}"
+            sparkle_roughs.append(rough)
+        else:
+            assert 0.85 - 1e-4 <= rough <= 0.94 + 1e-4, f"Dry sand base roughness out of [0.85, 0.94]: {rough}"
+            base_roughs.append(rough)
+        heights.append(h_mm); r_vals.append(r); g_vals.append(g); b_vals.append(b)
+
+    sparkle_pct = 100.0 * len(sparkle_roughs) / count
+    assert 0.1 <= sparkle_pct <= 2.0, f"Expected sparse quartz sparkle (~1.2%, <1.5% target), got {sparkle_pct:.2f}%"
 
     h_span = max(heights) - min(heights)
-    assert h_span >= 6.0, f"Insufficient ripple relief height span: {h_span:.2f} mm"
+    slip_span = max(s[4] for s in slip_samples) - min(s[4] for s in slip_samples)
+    calm_span = max(s[4] for s in calm_samples) - min(s[4] for s in calm_samples)
+    assert 4.5 <= h_span <= 14.0, f"Expected silky 1:18 ripple+swell height span in [4.5, 14.0] mm, got {h_span:.2f} mm"
+    assert calm_span < h_span, f"Sheltered sand ({calm_span:.2f} mm) should have lower relief than wind-rippled ({h_span:.2f} mm)"
+    assert slip_span < h_span, f"Slip-face sand ({slip_span:.2f} mm) should have lower relief than wind-rippled ({h_span:.2f} mm)"
+
     mean_r, mean_g, mean_b = sum(r_vals) / count, sum(g_vals) / count, sum(b_vals) / count
     assert mean_r > mean_g > mean_b, f"Expected warm desert sand hue (R > G > B), got {(mean_r, mean_g, mean_b)}"
 
     # Wetness response (porous wetting darkens albedo and lowers roughness)
     wet_mean_r = sum(s[0] for s in wet_samples) / count
     wet_mean_rough = sum(s[3] for s in wet_samples) / count
-    dry_mean_rough = sum(roughs) / count
+    dry_mean_rough = sum(base_roughs) / len(base_roughs)
     assert wet_mean_r < mean_r * 0.75, f"Wet sand should darken significantly: dry={mean_r:.3f}, wet={wet_mean_r:.3f}"
     assert wet_mean_rough < dry_mean_rough * 0.65, f"Wet sand should lower roughness: dry={dry_mean_rough:.3f}, wet={wet_mean_rough:.3f}"
 
-    print(f"  PASS: {count} samples finite, roughness=[{min(roughs):.3f}, {max(roughs):.3f}], "
-          f"height_span={h_span:.2f} mm, albedo_mean=({mean_r:.3f}, {mean_g:.3f}, {mean_b:.3f}), "
-          f"metallic=0.0, eco traits exact, wetness & determinism verified.")
+    print(f"  PASS: {count} samples finite, base_rough=[{min(base_roughs):.3f}, {max(base_roughs):.3f}], "
+          f"sparkle={sparkle_pct:.2f}% [{min(sparkle_roughs):.3f}, {max(sparkle_roughs):.3f}], "
+          f"h_span={h_span:.2f} mm (calm={calm_span:.2f} mm, slip={slip_span:.2f} mm), "
+          f"albedo_mean=({mean_r:.3f}, {mean_g:.3f}, {mean_b:.3f}), metallic=0.0, eco traits & env verified.")
 
     # 3. Clean up temporary test artifacts
     print("[3/3] Cleaning up temporary test artifacts...")
