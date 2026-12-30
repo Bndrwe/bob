@@ -237,6 +237,51 @@ class Shapes(unittest.TestCase):
             for got, want in zip(shown(doc, binary, i, [1]), shown(*bent, i, [])):
                 self.near(got, want)
 
+    def test_shapes_after_uvs_that_split_differently(self):
+        def scene(first, second, place):
+            doc, binary = glb([('panel', sheet(place, 1)[0])], sharp=True)
+            doc['nodes'] = [
+                {'name': 'p_0', 'mesh': 0, 'translation': list(first)},
+                {'name': 'p_1', 'mesh': 0, 'translation': list(second)},
+            ]
+            doc['scenes'][0]['nodes'] = [0, 1]
+            add_uvs(doc, binary)
+            return doc, binary
+
+        # These box UVs read u = x, v = -y, so sliding a copy along glTF z leaves them alone and
+        # the base's instances share one mesh; the version's second copy also slides along x, and
+        # glb_uv gives it a mesh of its own.
+        doc, binary = scene((0, 0, 0), (0, 0, 5), flat)
+        bent = scene((0, 0, 0), (3, 0, 7), tilt)
+        self.assertEqual(len(doc['meshes']), 1)
+        self.assertEqual(len(bent[0]['meshes']), 2)
+
+        def uvs():
+            result = []
+            for mesh in doc['meshes']:
+                prim = mesh['primitives'][0]
+                uv = numbers(doc, binary, prim['attributes']['TEXCOORD_0'])
+                result.append([uv[i] for i, in numbers(doc, binary, prim['indices'])])
+            return result
+
+        rest = [self.world_shown(doc, binary, i, []) for i in range(2)]
+        before = uvs()
+        self.assertEqual(add_shapes(doc, binary, [('bend', *bent)]), {'panel': ['bend']})
+        # The split copies share the first mesh's UV accessors: no UV moves.
+        self.assertEqual(uvs(), [before[0]] * len(doc['meshes']))
+        for i in range(2):
+            self.assertEqual(self.world_shown(doc, binary, i, []), rest[i])
+            got, want = self.world_shown(doc, binary, i, [1]), self.world_shown(*bent, i, [])
+            self.near(got[0], want[0])
+            self.near(got[1], want[1])
+        for mesh in doc['meshes']:
+            self.assertEqual(mesh['extras']['targetNames'], ['bend'])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, 'split.glb')
+            write_glb(out, doc, binary)
+            run = subprocess.run([sys.executable, CHECK, out], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_refusals(self):
         def error(*versions):
             doc, binary = glb([('face', sheet(flat)[0])])

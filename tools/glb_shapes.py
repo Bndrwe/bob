@@ -239,9 +239,29 @@ def add_shapes(doc, binary, versions, least=1e-6):
         raise ValueError('two shapes have one name')
     meshes = doc.get('meshes', [])
     names = [m.get('name', f'mesh {i}') for i, m in enumerate(meshes)]
-    for name, other, _ in versions:
-        if [m.get('name', f'mesh {i}') for i, m in enumerate(other.get('meshes', []))] != names:
-            raise ValueError(f'{name}: not the same parts as the first model')
+    # glb_uv can give instances separate UVs but shared geometry, which turns one mesh into
+    # same-named copies: a version may hold more of a part than the first model does. So the
+    # parts are matched by name and their nodes by index, not by where they sit in the file.
+    spots = [mesh_spots(d) for d in (doc, *(other for _, other, _ in versions))]
+
+    def parts(d, s):
+        seen = {}
+        for k, m in enumerate(d.get('meshes', [])):
+            seen.setdefault(m.get('name', f'mesh {k}'), []).extend(s[k])
+        return {n: sorted(g, key=lambda e: e[0]) for n, g in seen.items()}
+
+    base = parts(doc, spots[0])
+    mates, same = [], []
+    for v, (shape, other, _) in enumerate(versions):
+        group = parts(other, spots[v + 1])
+        if set(group) != set(base):
+            raise ValueError(f'{shape}: not the same parts as the first model')
+        for n, g in base.items():
+            if [e[1] for e in group[n]] != [e[1] for e in g]:
+                raise ValueError(f'{shape}: not the same placements for {n}')
+        at = {i: k for k, entries in enumerate(spots[v + 1]) for i, *_ in entries}
+        mates.append({e[0]: (at[e[0]], e) for entries in group.values() for e in entries})
+        same.append({n: [k for k, m in enumerate(other['meshes']) if m.get('name', f'mesh {k}') == n] for n in group})
     # glb_uv can give instances separate UVs but shared geometry. Splitting a vertex
     # for a shape must not change the indices or attributes of the next instance.
     uses = Counter(i for mesh in meshes for prim in mesh['primitives']
@@ -254,22 +274,21 @@ def add_shapes(doc, binary, versions, least=1e-6):
         doc['accessors'].append(doc['accessors'][index].copy())
         return len(doc['accessors']) - 1
 
-    out, spots = {}, [mesh_spots(d) for d in (doc, *(other for _, other, _ in versions))]
+    out = {}
     for k, name in enumerate(names):
         whole = meshes[k]
         pos, nrm, idx = corners(doc, binary, one_part(whole, name))
-        raw = [corners(other, data, one_part(other['meshes'][k], name)) for _, other, data in versions]
         # A pivot, a group or an instance moves the node: copies that move in other ways need meshes of their own.
         ways = {} if spots[0][k] else {(IDENTITY,) * len(versions): []}
-        for (shape, *_), there in zip(versions, spots[1:]):
-            if [s[1] for s in there[k]] != [s[1] for s in spots[0][k]]:
-                raise ValueError(f'{shape}: not the same placements for {name}')
-        for (i, _, m), *there in zip(*(s[k] for s in spots)):
-            ways.setdefault(tuple(seen_from(m, t[2]) for t in there), []).append(i)
+        for i, _, m in spots[0][k]:
+            ways.setdefault(tuple(seen_from(m, mates[v][i][1][2]) for v in range(len(versions))), []).append(i)
         left = len(ways)
         for way, nodes in ways.items():
             moved = []
-            for (shape, *_), (p, n, _), m in zip(versions, raw, way):
+            for (shape, *_), m, v in zip(versions, way, range(len(versions))):
+                other, data = versions[v][1], versions[v][2]
+                at = mates[v][nodes[0]][0] if nodes else same[v][name][0]
+                p, n, _ = corners(other, data, one_part(other['meshes'][at], name))
                 if m != IDENTITY:
                     p, n = placed(m, p, n)
                     turn = math.copysign(1, sum(map(mul, m[:3], (m[5] * m[10] - m[6] * m[9], m[6] * m[8] - m[4] * m[10], m[4] * m[9] - m[5] * m[8]))))
