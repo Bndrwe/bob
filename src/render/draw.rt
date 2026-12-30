@@ -1044,6 +1044,9 @@ impl<'a> Stage<'a> {
     fn direct(&self, s: &Surf, m: &Mat, n: &V3, wo: &V3, a: &Near, dull: f32x4) -> f32x4 {
         let mut l = f32x4::splat(0.0);
         let side = Side::new(m, *n, *wo);
+        let of = self.c.mats.at(s.mat);
+        let thin = of.thin > 1 && of.sss > rl(0.0);
+        let dull = if thin { dull * all(rl(0.5)) } else { dull };
         for (k, lt) in self.lamps.iter().enumerate() {
             let (wi, t) = toward(lt, &s.p);
             let (mut color, mut much, mut wrap, mut sharp) = (lt.color, lt.power, rl(0.0), rl(1.0));
@@ -1058,20 +1061,16 @@ impl<'a> Stage<'a> {
                     much = much * smooth_step(lt.cos_out, lt.cos_in, -wi.dot(lt.dir));
                 }
             }
-            // Through a leaf comes light from behind, as if from this side.
-            let of = self.c.mats.at(s.mat);
-            let thin = of.thin > 1 && of.sss > rl(0.0);
-            let through = thin && n.dot(wi) < rl(0.0);
-            let wi = if through { wi.sub(n.mul(2.0 * n.dot(wi))) } else { wi };
-            let c = n.dot(wi);
+            // Light goes through a leaf: what comes from behind is seen as half of it from here would be.
+            let back = thin && n.dot(wi) < rl(0.0);
+            let c = if back { -n.dot(wi) } else { n.dot(wi) };
             let round = m.lam > 1;
             // Of a wide lamp a part is still up where its middle is not.
             let hid = if round { rl(1.0) } else { part((c + wrap) / (2.0 * wrap + 0.02)) };
             let c = if round { rl(1.0) } else if c < wrap { fmax(c + wrap, rl(0.0)) * (c + wrap) / (4.0 * wrap) } else { c };
             if much * color.max_comp() >= self.dim && c > rl(0.0) {
-                let f = mix(dull * all(c / PI), four(&eval_opaque(&side, &wi).0), if round { rl(1.0) } else if through { rl(0.0) } else { sharp });
-                let f = if thin { f * all(if through { of.sss } else { 1.0 - of.sss }) } else { f };
-                let free = if through { self.free(k, &s.p, &s.ng.neg(), lt) } else { self.lamp(a, k, &s.p, &if round { wi } else { s.ng }, lt) };
+                let f = mix(dull * all(c / PI), four(&eval_opaque(&side, &wi).0), if round { rl(1.0) } else if thin { rl(0.0) } else { sharp });
+                let free = if back { self.free(k, &s.p, &s.ng.neg(), lt) } else { self.lamp(a, k, &s.p, &if round { wi } else { s.ng }, lt) };
                 l = l + f * four(&color) * all(much * (1.0 - (1.0 - free) * hid));
             }
         }

@@ -167,6 +167,8 @@ pub struct More {
     /// Where rot() took the axes since the part was made, so that patterns turn with it.
     pub axes: [V3; 3],
     pub fur: Option<Arc<Fur>>,
+    /// What goes along with the part, but has a look of its own: its leaves.
+    pub kid: Option<Shared>,
     /// What tag() has for the extras of a GLB: sorted lines of n (its node) or m (its material) and `"key":value`.
     pub tags: String,
 }
@@ -183,14 +185,10 @@ pub struct Fur {
     /// Colours at the root and the tip; x below 0: the part's own.
     pub color: V3,
     pub tip: V3,
-    /// In a render: the middle of the part at rest, and the record of its first triangle in `Ctx::edges`. Leaves have
-    /// their own numbers here (see leaf.rt), from LEAF on in `first`.
+    /// In a render: the middle of the part at rest, and the record of its first triangle in `Ctx::edges`.
     pub mid: V3,
     pub first: u32,
 }
-
-/// `Fur::first` of leaves is this and the number of their kind.
-pub const LEAF: u32 = 1 << 31;
 
 impl Clone for Material {
     /// Field by field, with the two names copied through `st` (a derived clone inlines an
@@ -285,16 +283,17 @@ impl Material {
     /// Sets the UVs, and with some `bind` how bind() bent the part.
     #[inline(never)]
     pub fn set(&mut self, bind: Option<Arc<Bind>>, uv: Vec<V3>) {
-        self.keep(bind, Some(uv), self.axes(), None);
+        self.keep(bind, Some(uv), self.axes(), None, None);
     }
 
     #[inline(never)]
-    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>) {
+    fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>, kid: Option<Shared>) {
         let bind = bind.or(self.bind().cloned());
         let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| copied(&m.uv)));
-        let fur = fur.or(self.coat().cloned());
+        let fur = fur.or(self.fur().cloned());
+        let kid = kid.or(self.kid().cloned());
         let tags = st(self.tags());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, tags })));
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, kid, tags })));
     }
 
     #[inline(never)]
@@ -304,26 +303,30 @@ impl Material {
 
     #[inline(never)]
     pub fn set_tags(&mut self, t: String) {
-        self.keep(None, None, self.axes(), None);
+        self.keep(None, None, self.axes(), None, None);
         if let Some(m) = self.more.as_mut().and_then(Arc::get_mut) {
             renew(&mut m.tags, t);
         }
     }
 
-    /// The strands or the leaves on it.
     #[inline(never)]
-    pub fn coat(&self) -> Option<&Arc<Fur>> {
+    pub fn fur(&self) -> Option<&Arc<Fur>> {
         self.more.as_ref().and_then(|m| m.fur.as_ref())
     }
 
     #[inline(never)]
-    pub fn fur(&self) -> Option<&Arc<Fur>> {
-        self.coat().filter(|f| f.first < LEAF)
+    pub fn kid(&self) -> Option<&Shared> {
+        self.more.as_ref().and_then(|m| m.kid.as_ref())
+    }
+
+    #[inline(never)]
+    pub fn wear(&mut self, kid: Shared) {
+        self.keep(None, None, self.axes(), None, Some(kid));
     }
 
     #[inline(never)]
     pub fn set_fur(&mut self, f: Fur) {
-        self.keep(None, None, self.axes(), Some(Arc::new(f)));
+        self.keep(None, None, self.axes(), Some(Arc::new(f)), None);
     }
 
     /// Takes off the pictures that came with the part from a file.
@@ -341,7 +344,7 @@ impl Material {
         let [x, y, z] = self.axes();
         let axes = [m.vector(x), m.vector(y), m.vector(z)];
         if axes != AXES {
-            self.keep(None, None, axes, None);
+            self.keep(None, None, axes, None, None);
         }
     }
 
@@ -604,15 +607,6 @@ impl Mesh {
         }
     }
 
-    /// To be called before `m` joins it: of a layer and what is closed only the layer is open.
-    #[inline(never)]
-    pub fn thin_with(&mut self, m: &Mesh) {
-        let two = [self.mat.thin, m.mat.thin].map(|t| t > 1);
-        if two[0] != two[1] {
-            self.mat.thin = if is_watertight(if two[0] { m } else { self }) { 2 } else { 1 };
-        }
-    }
-
     /// `append` that takes the faces away from `o`.
     #[inline(never)]
     pub fn take(&mut self, o: &mut Mesh) {
@@ -635,11 +629,8 @@ impl Mesh {
         shifted(&mut self.round, m);
         self.drape(None);
         if m.det() < rl(0.0) { self.invert(); }
-        if let Some(f) = self.mat.coat().filter(|f| f.first >= LEAF) {
-            // Leaves are as large as the part is.
-            let mut f = **f;
-            f.num[0] = f.num[0] * m.det().abs().powf(rl(1.0 / 3.0));
-            self.mat.set_fur(f);
+        if let Some(k) = self.mat.kid().map(|k| k.transformed(m)) {
+            self.mat.wear(Arc::new(k));
         }
         if let Some(p) = &mut self.pivot {
             p.at = m.point(p.at);

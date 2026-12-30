@@ -4,7 +4,7 @@ bush = tree("box", 1.2, stems=9, seed=3) | move(3.4, 0.6, 0)
 wall = box(3, 0.24, 1.9, z0=0, at=(-1.9, 1.2, 0)) | mat("brick", scale=9) | leaves("ivy", size=0.13, cover=0.62, seed=2)
 
 pot = revolve([(0,0), (0.1,0), (0.14,0.22), (0.155,0.22), (0.155,0.25), (0.13,0.25), (0.125,0.2), (0,0.2)], segs=48) | mat("clay")
-soil = cyl(0.126, 0.02, z0=0.2, segs=32) | mat(color=(0.16,0.11,0.07), roughness=1) | leaves("monstera", size=0.42, count=14, faces="top", color=(0.10,0.24,0.09), color2=(0.24,0.40,0.15))
+soil = cyl(0.126, 0.02, z0=0.2, segs=32) | mat(color=(0.16,0.11,0.07), roughness=1) | leaves("monstera", size=0.42, count=14, faces="top", hue=0.8)
 group("plant", ["pot", "soil"])
 lawn = plane(9, 7, t=0) | mat(color=(0.30,0.36,0.17), roughness=1) | move(0.5, 1.5, 0) | leaves("grass", size=0.07, count=25000, lift=0.9, droop=0.25, jitter=0.7)
 

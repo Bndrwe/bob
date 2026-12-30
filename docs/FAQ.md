@@ -304,9 +304,9 @@ in `bob live` and in a GLB written again. A part has one material, so a file wit
 CMYK (save them as PNG first), PNG with less than 8 bits or interlaced, and maps that lie on the part in another way
 than the first map of the material. Occlusion maps are not read.
 
-Leaves need no picture: `leaves("ivy")` on a part and `tree("maple")` draw their own, and `mat(texture="leaf:oak")`
-puts one on a card. In a GLB each kind is one 384 px PNG with alpha (`MASK`, both sides), all leaves of a part
-are one mesh, and the part they grow on is another. STL, OBJ, STEP and the other formats leave the leaves out and say so.
+Leaves need no picture: `leaves("ivy")` on a part and `tree("maple")` draw their own, and
+`mat(texture=leaf("oak"), color="#5b8836")` puts one on a card. In a GLB each kind is one 384 px PNG with alpha (`MASK`, both sides), all leaves of a part
+are one mesh, `leaves_NAME`, beside the part NAME that they grow on. STL, OBJ, STEP and the other formats leave the leaves out and say so.
 
 The alpha of a PNG, one of these or one of `texture=`, cuts holes for the camera, for light and for shadows: leaves,
 fences, lace. If much of it is in between, the picture is see-through there. The GLB gets `MASK` or `BLEND`.

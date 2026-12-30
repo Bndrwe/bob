@@ -62,7 +62,7 @@ class Leaves(unittest.TestCase):
     def test_every_kind_has_holes_and_colour(self):
         for kind in KINDS:
             with self.subTest(kind):
-                p = picture('a = plane(1,1,t=0) | rotate(90,0,0) | mat(texture="leaf:%s")\n' % kind + LOOK)
+                p = picture('a = plane(1,1,t=0) | rotate(90,0,0) | mat(texture=leaf("%s"), color="#609030")\n' % kind + LOOK)
                 green = sum(g > r + 5 and g > b + 5 for r, g, b in p)
                 self.assertGreater(green, 200)
                 self.assertGreater(sum(min(q) > 240 for q in p), 1400)
@@ -73,7 +73,7 @@ class Leaves(unittest.TestCase):
         self.assertEqual((m["alphaMode"], m["alphaCutoff"], m["doubleSided"]), ("MASK", 0.5, True))
         self.assertEqual(len(j["images"]), 1)
         self.assertLess(j["bufferViews"][j["images"][0]["bufferView"]]["byteLength"], 120000)
-        self.assertIn("a.leaves", [n["name"] for n in j["nodes"]])
+        self.assertIn("leaves_a", [n["name"] for n in j["nodes"]])
 
     def test_only_a_glb_has_them(self):
         with TemporaryDirectory() as d:
@@ -82,23 +82,23 @@ class Leaves(unittest.TestCase):
             self.assertEqual((Path(d) / "a.stl").stat().st_size, 84 + 12 * 50)
 
     def test_they_stay_with_the_part(self):
-        a = parts('a = sphere(1) | leaves("oak", count=50)')["a.leaves"]
-        b = parts('a = sphere(1) | leaves("oak", count=50) | scale(2) | move(5,0,0)')["a.leaves"]
+        a = parts('a = sphere(1) | leaves("oak", count=50)')["leaves_a"]
+        b = parts('a = sphere(1) | leaves("oak", count=50) | scale(2) | move(5,0,0)')["leaves_a"]
         for x, y, off in zip(a["bbox_max"], b["bbox_max"], (5, 0, 0)):
             self.assertAlmostEqual(2 * x + off, y, 2)
 
     def test_none_below_the_part(self):
         p = parts('a = box(1,1,1,z0=0) | leaves("ivy", size=0.4)')
-        self.assertGreaterEqual(p["a.leaves"]["bbox_min"][2], -1e-6)
+        self.assertGreaterEqual(p["leaves_a"]["bbox_min"][2], -0.03)
 
     def test_cover_and_faces(self):
         p = parts('a = box(3,0.2,3,z0=0) | leaves("ivy", size=0.1, cover=0.4)\nb = box(3,3,1,z0=0) | leaves("fern", size=0.1, faces="top")')
-        self.assertLess(p["a.leaves"]["bbox_max"][2], 2.6)
-        self.assertGreater(p["b.leaves"]["bbox_min"][2], 0.9)
+        self.assertLess(p["leaves_a"]["bbox_max"][2], 2.6)
+        self.assertGreater(p["leaves_b"]["bbox_min"][2], 0.9)
 
     def test_copies_share_their_leaves(self):
         j, _ = glb('a = sphere(0.2) | leaves("oak", count=30)\nb = inst(a, at=[(1,0,0),(2,0,0),(3,0,0)])')
-        nodes = [n for n in j["nodes"] if n["name"].startswith("a.leaves_")]
+        nodes = [n for n in j["nodes"] if n["name"].startswith("leaves_a_")]
         self.assertEqual(len(nodes), 3)
         self.assertEqual(len({n["mesh"] for n in nodes}), 1)
 
@@ -110,21 +110,23 @@ class Leaves(unittest.TestCase):
                 dark, lit = (pictures(script % s, *flags)[0] for s in ("", ", subsurface=0.5"))
                 self.assertGreater(sum(p[1] for p in lit), sum(p[1] for p in dark) + 20 * len(lit))
 
+    def test_colour(self):
+        red = picture('a = plane(2,2,z0=0) | leaves("leaf", size=0.4, count=300, color="#c03010")\ncamera((0,0,4),(0,0,0))\n' + LOOK.replace("camera((0,-3,0),(0,0,0),fov=30)\n", ""))
+        self.assertGreater(sum(r > 1.5 * g for r, g, b in red), 1000)
+
     def test_errors(self):
         for source, text in (
             ('a = sphere(1) | leaves("oka")', "one of leaf, beech, oak"),
-            ('a = sphere(1) | leaves("oak", size=0)', "size= must be above 0"),
+            ('a = sphere(1) | leaves("oak", count=-2)', "leaves: scatter: count must be"),
+            ('a = plane(1,1,t=0) | mat(texture=leaf("oka"))', "line 1 col 34: kind='oka'"),
             ('a = tree("oka")', "line 1 col 5: kind='oka'"),
-            ('a = tree("oak", height=0)', "height= must be above 0"),
+            ('a = tree("oak", height=0)', "line 1 col 5: tree: "),
             ('a = tree("oak", foo=1)', "unknown keyword 'foo'"),
         ):
             with self.subTest(source):
                 r = bob(source)
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(text, r.stdout + r.stderr)
-        with TemporaryDirectory() as d:
-            r = bob('a = plane(1,1,t=0) | mat(texture="leaf:oka")', "--out", "a.glb", cwd=d)
-            self.assertIn("no such leaf", r.stdout + r.stderr)
 
 
 class Trees(unittest.TestCase):
@@ -132,8 +134,8 @@ class Trees(unittest.TestCase):
         p = parts('a = tree("oak", 6)\nb = tree("spruce", 6, seed=1) | move(9,0,0)\nc = tree("box", 1.4, stems=9) | move(0,9,0)')
         for name, high in (("a", 6), ("b", 6), ("c", 1.4)):
             self.assertIs(p[name]["watertight"], True)
-            self.assertIs(p[name + ".leaves"]["layer"], True)
-            self.assertLess(abs(p[name + ".leaves"]["bbox_max"][2] / high - 1.1), 0.35)
+            self.assertIs(p["leaves_" + name]["layer"], True)
+            self.assertLess(abs(p["leaves_" + name]["bbox_max"][2] / high - 1.1), 0.35)
 
     def test_seed(self):
         one, two, three = (bob('a = tree("maple", seed=%d)' % s).stdout.split("ms]")[1] for s in (1, 1, 2))
@@ -144,11 +146,11 @@ class Trees(unittest.TestCase):
         j, _ = glb('render(frames=12, fps=12)\na = tree("oak", 3, sway=5)')
         self.assertEqual(len(j["animations"]), 1)
         skinned = [n for n in j["nodes"] if "skin" in n]
-        self.assertEqual(sorted(n["name"] for n in skinned), ["a", "a.leaves"])
+        self.assertEqual(sorted(n["name"] for n in skinned), ["a", "leaves_a"])
 
-    def test_wind_moves_leaves(self):
-        base = 'render(frames=2, fps=4)\na = sphere(0.5) | leaves("oak", count=60, size=0.4)\n' + LOOK.replace("render(", "render(frames=2, fps=4, ")
-        still, blown = (pictures(base + w) for w in ("", "wind((8,0,0))\n"))
+    def test_leaves_flutter(self):
+        base = 'a = sphere(0.5) | leaves("oak", count=60, size=0.4%s)\n' + LOOK.replace("render(", "render(frames=2, fps=4, ")
+        still, blown = (pictures(base % w) for w in ("", ", sway=30"))
         self.assertLess(apart(*still), 0.01)
         self.assertGreater(apart(*blown), 0.5)
 

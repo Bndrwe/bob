@@ -128,6 +128,25 @@ impl Mesh {
             b.soup(&mut out);
             self.mat.set(None, out);
         }
+        self.mix(b);
+    }
+
+    /// Takes the rest of `b` that a part has once, as it is about to join.
+    #[inline(never)]
+    pub fn mix(&mut self, b: &Mesh) {
+        // Of a layer and what is closed only the layer is open.
+        let two = [self.mat.thin, b.mat.thin].map(|t| t > 1);
+        if two[0] != two[1] {
+            self.mat.thin = if is_watertight(if two[0] { b } else { self }) { 2 } else { 1 };
+        }
+        if let Some(k) = b.mat.kid() {
+            let mut all = k.dup();
+            if let Some(o) = self.mat.kid() {
+                all.uv_with(o);
+                all.append(o);
+            }
+            self.mat.wear(std::sync::Arc::new(all));
+        }
     }
 }
 

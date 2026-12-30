@@ -623,8 +623,8 @@ fn among_all(threads: usize, all: &Share) {
 #[unconfined]
 fn read_image(path: &str, how: usize) -> Result<Box<read::Loaded>, Fail> {
     let mut im = Img::default();
-    if starts(path, "leaf:") && !crate::leaf::draw(path, &mut im) {
-        return Err(words!(path, m!(": there is no such leaf; bob spec leaves names all")));
+    if starts(path, "leaf:[") {
+        crate::leaf::draw(path, &mut im);
     }
     let (file, at) = read::place(path);
     let key = path_key(file, true);
@@ -1101,7 +1101,7 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
 #[unconfined]
 fn animated(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps: usize) -> Result<Vec<u8>, Fail> {
     let (takes, mut spans) = film(it, chosen, src, o, n, fps)?;
-    let parts = picked(&it.scene, chosen);
+    let parts = picked(&it.scene, chosen, false);
     let mut told = String::new();
     let whole = if o.merge { Some(merge::merge(&parts, &takes, &mut told)) } else { None };
     let data = export::glb(&parts, whole.as_deref(), Some(&it.scene), &takes, &mut spans, fps);
@@ -1187,11 +1187,14 @@ fn coats(sc: &mut Scene, chosen: &Vec<usize>, start: std::time::Instant, held: &
 
 /// The parts that are written, by their numbers.
 #[inline(never)]
-fn picked<'a>(sc: &'a Scene, chosen: &Vec<usize>) -> Vec<(&'a str, &'a Mesh)> {
+fn picked<'a>(sc: &'a Scene, chosen: &Vec<usize>, bare: bool) -> Vec<(&'a str, &'a Mesh)> {
     let mut out: Vec<(&str, &Mesh)> = Vec::with_capacity(chosen.len());
     for i in chosen {
         let (n, m) = sc.parts.at(*i);
-        let _ = out.push_within_capacity((n.as_str(), &**m));
+        // Without their picture leaves are but squares.
+        if m.mat.thin < 3 || !bare {
+            let _ = out.push_within_capacity((n.as_str(), &**m));
+        }
     }
     out
 }
@@ -1343,7 +1346,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         }
     } else {
         // The last part, and its leaves.
-        let leaves = cat!(&sc.last, w!(".leaves"));
+        let leaves = cat!(w!("leaves_"), &sc.last);
         for (i, p) in sc.parts.iter().enumerate() {
             if is(&p.0, &sc.last) || is(&p.0, &leaves) {
                 chosen.put(i);
@@ -1352,26 +1355,26 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     }
     let many = it.scene.parts.len();
     let mut all = coats(&mut it.scene, chosen, t0, &mut Held::new(), &mut it.assets)?;
-    // Without their picture leaves are but squares.
-    let mut bare = copied(&all);
-    bare.retain(|i| it.scene.parts.at(*i).1.mat.thin < 3);
     let mut lost = false;
     for path in &o.outs {
         calm();
         let name = if o.format.is_empty() { st(path) } else { cat!('.', o.format) };
         let to = kind(&name, WRITES);
-        lost = lost || to != 2 && bare.len() < all.len();
-        let data = if to == 0 {
-            export::stl(&picked(&it.scene, &bare).iter().map(|p| p.1).collect())
-        } else if to == 1 {
-            export::obj(&picked(&it.scene, &bare))
-        } else if to == 2 {
+        let data = if to == 2 {
             if it.scene.uv_maps() {
                 load_images(&mut it.scene, &mut it.assets)?;
             }
             animated(&mut it, &all, src, o, n, fps)?
         } else if to < 99 {
-            files::write(to, &picked(&it.scene, &bare), &it.scene.units)?
+            let bare = picked(&it.scene, &all, true);
+            lost = lost || bare.len() < all.len();
+            if to == 0 {
+                export::stl(&bare.iter().map(|p| p.1).collect())
+            } else if to == 1 {
+                export::obj(&bare)
+            } else {
+                files::write(to, &bare, &it.scene.units)?
+            }
         } else {
             return Err(words!(m!("unsupported output format: "), path));
         };
@@ -1381,7 +1384,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     while it.scene.parts.len() > many {
         let_go(it.scene.parts.pop());
     }
-    free!(all, bare);
+    free!(all);
     if !o.scene && !o.outs.is_empty() {
         left_out(&mut it.scene, &chosen);
     }
@@ -1394,7 +1397,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     if sc.has_coat_map() && o.outs.iter().any(|p| kind(p, "glb") == 0) {
         warns.put(cat!(m!("GLB export omits clearcoat_tex")));
     }
-    if !o.outs.is_empty() && picked(sc, &chosen).iter().any(|p| p.1.mat.fur().map_or(false, |f| f.num[7] <= rl(0.0))) {
+    if !o.outs.is_empty() && picked(sc, &chosen, false).iter().any(|p| p.1.mat.fur().map_or(false, |f| f.num[7] <= rl(0.0))) {
         warns.put(cat!(m!("fur() shows in renders only: the file has the part without its strands. fur(export=true) puts them in")));
     }
     if lost {

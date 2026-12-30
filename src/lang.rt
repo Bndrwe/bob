@@ -1704,24 +1704,30 @@ fn named(p: &str, w: &str) -> bool {
     b.get(..n) == Some(w.as_bytes()) && (b.len() == n || (b.len() > n.up() && *b.at(n) == b'_' && i == b.len()))
 }
 
-/// Moves the meshes in `v`, lists included, to the end of `r` (the first one with its look and all).
+/// Moves the meshes in `v`, lists included, to the end of `r` (the first one with its look and all), and their UVs, if any
+/// has some, to that of `uv`.
 #[inline(never)]
-fn gather(v: &mut Value, r: &mut BoxMesh) {
+fn gather(v: &mut Value, r: &mut BoxMesh, uv: &mut Vec<V3>) {
     // Each goes at once: a join of many small parts needs their room.
     match std::mem::replace(v, Value::None) {
         Value::Mesh(m) => {
             let mut m = own(m);
+            if !m.mat.uv().is_empty() && uv.is_empty() {
+                r.soup(uv);
+            }
+            if !m.mat.uv().is_empty() || !uv.is_empty() {
+                m.soup(uv);
+            }
             if r.verts.is_empty() {
                 std::mem::swap(r, &mut m);
             } else {
-                r.thin_with(&m);
-                r.uv_with(&m);
+                r.mix(&m);
                 r.take(&mut m);
             }
         }
         Value::List(mut xs) => {
             for x in xs.iter_mut() {
-                gather(x, r);
+                gather(x, r, uv);
             }
         }
         _ => {}
@@ -2591,79 +2597,35 @@ impl Interp {
         Ok(())
     }
 
-    /// Has the leaves grow, as a part of their own for each that has some: NAME.leaves, NAME.leaves_0 of copies.
+    /// Makes the leaves of each part that shows a part of their own: leaves_NAME.
     #[inline(never)]
     fn leaf(&mut self) {
         let sc = &mut self.scene;
-        // The last kind of copies, and its leaves.
-        let mut like: Option<(usize, usize, Shared)> = None;
         for i in 0..sc.parts.len() {
             calm();
             let (name, m) = sc.parts.at(i);
-            let (name, m) = (st(name), m.clone());
-            let Some(f) = m.mat.coat().filter(|f| f.first >= LEAF) else { continue };
-            let mut f = **f;
-            let wind = sc.air.wind.len() * sc.air.unit;
-            f.mid.y = fmin(wind * 0.04, rl(0.6));
-            let b = name.as_bytes();
-            let mut k = b.len();
-            while k > 0 && is_digit(*b.at(k.minus(1))) {
-                k = k.minus(1);
+            let Some(kid) = m.mat.kid() else { continue };
+            if !sc.shown(name) {
+                continue;
             }
-            k = if k < b.len() && k > 0 && *b.at(k.minus(1)) == b'_' { k.minus(1) } else { b.len() };
-            let own = cat!(name.span(0, k), w!(".leaves"), name.span(k, b.len()));
-            let place = sc.glb_instances.as_ref().and_then(|g| g.placements.at(i).as_ref());
-            let place = place.map(|p| (p.group, p.source.clone(), p.transform));
-            let of = place.as_ref().map_or(&m, |p| &p.1);
-            let had = like.as_ref().filter(|l| place.as_ref().is_some_and(|p| p.0 == l.0)).map(|l| (l.1, l.2.clone()));
-            let (group, all) = match had {
-                Some(x) => x,
-                None => {
-                    let bind = of.mat.bind().filter(|b| b.mark == rig::mark(&of.verts, 0));
-                    let mut rest = of.dup();
-                    if let Some(b) = bind {
-                        crate::coat::unbend(&mut rest, b);
-                    }
-                    let (mut o, mut from) = crate::leaf::grow(&rest, &f, self.time[0] / self.time[2]);
-                    let_go(rest);
-                    if let Some(b) = bind {
-                        rig::rebind(&mut o, b, &from);
-                    }
-                    let kind = nth(crate::leaf::KINDS, f.first.minus(LEAF) as usize);
-                    renew(&mut o.mat.name, cat!(kind, w!("_leaves")));
-                    let mut path = cat!(w!("leaf:"), kind, w!(" 2 "), f.mid.x);
-                    for c in [f.color, f.tip] {
-                        put!(path, ' ', c.x, ' ', c.y, ' ', c.z);
-                    }
-                    o.mat.ti[0] = picture(&path, &mut sc.tex);
-                    free!(from);
-                    let mut id = 0;
-                    if let (Some(g), true) = (&mut sc.glb_instances, place.is_some()) {
-                        id = g.groups;
-                        g.groups = id.up();
-                    }
-                    (id, shared(o))
-                }
-            };
-            let t = place.as_ref().map(|p| p.2);
-            let now = t.as_ref().map_or(all.clone(), |t| shared(all.transformed(t)));
-            if !sc.shown(&name) {
-                sc.used.put(st(&own));
+            let kid = kid.clone();
+            let own = cat!(w!("leaves_"), name);
+            let g = st(crate::export::group_of(&sc.tags, name));
+            if !g.is_empty() {
+                sc.tags.put((st(&own), g, V3::zero()));
             }
-            for j in 0..sc.tags.len() {
-                let (p, g, _) = sc.tags.at(j);
-                if is(p, &name) {
-                    let g = st(g);
-                    sc.tags.put((st(&own), g, V3::zero()));
-                }
-            }
-            sc.parts.put((own, now));
+            sc.parts.put((own, kid));
             if let Some(g) = &mut sc.glb_instances {
-                g.placements.push(t.map(|transform| Box::new(GlbPlacement { group, source: all.clone(), transform })));
+                // Those of copies are copies too.
+                let p = match g.placements.at(i) {
+                    Some(p) => Some(Box::new(GlbPlacement { group: g.groups.plus(p.group), source: p.source.mat.kid().unwrap_or(&p.source).clone(), transform: p.transform })),
+                    None => None,
+                };
+                g.placements.push(p);
             }
-            if let Some(p) = place {
-                like = Some((p.0, group, all));
-            }
+        }
+        if let Some(g) = &mut sc.glb_instances {
+            g.groups = g.groups.times(2);
         }
     }
 
@@ -3440,26 +3402,21 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        let k = which(name, "drop push hinge slider rope tree");
+        let k = which(name, "drop push hinge slider rope leaves tree leaf");
         if k == 4 {
             return self.rope(a);
         }
-        if k == 5 {
-            a.choice(0, w!("kind"), 2, crate::leaf::KINDS);
-            let (h, n) = (a.num(1, w!("height"), rl(1.0)), a.num(3, w!("stems"), rl(1.0)));
-            if !(h > rl(0.0) && n >= rl(1.0) && n <= rl(99.0)) {
-                a.fail(m!("tree: height= must be above 0 and stems= 1 to 99").fail(), ());
-            }
+        if k > 4 && k < 8 {
+            a.choice(usize::from(k == 5), w!("kind"), 0, crate::leaf::KINDS);
             if let Some(e) = a.bad.take() {
                 return Err(e);
             }
             // The place of an error is that of the call, not one in Bob's own text.
-            return self.own("_tree", a).map_err(|e| {
-                match find(&e, ": ", 0) {
-                    Some(k) if starts(&e, "line ") => words!(w!("tree: "), e.span(k.plus(2), e.len())),
-                    _ => e,
-                }
-            });
+            let r = self.own(&cat!('_', name), a);
+            if r.is_err() {
+                self.err_at = None;
+            }
+            return r.map_err(|e| words!(name, w!(": "), e));
         }
         if k < 4 {
             match k {
@@ -4138,9 +4095,12 @@ impl Interp {
             }
             /* join */ 12 => {
                 // Meshes kept as they are, without a boolean (the first one's look).
-                let mut r = Mesh::new();
+                let (mut r, mut uv) = (Mesh::new(), Vec::new());
                 for v in a.pos.iter_mut() {
-                    gather(v, &mut r);
+                    gather(v, &mut r, &mut uv);
+                }
+                if !uv.is_empty() {
+                    r.mat.set(None, uv);
                 }
                 a.npos.set(a.pos.len());
                 if r.verts.is_empty() {
@@ -4168,11 +4128,13 @@ impl Interp {
                     _ => return Err(m!("inst: rot= and scale= need one value or one for each at= point, scales above 0 (for 3 copies write scale=[(sx, sy, sz)] or [(s, s, s), ...])").fail()),
                 };
                 let base = a.word(99, w!("name"), &a.word(99, w!("_n"), "inst"));
+                let join = a.boolean(99, w!("join"), false);
+                let mut all = Vec::new();
                 if p.smooth == rl(0.0) {
                     p.smooth = self.scene.default_smooth;
                 }
                 let group = match &mut self.scene.glb_instances {
-                    Some(g) if n > 1 => {
+                    Some(g) if n > 1 && !join => {
                         let id = g.groups;
                         g.groups = id.up();
                         Some(id)
@@ -4198,7 +4160,14 @@ impl Interp {
                     };
                     let mut copy = source.transformed(&t);
                     copy.mat.turn(&Mat::euler_deg(*rot.at(i)));
+                    if join {
+                        all.put(mesh_val(copy));
+                        continue;
+                    }
                     self.scene.set_part(&cat!(base, '_', first.plus(i)), shared(copy), placement);
+                }
+                if join {
+                    return Ok(list_val(all));
                 }
                 self.inst = true;
                 Ok(Value::Num(rl(n.f64())))
@@ -4397,7 +4366,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag leaves");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag wear");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4561,8 +4530,10 @@ impl Interp {
                 fur(&mut m.mat, a);
                 m
             }
-            /* leaves */ 46 => {
-                leaves(&mut m, a);
+            /* wear */ 46 => {
+                let mut kid = a.mesh(1, w!("with"))?;
+                kid.mat.thin = 3;
+                m.mat.wear(shared(kid));
                 m
             }
             /* unwrap */ 32 => {
@@ -4906,30 +4877,6 @@ fn fur(m: &mut Material, a: &Args) {
         c.num[7] = rl(20000.0);
     }
     m.set_fur(c);
-}
-
-/// leaves(part, kind, size=, count=, ...): notes what grows on the part; see leaf.rt for what the numbers are.
-#[inline(never)]
-fn leaves(m: &mut Mesh, a: &Args) {
-    let kind = a.choice(1, w!("kind"), 0, crate::leaf::KINDS);
-    let (lo, hi) = m.bbox();
-    let mut c = Fur {
-        num: [hi.sub(lo).len() * 0.1, rl(0.0), rl(0.0), rl(-1.0), rl(1.0), rl(0.5), rl(0.5), rl(0.0)],
-        lie: a.vec3(99, w!("lie"), V3::zero()),
-        color: a.col(99, w!("color"), V3::splat(rl(-1.0))),
-        tip: V3::zero(),
-        mid: v3(rl(1.0), rl(0.0), rl(a.choice(99, w!("faces"), 0, crate::leaf::FACES).f64())),
-        first: LEAF.plus(kind.u32()),
-    };
-    c.tip = a.col(99, w!("color2"), c.color);
-    c.num[0] = a.num(2, w!("size"), c.num[0]);
-    c.num[1] = a.num(3, w!("count"), c.num[1]);
-    let [_, _, twig, lift, cover, droop, jitter, seed] = &mut c.num;
-    a.set("twig lift cover droop jitter seed veins", &mut [To::Num(twig), To::Num(lift), To::Num(cover), To::Num(droop), To::Num(jitter), To::Num(seed), To::Num(&mut c.mid.x)]);
-    if !(c.num[0] > rl(0.0) && c.num[1] >= rl(0.0) && c.num[1] <= rl(2e5)) {
-        a.fail(m!("leaves: size= must be above 0 and count= 0 (as many as cover it) to 200000").fail(), ());
-    }
-    m.mat.set_fur(c);
 }
 
 /// tag(node=[("key", value), ...], material=[...]): adds to `Material::tags`. False if one is not as it should be.
@@ -5978,13 +5925,11 @@ fn about(name: &str, a: &Args, log: &mut Vec<String>) -> Result<Option<Value>, F
     let v = match k {
         1 => {
             let (n, seed) = (whole(a, 1, w!("count"), 10, 1, 65536), a.num(2, w!("seed"), rl(0.0)));
-            let mut ps = scatter(&m, n, a.word(3, w!("faces"), "").as_str(), seed);
+            let (ps, ns) = scatter(&m, n, a.word(3, w!("faces"), "").as_str(), seed, a.num(99, w!("every"), rl(0.0)));
             if ps.is_empty() {
                 a.fail(m!("scatter: faces= must be what some face of the part is: top bottom left right front back sides all").fail(), ());
             }
-            let v = pts_val(&ps);
-            free!(ps);
-            v
+            if a.boolean(99, w!("normals"), false) { pair(pts_val(&ps), pts_val(&ns)) } else { pts_val(&ps) }
         }
         /* grounded */ 2 => Value::Num(bool_num((lo.z - z).abs() <= a.num(2, w!("tol"), rl(1e-4)))),
         /* connected */ 3 => {
