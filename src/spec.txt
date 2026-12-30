@@ -89,7 +89,7 @@ sheet = plane(1.5,1.2,t=0,z0=1) | cloth(): falls and drapes over what is there, 
  stiffness=0.3 (0 silk, 1 canvas), wind=(x,y,z) in m/s, gust=0..1 (else as in wind()), friction=0.5, every=m between its points (about 40 x 40 of them, at most some 10000). A part of thin triangles drapes badly: make a round one with mesh() of even squares
  It passes through itself. The log tells what it hits or goes through and how far it is stretched. In a GLB it is one morph target a frame
 ball = sphere(0.2,z0=1) | soft(): a closed solid of jelly (stiffness=0), foam (0.3) or rubber (1) that squashes and springs back, on what is there and with loose parts. soft(plate) sticks to it where they touch; pin, wind, friction, every as in cloth(); drop(ball, density=600) says how heavy
- Cylinders and bevels get new even squares, a little rounder at the rims. Keep it thicker than 4 every=. Soft parts and cloths pass through each other
+ Cylinders and bevels get new even squares, a little rounder at the rims. Keep it thicker than 4 every=. Soft parts and cloths pass through each other, which no report tells: look
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video (ffmpeg -i f.y4m f.mp4)
 --out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still, but for morph() (rig). STL, OBJ, 3MF have frame 0
 each frame is a full render: try --fast, or --preview --frames 4, first
