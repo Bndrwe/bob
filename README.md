@@ -197,13 +197,15 @@ More scenes are in [examples/](examples).
 - **Modeling:** boxes, cylinders, cones, spheres, tori, revolve, extrude, tubes, terrain,
   involute spur gears and screw threads, with sweeps along 3D paths, lofts through cross-sections,
   thickened sheets and spline and Bezier curves (with `resample` for even spacing) for organic parts, bend, twist, taper, curve and
-  lattice deforms, instanced copies and 3D text. `join()` merges meshes without a boolean (fast for
-  trees and foliage), and `group("arm/hand", [...], pivot=(x,y,z))` names a hierarchy with joint
+  lattice deforms, instanced copies and 3D text. `join()` merges meshes without a boolean, and `group("arm/hand", [...], pivot=(x,y,z))` names a hierarchy with joint
   origins, so a character's arm turns at the shoulder in Blender or three.js. Files from other tools load with `load()`
   ([formats](#compatibility)). Union,
   cut and intersect with exact local booleans and a BSP
   fallback; a cut that touches a few faces of a large part redoes only those faces, and
   `cut([parts])` or `cut(part, at=[points])` subtracts overlapping tools correctly. Bevel, shell, solidify, subdivision surface, mirror, array and radial copies.
+- **Foliage:** `oak = tree("oak", 6)` is a tree with bark and leaves, `bush = tree("box", 1.4, stems=9)` a bush, and
+  `soil = soil | leaves("monstera", size=0.5, count=16)` a potted plant. Bob draws the twelve kinds of leaf itself, so there is
+  no picture to find: they let light through in a render and are cut-out cards in a GLB.
 - **Checks:** every part reports watertightness, non-manifold and boundary edges, shell count,
   genus, volume and bounding box, and where a leak or a stray piece is, so an agent can see
   its own mistakes and fix them. `--full` adds vertex and triangle counts and surface area.

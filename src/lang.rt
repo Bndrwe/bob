@@ -113,7 +113,7 @@ impl<'a> crate::text::Piece for TokText<'a> {
 fn is_id_start(c: u8) -> bool {
     (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_'
 }
-fn is_digit(c: u8) -> bool {
+pub fn is_digit(c: u8) -> bool {
     c >= b'0' && c <= b'9'
 }
 
@@ -1708,23 +1708,30 @@ fn named(p: &str, w: &str) -> bool {
     b.get(..n) == Some(w.as_bytes()) && (b.len() == n || (b.len() > n.up() && *b.at(n) == b'_' && i == b.len()))
 }
 
-/// Moves the meshes in `v`, lists included, to the end of `r` (the first one with its look and all).
+/// Moves the meshes in `v`, lists included, to the end of `r` (the first one with its look and all), and their UVs, if any
+/// has some, to that of `uv`.
 #[inline(never)]
-fn gather(v: &mut Value, r: &mut BoxMesh) {
+fn gather(v: &mut Value, r: &mut BoxMesh, uv: &mut Vec<V3>) {
     // Each goes at once: a join of many small parts needs their room.
     match std::mem::replace(v, Value::None) {
         Value::Mesh(m) => {
             let mut m = own(m);
+            if !m.mat.uv().is_empty() && uv.is_empty() {
+                r.soup(uv);
+            }
+            if !m.mat.uv().is_empty() || !uv.is_empty() {
+                m.soup(uv);
+            }
             if r.verts.is_empty() {
                 std::mem::swap(r, &mut m);
             } else {
-                r.uv_with(&m);
+                r.mix(&m);
                 r.take(&mut m);
             }
         }
         Value::List(mut xs) => {
             for x in xs.iter_mut() {
-                gather(x, r);
+                gather(x, r, uv);
             }
         }
         _ => {}
@@ -2105,7 +2112,7 @@ fn mesh_prim(a: &Args) -> BoxMesh {
         free!(ts);
     }
     m.mat.set(None, uv);
-    m.mat.thin = true;
+    m.mat.thin = 1;
     drop_unused(&mut m);
     close(&mut m);
     m
@@ -2598,7 +2605,44 @@ impl Interp {
             }
         }
         free!(late);
-        if !self.moving && !self.trial && !self.drops.is_empty() && self.missing_assets.is_empty() { self.fall(prog) } else { Ok(()) }
+        if self.moving || self.trial || !self.missing_assets.is_empty() {
+            return Ok(());
+        }
+        if !self.drops.is_empty() {
+            self.fall(prog)?;
+        }
+        self.leaf();
+        Ok(())
+    }
+
+    /// Makes the leaves of each part a part of their own: leaves-NAME, a name that no script can give. It shows if the part does.
+    #[inline(never)]
+    fn leaf(&mut self) {
+        let sc = &mut self.scene;
+        let last = std::mem::take(&mut sc.last);
+        for i in 0..sc.parts.len() {
+            calm();
+            let (name, m) = sc.parts.at(i);
+            let Some(kid) = m.mat.kid() else { continue };
+            let shown = sc.shown(name);
+            let mut place = None;
+            if let Some(g) = &sc.glb_instances {
+                if let Some(p) = g.placements.at(i) {
+                    // Those of copies are copies too.
+                    place = Some(Box::new(GlbPlacement { group: g.groups.plus(p.group), source: p.source.mat.kid().unwrap_or(kid).clone(), transform: p.transform }));
+                }
+            }
+            let (own, kid) = (cat!(w!("leaves-"), name), kid.clone());
+            sc.set_part(&own, kid, place);
+            if !shown {
+                sc.used.put(st(&own));
+            }
+            discard(own);
+        }
+        if let Some(g) = &mut sc.glb_instances {
+            g.groups = g.groups.times(2);
+        }
+        renew(&mut sc.last, last);
     }
 
     /// drop("part" or [parts], ...): notes the names of what falls. `part | drop()` is the part that the statement makes.
@@ -3454,9 +3498,21 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        let k = which(name, "drop push hinge slider rope cloth soft");
+        let k = which(name, "drop push hinge slider rope cloth soft leaves tree leaf");
         if k == 4 {
             return self.rope(a);
+        }
+        if k > 6 && k < 10 {
+            a.choice(usize::from(k == 7), w!("kind"), 0, crate::leaf::KINDS);
+            if let Some(e) = a.bad.take() {
+                return Err(e);
+            }
+            // The place of an error is that of the call, not one in Bob's own text.
+            let r = self.own(&cat!('_', name), a);
+            if r.is_err() {
+                self.err_at = None;
+            }
+            return r.map_err(|e| words!(name, w!(": "), e));
         }
         if k < 7 {
             match k {
@@ -4215,9 +4271,12 @@ impl Interp {
             }
             /* join */ 12 => {
                 // Meshes kept as they are, without a boolean (the first one's look).
-                let mut r = Mesh::new();
+                let (mut r, mut uv) = (Mesh::new(), Vec::new());
                 for v in a.pos.iter_mut() {
-                    gather(v, &mut r);
+                    gather(v, &mut r, &mut uv);
+                }
+                if !uv.is_empty() {
+                    r.mat.set(None, uv);
                 }
                 a.npos.set(a.pos.len());
                 if r.verts.is_empty() {
@@ -4245,11 +4304,13 @@ impl Interp {
                     _ => return Err(m!("inst: rot= and scale= need one value or one for each at= point, scales above 0 (for 3 copies write scale=[(sx, sy, sz)] or [(s, s, s), ...])").fail()),
                 };
                 let base = a.word(99, w!("name"), &a.word(99, w!("_n"), "inst"));
+                let join = a.boolean(99, w!("join"), false);
+                let mut all = Vec::new();
                 if p.smooth == rl(0.0) {
                     p.smooth = self.scene.default_smooth;
                 }
                 let group = match &mut self.scene.glb_instances {
-                    Some(g) if n > 1 => {
+                    Some(g) if n > 1 && !join => {
                         let id = g.groups;
                         g.groups = id.up();
                         Some(id)
@@ -4275,7 +4336,14 @@ impl Interp {
                     };
                     let mut copy = source.transformed(&t);
                     copy.mat.turn(&Mat::euler_deg(*rot.at(i)));
+                    if join {
+                        all.put(mesh_val(copy));
+                        continue;
+                    }
                     self.scene.set_part(&cat!(base, '_', first.plus(i)), shared(copy), placement);
+                }
+                if join {
+                    return Ok(list_val(all));
                 }
                 self.inst = true;
                 Ok(Value::Num(rl(n.f64())))
@@ -4474,7 +4542,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag");
+        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag wear");
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4636,6 +4704,14 @@ impl Interp {
             }
             /* fur hair */ 30 | 31 => {
                 fur(&mut m.mat, a);
+                m
+            }
+            /* wear */ 46 => {
+                let mut kid = a.mesh(1, w!("with"))?;
+                kid.mat.thin = 3;
+                // Seen from afar a viewer has means of its alpha, which are below 0.5 in most places.
+                kid.mat.cut = rl(0.25);
+                m.mat.wear(shared(kid));
                 m
             }
             /* unwrap */ 32 => {
@@ -5368,13 +5444,14 @@ pub fn warnings(sc: &Scene, mut out: Vec<String>) -> Vec<String> {
     let mut i = 0;
     while few && i < ps.len() {
         let (na, a) = ps.far(i);
+        let leafy = |m: &Mesh| m.mat.thin > 2;
         let mut j = i.up();
         while j < ps.len() {
             let (nb, b) = ps.far(j);
             let (al, ah) = a.bbox();
             let (bl, bh) = b.bbox();
             let t = fmin(ah.sub(al).len(), bh.sub(bl).len()) * 0.02;
-            if sc.shown(na)
+            if !leafy(a) && !leafy(b) && sc.shown(na)
                 && sc.shown(nb)
                 && boxes_overlap(al, ah, bl, bh, t)
                 && a.verts.len().times(b.verts.len()) < 1000000
@@ -6041,13 +6118,11 @@ fn about(name: &str, a: &Args, log: &mut Vec<String>) -> Result<Option<Value>, F
     let v = match k {
         1 => {
             let (n, seed) = (whole(a, 1, w!("count"), 10, 1, 65536), a.num(2, w!("seed"), rl(0.0)));
-            let mut ps = scatter(&m, n, a.word(3, w!("faces"), "").as_str(), seed);
+            let (ps, ns) = scatter(&m, n, a.word(3, w!("faces"), "").as_str(), seed, a.num(99, w!("every"), rl(0.0)));
             if ps.is_empty() {
                 a.fail(m!("scatter: faces= must be what some face of the part is: top bottom left right front back sides all").fail(), ());
             }
-            let v = pts_val(&ps);
-            free!(ps);
-            v
+            if a.boolean(99, w!("normals"), false) { pair(pts_val(&ps), pts_val(&ns)) } else { pts_val(&ps) }
         }
         /* grounded */ 2 => Value::Num(bool_num((lo.z - z).abs() <= a.num(2, w!("tol"), rl(1e-4)))),
         /* connected */ 3 => {

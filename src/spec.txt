@@ -12,12 +12,12 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope cloth soft tag
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope cloth soft tag leaves tree leaf
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
  Defaults: studio lights, a camera framing the parts, ground. photo() makes a photograph. Where faces share a plane the later part shows, and any part over the ground.
-Check: bob eval f.pipe: warnings; per part F faces, WT watertight, pieces if not 1, g genus if not 0, vol, bbox. bob-live f.pipe: live view
+Check: bob eval f.pipe: warnings; per part F faces, WT watertight (NO leaks, layer is open on purpose), pieces if not 1, g genus if not 0, vol, bbox. bob-live f.pipe: live view
  Look: -q (no report) --preview --render f.png. Final: -q --render f.png --out f.glb|.stl|.obj|.3mf (only the last part; --scene: all)
  User wants it fast or quick, or a draft of a video: add --fast (drawn, no ray tracing), and tell them so. Final or photoreal: leave it out
 Pitfalls: cyl(1,2) spans z -1..1. A cutter must pass right through or it leaves a skin.
@@ -47,6 +47,10 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
 part | fur(length=m, density=1, thick=m, lift=0.5, clump=0.5, curl=0, jitter=0.4, lie=(0,0,-1), color=, tip=, export=0): hair, grass, carpet or plush on all of the part, after mat() and best last. fur() alone suits the size of the part; thick= is at the root
  lie= the way it lies, lift=0 flat..1 on end, clump= in locks, curl=, jitter= how uneven: 0..1. density=1 hides the skin (to 20). Without color= each strand has the colour of the skin under it (texture and shader too); tip= the colour at its end
  grass: fur(length=0.05, thick=0.0015, density=0.6, lift=0.9, jitter=0.7, tip=); carpet: lift=1, curl=0.5; plush: length=0.01, lift=0.8, clump=0.8. It follows bind() and rot(); render on the CPU
+tree(kind="oak", height=5, seed=0, stems=1, trunk=0.3, leaves=n, size=m, color=, hue=0.5, sway=deg): bark, and leaves as leaves-NAME; stems=6 or more with a height of 1 to 2: a bush. sway= bends it with t, in a GLB too: render(frames=72)
+part | leaves(kind, size=m, count=n, cover=0..1, faces=all|top|..., lift=0..1, droop=0.5, jitter=0.5, lie=(x,y,z), color=, hue=0.5, veins=1, seed=0, sway=deg): leaves on it, as the part leaves-NAME, after mat() and bind()
+ kinds: leaf beech oak maple ivy willow box fern palm spruce monstera grass. hue= is how much they differ. In renders and GLB only. One alone: plane(1,1,t=0) | mat(texture=leaf("oak"), color="#5b8836")
+ potted plant: soil = soil | leaves("monstera", size=0.5, count=16, faces="top"); fern: "fern", droop=0.9; ivy: wall = wall | leaves("ivy", size=0.15, cover=0.6), dense at the foot; twigs = twigs | leaves("oak")
  export=true: files get about 20000 of the strands too, thicker, as closed tubes (export=N: about N, 100000 for all parts); without it they have the bare part
 part | tag(node=[("key", value)], material=[...]): extras in a GLB: numbers (true is 1) or text. A key given again replaces; --merge leaves these parts out
 @scene
@@ -141,7 +145,7 @@ Example (waves):
 loft([(z,[(x,y),...]),...],segs=24,t=0,align=true): sorted by z, point counts may differ; t>0 is an open wall
 loft([[(x,y,z),...],...],closed=false): skins 3D sections of one point count in order (a one-point section is a tip)
 sheet(rows=[[(x,y,z),...],...],t=0.02,wrap_u=false): a grid of points, t thick (cloth, leaf); wrap_u (or closed) joins each row's ends
- t=0, as in plane(sx,sy,t=0): one layer, seen from both sides, with UVs 0 to 1 along a row and over the rows (a leaf card for texture=), WT=NO; cuts and shell need solids
+ t=0, as in plane(sx,sy,t=0): one layer, seen from both sides, with UVs 0 to 1 along a row and over the rows (a leaf card for texture=), WT=layer; cuts and shell need solids
 mesh([(x,y,z),...],[(0,1,2,3),...],uvs=[(u,v),...]): polygons of 3 or more vertices by number from 0, counter-clockwise from outside, and a (u,v) for each vertex. flip() turns faces over
 sweep(profile2d,path3d,scale_end=1|scale=[...]|scales=[...],twist=deg,closed=false,cap=flat|round|round_tip,up=(x,y,z)): profile x along d x Z, y along d x x, or y kept to the side of up=; scale, twist act at path points: give a dense path; a scale of 0 at an end is a point; a closed path: 3 or more distinct points, not doubling back
 gear(teeth,module=1,h=1,pressure_angle=20,bore=0): involute spur gear, centred on z=0, tooth 0 on +x; two mesh at module*(z1+z2)/2, the second (z2 even) turned 180/z2
@@ -152,7 +156,7 @@ load("file.stl|.obj|.glb|.gltf|.3mf|.ply|.off",yup=,part="name"): a mesh (alias 
 resample(pts,segs=24,cubic=true,smooth=0): an open path as segs+1 points, even by point index; smooth (0 to 1) relaxes corners first
 bezier(pts,segs=24) spline(pts,n=8,closed=false): smooth 2D/3D curves for paths and profiles
 nurbs(pts,degree=3,segs=32,weights=[...]) (alias bspline; degree 1 to 5): from the first point to the last, pulled toward the others, harder by a larger weight
-inst(part,at=[...],rot=,scale=,name=): copies as parts name_0 name_1 ... (name: the part's)
+inst(part,at=[...],rot=,scale=,name=): copies as parts name_0 name_1 ... (name: the part's); join=true: gives a list of them, for join()
 group("a/b",["part",...],pivot=(x,y,z)): GLB parent nodes a > b over the parts (a name takes its inst copies); pivot= is the node origin (hinge, joint)
 pivot("origin"|"center"|"base"|(x,y,z)): the part's node origin in a GLB; pivot("base") as a statement: the default of all parts
 inset(top|bottom|sides|left|right|front|back|all,amt,depth=0) borders each such face (depth above 0 raises it)
@@ -165,14 +169,14 @@ join(part,[parts],...): one part of all as they are, no boolean: fast for many o
 tube(...,segs=12,cap=,scales=) arc_tube(...,segs=24): ring segments; sphere, torus: rings=
 deform(bend|twist|taper,axis=z,angle=45) (taper: factor=0.5) deform(curve,path=[(x,y,z),...],axis=z) deform(lattice,corners=[8 absolute pts in (x,y,z) bit order]); subdivs= refines (not lattice)
 deform(shear,axis=z,dir=x|-x|...,angle=|factor=0.5) deform(noise,amount=0.2,scale=1,seed=0,octaves=4,subdivs=0); noise(x,y,z,seed=0) is a number from 0 to 1
-scatter(part,count,seed=0,faces=all|top|...): places on its surface, for at=; repair(weld_tol=0,fill_holes=true,fix_winding=true) mends a loaded mesh
+scatter(part,count,seed=0,faces=all|top|...): places on its surface, for at=; normals=true gives [places, normals]; every=a: one for each area a; repair(weld_tol=0,fill_holes=true,fix_winding=true) mends a loaded mesh
 solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0|deg|true (20)); bevel(vertical) rounds a prism's inner corners too
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...
 @cli
 bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--preview] [--scene] [--merge] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
 bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant "a=1;b=2"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg
  --json: {"ok","elapsed_ms","parts":{name:{faces,watertight,volume,bbox_min,bbox_max}}} to 4 digits; a part adds components if not 1, genus if not 0,
-  material if set, boundary_edges, non_manifold_edges, open_at if leaky; then lights, warnings, log, written, render if any. Error: {"ok":false,"error":"line L col C: ..."}
+  material if set, layer:true if open on purpose (t=0, leaves), boundary_edges, non_manifold_edges, open_at if leaky; then lights, warnings, log, written, render if any. Error: {"ok":false,"error":"line L col C: ..."}
  inspect reads what load() does; --json: exact numbers. An error exits 1
  volume(p), bbox(p) give numbers; section(part,z), clearance(a,b), print(...) write to "log"
  assert <expr>[, "message"] stops unless it holds: assert clearance(a,b) >= 0.2 (below 0: they share room), grounded(p,z=0) connected(p) size_x(p) size_y size_z volume(p) section_loops(p,z) section_area(p,z)

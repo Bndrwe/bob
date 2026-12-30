@@ -136,8 +136,9 @@ pub struct Material {
     pub vary: Real,
     /// Brush grooves: 0 along the height, 1 spun round the vertical axis, 2 sunburst out from it.
     pub brush: u8,
-    /// Made as one layer or by mesh(), which can be open: seen from both sides in a GLB too, if it is.
-    pub thin: bool,
+    /// Not 0: seen from both sides in a GLB too, if it is open. 1 = made by mesh(), which can be; 2 = made as one
+    /// layer, which is; 3 = leaves (see leaf.rt).
+    pub thin: u8,
     /// Photo textures: colour, roughness, height, clearcoat, normal and glow maps, each 1 + its
     /// index in `Scene::tex` (0 = none), boxed onto the surface in world space in tiles `tscale`
     /// metres wide, or by the part's UVs.
@@ -170,6 +171,8 @@ pub struct More {
     /// What morph() mixed, and the mark of the points that came out.
     pub shapes: Option<Arc<Shapes>>,
     pub mark: u64,
+    /// What goes along with the part, but has a look of its own: its leaves.
+    pub kid: Option<Shared>,
     /// What tag() has for the extras of a GLB: sorted lines of n (its node) or m (its material) and `"key":value`.
     pub tags: String,
 }
@@ -296,8 +299,8 @@ impl Material {
     #[inline(never)]
     pub fn own(&mut self) -> Option<&mut More> {
         let new = match &self.more {
-            Some(m) => More { bind: m.bind.clone(), uv: copied(&m.uv), axes: m.axes, fur: m.fur.clone(), shapes: m.shapes.clone(), mark: m.mark, tags: st(&m.tags) },
-            None => More { bind: None, uv: Vec::new(), axes: AXES, fur: None, shapes: None, mark: 0, tags: String::new() },
+            Some(m) => More { bind: m.bind.clone(), uv: copied(&m.uv), axes: m.axes, fur: m.fur.clone(), shapes: m.shapes.clone(), mark: m.mark, kid: m.kid.clone(), tags: st(&m.tags) },
+            None => More { bind: None, uv: Vec::new(), axes: AXES, fur: None, shapes: None, mark: 0, kid: None, tags: String::new() },
         };
         renew(&mut self.more, Some(Arc::new(new)));
         self.more.as_mut().and_then(Arc::get_mut)
@@ -323,6 +326,18 @@ impl Material {
     #[inline(never)]
     pub fn fur(&self) -> Option<&Arc<Fur>> {
         self.more.as_ref().and_then(|m| m.fur.as_ref())
+    }
+
+    #[inline(never)]
+    pub fn kid(&self) -> Option<&Shared> {
+        self.more.as_ref().and_then(|m| m.kid.as_ref())
+    }
+
+    #[inline(never)]
+    pub fn wear(&mut self, kid: Shared) {
+        if let Some(m) = self.own() {
+            m.kid = Some(kid);
+        }
     }
 
     #[inline(never)]
@@ -442,7 +457,7 @@ impl Material {
             rest: 0,
             vary: rl(-1.0),
             brush: 0,
-            thin: false,
+            thin: 0,
             tscale: rl(1.0),
             ti: [0; 6],
             gl: 0,
@@ -635,6 +650,9 @@ impl Mesh {
         shifted(&mut self.round, m);
         self.drape(None);
         if m.det() < rl(0.0) { self.invert(); }
+        if let Some(k) = self.mat.kid().map(|k| k.transformed(m)) {
+            self.mat.wear(Arc::new(k));
+        }
         if let Some(p) = &mut self.pivot {
             p.at = m.point(p.at);
         }
@@ -2269,7 +2287,7 @@ pub fn thicken(g: &Vec<Vec<V3>>, a: Real, b: Real, wrap: bool) -> BoxMesh {
     }
     if thin {
         m.mat.set(None, uv);
-        m.mat.thin = true;
+        m.mat.thin = 2;
         crate::cli::close(&mut m);
     } else {
         m.orient();

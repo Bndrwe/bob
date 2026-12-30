@@ -371,7 +371,7 @@ impl Cloth {
         }
         m.faces = self.mesh.faces.clone();
         m.mat.set(None, copied(self.mesh.mat.uv()));
-        m.mat.thin = m.mat.thin || self.full == O;
+        m.mat.thin = m.mat.thin.max((self.full == O) as u8);
         if m.smooth == rl(0.0) {
             m.smooth = rl(if self.full == O { 180.0 } else { 50.0 });
         }

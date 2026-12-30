@@ -4,7 +4,8 @@
   piece once at the origin, bottom on z=0, and place it with `inst` (copies `name_0`, `name_1`, ...).
   `group("level/walls", ["wall", "door"])` builds the node tree (a name takes its inst copies);
   `pivot=(x,y,z)` puts its origin on a hinge or joint. Low poly: `segs=6..10`, `icosphere(r, 1)`, `flat()`.
-- Trees: limbs are `tube(path, [r0, r1], segs=8)` on `resample(spline([a, mid, b], 4), 6)`. A recursive
+- Trees, bushes and plants: `oak = tree("oak", 6, seed=2)`, `bush = tree("box", 1.4, stems=9)`, `soil = soil | leaves("fern", size=0.5, count=20)`,
+  `wall = wall | leaves("ivy", size=0.15, cover=0.6)` (as every part, give it a name); `bob spec leaves` names all. A tree of your own: limbs are `tube(path, [r0, r1], segs=8)` on `resample(spline([a, mid, b], 4), 6)`. A recursive
   `def limbs(p, ..., d) = [tube(...)] + [m for c in kids(...) for m in limbs(..., d - 1)] if d > 0 else []`
   grows them; `join(limbs(...))` keeps them as one part without booleans (fast, overlaps fine). A twin
   `def tips(...)` gives the branch ends for `inst(_leaf, at=...)`; vary angles and sizes with

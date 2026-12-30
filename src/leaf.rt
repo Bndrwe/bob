@@ -1,0 +1,96 @@
+// The pictures of leaves, with holes, that Bob draws itself. What is on them, and where leaves grow, is in anim.txt.
+
+use crate::at::Span;
+use crate::conv::{ToF64, Strict};
+use crate::export::level;
+use crate::math::*;
+use crate::mesh::Img;
+use crate::lang::is_digit;
+
+/// How wide and high they are.
+const SIZE: usize = 384;
+
+pub const KINDS: &str = "leaf beech oak maple ivy willow box fern palm spruce monstera grass";
+
+/// Draws the picture that `leaf()` in anim.txt has put in the path `name`: "leaf:", and a list of whole numbers, 100000 and
+/// the thousandths of these: how many pixels a leaf is wide, how many numbers there are for each leaf, how wide it is to
+/// its length; of all leaflets, how wide they are, two powers for how round the foot and the tip are, how many lobes they
+/// have, how deep and how sharp; how the veins show and where the stalk ends. Then for
+/// each leaf its colour, and for each leaflet where on the stalk it starts, the sine and cosine of its turn, how long it is
+/// and how bright.
+#[inline(never)]
+pub fn draw(name: &str, im: &mut Img) {
+    let mut v = Vec::new();
+    let mut x = 0i64;
+    for c in name.as_bytes().span(6, name.len()) {
+        calm();
+        if is_digit(*c) {
+            x = x.wrapping_mul(10).wrapping_add(i64::from(*c & 15));
+        } else if *c != b' ' {
+            // After each is a comma or the bracket.
+            v.put(rl(x.f64()) / 1000.0 - 100.0);
+            x = 0;
+        }
+    }
+    let [wide, many, ..] = v.as_slice() else { return };
+    let (n, many) = (wide.to_usize().max(1), many.to_usize());
+    if many < 3 || SIZE % n != 0 || (SIZE / n).times(SIZE / n).wrapping_mul(many).wrapping_add(11) != v.len() {
+        // Not a list that leaf() has made: there is no such file.
+        return;
+    }
+    let mut raw = Vec::new();
+    for i in 0..SIZE.times(SIZE) {
+        calm();
+        raw.put(pixel(&v, i));
+    }
+    free!(v);
+    (im.w, im.h, im.cut, im.raw) = (SIZE, SIZE, 1, raw);
+    crate::uv::tones(im, true);
+}
+
+#[inline(never)]
+fn pixel(v: &Vec<Real>, i: usize) -> u32 {
+    let [wide, many, broad, .., end] = v.span(0, 11) else { return 0 };
+    let (n, many) = (wide.to_usize().max(1), many.to_usize());
+    let (px, py) = (i % SIZE, i / SIZE);
+    let x = ((rl((px % n).f64()) + 0.5) / *wide - 0.5) * *broad;
+    let y = 1.0 - (rl((py % n).f64()) + 1.5) / *wide;
+    // Sums that need no check: `span` has one.
+    let k = (py / n).wrapping_mul(SIZE / n).wrapping_add(px / n).wrapping_mul(many).wrapping_add(11);
+    // How far inside it is, in pixels, and how bright there; first of the stalk.
+    let mut at = [if y > *end { rl(-0.5) } else { fmax((0.01 - x.abs()) * *wide, rl(-0.5)) }, rl(1.0)];
+    let mut j = 3;
+    while j < many {
+        calm();
+        leaflet(v.span(k.wrapping_add(j), v.len()), v, x, y, &mut at);
+        j = j.wrapping_add(5);
+    }
+    let mut c = u32::from(level(at[0] + 0.5, false));
+    for x in v.span(k, k.wrapping_add(3)).iter().rev() {
+        // Few steps of colour, so that the file is small.
+        c = c << 8 | u32::from(level(*x * at[1], true) & 252);
+    }
+    c
+}
+
+/// Puts in `at` how far inside the leaflet `p` the point (x, y) is, if that is more, and how bright it is there.
+#[inline(never)]
+fn leaflet(p: &[Real], v: &Vec<Real>, x: Real, y: Real, at: &mut [Real; 2]) {
+    let [foot, dx, dy, long, light, ..] = p else { return };
+    let [size, _, _, wide, a, b, lobes, deep, sharp, veins, ..] = v.as_slice() else { return };
+    let y = y - *foot;
+    let (s, q) = ((x * *dx + y * *dy) / *long, ((x * *dy - y * *dx) / *long).abs());
+    if (s - 0.5).abs() < rl(0.5) && at[0] < rl(0.5) {
+        let u = s - 0.5 * q;
+        let wave = (*lobes * u * PI).cos().abs().powf(*sharp) * clamp(q * 30.0 - 2.0, rl(0.0), rl(1.0));
+        let w = *wide * s.powf(*a) * (1.0 - s).powf(*b) * (1.0 - *deep * wave);
+        let d = (w - q) * *long * *size;
+        if d > at[0] {
+            // How far from the next vein to the side, which are in the middle of the lobes: 0 to 0.5.
+            let side = (u * 5.0 - (u * 5.0).floor() - 0.5).abs();
+            let line = fmax(1.0 - fmin(q * 50.0, side * 9.0) * *long, rl(0.0));
+            // The leaf bulges between the veins, and is brighter there.
+            *at = [d, *light * (1.0 + *veins * 0.5 * (line + side))];
+        }
+    }
+}
