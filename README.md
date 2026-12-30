@@ -14,6 +14,7 @@
 **[Download the latest release](https://github.com/bndrwe/bob/releases/latest)** or [install in one
 line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
+A short [tutorial and prompting guide](docs/tutorial.md) is there too.
 
 - **Small:** one static binary of 1,232,658 bytes, no dependencies.
 - **Fast:** on Bob's 31-part benchmark set, up to 629x faster than Blender (252x on average) and
@@ -43,7 +44,8 @@ line](#how-to-use-it). If you want to support future work on Bob,
 
 ## How to use it
 
-You don't need to learn Bob. Your agent does.
+You don't need to learn Bob. Your agent does. The [tutorial and prompting guide](docs/tutorial.md)
+has the same loop in one place, including how to ask with a reference image.
 
 **1. Install it.** Paste this to your coding agent (Claude Code, Codex, Cursor, or any agent with a
 shell):

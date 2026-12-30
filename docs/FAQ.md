@@ -1,7 +1,8 @@
 # FAQ
 
 Short answers about Bob. The language is `bob spec` (`bob spec all` for every topic). Setup
-lives in the [README](../README.md) and the [MCP notes](../tools/mcp/README.md).
+lives in the [README](../README.md) and the [MCP notes](../tools/mcp/README.md). For the
+agent loop and prompting, see the [tutorial](tutorial.md).
 
 ## How do I install Bob and connect it to Claude, Codex, Cursor, or an MCP client?
 
