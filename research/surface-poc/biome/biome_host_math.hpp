@@ -12,7 +12,7 @@
 #include <vector>
 
 static constexpr uint32_t kWidth = 1920, kHeight = 1080;
-static constexpr uint32_t kClipSize = 2048, kFarClipSize = 1024, kShadowSize = 2048;
+static constexpr uint32_t kClipSize = 2048, kFarClipSize = 1024, kShadowSize = 2048, kPropMatSize = 512;
 static constexpr uint32_t kMeshResNear = 160, kMeshResFar = 96;
 static constexpr uint32_t kMaxPerTier = 131072;
 static constexpr uint32_t kPropGridW = 144, kPropGridH = 144, kMaxPerPropBucket = 1536;
@@ -22,6 +22,8 @@ struct ClipmapBakeParams {
     simd::float2 origin_xz; float span_m;
     uint32_t tex_size, seed; float wetness, puddle_level, _pad0;
 };
+
+struct PropMatBakeParams { uint32_t tex_size, seed, mat_id, _pad0; };
 
 struct GrassFrameUniforms {
     simd::float4x4 view_proj, light_view_proj;
@@ -209,11 +211,33 @@ static inline double mean_vec(const std::vector<double>& v) {
     double s = 0.0; for (double x : v) s += x; return s / (double)v.size();
 }
 
+// Finds nearest visible hero instance of a given archetype near desired_pos for deterministic close-up framing
+static inline bool find_hero_prop(const simd::float4* prop_insts, const uint32_t* bucket_counts,
+                                  uint32_t arch, simd::float3 desired_pos, simd::float3& out_pos, float& out_scale, float& out_yaw) {
+    float best_d2 = 1e9f;
+    bool found = false;
+    for (uint32_t lod = 0; lod < 3u; ++lod) {
+        uint32_t b = arch * 3u + lod;
+        uint32_t cnt = std::min(bucket_counts[b], kMaxPerPropBucket);
+        for (uint32_t k = 0; k < cnt; ++k) {
+            simd::float4 ps = prop_insts[(b * kMaxPerPropBucket + k) * 4 + 0];
+            simd::float4 gy = prop_insts[(b * kMaxPerPropBucket + k) * 4 + 1];
+            simd::float3 p = simd::make_float3(ps.x, ps.y, ps.z);
+            float d2 = simd::length_squared(p - desired_pos);
+            if (d2 < best_d2) {
+                best_d2 = d2; out_pos = p; out_scale = ps.w; out_yaw = gy.w; found = true;
+            }
+        }
+    }
+    return found;
+}
+
 struct BiomeBenchResult {
     const char* gpu_name;
     double bake_ms;
     std::vector<double> gnd, shd, gcs, gdrw, pcs, pdrw, lphys, tot;
     uint32_t blades_lod0, blades_lod1, blades_lod2, props_total, near_phys_props, vis_leaves;
+    uint32_t props_by_arch[8];
 };
 
 static inline void write_biome_metrics_json(const std::string& path, const BiomeBenchResult& r) {
@@ -233,6 +257,12 @@ static inline void write_biome_metrics_json(const std::string& path, const Biome
         << "  \"blades_lod0\": " << r.blades_lod0 << ", \"blades_lod1\": " << r.blades_lod1 << ", \"blades_lod2\": " << r.blades_lod2 << ",\n"
         << "  \"visible_blades\": " << (r.blades_lod0 + r.blades_lod1 + r.blades_lod2) << ",\n"
         << "  \"props_total\": " << r.props_total << ", \"near_player_physics_props\": " << r.near_phys_props << ",\n"
+        << "  \"props_by_species\": {\n"
+        << "    \"fern\": " << r.props_by_arch[0] << ", \"clover\": " << r.props_by_arch[1]
+        << ", \"mushroom\": " << r.props_by_arch[2] << ", \"wildflower\": " << r.props_by_arch[3] << ",\n"
+        << "    \"twig\": " << r.props_by_arch[4] << ", \"pebble\": " << r.props_by_arch[5]
+        << ", \"fallen_log\": " << r.props_by_arch[6] << ", \"boulder\": " << r.props_by_arch[7] << "\n"
+        << "  },\n"
         << "  \"loose_leaves_total\": " << kLeafCount << ", \"loose_leaves_visible\": " << r.vis_leaves << "\n"
         << "}\n";
 }

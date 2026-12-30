@@ -213,22 +213,28 @@ public SurfaceClipmapSample eval_biome_surface(float2 world_xz, uint seed, float
     float h_moss = saturate((moss.height_m + 0.010f) / 0.022f);
     float h_ff   = saturate((ff.height_m + 0.012f) / 0.024f);
 
-    // 1) Rich dark damp humus/dirt + forest leaf litter on shoulders & inside joints
-    float ff_mask = saturate((1.0f - bf.path_mask) * 0.84f + (1.0f - bf.sun_exposure) * 0.26f);
-    float w_ff = sb_height_blend(h_dirt, h_ff, ff_mask, 0.06f);
+    // 1) Rich dark damp humus/dirt + high-relief forest leaf litter on shoulders & inside joints
+    float ff_mask = saturate((1.0f - bf.path_mask) * 0.86f + (1.0f - bf.sun_exposure) * 0.24f);
+    float w_ff = sb_height_blend(h_dirt, h_ff, ff_mask, 0.055f);
     float3 warm_dirt = dirt.albedo_linear.rgb * float3(0.56f, 0.45f, 0.34f);
-    float3 rich_ff   = ff.albedo_linear.rgb * float3(0.54f, 0.46f, 0.36f);
+    float3 rich_ff   = ff.albedo_linear.rgb * float3(0.60f, 0.50f, 0.38f);
     float3 base_alb  = lerp(warm_dirt, rich_ff, w_ff);
-    float  base_rgh  = max(lerp(dirt.roughness, ff.roughness, w_ff), 0.86f);
+    // Preserve waxy damp autumn leaf roughness [0.48..0.82] so raking sunlight reveals 3D leaf curl & veins!
+    float  base_rgh  = lerp(max(dirt.roughness, 0.84f), clamp(ff.roughness, 0.48f, 0.82f), w_ff);
     float  base_h01  = lerp(h_dirt, h_ff, w_ff);
-    float3 base_sg   = lerp(float3(dirt.gradient_xyz_mag.x, 0.0f, dirt.gradient_xyz_mag.y),
-                            float3(ff.gradient_xyz_mag.x,   0.0f, ff.gradient_xyz_mag.y), w_ff) * 0.42f;
-    float  base_ao   = lerp(1.0f - dirt.semantic_masks.w * 0.48f, ff.semantic_masks.w, w_ff);
+    float3 base_sg   = lerp(float3(dirt.gradient_xyz_mag.x, 0.0f, dirt.gradient_xyz_mag.y) * 0.68f,
+                            float3(ff.gradient_xyz_mag.x,   0.0f, ff.gradient_xyz_mag.y) * 1.24f, w_ff);
+    float  base_ao   = lerp(1.0f - dirt.semantic_masks.w * 0.48f, lerp(0.52f, 1.0f, ff.semantic_masks.w), w_ff);
 
-    // 2) Worn irregular medieval flagstones with per-stone temperature (warm buff / ochre / cool slate) & lichen
+    // 2) Worn irregular medieval flagstones with fluid organic soil/leaf-litter edge encroachment
     float edge_brk = bf_fbm2(world_xz * 0.92f, seed ^ 0x4488CCu);
-    float cob_mask = saturate(bf.path_mask * 1.28f + (edge_brk - 0.50f) * 0.68f - 0.16f);
-    float w_cob = sb_height_blend(base_h01, h_cob, cob_mask, 0.032f);
+    float edge_hi  = bf_fbm2(world_xz * 2.45f + float2(3.7f, -5.1f), seed ^ 0x918273u);
+    float shoulder_w = smoothstep(0.05f, 0.78f, 1.0f - bf.path_mask);
+    float cob_mask = saturate(bf.path_mask * 1.24f + (edge_brk - 0.50f) * 0.82f + (edge_hi - 0.50f) * 0.36f - 0.14f);
+    float w_cob = sb_height_blend(base_h01, h_cob, cob_mask, lerp(0.032f, 0.135f, shoulder_w));
+    // Dirt & fallen leaves organically creep onto the outer 25% of border stones
+    float edge_creep = shoulder_w * smoothstep(0.32f, 0.74f, edge_hi * 0.65f + (1.0f - h_cob) * 0.35f) * 0.68f;
+    w_cob *= (1.0f - edge_creep);
 
     float3 temp_tint = lerp(float3(0.84f, 0.88f, 0.94f), lerp(float3(1.08f, 0.98f, 0.82f), float3(1.12f, 0.92f, 0.70f), smoothstep(0.55f, 0.92f, stone_temp)), smoothstep(0.15f, 0.65f, stone_temp));
     float3 stone_alb = cob.albedo_linear.rgb * temp_tint * (0.72f + (grain_c - 0.5f) * 0.24f) + float3(cob.semantic_masks.z * 0.06f);
@@ -314,22 +320,22 @@ public SurfaceClipmapSample sample_surface_clipmap(
     return s;
 }
 
-// Rule 5 (150m -> 2km): Matches distant F_v3 fertile ground albedo 1:1 with grass canopy + wind wave modulation
+// Rule 5 (10m -> 2km): Matches mid/distant F_v3 fertile ground albedo 1:1 with grass canopy + wind wave modulation
 public float3 biome_eval_far_grass_match(
     float3 ground_alb, float fertility, float dist_m, float2 world_xz,
     float2 wind_dir, float wind_str, float time_s, uint seed, out float out_wave_lum
 ) {
     out_wave_lum = 1.0f;
-    if (dist_m <= 18.0f || fertility <= 0.22f) return ground_alb;
-    float far_w = smoothstep(18.0f, 88.0f, dist_m) * smoothstep(0.22f, 0.68f, fertility);
+    if (dist_m <= 10.0f || fertility <= 0.22f) return ground_alb;
+    float far_w = smoothstep(10.0f, 36.0f, dist_m) * smoothstep(0.22f, 0.64f, fertility);
     float patch_v = bf_vnoise2(world_xz * 0.065f + float2(3.1f, -2.7f), seed ^ 0x4F2A11u);
     float micro_v = bf_vnoise2(world_xz * 0.42f + float2(-5.2f, 1.9f), seed ^ 0x9B3C77u);
-    float3 grass_avg = lerp(float3(0.020f, 0.044f, 0.010f), float3(0.056f, 0.080f, 0.017f), patch_v)
-                     * (0.80f + 0.40f * micro_v);
+    float3 grass_avg = lerp(float3(0.018f, 0.042f, 0.009f), float3(0.050f, 0.074f, 0.015f), patch_v)
+                     * (0.78f + 0.44f * micro_v);
     float wave = sin(dot(world_xz, wind_dir) * 0.24f + time_s * 1.45f) * 0.5f + 0.5f;
     float wave2 = sin(dot(world_xz, float2(-wind_dir.y, wind_dir.x)) * 0.14f + time_s * 0.9f) * 0.5f + 0.5f;
     out_wave_lum = lerp(1.0f, 0.88f + 0.24f * (wave * 0.7f + wave2 * 0.3f) * saturate(wind_str * 4.0f), far_w);
-    return lerp(ground_alb, grass_avg * out_wave_lum, far_w * 0.92f);
+    return lerp(ground_alb, grass_avg * out_wave_lum, far_w * 0.94f);
 }
 
 [shader("compute")] [numthreads(8, 8, 1)]
