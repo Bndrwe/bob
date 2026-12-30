@@ -103,6 +103,8 @@ const $ = id => document.getElementById(id), KEY = new URLSearchParams(location.
 const url = p => KEY ? p + (p.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(KEY) : p;
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const canvas = $('view');
+if (!$('saved')) connect(); // Start the live connection while WebGL starts up.
+sizeCanvas(Math.min(devicePixelRatio || 1, 2));
 const gl = canvas.getContext('webgl2', {alpha: false, antialias: true, powerPreference: 'high-performance'});
 if (!gl) $('hello').textContent = 'This browser has no WebGL2, which the 3D view needs. Render still works.';
 
@@ -267,29 +269,60 @@ void main() {
   float g = max(grid(P.xz / cell, 1.) * .07, grid(P.xz / cell / 10., 1.2) * .2) * fade;
   dark *= fade; float a = dark + g * (1. - dark); o = vec4(ink * g * (1. - dark) / max(a, 1e-4), a);
 }`;
-function program(v, f) {
-  const p = gl.createProgram();
-  for (const [t, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
-    const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); gl.attachShader(p, x);
-    p.log = (p.log || '') + (gl.getShaderParameter(x, gl.COMPILE_STATUS) || gl.isContextLost() ? '' : gl.getShaderInfoLog(x));
+// Submit every link before asking for results. Building and uploading the model
+// can then overlap compilation, even on browsers without the polling extension.
+function linkPrograms() {
+  const ext = gl.getExtension('KHR_parallel_shader_compile');
+  function shader(type, source) {
+    const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s;
   }
-  gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(p.log + gl.getProgramInfoLog(p));
-  p.u = {};
-  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) {
-    const a = gl.getActiveUniform(p, i), name = a.name.replace('[0]', ''); p.u[name] = [gl.getUniformLocation(p, a.name), a.type];
+  function link(v, source) {
+    const p = gl.createProgram(), f = shader(gl.FRAGMENT_SHADER, source);
+    gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p); gl.deleteShader(f); return p;
   }
-  return p;
+  const mesh = shader(gl.VERTEX_SHADER, VERT), floor = shader(gl.VERTEX_SHADER, FLOORV);
+  const programs = {main: link(mesh, FRAG), line: link(mesh, LINES), depth: link(mesh, NONE), floor: link(floor, FLOORF)};
+  gl.deleteShader(mesh); gl.deleteShader(floor); gl.flush();
+  return {programs, ext, until: performance.now() + 4000};
+}
+function finishPrograms() {
+  if (!linking) return false;
+  const {programs, ext, until} = linking;
+  // Fall back to the ordinary link query if a driver never signals completion.
+  if (ext && performance.now() < until && Object.values(programs).some(p => !gl.getProgramParameter(p, ext.COMPLETION_STATUS_KHR))) {
+    draw(); return false;
+  }
+  for (const [name, p] of Object.entries(programs)) {
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      if (gl.isContextLost()) return false;
+      const log = (gl.getAttachedShaders(p) || []).map(s => gl.getShaderInfoLog(s)).join('\n');
+      console.error(name, log, gl.getProgramInfoLog(p));
+      for (const q of Object.values(programs)) gl.deleteProgram(q);
+      $('hello').hidden = false; $('hello').textContent = 'The 3D view could not start.';
+      linking = null; return false;
+    }
+    p.u = {};
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) {
+      const a = gl.getActiveUniform(p, i); if (!a && gl.isContextLost()) return false;
+      p.u[a.name.replace('[0]', '')] = [gl.getUniformLocation(p, a.name), a.type];
+    }
+  }
+  prog = programs; linking = null; $('hello').hidden = true; return true;
 }
 const UNI = {0x8B5C: (l, v) => gl.uniformMatrix4fv(l, false, v), 0x8B52: (l, v) => gl.uniform4fv(l, v), 0x8B51: (l, v) => gl.uniform3fv(l, v),
   0x8B50: (l, v) => gl.uniform2fv(l, v), 0x1406: (l, v) => gl.uniform1f(l, v)};
 function set(p, vals) {
   for (const k in vals) { const u = p.u[k]; if (u) (UNI[u[1]] || ((l, v) => gl.uniform1i(l, v)))(u[0], vals[k]); }
 }
-let prog, smap, sfbo, envTex, backTex, backSize = '', white, plain;
+let prog, linking, smap, sfbo, envTex, backTex, backSize = '', white, plain;
 const SM = 2048;
+let flushFrame = false;
 function setup() {
-  prog = {main: program(VERT, FRAG), line: program(VERT, LINES), depth: program(VERT, NONE), floor: program(FLOORV, FLOORF)};
+  // Separate SwiftShader's draw commands from the browser's multisample resolve.
+  // Never block for completion or read back pixels on the render loop.
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  flushFrame = !!info && /SwiftShader/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL));
+  prog = null; linking = linkPrograms();
   gl.vertexAttribI4ui(6, 0, 0, 0, 0); // unskinned parts leave this input unset
   smap = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, smap);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SM, SM);
@@ -666,13 +699,21 @@ function scriptCamera() {
 }
 const css = n => { const c = getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255); };
 const snap = () => { cam = {...goal, at: [...goal.at]}; };
+// Size the backing store before WebGL allocates it. Even a same-value
+// assignment resets a canvas, so leave unchanged dimensions alone.
+function sizeCanvas(scale) {
+  const w = Math.max(1, Math.round(canvas.clientWidth * scale)), h = Math.max(1, Math.round(canvas.clientHeight * scale));
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+}
 function frame(now) {
   need = false; if (!gl || gl.isContextLost()) return;
   const dt = Math.min((now - last) / 1000, .1); last = now;
-  const dpr = Math.min(devicePixelRatio || 1, 2), W = Math.max(1, Math.round(canvas.clientWidth * dpr)), H = Math.max(1, Math.round(canvas.clientHeight * dpr));
-  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  sizeCanvas(Math.min(devicePixelRatio || 1, 2));
+  const W = canvas.width, H = canvas.height;
   const s = scene, bg = css('--bg'), ink = css('--ink');
-  gl.viewport(0, 0, W, H); gl.clearColor(...bg, 1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); if (!s) return;
+  gl.viewport(0, 0, W, H); gl.clearColor(...bg, 1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (!s || (!prog && !finishPrograms())) return;
   if (playing && s.clips[clip]) { clock = (clock + dt) % (s.clips[clip].end || 1); animate(s, clip, clock); s.dirty = true; showTime(); draw(); }
   if (held.size) travel();
   const k = calm || flying ? 1 : 1 - Math.exp(-dt * 20); let rest = 0;
@@ -717,7 +758,9 @@ function frame(now) {
     see.map(b => [z(b), b]).sort((a, b) => b[0] - a[0]).forEach(([, b]) => { gl.depthMask(b.p.mat.glass); paint(b); });
   }
   if (wire) { gl.useProgram(prog.line); set(prog.line, {vp, ink, joints: 3}); s.batches.forEach(b => drawBatch(prog.line, b, true)); }
-  gl.depthMask(true); gl.bindVertexArray(null); window.bobLive.frames++;
+  gl.depthMask(true); gl.bindVertexArray(null);
+  if (flushFrame) gl.flush();
+  window.bobLive.frames++;
 }
 
 // ---- picking
@@ -864,7 +907,7 @@ function clips(s, old) {
 let state = {}, shownRev = 0, loading = null, busySince = 0, lost = 0;
 window.bobLive = {frames: 0, rev: 0, at: 0, fresh: [], get cam() { return goal; }, get scene() { return scene; }, snap, draw};
 function show(buf, rev) {
-  const old = scene, s = build(buf, state.hints || {}), first = !old; if (gl) upload(s);
+  const old = scene, s = build(buf, state.hints || {}), first = !old; if (gl && !gl.isContextLost()) upload(s);
   s.cell = 10 ** Math.floor(Math.log10(s.rad * .5)); s.fresh = false; const names = new Map(), fresh = [];
   for (const n of s.parts) { // keyed by path; equal names count up
     let k = n.path; for (let i = 2; names.has(k); i++) k = n.path + '#' + i; names.set(k, n); n.key = k;
@@ -873,12 +916,12 @@ function show(buf, rev) {
   if (old) {
     const was = new Map(old.parts.map(n => [n.key, n]));
     for (const n of s.parts) { const o = was.get(n.key); if (!o || o.sum !== n.sum) { n.fresh = s.fresh = true; fresh.push(n.name); } if (o) n.show = o.show; }
-    picked = picked && names.get(picked.key) || null; if (gl) free(old);
+    picked = picked && names.get(picked.key) || null; if (gl && !gl.isContextLost()) free(old);
   }
   scene = s; $('fly').disabled = false; if (s.fresh) pulseAt = performance.now();
   clips(s, old);
   if (first || !moved) { scriptCamera(); if (first) snap(); }
-  s.dirty = true; shownRev = rev; $('hello').hidden = true; info(); listParts(); draw();
+  s.dirty = true; shownRev = rev; if (prog) $('hello').hidden = true; info(); listParts(); draw();
   Object.assign(bobLive, {rev, at: Date.now(), fresh}); status();
 }
 async function fetchModel(rev) {
@@ -959,7 +1002,7 @@ if (gl) {
   canvas.addEventListener('webglcontextlost', e => e.preventDefault()); // phones drop it in the background
   canvas.addEventListener('webglcontextrestored', () => { setup(); if (scene) { scene.batches.forEach(b => { b.edges = b.bj = b.bw = null; }); upload(scene); } draw(); });
 }
-saved ? openSaved() : connect();
+if (saved) openSaved();
 </script>
 </body>
 </html>
