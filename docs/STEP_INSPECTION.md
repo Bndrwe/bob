@@ -24,4 +24,5 @@ invalid topology are rejected. Use it on local files you trust; it does not
 sandbox the native STEP reader.
 
 Run the optional tests with `python bench/test_cad_inspect.py` from the
-repository root with the same bindings installed.
+repository root with the same bindings installed. With `BOB=bazel-bin/bob` they
+also measure cylinders and holes in files that Bob wrote.
