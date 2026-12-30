@@ -143,6 +143,65 @@ class Page(unittest.TestCase):
         for broken in (b"", b"not a glb at all, but long enough", glb({}), glb({"cameras": []})):
             self.assertEqual(live.camera_aspect(broken), 1.5)
 
+    def test_model_unit(self):
+        units_glb = lambda scale: glb({
+            "scenes": [{"nodes": [1]}],
+            "nodes": [{"name": "cup", "mesh": 0}, {"name": "units", "scale": scale, "children": [0]}],
+        })
+        self.assertEqual(live.model_unit(units_glb([0.001, 0.001, 0.001])), 0.001)
+        self.assertEqual(live.model_unit(units_glb([0.0254, 0.0254, 0.0254])), 0.0254)
+        for default in (
+            b"",
+            b"not a glb at all, but long enough",
+            glb({}),
+            glb({"scenes": [{"nodes": [0]}], "nodes": [{"name": "cup", "mesh": 0}]}),
+            glb({"scenes": [{"nodes": [0]}], "nodes": [{"name": "units", "mesh": 0, "scale": [0.001, 0.001, 0.001]}]}),
+            glb({"scenes": [{"nodes": [0, 1]}], "nodes": [{"name": "units", "scale": [0.001, 0.001, 0.001]}, {"name": "cup", "mesh": 0}]}),
+            units_glb([0, 0, 0]),
+            units_glb([-0.001, -0.001, -0.001]),
+        ):
+            self.assertEqual(live.model_unit(default), 1.0)
+
+    def test_render_converts_view_to_script_units(self):
+        cases = [
+            (
+                "mm",
+                glb({
+                    "scenes": [{"nodes": [1]}],
+                    "nodes": [{"name": "cup", "mesh": 0}, {"name": "units", "scale": [0.001, 0.001, 0.001], "children": [0]}],
+                }),
+                {"at": [0.15, -0.2, 0.12], "look": [0, 0, 0.045], "fov": 40},
+                "camera((150.000000000, -200.000000000, 120.000000000), (0.000000000, 0.000000000, 45.000000000), fov=40.000000000, aperture=0, ortho=false)",
+            ),
+            (
+                "in",
+                glb({
+                    "scenes": [{"nodes": [1]}],
+                    "nodes": [{"name": "cup", "mesh": 0}, {"name": "units", "scale": [0.0254, 0.0254, 0.0254], "children": [0]}],
+                }),
+                {"at": [0.254, 0, 0], "look": [0, 0, 0], "fov": 35},
+                "camera((10.000000000, 0.000000000, 0.000000000), (0.000000000, 0.000000000, 0.000000000), fov=35.000000000, aperture=0, ortho=false)",
+            ),
+            (
+                "m",
+                glb({"scenes": [{"nodes": [0]}], "nodes": [{"name": "cup", "mesh": 0}]}),
+                {"at": [4, -4, 3], "look": [1, 0, 0], "fov": 40},
+                "camera((4.000000000, -4.000000000, 3.000000000), (1.000000000, 0.000000000, 0.000000000), fov=40.000000000, aperture=0, ortho=false)",
+            ),
+        ]
+        for label, model, view, want in cases:
+            with self.subTest(unit=label), tempfile.TemporaryDirectory() as d:
+                p = live.Preview(os.path.join(d, "cup.pipe"), d)
+                self.addCleanup(p.close)
+                p.good, p.model = "cup = box(1)\n", model
+                seen = []
+                sync = lambda target, args=(), daemon=True: type("T", (), {"start": lambda self: target(*args)})()
+                with patch.object(live.threading, "Thread", side_effect=sync), \
+                        patch.object(p, "trace", side_effect=lambda argv, src, rev, what, old: seen.append(src.decode("utf-8"))):
+                    p.render({"view": view, "aspect": 1.5})
+                self.assertEqual(len(seen), 1)
+                self.assertIn(want, seen[0])
+
     @unittest.skipIf(live.mcp.WINDOWS, "Windows has no SIGTERM to catch")
     def test_a_signal_stops_the_export(self):
         """A stand-in for bob that builds at once and then traces for a minute: SIGTERM in either step
