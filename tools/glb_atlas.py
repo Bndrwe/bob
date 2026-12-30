@@ -216,6 +216,7 @@ def join(doc, binary, pad=8, most=8192):
             sheet.paste(tile(im.point(table), sizes[t], pad), spots[t])
         sheets[kind] = sheet
 
+    tile_index = {one: t for t, one in enumerate(tiles)}
     pos, nrm, uvs, order = [], [], [], []
     for node in parts:
         m = where[id(node)]
@@ -223,7 +224,7 @@ def join(doc, binary, pad=8, most=8192):
         # The cofactors in placed() carry the sign of the determinant. Undo it when reversing the winding.
         sign = -1 if turned else 1
         for prim, one in zip(doc['meshes'][node['mesh']]['primitives'], looks(node)):
-            t, at = tiles.index(one), prim['attributes']
+            t, at = tile_index[one], prim['attributes']
             p, n = placed(m, *(numbers(doc, binary, at[a]) for a in ('POSITION', 'NORMAL')))
             idx = [len(pos) + k for k, in numbers(doc, binary, prim['indices'])]
             order += [k for j in range(0, len(idx), 3) for k in (idx[j:j + 3][::-1] if turned else idx[j:j + 3])]

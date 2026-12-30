@@ -176,6 +176,31 @@ class Merge(unittest.TestCase):
             self.assertEqual(tile.size, (w + 2 * pad, h + 2 * pad))
             self.assertEqual(tile.tobytes(), bytes(colour) * tile.width * tile.height)
 
+    def test_atlas_reuses_tiles_without_scanning_the_palette(self):
+        # Each colour occurs twice. Count key comparisons to catch a linear scan per part.
+        comparisons = 0
+
+        class Key(tuple):
+            __hash__ = tuple.__hash__
+
+            def __eq__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__eq__(other)
+
+        script = ''.join(f'p{i} = box(1, at=({2 * i},0,0)) | color({i % 16 / 16},0,0)\n' for i in range(32))
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+        doc, binary = read_glb(self.dir / 'a.glb')
+        look = glb_atlas.look
+        with patch.object(glb_atlas, 'look', lambda m: Key(look(m))):
+            binary, count, _, _ = glb_atlas.join(doc, binary)
+        self.assertEqual(count, 32)
+        self.assertLessEqual(comparisons, 2 * count)
+        write_glb(self.dir / 'b.glb', doc, binary)
+        _, uv = self.one(self.dir / 'b.glb', 'atlas')
+        self.assertEqual(len(set(uv)), 16)
+        self.same_look(self.dir / 'a.glb', self.dir / 'b.glb')
+
     def test_pictures_go_into_an_atlas(self):
         script = PLAIN + PICTURED
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
