@@ -327,6 +327,18 @@ fn each(v: Lane) -> Four {
     [simd_swizzle!(v, [0, 0, 0, 0]), simd_swizzle!(v, [1, 1, 1, 1]), simd_swizzle!(v, [2, 2, 2, 2]), simd_swizzle!(v, [3, 3, 3, 3])]
 }
 
+/// The body that moves knot `i` of a rope of `links`: what it is tied to there, or itself. For `who` see `Joint`.
+#[inline(never)]
+fn knot(who: &[usize; 3], links: usize, i: usize) -> usize {
+    if i == 0 {
+        who[1]
+    } else if i == links {
+        who[2]
+    } else {
+        who[0].plus(i)
+    }
+}
+
 /// Makes `v` long as 1.
 #[inline(never)]
 fn unit(v: &mut Lane) {
@@ -521,18 +533,6 @@ impl Joint {
     #[inline(always)]
     fn has(&self, k: usize) -> bool {
         k.wrapping_sub(self.who[0]) <= self.links
-    }
-
-    /// The body that moves knot `i` of a rope: what it is tied to there, or itself.
-    #[inline(never)]
-    fn knot(&self, i: usize) -> usize {
-        if i == 0 {
-            self.who[1]
-        } else if i == self.links {
-            self.who[2]
-        } else {
-            self.who[0].plus(i)
-        }
     }
 
     /// Whether it still goes, but for what only trembles.
@@ -993,7 +993,7 @@ impl Tumble {
             let p = j.told.at(k / 4)[k % 4];
             j.off[1] = p;
             // What it is tied to moves it.
-            x.light = if j.knot(k) == a.plus(k) { light } else { O };
+            x.light = if knot(&j.who, n, k) == a.plus(k) { light } else { O };
             x.out[3] = p;
             *self.bodies.at_mut(a.plus(k)) = x;
         }
@@ -1006,8 +1006,8 @@ impl Tumble {
     /// much heavier. For `pass` see `press`.
     #[inline(never)]
     fn pull(&mut self, j: &mut Joint, h: Small, pass: usize) {
-        let mut told = std::mem::take(&mut j.told);
-        let ks = told.as_chunks_mut::<3>().0;
+        let (own, n, [start, end]) = (j.who[0], j.links, j.off);
+        let ks = j.told.as_chunks_mut::<3>().0;
         // For each knot: the way of the link before it, how much too long that is, how hard it pulls and all of that pull. Then what `turn`
         // makes the pull of from that of the next link. Then how fast a push along each axis moves the knot, and how fast it goes.
         // It and what it is tied to sleep only together.
@@ -1015,19 +1015,20 @@ impl Tumble {
         let mut last = all(O);
         for (k, [t, _, m]) in ks.iter_mut().enumerate() {
             calm();
-            let o = j.knot(k);
+            let i = own.plus(k);
+            let o = knot(&j.who, n, k);
             let b = self.bodies.at(o);
             driven = driven || b.driven;
             lies = low(lies, if b.light > O { b.calm } else { lies });
-            let mut at = self.bodies.at(j.who[0].plus(k)).out[3];
-            if !b.knot {
-                *m = j.ways;
-                m[3] = *j.off.at(usize::from(k > 0));
+            let mut at = b.out[3];
+            basis(m);
+            if o != i {
+                m[3] = if k > 0 { end } else { start };
                 b.has(m);
                 at = m[3];
+                basis(m);
             }
             let arm = at - b.out[3];
-            basis(m);
             for e in rows(m) {
                 b.give(&arm, e);
             }
@@ -1035,7 +1036,6 @@ impl Tumble {
             let mut d = if k > 0 { at - last } else { all(O) };
             last = at;
             // It hits with half of the links to its neighbours.
-            let i = j.who[0].plus(k);
             let b = self.bodies.at_mut(i);
             b.out[3] = at;
             point(b.pts.as_chunks_mut::<3>().0, 0, &(d * all(-0.5)));
@@ -1050,13 +1050,13 @@ impl Tumble {
         // A link that turns pulls another way at the end of this part: that counts now, else a rope with something heavy on it would tremble
         // more and more.
         let right = if pass < 3 { I / h * 0.2 } else { O };
-        let own = self.bodies.at(j.who[0].up()).light;
+        let light = self.bodies.at(own.up()).light;
         let (turns, keeps) = if pass == 0 { (h * 0.6 / j.far, O) } else { (O, I) };
         let mut w = [all(O); 4];
         for [t, g, to] in ks.iter_mut() {
             calm();
             let [n, gap, pull, _] = *t;
-            let c = low(high(parts(pull)[0], O) * turns, I / own * 1e4);
+            let c = low(high(parts(pull)[0], O) * turns, I / light * 1e4);
             t[2] *= all(keeps);
             let mut m = w;
             let mut p = w;
@@ -1067,7 +1067,7 @@ impl Tumble {
             let (mut x, mut y) = (n, n);
             turn(&m, &mut x);
             turn(&p, &mut y);
-            y = x * all(I / high(dot(x, y), own * 1e-5));
+            y = x * all(I / high(dot(x, y), light * 1e-5));
             p = [all(O); 4];
             add(&mut p, &m, c);
             gather(&mut p, &x, &y);
@@ -1088,16 +1088,15 @@ impl Tumble {
             turn(g, &mut f);
             f += g[3];
             t[2] += all(dot(f, t[0]));
-            let o = j.knot(k);
-            let arm = self.bodies.at(j.who[0].plus(k)).out[3] - self.bodies.at(o).out[3];
+            let o = knot(&j.who, n, k);
+            let arm = self.bodies.at(own.plus(k)).out[3] - self.bodies.at(o).out[3];
             let b = self.bodies.at_mut(o);
             if b.light > O {
                 (b.calm, b.driven) = (lies, driven);
             }
             b.push(&arm, &(old - f), false, false);
         }
-        j.x = len(&(last - self.bodies.at(j.who[0]).out[3]));
-        j.told = told;
+        j.x = len(&(last - self.bodies.at(own).out[3]));
     }
 
     /// Finds what `j` joins, and makes of what it was told what is used here.
