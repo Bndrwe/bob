@@ -73,6 +73,9 @@ def why_not(doc, binary, node, moving):
             return 'see-through'
         if 'COLOR_0' in prim['attributes']:
             return 'vertex colours'
+        # The finish atlas stores coat strength only. A coat roughness or normal map would be dropped.
+        if ext.get(COAT, {}).keys() & {'clearcoatRoughnessTexture', 'clearcoatNormalTexture'}:
+            return 'clearcoat picture'
         # --merge has its clearcoat in the red of the picture of the metal, as here.
         coat = {k: v for k, v in ext.get(COAT, {}).items() if k == 'clearcoatTexture'}
         if coat and coat['clearcoatTexture']['index'] != m['pbrMetallicRoughness'].get('metallicRoughnessTexture', {}).get('index'):
