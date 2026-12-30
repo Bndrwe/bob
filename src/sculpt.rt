@@ -1,0 +1,359 @@
+// sculpt(): strokes of a brush, as a script writes them, on the surface of a part.
+//
+// A stroke runs along points on the surface and has a radius. Edges too long for it are halved, the longer
+// the farther they are, and each triangle by which of its edges are, which leaves no gaps. New points go on
+// the curve that the old normals tell. Then the corners it reaches move, in steps so short that what lay
+// apart stays apart.
+
+use crate::at::cold::{At, AtMut};
+use crate::at;
+use crate::conv::{Strict, ToF64, ToU32, ToUsize};
+use crate::csg::{crossings, tris_near};
+use crate::lang::on_tri;
+use crate::math::*;
+use crate::mesh::*;
+use crate::real::{rl, Real};
+
+/// No more triangles than this are made.
+pub const MOST: usize = 600_000;
+
+/// No point.
+const NONE: u32 = u32::MAX;
+
+#[derive(Drop)]
+pub struct Clay {
+    /// The points and the triangles.
+    pub m: (Vec<V3>, Vec<[u32; 3]>),
+    /// The stroke, as `_do` in anim.txt gives it: three with numbers, then `n` points of its path, for each its radius,
+    /// the largest and the number of steps, and where it is pulled. Here the normals of the path follow.
+    s: Vec<V3>,
+    n: usize,
+    /// The corners of the box around the path.
+    lo: V3,
+    hi: V3,
+    /// The unit normal at each corner, or none if the surface is not even there, and the way to the middle of those
+    /// around it.
+    ns: Vec<V3>,
+    ms: Vec<V3>,
+    /// For each corner that is in the middle of an edge the end with the larger number and the next in the middle of one
+    /// from the other end; and for each the first such from it.
+    mids: Vec<[u32; 3]>,
+}
+
+impl Clay {
+    pub fn new(m: (Vec<V3>, Vec<[u32; 3]>)) -> Clay {
+        Clay { m, s: Vec::new(), n: 0, lo: V3::zero(), hi: V3::zero(), ns: Vec::new(), ms: Vec::new(), mids: Vec::new() }
+    }
+
+    /// Number k of what the stroke has: 0 the path, 1 the radii, 2 the way it is pulled, 3 the normal.
+    #[inline(never)]
+    fn at(&mut self, what: usize, k: usize) -> &mut V3 {
+        self.s.at_mut(self.n.times(what).plus(k).plus(3))
+    }
+
+    #[inline(never)]
+    fn p(&self, i: u32) -> V3 {
+        *at::At::at(&self.m.0, i as usize)
+    }
+
+    /// How far p is from the box around the path.
+    #[inline(never)]
+    fn away(&self, p: V3) -> Real {
+        p.to(p.max(self.lo).min(self.hi))
+    }
+
+    /// How far p is from the path in radii, the place nearest to it (how far on from the point before, and the number of
+    /// the next), and the radius there.
+    #[inline(never)]
+    fn reach(&self, p: V3) -> V3 {
+        let mut out = v3(rl(1e300), rl(0.0), rl(0.0));
+        let (mut a, mut r) = (V3::splat(rl(1e100)), rl(1.0));
+        let mut k = 0;
+        while k < self.n {
+            let (b, s) = (*at::At::at(&self.s, k.plus(3)), at::At::at(&self.s, k.plus(self.n).plus(3)).x);
+            let d = b.sub(a);
+            // Where the path jumps, as from eye to eye, nothing is between.
+            let l = d.len2();
+            let t = if l > s * s * 2.5 { rl(1.0) } else { clamp(p.sub(a).dot(d) / fmax(l, rl(1e-300)), rl(0.0), rl(1.0)) };
+            let q = r + (s - r) * t;
+            let x = p.sub(b.sub(d.mul(1.0 - t))).len() / q;
+            if x < out.x { out = v3(x, t + k.f64(), q); }
+            (a, r) = (b, s);
+            k = k.up();
+        }
+        out
+    }
+
+    /// The same between two, at the place t that `reach` gave.
+    #[inline(never)]
+    fn along(&self, what: usize, t: Real) -> V3 {
+        let k = t.to_usize();
+        let i = self.n.times(what).plus(k);
+        let mut a = *self.s.at(i.plus(2));
+        if k < self.n {
+            let d = self.s.at(i.plus(3)).sub_far(&a);
+            a.go(&d, t - k.f64());
+        }
+        a
+    }
+
+    /// Takes the path to the nearest points of the surface. Gives how far the nearest of them was from it.
+    #[inline(never)]
+    fn stick(&mut self) -> Real {
+        let mut on = filled(self.n, V3::splat(rl(1e100)));
+        for t in &self.m.1 {
+            let [a, b, c] = tri_points(&self.m.0, t);
+            let r = fmax(a.sub(b).len2(), a.sub(c).len2()).sqrt();
+            for k in 0..self.n {
+                calm();
+                let p = *at::At::at(&self.s, k.plus(3));
+                let d = p.to(*at::At::at(&on, k));
+                if p.to(a) < d + r {
+                    let s = on_tri(p, a, b, c);
+                    if p.to(s) < d { *on.at_mut(k) = s; }
+                }
+            }
+        }
+        let mut least = rl(1e100);
+        for k in 0..self.n {
+            let p = self.at(0, k);
+            least = fmin_far(least, p.to(*on.at(k)));
+            *p = *on.at(k);
+        }
+        free!(on);
+        // On a rough surface they lie unevenly.
+        for i in 0..self.n.times(4) {
+            let k = i % self.n.max(1);
+            let (p, r) = (*self.at(0, k), self.at(1, 0).y);
+            if k > 0 && k.up() < self.n {
+                let mut d = *self.at(0, k.minus(1));
+                d.go(self.at(0, k.up()), rl(1.0));
+                d.go(&p, rl(-2.0));
+                if d.dot_far(&d) < r * r { self.at(0, k).go(&d, rl(0.25)); }
+            }
+        }
+        least
+    }
+
+    /// Puts in `ns` and `ms` what they say for the corners of the triangles with a corner where `w` is above 0. The
+    /// surface has to be at least `even`, up to 1.
+    #[inline(never)]
+    fn feel(&mut self, w: &Vec<Real>, even: Real) {
+        let n = w.len();
+        renew(&mut self.ns, filled(n, V3::zero()));
+        renew(&mut self.ms, filled(n, V3::zero()));
+        let mut sum = filled(n, rl(1e-300));
+        for t in &self.m.1 {
+            calm();
+            if *at::At::at(w, t[0] as usize) + *at::At::at(w, t[1] as usize) + *at::At::at(w, t[2] as usize) > rl(0.0) {
+                let [a, b, c] = tri_points(&self.m.0, t);
+                let n = tri_normal(a, b, c);
+                let l = n.len();
+                let m = a.add(b).add(c);
+                for v in t {
+                    calm();
+                    self.ns.at_mut(*v as usize).go(&n, rl(1.0));
+                    self.ms.at_mut(*v as usize).go(&m, l / 3.0);
+                    let s = sum.at_mut(*v as usize);
+                    *s = *s + l;
+                }
+            }
+        }
+        for i in 0..n {
+            let (s, n, m) = (*sum.at(i), self.ns.at_mut(i), self.ms.at_mut(i));
+            let l = n.dot_far(n).sqrt();
+            *n = n.mul_far(if l > even * s { 1.0 / l } else { rl(0.0) });
+            *m = m.mul_far(1.0 / s).sub_far(self.m.0.at(i));
+        }
+        free!(sum);
+    }
+
+    /// Moves each corner toward the middle of those around it, as far as its weight says, `n` times; with `flat` 1
+    /// only along the surface.
+    #[inline(never)]
+    fn ease(&mut self, w: &Vec<Real>, n: usize, flat: Real) {
+        for _ in 0..n {
+            self.feel(w, rl(0.0));
+            for i in 0..w.len() {
+                let (n, d) = (self.ns.at(i), self.ms.at(i));
+                let p = self.m.0.at_mut(i);
+                p.go(d, *w.at(i));
+                p.go(n, -flat * *w.at(i) * n.dot_far(d));
+            }
+        }
+    }
+
+    /// The point in the middle of edge a b if that is too long. The farther from the path the longer it may be. It goes on
+    /// the curve between the ends that their normals tell.
+    #[inline(never)]
+    fn halve(&mut self, a: u32, b: u32) -> u32 {
+        let (a, b) = (a.min(b), a.max(b));
+        let first = self.mids.at(a as usize)[2];
+        let mut i = first;
+        while i != NONE {
+            let [o, next, _] = *self.mids.at(i as usize);
+            if o == b { return i; }
+            i = next;
+        }
+        let mut m = self.p(b);
+        let d = self.p(a).sub_far(&m);
+        m.go(&d, rl(0.5));
+        let l = d.dot_far(&d).sqrt();
+        if self.away(m) > l * 2.0 + self.s.at(self.n.plus(3)).y { return NONE; }
+        let x = self.reach(m);
+        // Twice as long at the rim, and more so from there on.
+        let t = x.x - l * 0.5 / x.z;
+        if l <= x.z * (self.s.at(2).z * (1.0 + fmax_far(t, rl(0.0))) + fmax_far(t - 1.0, rl(0.0)) * 0.7) { return NONE; }
+        let mut n = V3::zero();
+        for (o, t) in [(a, 0.125), (b, -0.125)] {
+            calm();
+            let o = self.ns.at(o as usize);
+            m.go(o, o.dot_far(&d) * t);
+            n.go(o, rl(0.5));
+        }
+        let new = self.m.0.len().u32();
+        self.ns.put(n);
+        self.m.0.put(m);
+        self.mids.put([b, first, NONE]);
+        self.mids.at_mut(a as usize)[2] = new;
+        new
+    }
+
+    /// How long edge a b is if it has a point in the middle.
+    #[inline(never)]
+    fn split(&mut self, a: u32, b: u32) -> Real {
+        if self.halve(a, b) == NONE { rl(0.0) } else { self.p(a).to(self.p(b)) }
+    }
+
+    /// Halves edges near the path until none is too long.
+    #[inline(never)]
+    fn refine(&mut self) {
+        let mut all = filled(self.m.0.len(), rl(1.0));
+        self.feel(&all, rl(0.9));
+        renew(&mut self.mids, filled(all.len(), [NONE; 3]));
+        free!(all);
+        let mut i = 0;
+        while i < self.m.1.len() {
+            let mut t = *self.m.1.at(i);
+            // Its longest edge with a point goes first.
+            let (mut s, mut l) = (t, rl(0.0));
+            for _ in 0..3usize {
+                calm();
+                t = [t[1], t[2], t[0]];
+                let d = self.split(t[0], t[1]);
+                if d > l { (s, l) = (t, d); }
+            }
+            if l == rl(0.0) {
+                i = i.up();
+                continue;
+            }
+            // The halves a m c and m b c, each in two if another edge has a point.
+            let [a, b, c] = s;
+            let (m, n, o) = (self.halve(a, b), self.halve(b, c), self.halve(c, a));
+            *self.m.1.at_mut(i) = [a, m, if o == NONE { c } else { o }];
+            for t in [[m, b, if n == NONE { c } else { n }], [o, m, c], [m, n, c]] {
+                calm();
+                if t[0] != NONE && t[1] != NONE { self.m.1.put(t); }
+            }
+        }
+    }
+
+    /// Makes a stroke. Gives how far off the surface it was, below 0 if nothing moved.
+    #[inline(never)]
+    pub fn stroke(&mut self, s: Vec<V3>) -> Real {
+        self.n = s.len().minus(3) / 3;
+        renew(&mut self.s, s);
+        for _ in 0..self.n { self.s.put(V3::zero()); }
+        // How far along the normal of the path and its own each corner goes, and how much it is pinched; how much is
+        // flattened, how much of the radius moves all the way, and how sharp the middle is; times to smooth for each
+        // corner, whether only along the surface, and the longest edge.
+        let [V3 { x: up, y: own, z: pinch }, V3 { x: flat, y: hard, z: sharp }, V3 { x: soft, y: slide, z: fine }] = [*self.s.at(0), *self.s.at(1), *self.s.at(2)];
+        let V3 { y: big, z: steps, .. } = *self.at(1, 0);
+        let mut off = -self.stick();
+        let mut left = steps;
+        loop {
+            self.lo = *self.at(0, 0);
+            self.hi = self.lo;
+            for k in 0..self.n {
+                let p = *self.at(0, k);
+                self.lo = self.lo.min(p);
+                self.hi = self.hi.max(p);
+            }
+            // At the end once more after more than one step.
+            if fine > rl(0.0) && self.m.1.len() < MOST && (left > rl(0.0) || steps > rl(1.0)) { self.refine(); }
+            left = left - 1.0;
+            if left < rl(0.0) { return off; }
+            let (mut on, mut list) = (filled(self.m.0.len(), rl(0.0)), Vec::new());
+            for i in 0..on.len() {
+                calm();
+                let p = *at::At::at(&self.m.0, i);
+                if self.away(p) < big {
+                    let x = self.reach(p);
+                    if x.x < rl(1.0) {
+                        *on.at_mut(i) = rl(1.0);
+                        list.put(v3(x.x, x.y, rl(i.f64())));
+                        off = off.abs();
+                    }
+                }
+            }
+            self.feel(&on, rl(0.0));
+            // The mean normal around each point of the path.
+            for k in 0..self.n {
+                let (p, r) = (*self.at(0, k), self.at(1, k).x);
+                let (mut n, mut m, mut sum) = (V3::zero(), V3::zero(), rl(0.0));
+                for x in &list {
+                    calm();
+                    let i = x.z.to_usize();
+                    let v = at::At::at(&self.m.0, i);
+                    let w = r - v.to(p);
+                    if w > rl(0.0) {
+                        n.go(at::At::at(&self.ns, i), w);
+                        m.go(v, w);
+                        sum = sum + w;
+                    }
+                }
+                let n = n.mul_far(r / big / fmax_far(n.dot_far(&n).sqrt(), rl(1e-300)));
+                *self.at(3, k) = n;
+                let mut way = *self.at(2, k);
+                way.go(&n, up + own);
+                let p = self.at(0, k);
+                if flat * sum != rl(0.0) { *p = m.mul_far(1.0 / sum); }
+                p.go(&way, 1.0 / steps);
+            }
+            for x in &list {
+                let i = x.z.to_usize();
+                let (mut d, mut way, u) = (self.along(0, x.y), self.along(2, x.y), self.along(3, x.y));
+                let e = fmax_far((x.x - hard) / (1.0 - hard), rl(0.0));
+                let w = 1.0 - e * (e + sharp - e * sharp);
+                let (n, p) = (self.ns.at(i), self.m.0.at_mut(i));
+                // What faces away, as the back of an ear, stays.
+                let w = w * w * clamp_far(1.0 + 2.0 * u.dot_far(n), rl(0.0), rl(1.0));
+                d.go(p, rl(-1.0));
+                let q = d.dot_far(&u);
+                way.go(n, own);
+                way.go(&d, pinch);
+                way.go(&u, up - pinch * q + fmax_far(-q * flat, rl(0.0)) * if flat > rl(0.0) { -1.0 } else { 1.0 });
+                p.go(&way, w / steps);
+                *on.at_mut(i) = w;
+            }
+            self.ease(&on, clamp_far((soft * list.len().f64()).ceil(), rl(0.0), rl(200.0)).to_usize(), slide);
+            free!(on, list);
+        }
+    }
+
+    /// A place where the surface passes through itself, if there is one. With `heal` it is smoothed there.
+    #[inline(never)]
+    pub fn crossed(&mut self, heal: bool) -> Option<V3> {
+        let (lo, hi) = extent(&self.m.0);
+        let mut ts = tris_near(&self.m, lo, hi, rl(1e300));
+        let mut bad = crossings(&ts, lo.to(hi) * 1e-9);
+        let mut on = filled(self.m.0.len(), rl(0.0));
+        for i in &bad {
+            for v in self.m.1.at(*i) { *on.at_mut(*v as usize) = rl(0.7); }
+        }
+        let first = bad.first().map(|i| ts.at(*i).0);
+        if heal { self.ease(&on, 8, rl(0.0)); }
+        free!(ts, bad, on);
+        first
+    }
+}

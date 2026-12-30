@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope tag
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add sculpt smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope tag
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -151,6 +151,10 @@ inset(top|bottom|sides|left|right|front|back|all,amt,depth=0) borders each such 
 bisect(normal=(0,0,1),offset=0,clear_inner=false) keeps the side behind the normal; offset is signed
 remesh(voxel_size=0) a new quad surface (0: bbox diagonal / 28)
 smooth_add(b,r,voxel_size=0,at=) smooth_cut smooth_intersect (sadd scut sintersect): a round of about r where they meet, as one fine mesh; what is thinner than a voxel is lost; voxel_size here and in remesh is at least 1/128 of the longest side
+sculpt([(brush,(x,y,z)|[points],radius|[radii],height=radius/4,hard=0..0.95),...],mirror=x|y|z,detail=1): brush strokes one after another, on the nearest surface, on a closed part such as smooth_add gives. Big forms first, then smaller radii
+ draw clay (flat top) dig crease ridge inflate: height in m; pull: (dx,dy,dz) as height makes horns, ears, noses; pinch flatten fill smooth: strength 0 to 1
+ It adds the triangles it needs: finer with detail=2; detail=0 keeps points and faces (animation, few triangles). Then unwrap() and bind(). Eyes are best spheres of their own, with lids drawn around
+ _b | sculpt([("dig",(0.3,-0.8,0.1),0.2,0.08), ("draw",[(0,-1,0.3),(0,-1,-0.1)],[0.1,0.15],0.1), ("pull",(0.7,0,0.1),0.15,(0.2,0.1,0))], mirror=x)
 unwrap(angle=45,margin=0.01): UVs for texture=: cut where it turns more than angle, laid flat and packed into the unit square, margin apart; in the GLB. Last, after cuts and bevels. vcolor, tangents, decal_anchor: left out with a warning
 decimate(ratio|faces=N): fewer triangles (without either up to half, as far as the shape stays), bind() weights stay
 join(part,[parts],...): one part of all as they are, no boolean: fast for many overlapping pieces (branches)

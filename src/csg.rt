@@ -737,36 +737,27 @@ pub fn enters(a: &(V3, V3, V3), b: &(V3, V3, V3), eps: Real) -> bool {
 }
 
 /// The triangles that pass through one another.
+#[inline(never)]
 pub fn crossings(ts: &Vec<(V3, V3, V3)>, eps: Real) -> Vec<usize> {
-    let mut keys: Vec<u64> = room(ts.len());
-    let mut boxes: Vec<(V3, V3)> = room(ts.len());
+    let mut boxes = Vec::new();
     for (a, b, c) in ts {
-        let lo = a.min(*b).min(*c);
-        keys.put(fkey(lo.x));
-        boxes.put((lo, a.max(*b).max(*c)));
+        boxes.put(tri_box(*a, *b, *c));
     }
-    let mut ord = sort_order(&keys);
-    let mut out: Vec<usize> = Vec::new();
-    let mut a = 0;
-    while a < ord.len() {
-        let i = (*ord.at(a));
-        let (l, h) = (*boxes.at(i));
-        a = a.up();
-        let mut b = a;
-        while b < ord.len() {
-            let j = (*ord.at(b));
-            let (k, g) = (*boxes.at(j));
-            if k.x > h.x {
-                break;
-            }
-            if boxes_overlap(l, h, k, g, rl(0.0)) && (enters(ts.at(i), ts.at(j), eps) || enters(ts.at(j), ts.at(i), eps)) {
+    let mut g = Grid::new(boxes);
+    let (mut near, mut out) = (Vec::new(), Vec::new());
+    for (i, t) in ts.iter().enumerate() {
+        let (lo, hi) = tri_box(t.0, t.1, t.2);
+        g.candidates(lo, hi, rl(0.0), &mut near);
+        for j in &near {
+            let j = *j as usize;
+            if j > i && (enters(t, ts.at(j), eps) || enters(ts.at(j), t, eps)) {
                 out.put(i);
                 out.put(j);
             }
-            b = b.up();
         }
     }
-    free!(boxes, ord, keys);
+    let_go(g);
+    free!(near);
     out
 }
 
