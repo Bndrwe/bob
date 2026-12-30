@@ -1208,6 +1208,7 @@ impl Scene {
         self.parts.iter().position(|p| same(&p.0, name))
     }
 
+    #[inline(never)]
     pub fn part(&self, name: &str) -> Option<&Mesh> {
         self.place(name).map(|i| &**self.parts.at(i).1)
     }

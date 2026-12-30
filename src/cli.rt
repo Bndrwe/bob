@@ -1111,23 +1111,22 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
             empty(&mut t.path);
         }
         // The poses of a cloth are its shapes, one for each frame.
-        let mut s = Shapes { names: String::new(), all: copied(&t.rest.verts), much: Vec::new() };
-        for p in &t.poses {
-            if let Value::Mesh(m) = p {
-                for p in &m.verts {
-                    s.all.put(*p);
+        if let Some(Value::Mesh(_)) = t.poses.first() {
+            let n = t.poses.len();
+            let mut all = copied(&t.rest.verts);
+            for (k, p) in t.poses.iter().enumerate() {
+                if let Value::Mesh(m) = p {
+                    for p in &m.verts {
+                        all.put(*p);
+                    }
                 }
-                s.much.put(bool_num(s.much.is_empty()));
+                for i in 0..n {
+                    t.much.put(bool_num(i == k));
+                }
             }
-        }
-        if !s.much.is_empty() {
             t.poses.clear();
-            let n = s.much.len();
             t.shapes = n;
-            for i in 0..n.times(n) {
-                t.much.put(bool_num(i % n == i / n));
-            }
-            t.rest.shape(s);
+            t.rest.shape(Shapes { names: String::new(), all, much: copied(t.much.span(0, n)) });
         }
     }
     if !still.is_empty() && k > 1 {
