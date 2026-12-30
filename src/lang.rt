@@ -2755,6 +2755,10 @@ impl Interp {
             Expr::Name(n) => {
                 self.timed = self.timed || which(n, &self.moved) != usize::MAX;
                 if let Some(v) = self.lookup(n) {
+                    // A failed assignment in the file discovery pass cannot choose a branch yet.
+                    if matches!(v, Value::None) && !self.missing_assets.is_empty() {
+                        return Err(crate::text::no_words());
+                    }
                     if let Value::Mesh(_) = v {
                         self.note_read(n);
                     }
