@@ -127,13 +127,14 @@ fn sum(knots: &Vec<Four>, t: &[u32; 3], k: usize, by: &Lane) -> Lane {
     p
 }
 
-/// Adds `d` to what the corners `t` have at `k` in `knots`, each times a lane of `by`.
+/// Adds `d` to what the corners `t` have at `k` in `knots`, each times a lane of `by` and, if nothing holds it, of how light the corner is.
 #[inline(never)]
 fn give(knots: &mut Vec<Four>, t: &[u32; 3], k: usize, d: &Lane, by: &Lane) {
     for i in 0..count(3) {
         calm();
-        let x = &mut knots.at_mut(t[i % 3] as usize)[k % 4];
-        *x = mad(*x, *d, parts(*by)[i % 4]);
+        let knot = knots.at_mut(t[i % 3] as usize);
+        let light = parts(knot[0])[3];
+        knot[k % 4] = mad(knot[k % 4], *d, parts(*by)[i % 4] * if light > O { light } else { I });
     }
 }
 
@@ -192,7 +193,18 @@ impl Cloth {
         let c1 = &mut *c;
         for p in &c1.mesh.verts {
             let at = wide(p);
-            c1.knots.put([at, at, fly[0] * way() * all(I / u), at]);
+            c1.knots.put([at, at, fly[0] * way() * all(I / u), all(O)]);
+        }
+        if solid {
+            // Each point weighs what the skin around it does, or a ball would roll off its poles, where many are.
+            for t in &c1.tris {
+                let n = len(&facing(&c1.corners(t)));
+                give(&mut c1.knots, t, 3, &all(n), &all(I));
+            }
+            for k in c1.knots.iter_mut() {
+                calm();
+                k[0] = k[0] * way() + (all(I) - way()) * all(low(gap * gap * 6.0 / parts(k[3])[3], I * 20.0));
+            }
         }
         // Each edge from both sides: what has the same number is next to each other.
         let mut keys = Vec::new();
@@ -236,7 +248,8 @@ impl Cloth {
                     }
                 }
                 let (i, to) = (i.u32(), to.u32());
-                c1.tie(i, to, I, hard);
+                let light = parts(c1.knots.at(i as usize)[0])[3];
+                c1.tie(i, to, I, hard * light);
             }
             free!(ways);
         }
@@ -315,12 +328,17 @@ impl Cloth {
             v += dot(q[0] - at, n);
             give(&mut self.knots, t, 2, &n, &all(I));
         }
-        for k in &self.knots {
-            all_of += dot(k[2], k[2]);
+        for k in self.knots.iter_mut() {
+            calm();
+            if free(k[0]) {
+                all_of += dot(k[2], k[2]) / parts(k[0])[3];
+            } else {
+                k[2] = all(O);
+            }
         }
         for k in self.knots.iter_mut() {
             calm();
-            k[0] = mad(k[0], k[2] * way(), (self.full - v) * parts(k[0])[3] / all_of * 0.5);
+            k[0] = mad(k[0], k[2] * way(), (self.full - v) / all_of * 0.5);
             k[2] = all(O);
         }
     }
@@ -601,7 +619,7 @@ impl Tumble {
             if !(deep > O) {
                 continue;
             }
-            let k = I / high(dot(o.j, o.j) + if who < self.who.len() { b.ease(&o.arm[1], &o.n) * mass } else { O }, 1e-6);
+            let k = I / high(high(parts(sum(&c.knots, of, 0, &(o.j * o.j)))[3], dot(o.j, o.j)) + if who < self.who.len() { b.ease(&o.arm[1], &o.n) * mass } else { O }, 1e-6);
             let mut slip = x - sum(&c.knots, of, 1, &o.j) - pace * all(dt);
             slip = less(slip, o.n, dot(slip, o.n));
             let grip = low(low(c.rub, b.rub) * deep / high(len(&slip), 1e-30), I);

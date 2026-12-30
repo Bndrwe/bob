@@ -59,7 +59,10 @@ class Soft(unittest.TestCase):
 
     def test_it_sticks_to_what_carries_it(self):
         c, out = cloths(FILM % 61 + "p = box(0.6,0.6,0.02,z0=0.5) | move(0.2*sin(3*t),0,0)\nj = box(0.2,z0=0.52) | move(0.2*sin(3*t),0,0) | soft(p, stiffness=0)\n")
-        frames = c["j"][1]
+        tris, frames = c["j"]
+        for now in frames[::5]:
+            self.assertAlmostEqual(volume(tris, now) / volume(tris, frames[0]), 1, delta=0.02)
+            self.assertGreater(tall(now), 0.1)
         low = [i for i, q in enumerate(frames[0]) if q[2] < 0.521]
         for k in (15, 30, 60):
             x = 0.2 * math.sin(k / 10)
