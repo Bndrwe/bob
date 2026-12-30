@@ -184,6 +184,20 @@ render(frames=8, fps=8)
             for channel in clip['channels']:
                 self.assertEqual(doc['nodes'][channel['target']['node']]['name'], 'c')
 
+    def test_index_width_counts_all_parts(self):
+        from test_glb_shapes import glb, sheet, flat
+
+        # Two lots of 32766 vertices, then a triangle or a quad. Index 65535 needs a uint.
+        block = [(2 * i + x, y, 0) for i in range(10922) for x, y in ((0, 0), (1, 0), (0, 1))]
+        for last, kind in ((block[:3], 5123), (sheet(flat, 1)[0], 5125)):
+            with self.subTest(kind=kind):
+                doc, binary = glb([('a', block), ('b', block), ('c', last)])
+                binary = glb_merge.merge(doc, binary)
+                prim = doc['meshes'][0]['primitives'][0]
+                self.assertEqual(doc['accessors'][prim['indices']]['componentType'], kind)
+                indices = [x for x, in numbers(doc, binary, prim['indices'])]
+                self.assertEqual(indices[-len(last):], [65532, 65533, 65534, 65532, 65534, 65535][:len(last)])
+
     def test_nothing_to_merge(self):
         _, before, after = self.run_on('a = box(1) | mat("steel")\nb = box(1, at=(2,0,0)) | mat("gold")\n')
         self.assertEqual((before, after), (2, 2))
