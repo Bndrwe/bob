@@ -6439,7 +6439,9 @@ fn gear_prim(a: &Args) -> Result<BoxMesh, Fail> {
         // even a round hole cannot touch it; only check near-root bores.
         fits = bore < rf * half_pitch.cos() || !bore_touches_outline(&pts, &hole, rf);
         hole.reverse();
-        flat::extrude(&vec![pts, hole], -h * 0.5, h * 0.5)
+        let mut g = flat::extrude(&vec![pts, hole], -h * 0.5, h * 0.5);
+        g.round_side((bore, -h * 0.5), (bore, h * 0.5), 32);
+        g
     } else {
         extrude2d(&pts, -h * 0.5, h * 0.5)
     };
