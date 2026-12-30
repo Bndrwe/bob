@@ -204,6 +204,13 @@ class Hollow(unittest.TestCase):
         self.assertAlmostEqual(at(paths, "b", 2)[2], 0.012 + 0.04, delta=0.001)
         self.assertAlmostEqual(at(paths, "c", 2)[2], 0.024 + 0.03, delta=0.001)
 
+    def test_a_rope_tied_to_a_rope_is_told(self):
+        rope = "a = rope([(0,0,2),(0,0,1.5)], r=0.01)\n"
+        for more in ("b = rope([(0,0,1.5),(0,0,1)], a, r=0.01)\n", "b = box(0.1,at=(0,0,1.4))\nhinge(b, a, at=(0,0,1.5))\n"):
+            r = bob(FILM + rope + more)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("nothing can hold on to a rope", r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
