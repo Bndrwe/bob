@@ -2672,14 +2672,16 @@ impl Interp {
         let mut said = cat!(a.fname);
         let mut who = [usize::MAX; 3];
         for i in 0..count(names.len()) {
-            let name = names.at(i);
-            let v = a.get(i, *name);
-            if i == 0 || v.is_some() {
+            calm();
+            let name = *names.at(i);
+            let v = a.get(i, name);
+            let first = who[0] == usize::MAX;
+            if first || v.is_some() {
                 let part = self.name_of(v.unwrap_or(&Value::None));
                 *who.at_mut(i) = self.drops.len();
-                self.line(&part, if i > 0 || self.way(&part).is_some_and(|w| fall::falls(w)) { &PUSHES } else { &FALLS });
-                if i > 0 {
-                    put!(said, ' ', *name);
+                self.line(&part, if first && !self.way(&part).is_some_and(|w| fall::falls(w)) { &FALLS } else { &PUSHES });
+                if !first {
+                    put!(said, ' ', name);
                 }
                 put!(said, ' ', &part);
             }
@@ -2693,7 +2695,7 @@ impl Interp {
     #[inline(never)]
     fn rope(&mut self, a: &mut Args) -> Result<Value, Fail> {
         self.shifts = self.shifts || self.timed;
-        let v = self.own("_rope", Some(a)).unwrap_or(Value::None);
+        let v = self.own("_rope", a).unwrap_or(Value::None);
         let [m, ps, l, r] = items(&v) else {
             return Err(m!("rope: takes two or more points, [(0, 0, 2), (0, 0, 1)], and r= and every= above 0").fail());
         };
@@ -3436,7 +3438,7 @@ impl Interp {
     /// cycle(rig, kind, n, style=, stride=, path=, bank=, travel=): one of `anim::MOVES`. Without n, as
     /// fast as people do it, in whole cycles over a clip.
     #[inline(never)]
-    fn cycle(&mut self, r: &mut Rig, a: &Args) -> Result<(), Fail> {
+    fn cycle(&mut self, r: &mut Rig, a: &mut Args) -> Result<(), Fail> {
         let kind = anim::kind_of(&a.word(1, w!("kind"), ""));
         let k = kind.unwrap_or(0);
         let (name, (life, far)) = (nth(anim::NAMES, k), *anim::MOVES.at(k));
@@ -3464,7 +3466,7 @@ impl Interp {
             self.vars.put((st(w), Value::Num(x)));
         }
         self.timed = true;
-        let v = self.own(&cat!('_', name), None);
+        let v = self.own(&cat!('_', name), a);
         self.vars.truncate(mark);
         let v = v?;
         // Standing on the spot, the ground moves.
@@ -3490,7 +3492,7 @@ impl Interp {
 
     /// What the function `name` of Bob's own gives for the arguments `a`. The script's own functions stay out of it.
     #[inline(never)]
-    fn own(&mut self, name: &str, a: Option<&mut Args>) -> Result<Value, Fail> {
+    fn own(&mut self, name: &str, a: &mut Args) -> Result<Value, Fail> {
         std::mem::swap(&mut self.funcs, &mut self.moves);
         self.defs = [self.defs[1], self.defs[0]];
         self.moving = true;
@@ -3500,10 +3502,7 @@ impl Interp {
             self.run(&p)?;
             free!(p);
         }
-        let v = match a {
-            Some(a) => self.call_in(name, a, &Cell::new(0)),
-            None => self.eval_text(&cat!(name, w!("()")), usize::MAX),
-        };
+        let v = self.call_in(name, a, &Cell::new(0));
         self.moving = false;
         self.keep = keep;
         std::mem::swap(&mut self.funcs, &mut self.moves);
@@ -3644,7 +3643,7 @@ impl Interp {
     }
 
     /// Makes `v`, a skeleton, what call `k` gives.
-    fn rig_do(&mut self, k: usize, v: &mut Value, a: &Args) -> Result<(), Fail> {
+    fn rig_do(&mut self, k: usize, v: &mut Value, a: &mut Args) -> Result<(), Fail> {
         let name = a.fname;
         let r = match v {
             Value::Rig(r) => r,

@@ -1021,13 +1021,12 @@ impl Tumble {
             driven = driven || b.driven;
             lies = low(lies, if b.light > O { b.calm } else { lies });
             let mut at = b.out[3];
-            basis(m);
             if o != i {
                 m[3] = if k > 0 { end } else { start };
                 b.has(m);
                 at = m[3];
-                basis(m);
             }
+            basis(m);
             let arm = at - b.out[3];
             for e in rows(m) {
                 b.give(&arm, e);
@@ -1044,7 +1043,7 @@ impl Tumble {
             let far = len(&d) - j.far;
             unit(&mut d);
             j.gone = high(j.gone, far);
-            (t[0], t[1]) = (d, all(far));
+            (t[0], t[1], t[3]) = (d, all(far), arm);
         }
         // All links at once. The columns of `w` say how fast each push moves the end of the links so far, and how fast it goes without one.
         // A link that turns pulls another way at the end of this part: that counts now, else a rope with something heavy on it would tremble
@@ -1089,12 +1088,11 @@ impl Tumble {
             f += g[3];
             t[2] += all(dot(f, t[0]));
             let o = knot(&j.who, n, k);
-            let arm = self.bodies.at(own.plus(k)).out[3] - self.bodies.at(o).out[3];
             let b = self.bodies.at_mut(o);
             if b.light > O {
                 (b.calm, b.driven) = (lies, driven);
             }
-            b.push(&arm, &(old - f), false, false);
+            b.push(&t[3], &(old - f), false, false);
         }
         j.x = len(&(last - self.bodies.at(own).out[3]));
     }
