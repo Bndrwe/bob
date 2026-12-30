@@ -17,7 +17,7 @@ FLAG = "s = plane(1,1,t=0) | rot(90,0,0) | move(0,0,1) | cloth(%severy=0.05)\n"
 
 
 def cloths(script):
-    """For each cloth its triangles and the places (Z up) of its points in each frame, and what Bob said."""
+    """For each cloth or soft body its triangles and the places (Z up) of its points in each frame, and what Bob said."""
     data, out = glb(script)
     n = struct.unpack("<I", data[12:16])[0]
     j, b = json.loads(data[20 : 20 + n]), data[28 + n :]

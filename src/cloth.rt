@@ -151,19 +151,19 @@ fn free(x: Lane) -> bool {
 }
 
 impl Cloth {
-    /// One of the part `m`, whose triangles are cut until its points are `every` apart or, if that is 0, some 40 by 40 of them. `look` is its
+    /// One of the part `m`, whose triangles are cut until its points are `every` apart. `look` is its
     /// stiffness, friction and `every`. With `solid` it is a soft body. For `fly` see `Tumble::add`. Nothing if that is too many.
     #[inline(never)]
     pub fn new(m: &Mesh, look: V3, solid: bool, unit: Real, fly: &Four, air: Air) -> Option<Box<Cloth>> {
         let (mut vs, mut ts) = m.tri_mesh();
         let area = m.area();
-        let gap = if look.z > rl(0.0) { look.z } else { area.sqrt() * 0.025 };
+        let gap = look.z;
         // The longest side of a triangle is across the threads.
-        let cut = (longest_edge(&vs, &ts) / gap * 0.7).round();
+        let cut = fmax((longest_edge(&vs, &ts) / gap * 0.7).round(), rl(1.0));
         if !(cut * cut * ts.len().f64() < rl(2e4)) {
             return None;
         }
-        let mut mesh = deform_grid(m, &vs, &ts, cut.to_usize().max(1), gap * 1e-3);
+        let mut mesh = deform_grid(m, &vs, &ts, cut.to_usize(), gap * 1e-3);
         mesh.hold();
         let each = area / mesh.verts.len().f64();
         let (u, gap) = (small(unit), small(each.sqrt()));
@@ -631,15 +631,20 @@ impl Tumble {
             }
         }
         c.long[0] = O;
+        let (mut was, mut less) = (O, O);
         for t in &c.ties {
-            let x = c.far(t.ends[0], t.ends[1]) / t.long - I;
-            if c.full > O {
-                if t.long > c.gap * 3.0 {
-                    c.long[0] = high(c.long[0], O - x);
-                }
-            } else if t.soft == O {
-                c.long[0] = high(c.long[0], x);
+            let x = c.far(t.ends[0], t.ends[1]);
+            if t.soft == O {
+                c.long[0] = high(c.long[0], x / t.long - I);
+            } else if c.full > O && t.long > c.gap * 3.0 {
+                let x = high(t.long - x, O);
+                was += t.long * t.long;
+                less += x * x;
             }
+        }
+        if was > O {
+            // How much shorter it is on the ways through it, the root of the mean square.
+            c.long[0] = (less / was).sqrt();
         }
         c.long[1] = high(c.long[1], c.long[0]);
         // How far it got in this step, not how it trembles from pass to pass.

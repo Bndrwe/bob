@@ -81,8 +81,8 @@ As a still, this is a bowl with apples lying in it. With `render(frames=75, fps=
 `--out f.glb` writes it as an animated GLB. `speed=` and `spin=` throw a part; `bounce=`, `friction=`, `density=` or
 `mass=` and `gravity=` say how it behaves (`bob spec drop`).
 
-Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. For ropes and cloth see below; there are no
-liquids. A hollow part that falls counts as closed. Up to 1,000 parts fall;
+Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. For ropes, cloth and soft bodies see below; there
+are no liquids. A hollow part that falls counts as closed. Up to 1,000 parts fall;
 200 boxes take one to two seconds to work out, lumpy shapes longer. Keep lengths in metres, or set `gravity=` to match.
 
 ## Can a door swing or a motor turn?
@@ -160,6 +160,26 @@ flag = plane(1.2,0.8,t=0) | rot(90,0,0) | move(2.6,0,2) | cloth(pole, wind=(6,2,
 - It has about 40 by 40 points; `every=` says how far they are apart. Three seconds take one to ten seconds to work out.
 - In a GLB it is a mesh with one morph target for each frame, as skins allow too few bones for it: some 40 KB a frame.
 - `bob eval` gives a line for each: `cloth cover: hits table (0.2 s), 1681 points, 0 held, stretched by 4.5 % (at most 6.1 %), lies still`.
+
+## Can something be soft, like jelly or a cushion?
+
+Yes. `soft()` makes a closed solid squash and spring back:
+
+```
+render(frames=90, fps=30)
+cushion = box(0.6,0.6,0.2,z0=0) | bevel(all,0.05,3) | mat("fabric", color="#3b6bc2") | soft()
+ball = sphere(0.1,z0=0.6) | mat("steel") | drop(density=2000)
+plate = cyl(0.3,0.03,z0=0.1) | move(1,0.2*sin(3*t),0)
+jelly = cone(0.2,0.14,0.18,z0=0.13) | move(1,0.2*sin(3*t),0) | mat("glass", color="#c23b6b") | soft(plate, stiffness=0)
+```
+
+- `stiffness=` goes from 0, jelly, to 1, rubber. `drop(cushion, density=100)` makes it lighter than the usual 600 kg/m3.
+- It keeps its volume, lies on fixed and pushed parts, and carries and pushes loose ones. `soft(plate)` sticks to the plate where they
+  touch; `pin=`, `wind=`, `friction=` and `every=` are those of `cloth()`.
+- What has long thin triangles, as a cylinder or a bevel has, gets a new surface of even squares, a little rounder at its rims.
+- It is a skin with struts through it, not a full solid: a very thin or branched shape gives way more than it should. It passes through
+  itself, other soft parts and cloths.
+- `bob eval` gives a line for each: `soft cushion: hits ball (0.3 s), 1772 points, 0 held, squashed by 4.0 % (at most 10.2 %), still moves`.
 
 ## Does Bob have rigging and joints?
 

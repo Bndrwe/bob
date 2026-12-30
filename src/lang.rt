@@ -2752,11 +2752,23 @@ impl Interp {
     fn sheet(&self, w: &mut Tumble, name: &str, m: &Mesh, j: &mut fall::Joint, way: &fall::Four) -> Result<(), Fail> {
         let sc = &self.scene;
         let [.., look, solid] = *j.told.at(0);
+        let mut look = fall::thin(look);
+        if look.z == rl(0.0) {
+            look.z = m.area().sqrt() * 0.025;
+        }
         let solid = fall::thin(solid).x > rl(0.0);
         if solid && !is_watertight(m) {
             return Err(words!(m!("soft: takes a closed solid, not '"), name, '\''));
         }
-        let Some(mut c) = Cloth::new(m, fall::thin(look), solid, unit_mm(&sc.units) * 0.001, way, sc.air) else {
+        let unit = unit_mm(&sc.units) * 0.001;
+        let mut c = Cloth::new(m, look, solid, unit, way, sc.air);
+        if c.is_none() && solid {
+            // Long thin triangles, as those on the ends of a cylinder, give far too many points: new ones, all alike.
+            let fine = ops::remesh(m, look.z, &mut Vec::new())?;
+            look.z *= 3.0;
+            c = Cloth::new(&fine, look, solid, unit, way, sc.air);
+        }
+        let Some(mut c) = c else {
             return Err(m!("cloth, soft: too many points: say every=, how far they are to be apart").fail());
         };
         // The boxes that hold what is nearest to them: far off on a side, points, or that round what it is tied to.
