@@ -3950,8 +3950,8 @@ impl Interp {
         let keep = a.num(99, w!("detail"), rl(1.0)) <= rl(0.0);
         let v = self.own("_sculpt", a).unwrap_or(Value::None);
         let mut n = 0;
-        while matches!(items(&v).get(n), Some(Value::List(_))) {
-            calm();
+        for s in items(&v) {
+            if !matches!(s, Value::List(_)) { break; }
             n = n.up();
         }
         if n == 0 || n < items(&v).len() || m.faces.is_empty() {
@@ -3986,7 +3986,7 @@ impl Interp {
         if keep { m.drape(None); }
         if m.smooth == rl(0.0) { m.smooth = rl(60.0); }
         empty(&mut m.round);
-        let_go(c);
+        c.gone();
         Ok(())
     }
 

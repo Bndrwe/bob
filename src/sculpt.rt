@@ -45,6 +45,13 @@ impl Clay {
         Clay { m, s: Vec::new(), n: 0, lo: V3::zero(), hi: V3::zero(), ns: Vec::new(), ms: Vec::new(), mids: Vec::new() }
     }
 
+    /// Drops it, in less code than `let_go`.
+    pub fn gone(mut self) {
+        for v in [&mut self.m.0, &mut self.s, &mut self.ns, &mut self.ms] { empty(v); }
+        for v in [&mut self.m.1, &mut self.mids] { empty(v); }
+        std::mem::forget(self);
+    }
+
     /// Number k of what the stroke has: 0 the path, 1 the radii, 2 the way it is pulled, 3 the normal.
     #[inline(never)]
     fn at(&mut self, what: usize, k: usize) -> &mut V3 {
@@ -195,7 +202,9 @@ impl Clay {
         let (a, b) = (a.min(b), a.max(b));
         let first = self.mids.at(a as usize)[2];
         let mut i = first;
-        while i != NONE {
+        // No corner is in the middle of two edges.
+        for _ in 0..self.mids.len() {
+            if i == NONE { break; }
             let [o, next, _] = *self.mids.at(i as usize);
             if o == b { return i; }
             i = next;
@@ -238,7 +247,10 @@ impl Clay {
         renew(&mut self.mids, filled(all.len(), [NONE; 3]));
         free!(all);
         let mut i = 0;
-        while i < self.m.1.len() {
+        // Each round is done with a triangle or adds one or more, and these have numbers of 32 bits: it never takes as
+        // many as this.
+        for _ in 0..1usize << 34 {
+            if i >= self.m.1.len() { break; }
             let mut t = *self.m.1.at(i);
             // Its longest edge with a point goes first.
             let (mut s, mut l) = (t, rl(0.0));
@@ -284,8 +296,8 @@ impl Clay {
                 if l > big * 4.0 { off = fmin_far(off, l * -0.5); }
             }
         }
-        let mut left = steps;
-        loop {
+        let last = steps.to_usize();
+        for step in 0..last.up() {
             self.lo = *self.at(0, 0);
             self.hi = self.lo;
             for k in 0..self.n {
@@ -294,9 +306,8 @@ impl Clay {
                 self.hi = self.hi.max(p);
             }
             // At the end once more after more than one step.
-            if fine > rl(0.0) && self.m.1.len() < MOST && (left > rl(0.0) || steps > rl(1.0)) { self.refine(); }
-            left = left - 1.0;
-            if left < rl(0.0) { return off; }
+            if fine > rl(0.0) && self.m.1.len() < MOST && (step < last || last > 1) { self.refine(); }
+            if step == last { break; }
             let (mut on, mut list) = (filled(self.m.0.len(), rl(0.0)), Vec::new());
             for i in 0..on.len() {
                 calm();
@@ -353,6 +364,7 @@ impl Clay {
             self.ease(&on, clamp_far((soft * list.len().f64()).ceil(), rl(0.0), rl(200.0)).to_usize(), slide);
             free!(on, list);
         }
+        off
     }
 
     /// A place where the surface passes through itself, if there is one. With `heal` it is smoothed there.
