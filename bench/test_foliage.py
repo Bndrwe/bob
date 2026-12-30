@@ -146,6 +146,15 @@ class Trees(unittest.TestCase):
         look = LOOK + "camera((0,-9,0),(0,0,0),fov=60)"
         self.assertLess(apart(picture(source + "\n" + look), picture(alone + "\n" + look)), 0.02)
 
+    def test_a_layer_gives_back_no_more_light_than_it_gets(self):
+        # White on both sides in light that is even all round: as bright as that, 0.5, not brighter.
+        look = LOOK.replace("strength=1)", "strength=0.5)")
+        white = 'a = plane(9,9,t=0) | rotate(90,0,0) | mat(color=(1,1,1), roughness=1, subsurface=%s)\n' + look
+        for sss in (0, 0.5, 1):
+            p = picture(white % sss)
+            mean = sum(sum(x) for x in p) / len(p) / 3
+            self.assertLess(abs(mean - 188), 8, sss)
+
     def test_no_such_list(self):
         r = bob('a = plane(1,1,t=0) | mat(texture="leaf:[1]")', "--fast", "--render", os.devnull)
         self.assertNotEqual(r.returncode, 0)

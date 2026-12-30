@@ -1041,12 +1041,9 @@ impl<'a> Stage<'a> {
 
     /// The light of the lamps that the surface s of m, seen along -wo, sends there; `dull` of it in all ways.
     #[inline(never)]
-    fn direct(&self, s: &Surf, m: &Mat, n: &V3, wo: &V3, a: &Near, dull: f32x4) -> f32x4 {
+    fn direct(&self, s: &Surf, m: &Mat, n: &V3, wo: &V3, a: &Near, dull: f32x4, thin: Real) -> f32x4 {
         let mut l = f32x4::splat(0.0);
         let side = Side::new(m, *n, *wo);
-        let of = self.c.mats.at(s.mat);
-        let thin = of.thin > 1 && of.sss > rl(0.0);
-        let dull = if thin { dull * all(rl(0.5)) } else { dull };
         for (k, lt) in self.lamps.iter().enumerate() {
             let (wi, t) = toward(lt, &s.p);
             let (mut color, mut much, mut wrap, mut sharp) = (lt.color, lt.power, rl(0.0), rl(1.0));
@@ -1061,15 +1058,15 @@ impl<'a> Stage<'a> {
                     much = much * smooth_step(lt.cos_out, lt.cos_in, -wi.dot(lt.dir));
                 }
             }
-            // Light goes through a leaf: what comes from behind is seen as half of it from here would be.
-            let back = thin && n.dot(wi) < rl(0.0);
-            let c = if back { -n.dot(wi) } else { n.dot(wi) };
+            // What comes from behind is seen too, as `thin` of it from here would be.
+            let back = thin > rl(0.0) && n.dot(wi) < rl(0.0);
+            let c = if back { -n.dot(wi) * thin } else { n.dot(wi) };
             let round = m.lam > 1;
             // Of a wide lamp a part is still up where its middle is not.
             let hid = if round { rl(1.0) } else { part((c + wrap) / (2.0 * wrap + 0.02)) };
             let c = if round { rl(1.0) } else if c < wrap { fmax(c + wrap, rl(0.0)) * (c + wrap) / (4.0 * wrap) } else { c };
             if much * color.max_comp() >= self.dim && c > rl(0.0) {
-                let f = mix(dull * all(c / PI), four(&eval_opaque(&side, &wi).0), if round { rl(1.0) } else if thin { rl(0.0) } else { sharp });
+                let f = mix(dull * all(c / PI), four(&eval_opaque(&side, &wi).0), if round { rl(1.0) } else if thin > rl(0.0) { rl(0.0) } else { sharp });
                 let free = if back { self.free(k, &s.p, &s.ng.neg(), lt) } else { self.lamp(a, k, &s.p, &if round { wi } else { s.ng }, lt) };
                 l = l + f * four(&color) * all(much * (1.0 - (1.0 - free) * hid));
             }
@@ -1090,8 +1087,11 @@ impl<'a> Stage<'a> {
         let shine = mix(all(m.f0), base, m.metallic) * all(-1.04 * q + 1.04 - 0.572 * m.rough) + all(fmax(1.04 * q + 0.022 * m.rough - 0.04, rl(0.0)) * fmin(most * 50.0, rl(1.0)));
         let coat = m.clearcoat * (0.04 + 0.96 * fw);
         let dull = base * all((1.0 - m.metallic) * (1.0 - coat)) * (one - shine);
+        // How much of the light goes through: it comes from the other side of a leaf too.
+        let of = self.c.mats.at(s.mat);
+        let thin = if of.thin > 1 { of.sss } else { rl(0.0) };
         // From all round.
-        let e = get(a, SKY) * all(1.0 / PI);
+        let e = get(a, SKY) * all((1.0 + thin) / PI);
         let mut l;
         if m.lam > 1 {
             // From strand to strand the light takes on more of their colour.
@@ -1106,7 +1106,7 @@ impl<'a> Stage<'a> {
         if s.front || m.lam > 0 {
             l = l + four(&m.emit) * all(1.0 - coat);
         }
-        l + self.direct(s, m, n, wo, a, dull)
+        l + self.direct(s, m, n, wo, a, dull, thin)
     }
 
     /// Whether two things in a pixel are parts of one smooth surface.
@@ -1252,7 +1252,7 @@ impl<'a> Stage<'a> {
             g = mix(g * four(&if md.1 > rl(0.0) { absorb(md, thick) } else { m.base }), self.mirror(a, &s.p, &s.ng, &d.on(n, -2.0 * c).norm(), m.rough), f);
             // Of the lamps only the glint.
             (m.base, m.rough) = (V3::zero(), m.rough.max(rl(0.08)));
-            l = mix(l, g + self.direct(s, m, n, &d.neg(), a, f32x4::splat(0.0)) + four(&m.emit), m.transmission * (1.0 - m.metallic));
+            l = mix(l, g + self.direct(s, m, n, &d.neg(), a, f32x4::splat(0.0), rl(0.0)) + four(&m.emit), m.transmission * (1.0 - m.metallic));
         }
         mix(self.behind(under.1, i, j, d), l, self.c.there(s.mat, s.on))
     }

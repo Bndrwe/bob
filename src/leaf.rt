@@ -90,9 +90,11 @@ fn leaflet(p: &[Real], v: &Vec<Real>, x: Real, y: Real, at: &mut [Real; 2]) {
         let w = *wide * s.powf(*a) * (1.0 - s).powf(*b) * (1.0 - *deep * wave);
         let d = (w - q) * *long * *size;
         if d > at[0] {
-            let side = u * 7.0 - (u * 7.0 + 0.5).floor();
-            let line = |far: Real| fmax(1.0 - far.abs() * *long, rl(0.0));
-            *at = [d, *light * (1.0 + *veins * fmax(line(q * 100.0) * 0.45, line(side * 12.0) * 0.22) - 0.12 * q / fmax(w, rl(1e-6)))];
+            // How far from the next vein to the side, which are in the middle of the lobes: 0 to 0.5.
+            let side = (u * 7.0 - (u * 7.0).floor() - 0.5).abs();
+            let line = |far: Real| fmax(1.0 - far * *long, rl(0.0));
+            // The leaf bulges between the veins, and is darker by them.
+            *at = [d, *light * (1.0 + *veins * (fmax(line(q * 50.0) * 0.7, line(side * 9.0) * 0.45) - 0.35 * (0.5 - side)))];
         }
     }
 }

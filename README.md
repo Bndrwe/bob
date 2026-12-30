@@ -203,8 +203,8 @@ More scenes are in [examples/](examples).
   cut and intersect with exact local booleans and a BSP
   fallback; a cut that touches a few faces of a large part redoes only those faces, and
   `cut([parts])` or `cut(part, at=[points])` subtracts overlapping tools correctly. Bevel, shell, solidify, subdivision surface, mirror, array and radial copies.
-- **Foliage:** `tree("oak", 6)` is a tree with bark and leaves, `tree("box", 1.4, stems=9)` a bush, and
-  `soil | leaves("monstera", size=0.5, count=16)` a potted plant. Bob draws the twelve kinds of leaf itself, so there is
+- **Foliage:** `oak = tree("oak", 6)` is a tree with bark and leaves, `bush = tree("box", 1.4, stems=9)` a bush, and
+  `soil = soil | leaves("monstera", size=0.5, count=16)` a potted plant. Bob draws the twelve kinds of leaf itself, so there is
   no picture to find: they let light through in a render and are cut-out cards in a GLB.
 - **Checks:** every part reports watertightness, non-manifold and boundary edges, shell count,
   genus, volume and bounding box, and where a leak or a stray piece is, so an agent can see
