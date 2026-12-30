@@ -346,6 +346,12 @@ matching UVs to a GLB, and the Blender add-on rebuilds the shaders.
 [`bob-fbx`](FBX.md), a separate download, also writes binary FBX with `--out file.fbx`: UVs, embedded maps,
 hierarchy, rigs and animation. `--shape blink=1` adds a named blend shape for a top-level `blink` parameter.
 
+A GLB can also carry your own data, in the standard `extras` of a part's node and of its material:
+`door | tag(node=[("part_id", 12), ("room", "hall")], material=[("finish", "matte"), ("coats", 2)])`.
+three.js has them as `userData`. Copies keep them, a key given again replaces its old value, and
+`--merge` leaves such parts on their own. The values are numbers or text (`true` is
+1), and keys that start with `bob_` are Bob's.
+
 ## How do I check manifold or watertight meshes and geometry quality?
 
 Every `bob eval` already checks each part. The text line looks like:
