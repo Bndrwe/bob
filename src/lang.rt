@@ -2826,7 +2826,7 @@ impl Interp {
                         lost = x;
                     }
                     // Nothing holds on to a rope: it has no one place that turns and pulls.
-                    if let Some(x) = x && *k != j.who[0] && joints.iter().any(|r| r.links > 0 && it.drops.get(r.who[0]).is_some_and(|y| is(x, y))) {
+                    if let Some(x) = x.filter(|x| *k != j.who[0] && joints.iter().any(|r| r.links > 0 && it.drops.get(r.who[0]).is_some_and(|y| is(x, y)))) {
                         return Err(words!(m!("nothing can hold on to a rope: tie both to a small part, not to '"), x.as_str(), '\''));
                     }
                 }
