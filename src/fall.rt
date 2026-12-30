@@ -925,10 +925,8 @@ impl Tumble {
         self.h = low(self.h, b.fill(m, way, self.unit));
         self.who.put(st(name));
         // `bind` makes the knots of a rope of it.
-        let b = *b;
         for _ in 0..links {
             calm();
-            *self.bodies.at_mut(self.who.len()) = b;
             self.who.put(st(name));
         }
     }
@@ -966,7 +964,16 @@ impl Tumble {
         }
     }
 
-    /// Makes the knots of the rope `j` of bodies that each are all of it, and ties it.
+    /// Notes that something hangs on body `k`, and gives how light a rope of one link may be for that: it weighs a hundredth of it, or
+    /// more, as what is lighter would tremble.
+    #[inline(never)]
+    fn tied(&mut self, k: usize) -> Small {
+        let b = self.bodies.at_mut(k);
+        b.hung = true;
+        if b.light > O { b.light * 100.0 } else { I * 1e30 }
+    }
+
+    /// Makes the knots of the rope `j` of its first one, which is all of it, and ties it.
     #[inline(never)]
     fn bind(&mut self, j: &mut Joint) {
         let (a, n) = (j.who[0], j.links);
@@ -975,25 +982,20 @@ impl Tumble {
         if j.free {
             j.who[2] = a.plus(n);
         }
-        // It weighs a hundredth of what hangs on it, or more: what is lighter would tremble.
-        let own = small(rl(n.f64()));
-        let mut most = I * 1e30;
-        for i in 0..count(3) {
-            let b = self.bodies.at_mut(*j.who.at(i));
-            b.hung = true;
-            most = low(most, if b.light > O { b.light * own * 100.0 } else { most });
-        }
-        for (k, p) in j.told.as_flattened().iter().take(n.up()).enumerate() {
+        let mut x = *self.bodies.at(a);
+        let light = low(x.light, low(self.tied(j.who[1]), self.tied(j.who[2]))) * small(rl(n.f64()));
+        (x.skin, x.thin, x.size, x.many) = (r, r, l * 0.5 + r, 2);
+        // So `moved` gives where it is.
+        (x.hung, x.knot, x.from, x.free, x.go[4]) = (true, true, all(O), [all(O); 4], all(O));
+        j.off[0] = j.told.at(0)[0];
+        for k in 0..n.up() {
             calm();
-            let tied = j.knot(k) != a.plus(k);
-            *j.off.at_mut(usize::from(k > 0)) = *p;
-            let b = self.bodies.at_mut(a.plus(k));
+            let p = j.told.at(k / 4)[k % 4];
+            j.off[1] = p;
             // What it is tied to moves it.
-            b.light = if tied { O } else { low(b.light * own, most) };
-            // So `moved` gives where it is.
-            (b.out[3], b.from) = (*p, all(O));
-            (b.skin, b.thin, b.size, b.many) = (r, r, l * 0.5 + r, 2);
-            (b.hung, b.knot, b.free, b.go[4]) = (true, true, [all(O); 4], all(O));
+            x.light = if j.knot(k) == a.plus(k) { light } else { O };
+            x.out[3] = p;
+            *self.bodies.at_mut(a.plus(k)) = x;
         }
         j.told = filled(n.up().times(3), [all(O); 4]);
         // Its shape for the first step.
