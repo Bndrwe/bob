@@ -241,7 +241,7 @@ impl<'a> Fill<'a> {
             b'E' => self.at = mt.emissive.mul(mt.emission_strength),
             b'M' => self.at = see,
             b'U' => self.at = V3::splat(rl(1.0)).sub(see),
-            b'P' => self.at = yup(self.mid).mul(self.size),
+            b'P' => self.at = yup(part_pivot(m, 0)).mul(self.size),
             b'S' => put!(self.out, Step(name)),
             b'N' => put!(self.out, Xml(name)),
             b'Q' => put!(self.out, Quoted(name, true)),

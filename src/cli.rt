@@ -1414,7 +1414,13 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let t0 = std::time::Instant::now();
     let src = src.as_ref().map_err(|e| st(e))?;
     let fps0 = if o.fps > 0 { o.fps } else { 30 };
-    let res = eval_loaded(&mut it, &src, o, rl(0.0), o.frames.max(1), fps0);
+    let mut res = eval_loaded(&mut it, &src, o, rl(0.0), o.frames.max(1), fps0);
+    let film = it.scene.render.frames;
+    if o.frames == 0 && film > rl(1.0) && res.is_err() {
+        // It may only be wrong with the one frame that there seemed to be.
+        let_go(res);
+        res = eval_loaded(&mut it, &src, o, rl(0.0), film.to_usize(), fps0);
+    }
     let t_eval = t0.elapsed().as_secs_f64() * 1000.0;
     if let Err(e) = res {
         if o.json {

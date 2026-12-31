@@ -1996,7 +1996,7 @@ pub fn circle(r: Real, n: usize) -> Vec<(Real, Real)> {
 }
 
 /// The value at `f` (0..1) of values spread evenly from start to end, linearly between them.
-fn spread(v: &Vec<Real>, f: Real) -> Real {
+fn spread(v: &[Real], f: Real) -> Real {
     let n = v.len();
     if n < 2 {
         return if n == 1 { *v.at(0) } else { rl(1.0) };
@@ -2028,7 +2028,7 @@ pub fn turn(v: V3, a: V3, b: V3) -> V3 {
 /// on its side all along instead, and a path that runs along it gives nothing. `cap` 1 rounds both
 /// ends of an open path, 2 the last one.
 #[inline(never)]
-pub fn sweep(path_in: &Vec<V3>, prof: &Vec<(Real, Real)>, scale: &Vec<Real>, twist: Real, closed: bool, up: bool, top: V3, cap: usize) -> BoxMesh {
+pub fn sweep(path_in: &Vec<V3>, prof: &Vec<(Real, Real)>, mut scale: &[Real], twist: Real, closed: bool, up: bool, top: V3, cap: usize) -> BoxMesh {
     // Repeated points have no direction; drop them (and a closing point equal to the first).
     let mut size = rl(1.0);
     for p in prof {
@@ -2043,6 +2043,10 @@ pub fn sweep(path_in: &Vec<V3>, prof: &Vec<(Real, Real)>, scale: &Vec<Real>, twi
     }
     if closed && path.len() > 2 && path.at(0).sub(*path.at(path.len() - 1)).len() <= tol {
         path.pop();
+        // Its size goes with it.
+        if scale.len() == path_in.len() {
+            scale = &scale[..scale.len().minus(1)];
+        }
     }
     let n = path.len();
     if n < 2 || prof.len() < 3 {

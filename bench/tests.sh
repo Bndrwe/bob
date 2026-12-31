@@ -52,6 +52,9 @@ if ! python3 bench/test_chains.py; then status=1; fi
 echo "== holes and blocks on parts of many faces (bench/test_dense_cuts.py)"
 if ! python3 bench/test_dense_cuts.py; then status=1; fi
 
+echo "== wrong results that said nothing (bench/test_wrong_quietly.py)"
+if ! python3 bench/test_wrong_quietly.py; then status=1; fi
+
 echo "== 2D sketches (bench/test_sketch.py)"
 if ! python3 bench/test_sketch.py; then status=1; fi
 
