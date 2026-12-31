@@ -21,7 +21,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parents[1] / "examples"
 # An instruction runs often if that is more than this part of all that ran, in any of the jobs.
-OFTEN = 5e-6
+OFTEN = 1e-5
 # Ranges this near to each other are one.
 NEAR = 12
 PICTURES = "buildings v8_engine shader_showcase interior_table character_real animation"
