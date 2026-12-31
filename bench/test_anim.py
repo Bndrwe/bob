@@ -162,6 +162,24 @@ n = inst(_c, at=[(0,0,k+t) for k in range(3)], name="c")
         o = [-cam[3], -cam[7], -cam[11]]
         self.assertAlmostEqual(sum(x * y for x, y in zip(d, o)) / math.hypot(*o), 1, 5)
 
+    def test_camera_roll(self):
+        # Turned 90 degrees counterclockwise, what is up in the scene is to the right, in a still, a clip and a picture.
+        for frames, roll, time in (("", "90", 0), ("render(frames=4,fps=4)\n", "90*t", 1)):
+            g = Glb(frames + "x = box(1)\ncamera((0,-4,0),(0,0,0),roll=%s)" % roll, "--scene")
+            cam = nodes_at(g, time)["camera"]
+            for got, want in zip((cam[0], cam[4], cam[8], cam[2], cam[6], cam[10]), (0, 1, 0, 0, 0, 1)):
+                self.assertAlmostEqual(got, want, 5)
+        # Straight down north is up, and with roll=90 to the right.
+        cam = nodes_at(Glb("x = box(1)\ncamera((0,0,4),(0,0,0),roll=90)", "--scene"), 0)["camera"]
+        for got, want in zip((cam[0], cam[4], cam[8], cam[2], cam[6], cam[10]), (0, 0, -1, 0, 1, 0)):
+            self.assertAlmostEqual(got, want, 5)
+        with TemporaryDirectory() as d:
+            run("x = box(0.2,at=(0,0,0.5)) | mat(emissive=(1,1,1),emission=9)\nworld(color=(0,0,0))\ncamera((0,-4,0),(0,0,0),fov=20,roll=90)\n"
+                "render(size=(16,16),spp=8,ground=false,bloom=0,denoise=false)", "--render", Path(d) / "a.y4m")
+            light = (Path(d) / "a.y4m").read_bytes().split(b"FRAME\n")[1][:256]
+        lit = [(i % 16, i // 16) for i, y in enumerate(light) if y > 128]
+        self.assertTrue(lit and all(x > 10 and 5 < y < 10 for x, y in lit), lit)
+
 
 class Cycles(unittest.TestCase):
     body = '\nx = box(1,1,1)'

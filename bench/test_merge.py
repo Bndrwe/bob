@@ -295,6 +295,85 @@ plain = box(1,1,1) | move(3,0,0) | mat("steel")
                 for p, n in zip(pos, normals):
                     self.assertGreater(sum(x * y for x, y in zip(p, n)), 0)
 
+    def test_atlas_keeps_clearcoat_roughness_and_normal_maps(self):
+        script = ('tile = box(1) | unwrap() | mat("tile", texture="tall.png")\n'
+                  'paint = box(1,at=(2,0,0)) | unwrap() | mat("paint", texture="sign.png")\n')
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+        for key in ('clearcoatRoughnessTexture', 'clearcoatNormalTexture'):
+            with self.subTest(key=key):
+                doc, binary = read_glb(self.dir / 'a.glb')
+                mat = doc['materials'][doc['meshes'][1]['primitives'][0]['material']]
+                tex = mat.pop('pbrMetallicRoughness')['baseColorTexture']
+                if key == 'clearcoatNormalTexture':
+                    mat['normalTexture'] = dict(tex)
+                mat['extensions'] = {glb_atlas.COAT: {'clearcoatFactor': 1, 'clearcoatRoughnessFactor': 0.05, key: tex}}
+                doc['extensionsUsed'] = [glb_atlas.COAT]
+                binary, count, _, apart = glb_atlas.join(doc, binary)
+                self.assertEqual((count, apart), (1, [('paint', 'clearcoat picture')]))
+                paint = next(n for n in doc['nodes'] if n.get('name') == 'paint')
+                prim = doc['meshes'][paint['mesh']]['primitives'][0]
+                index = doc['materials'][prim['material']]['extensions'][glb_atlas.COAT][key]['index']
+                image = doc['images'][doc['textures'][index]['source']]
+                view = doc['bufferViews'][image['bufferView']]
+                start = view.get('byteOffset', 0)
+                with Image.open(io.BytesIO(binary[start:start + view['byteLength']])) as im:
+                    self.assertEqual(im.size, (48, 24))
+
+    def test_clearcoat_is_per_material_even_on_a_shared_picture(self):
+        # Both materials use the green and blue channels. Only a reads clearcoat from red.
+        script = ''.join(f'{name} = box(1,at=({x},0,0)) | unwrap() | mat("{name}",texture="sign.png",clearcoat=1)\n'
+                         for x, name in enumerate(('a', 'b'), 1))
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+        src, dst = self.dir / 'a.glb', self.dir / 'b.glb'
+        doc, binary = read_glb(src)
+        for m in doc['materials']:
+            pbr = m['pbrMetallicRoughness']
+            pbr['metallicRoughnessTexture'] = pbr.pop('baseColorTexture')
+        doc['materials'][0]['extensions'][glb_atlas.COAT]['clearcoatTexture'] = {'index': 0}
+        write_glb(src, doc, binary)
+        doc, binary = read_glb(src)
+        binary, count, _, apart = glb_atlas.join(doc, binary)
+        self.assertEqual((count, apart), (2, []))
+        write_glb(dst, doc, binary)
+        self.same_look(src, dst)
+
+    def sign_atlas(self, wrap, pad, extra=''):
+        script = f'p = box(1) | unwrap() | mat("sign", texture="sign.png"{extra})'
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+        doc, binary = read_glb(self.dir / 'a.glb')
+        doc['samplers'] = [wrap]
+        base = doc['materials'][0]['pbrMetallicRoughness']['baseColorTexture']
+        doc['textures'][base['index']]['sampler'] = 0
+        binary, count, _, apart = glb_atlas.join(doc, binary, pad=pad)
+        self.assertEqual((count, apart), (1, []))
+        base = doc['materials'][0]['pbrMetallicRoughness']['baseColorTexture']
+        image = doc['images'][doc['textures'][base['index']]['source']]
+        view = doc['bufferViews'][image['bufferView']]
+        start = view.get('byteOffset', 0)
+        return Image.open(io.BytesIO(binary[start:start + view['byteLength']]))
+
+    def test_atlas_padding_clamps_baked_edges(self):
+        pad = 8
+        with Image.open(self.dir / 'sign.png') as im, self.sign_atlas({'wrapS': 33071, 'wrapT': 33071}, pad) as atlas:
+            self.assertEqual(atlas.getpixel((pad - 1, pad + 3)), im.getpixel((0, 3)))
+            self.assertEqual(atlas.getpixel((pad + 48, pad + 3)), im.getpixel((47, 3)))
+            self.assertEqual(atlas.getpixel((pad + 3, pad - 1)), im.getpixel((3, 0)))
+            self.assertEqual(atlas.getpixel((pad + 3, pad + 24)), im.getpixel((3, 23)))
+
+    def test_atlas_keeps_a_larger_picture_when_a_strip_cannot_fit(self):
+        for size in ((49, 4), (4, 49)):
+            with self.subTest(size=size):
+                Image.new('RGB', size, 'blue').save(self.dir / 'strip.png')
+                script = ('a = box(1) | unwrap() | mat("a", texture="sign.png")\n'
+                          'b = box(1, at=(2,0,0)) | unwrap() | mat("b", texture="strip.png")\n')
+                self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+                doc, binary = read_glb(self.dir / 'a.glb')
+                # With 8 pixels on each side the sign needs 64 x 40. The strip needs 65 on one axis.
+                binary, n, atlas, apart = glb_atlas.join(doc, binary, most=96)
+                self.assertEqual((n, atlas, apart), (1, (64, 64), [('b', 'no room')]))
+                write_glb(self.dir / 'b.glb', doc, binary)
+                self.same_look(self.dir / 'a.glb', self.dir / 'b.glb')
+
     def test_atlas_without_room(self):
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=PLAIN + PICTURED)
         doc, binary = read_glb(self.dir / 'a.glb')

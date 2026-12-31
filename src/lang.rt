@@ -934,7 +934,8 @@ impl Held {
 pub struct Camera {
     pub pos: V3,
     pub target: V3,
-    pub up: V3,
+    /// How far it is turned about the way it looks, in degrees counterclockwise.
+    pub roll: Real,
     pub fov: Real,
     pub aperture: Real,
     pub focus: Real,
@@ -1141,7 +1142,7 @@ impl Scene {
             camera: Camera {
                 pos: vf(4.0, -6.0, 4.0),
                 target: V3::zero(),
-                up: vf(0.0, 0.0, 1.0),
+                roll: rl(0.0),
                 fov: rl(40.0),
                 aperture: rl(0.0),
                 focus: rl(0.0),
@@ -1276,6 +1277,7 @@ impl Scene {
             if let Some(g) = &mut self.glb_instances {
                 cut_out(&mut g.placements, i);
             }
+            renew(&mut self.last, self.parts.last().map_or(String::new(), |p| st(&p.0)));
         }
     }
 }
@@ -1461,7 +1463,7 @@ fn known_unit(u: String) -> Result<String, Fail> {
 const UNITS: Tight = t!(" m meter meters metre metres mm millimeter millimeters millimetre millimetres cm centimeter centimeters centimetre centimetres um micron microns micrometer micrometers micrometre micrometres in inch inches ft foot feet ");
 
 /// Sculta's other names for keywords, as ";alias name name;" entries.
-const ALIASES: &str = ";thickness thick t;width thick w sx;radius r w;segments segs;sides segs n;rotate rot;center at;at center origin;height h sz;len h length;length h;r w roughness r_minor r0 ro;x sx;w sx width;y sy;d sy;depth sy;z sz teeth;h sz;wall t;count n;major R;minor r;points pts path profile rows;pts path profile rows points;r_out ro r_major;outer ro;r_in ri r_minor;inner ri;r_bot r0;r_bottom r0;r_top r1;subdivisions subdiv;level subdiv levels;levels subdiv;n levels teeth turns;m metallic module;emissive_strength emission_strength;opacity alpha;a alpha;grid rows;closed wrap_u;pa pressure_angle;bore_r bore;r_min r_minor;r0 r_minor;r_maj r_major;r1 r_major;p pitch part;tag name;amount amt;rough roughness;target look;position at;pos at;energy power;intensity power;deg degree;l length;profile points;delta d;dist d;distance d dist;other b tool;b tool;k r;size voxel_size;tol weld_tol;amp amount;moving a;part a;obstacle b;pivot origin;angle deg;max_deg deg;";
+const ALIASES: &str = ";thickness thick t;width thick w sx;radius r w;segments segs;sides segs n;rotate rot;center at;at center origin;height h sz;len h length;length h;r w roughness r_minor r0 ro;x sx;w sx width;y sy;d sy;depth sy;z sz teeth;h sz;wall t;count n;major R;minor r;points pts path profile rows;pts path profile rows points;r_out ro r_major;outer ro;r_in ri r_minor;inner ri;r_bot r0;r_bottom r0;r_top r1;subdivisions subdiv;level subdiv levels;levels subdiv;n levels teeth turns;m metallic module;emissive_strength emission_strength;opacity alpha;a alpha;grid rows;closed wrap_u;pa pressure_angle;bore_r bore;r_min r_minor;r0 r_minor;r_maj r_major;r1 r_major;p pitch part;tag name;amount amt;density amount;rough roughness;target look;position at;pos at;energy power;intensity power;deg degree;l length;profile points;delta d;dist d;distance d dist;other b tool;b tool;k r;size voxel_size;tol weld_tol;amp amount;moving a;part a;obstacle b;pivot origin;angle deg;max_deg deg;";
 
 /// The round shapes, which take a diameter, d= or diameter=, in place of r= (or r0=, ro=).
 const ROUND: &str = " cyl cylinder cone sphere uvsphere icosphere pipe tube_cyl polygon ngon tube arc_tube circle2d regpoly2d ";
@@ -2690,7 +2692,8 @@ impl Interp {
                     late.0 = "";
                     renew(&mut self.named, crate::text::st(name));
                 }
-                self.more = self.waits(name, e, prog, i);
+                // Only one part at a time can wait.
+                self.more = late.0.is_empty() && self.waits(name, e, prog, i);
                 self.still = self.posing && unread(prog, name, e);
                 let v = self.stmt_value(e, line, true)?;
                 let v = match v {
@@ -3232,7 +3235,7 @@ impl Interp {
         }
         let film = n > rl(1.0);
         let end = if film { n / fps } else { rl(30.0) };
-        if !self.world.as_ref().is_some_and(|w| w.clip == self.clip) {
+        if !self.world.as_ref().is_some_and(|w| w.clip == self.clip && w.rate == fps) {
             let mut poses = Vec::new();
             let frames = if film && self.shifts { n.to_usize() } else { 0 };
             let mut joints = Vec::new();
@@ -3650,6 +3653,7 @@ impl Interp {
             Expr::Call(it, at, what) => {
                 let (name, args, kwargs) = &**it;
                 let mark = self.scene.used.len();
+                let mut first = mark;
                 let more = std::mem::replace(&mut self.more, false);
                 self.more = self.step_of(e).is_some() && args.first().map_or(false, |x| self.step_of(x).is_some());
                 let mut pos = room(args.len());
@@ -3658,6 +3662,7 @@ impl Interp {
                     pos.put(self.eval(x)?);
                     // What the first one leaves to do waits for the others.
                     if pos.len() == 1 {
+                        first = self.scene.used.len();
                         std::mem::swap(&mut self.owed, &mut owed);
                     }
                 }
@@ -3667,8 +3672,13 @@ impl Interp {
                     kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
                 // A part that is only measured is still shown and written.
-                if self.scene.used.len() > mark && (any_of(name, w!("volume bbox section clearance print drop push hinge slider rope cloth soft fluid")) || among(name, CHECKS)) {
-                    self.unuse(mark);
+                if self.scene.used.len() > mark {
+                    if any_of(name, w!("volume bbox section clearance print")) || among(name, CHECKS) {
+                        self.unuse(mark);
+                    } else if any_of(name, w!("drop push hinge slider rope cloth soft fluid")) {
+                        // One that is changed on the way is a new part.
+                        self.unuse(if matches!(args.first(), Some(Expr::Call(..) | Expr::Bin(..))) { first } else { mark });
+                    }
                 }
                 if let (true, Some(Expr::Name(n))) = (w!("inst").is(name) || w!("instance").is(name), args.first()) {
                     let mut n = n.as_str();
@@ -3760,12 +3770,19 @@ impl Interp {
         v
     }
 
-    fn call_user(&mut self, idx: usize, a: &Args) -> Result<Value, Fail> {
+    fn call_user(&mut self, idx: usize, a: &mut Args) -> Result<Value, Fail> {
         if self.depth > 200 {
             return Err(m!("recursion too deep").fail());
         }
         let func = (*self.funcs.at(idx)).clone();
         let params = &func.params;
+        // A keyword that is a parameter does not stand for another one too.
+        for k in a.kw.iter_mut() {
+            calm();
+            if params.iter().any(|p| is(&p.0, k.0)) {
+                k.1 = "";
+            }
+        }
         // Each parameter is bound before the next default is evaluated, so a default can
         // use the parameters before it: def f(r, h=r * 2).
         let mark = self.vars.len();
@@ -3807,11 +3824,8 @@ impl Interp {
         // OP for an operation on meshes, or OWN and up for one of the script's own functions.
         let mut k = what.get().wrapping_sub(self.defs << 32) as usize;
         if what.get() >> 32 != self.defs {
-            let mut i = 0;
-            while i < self.funcs.len() && !same(&self.funcs[i].name, name) {
-                i = i.up();
-            }
-            k = if i < self.funcs.len() { OWN.plus(i) } else { which(name, MATH).min(OP - 1) };
+            // The last one of a name counts.
+            k = match self.funcs.iter().rposition(|f| same(&f.name, name)) { Some(i) => OWN.plus(i), None => which(name, MATH).min(OP - 1) };
             what.set(self.defs << 32 | k as u64);
         }
         if k >= OWN {
@@ -4596,7 +4610,8 @@ impl Interp {
                 let line = self.line;
                 if let Some(f) = loaded(a, &self.assets, &mut self.missing_assets, line)? {
                     let from = known_unit(a.word(99, w!("from"), if f.unit.is_empty() { "mm" } else { &f.unit }))?;
-                    let to = known_unit(a.word(99, w!("to"), &from))?;
+                    // A script that says its unit keeps it.
+                    let to = known_unit(a.word(99, w!("to"), if w!("m").is(&self.scene.units) { &from } else { &self.scene.units }))?;
                     let k = unit_mm(&from) / unit_mm(&to);
                     for (i, p) in f.parts.iter().enumerate() {
                         // A part of more than one colour comes as one part for each.
@@ -4803,11 +4818,12 @@ impl Interp {
                 let c = &mut self.scene.camera;
                 c.pos = a.vec3(0, w!("at"), c.pos);
                 c.target = a.vec3(1, w!("look"), c.target);
-                a.set(w!("fov aperture focus ortho"), &mut [To::Num(&mut c.fov), To::Num(&mut c.aperture), To::Num(&mut c.focus), To::Flag(&mut c.ortho)]);
+                a.set(w!("fov aperture focus roll ortho"), &mut [To::Num(&mut c.fov), To::Num(&mut c.aperture), To::Num(&mut c.focus), To::Num(&mut c.roll), To::Flag(&mut c.ortho)]);
                 if a.kw(w!("aperture")).is_some() && c.aperture <= rl(0.0) {
                     c.aperture = rl(-1.0);
                 }
-                c.set = true;
+                // Without a place it still frames the parts.
+                c.set = c.set || a.get(0, w!("at")).is_some() || a.get(1, w!("look")).is_some();
                 Ok(Value::None)
             }
             /* world sky */ 26 | 27 => {
@@ -5061,7 +5077,8 @@ impl Interp {
                 m.mat.bare();
                 m.mat.color = lin(a.xyz([w!("r"), w!("g"), w!("b")], rl(0.8)));
                 // As in Sculta, a fourth number is the alpha.
-                m.mat.alpha = a.num(4, w!("alpha"), m.mat.alpha);
+                let of = if let Some(Value::List(xs)) = a.get(1, w!("r")) { xs.get(3) } else { None };
+                m.mat.alpha = if let Some(Value::Num(x)) = of { *x } else { a.num(4, w!("alpha"), m.mat.alpha) };
                 m
             }
             /* shader */ 25 => {
@@ -5668,7 +5685,8 @@ concrete stone : knoise r.85 c.46 .45 .43 d.27 .265 .255 b.3
 fabric velvet cloth : r.95 h1
 alpine : kalpine r.9 c.14 .19 .07 d.34 .31 .28 z-.5 b.4
 windows : kwindows r.8 c.42 .41 .4 d.1 .13 .17 g1 .85 .62 p2.5 z-.3 n.3
-emit neon lamp : o1 p5";
+clamp : r.5
+^emit neon lamp : o1 p5";
 
 /// Names that used to say nothing, for a mat() that gives no colour.
 const LOOKS: &str = "skin : r.45 c.66 .37 .25 s1 q.0025 .0017 .0014
@@ -6230,9 +6248,8 @@ fn follow(a: &Args) -> Result<Value, Fail> {
         Value::Rig(r) => anim::moved(r, f),
         Value::Mesh(m) => {
             let mut o = m.dup();
-            for p in o.verts.iter_mut() {
-                *p = anim::placed(f, *p);
-            }
+            let ([x, y, z], t) = (AXES.map(|a| f.0.turn(a)), f.1);
+            o.turn(&Mat { m: [x.x, y.x, z.x, t.x, x.y, y.y, z.y, t.y, x.z, y.z, z.z, t.z] });
             *m = shared(o);
         }
         _ => {
@@ -7053,8 +7070,10 @@ fn loaded<'a>(a: &Args, assets: &'a Vec<Box<Loaded>>, missing: &mut Vec<(String,
         _ => return Err(m!("load: missing path string").fail()),
     };
     let f = assets.iter().find(|f| f.how == 0 && is(&f.path, &path));
-    if f.is_none() && !missing.iter().any(|m| is(&m.0, &path)) {
-        missing.put((path, line));
+    match f {
+        Some(f) => f.used.store(1, std::sync::atomic::Ordering::Relaxed),
+        None if !missing.iter().any(|m| is(&m.0, &path)) => missing.put((path, line)),
+        _ => {}
     }
     Ok(f.map(|f| &**f))
 }

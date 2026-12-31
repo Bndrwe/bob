@@ -200,6 +200,14 @@ pub struct Mat {
     pub m: [Real; 12],
 }
 
+/// What is to the right of one that looks along `f` with `up` up, after a turn by `roll` degrees counterclockwise.
+#[inline(never)]
+pub fn right_of(f: V3, up: V3, roll: Real) -> V3 {
+    let r = f.cross(up);
+    let r = if r.len() < rl(1e-6) { AXES[0] } else { r.norm() };
+    if roll == rl(0.0) { r } else { r.mul(deg(roll).cos()).add(r.cross(f).mul(deg(roll).sin())) }
+}
+
 pub const AXES: [V3; 3] = [vf(1.0, 0.0, 0.0), vf(0.0, 1.0, 0.0), vf(0.0, 0.0, 1.0)];
 
 const O: Real = Real(0.0);

@@ -291,9 +291,9 @@ inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p,
     return c / max(weight.x + weight.y + weight.z, 1e-12f);
 }
 
-// Where a picture lies on a surface by its UVs, as Ctx::uv in render.rt: at.xy the place, at.z how much
-// of the picture a pixel covers (0 = this surface has none), and the ways u and v run.
-struct Sheet { float3 at, u, v; };
+// Where a picture lies on a surface by its UVs, as Ctx::uv in render.rt: at.xy the place, at.z 1 where
+// the surface has UVs, duv the normalized pixel footprint along u and v, and the ways u and v run.
+struct Sheet { float3 at, u, v; float2 duv; };
 
 inline float3 mat_pixel(ImageInfo im, const device float4 *pixels, uint3 copy, float x, float y) {
     uint i = copy.x + (uint(y) % copy.z) * copy.y + uint(x) % copy.y;
@@ -316,7 +316,7 @@ inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const 
     if (!im.width || !im.height || !mat_length(im)) return float3(0.0f);
     float2 uv = sheet.at.xy + float2(dot(offset, sheet.u) / float(im.width), dot(offset, sheet.v) / float(im.height));
     if (!isfinite(uv.x) || !isfinite(uv.y)) return float3(0.0f);
-    float n = sheet.at.z * float(max(im.width, im.height));
+    float n = max(sheet.duv.x * float(im.width), sheet.duv.y * float(im.height));
     uint3 copy = uint3(0u, im.width, im.height);
     for (; n >= 2.0f && copy.x < mat_length(im); n *= 0.5f) copy = mat_smaller(copy);
     float3 c = mat_around(im, pixels, copy, uv);

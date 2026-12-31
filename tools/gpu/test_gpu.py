@@ -17,6 +17,7 @@ import zlib
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "bench"))
 from test_fur import unpack  # noqa: E402
+from test_textures import png  # noqa: E402
 import build  # noqa: E402
 
 BOB = Path(os.environ.get("BOB", HERE.parents[1] / "target/bob-gpu")).resolve()
@@ -64,6 +65,22 @@ crate = box(0.6,0.6,0.6,at=(1.5,-0.2,0.3)) | mat(texture="{d}/rgb.png", bump_tex
 world(hdri="sky24.hdr")
 camera((0.6,-4.4,1.6), (0.3,0,1), fov=38)
 ''', 38)
+
+    def test_byte_textures_under_an_hdri_sky(self):
+        # The small pictures show individual bytes, the large ones their smaller copies.
+        # Neither grey picture fills its last word. Roughness is linear, the two colours are sRGB.
+        with TemporaryDirectory() as d:
+            rgb, grey, rough = (Path(d, name).as_posix() for name in ("rgb.png", "grey.png", "rough.png"))
+            Path(rough).write_bytes(png(9, 7, lambda x, y: ((29*x + 13*y) % 256,), kind=0))
+            for w, h in ((15, 13), (131, 129)):
+                with self.subTest(size=(w, h)):
+                    Path(rgb).write_bytes(png(w, h, lambda x, y: (3*x % 256, 5*y % 256, (x+y) % 256), kind=2))
+                    Path(grey).write_bytes(png(w, h, lambda x, y: ((7*x + 3*y) % 256,), kind=0))
+                    self.match(f'left = load("flag.obj") | move(-1.05,0,0) | mat(texture="{rgb}", rough_tex="{rough}", metallic=1)\n'
+                               f'right = load("flag.obj") | move(1.05,0,0) | mat(texture="{grey}", rough_tex="{rough}", metallic=1)\n'
+                               'world(hdri="sky24.hdr")\n'
+                               'camera((0,-5.5,1.1), (0,0,1.1), fov=43)\n'
+                               'render(denoise=false, ground=false, studio=false)\n', 40)
 
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
@@ -168,6 +185,50 @@ camera((0.6,-4.4,1.6), (0.3,0,1), fov=38)
                         named[48] = number
                         self.assertEqual(hashlib.sha256(got.read_bytes()).digest(), hashlib.sha256(named).digest())
                         got.unlink()
+
+    def test_rays_that_are_no_numbers(self):
+        # A part without round= has a radius of 0, and one with fur has the normals across its edges all the same. On an edge
+        # the place across can be a hair below 0, which must not turn the normal. A ray that is no number meets nothing.
+        if not shutil.which(build.clang()[0]):
+            self.skipTest("no clang")
+        with TemporaryDirectory() as d:
+            code = Path(d) / "a.cpp"
+            code.write_text("""#include "kernels.cpp"
+extern "C" int printf(const char *, ...);
+int main() {
+    float4 v[] = {float4(0.0f), float4(3.0f, 0.0f, 0.0f, 0.0f), float4(0.0f, 3.0f, 0.0f, 0.0f)}, across[3];
+    for (float4 &x : across) x = float4(1.0f, 0.0f, 0.0f, 0.0f);
+    Attr at = {};
+    at.n0.z = at.n1.z = at.n2.z = 1.0f;
+    RawMat mat = {};
+    Config cfg = {};
+    cfg.counts = uint4(0xffffffffu, 0u, 0u, 1u);
+    float4 low(-1.0f), high(4.0f);
+    low.w = as_type<float>(uint(TREE_LEAF));
+    high.w = as_type<float>(uint(TREE_NONE));
+    TreeNode node = {low, high, float4(1e30f), float4(1e30f)};
+    Scene sc = {};
+    sc.cfg = &cfg, sc.vertices = v, sc.attrs = &at, sc.edges = across, sc.materials = &mat;
+    sc.geometry.nodes = &node, sc.geometry.corners = v;
+    uint below = 0u, wrong = 0u, met = 0u;
+    for (uint i = 1u; i < 100000u; ++i) {
+        Hit s;
+        float x = float(i) * 1e-5f;
+        float3 o(x, 3.0f - x, 1.0f), d(0.0f, 0.0f, -1.0f);
+        if (!surface(sc, o, d, 1e30f, s)) continue;
+        float2 uv = intersector<triangle_data>().intersect(ray(o, d, 0.0f, 1e30f), sc.geometry).triangle_barycentric_coord;
+        below += uint(1.0f - uv.x - uv.y < 0.0f);
+        wrong += uint(!(s.n.z == 1.0f));
+    }
+    ray none(float3(0.2f, 0.2f, 1.0f), float3(__builtin_nanf("")), 0.0f, 1e30f);
+    tree_walk(none, &node, none.hi, 1.0f, [&](uint) { ++met; return false; });
+    printf("%u %u %u", below, wrong, met);
+}
+""")
+            subprocess.run([*build.clang(), *build.FLAGS, "-DCALLED=inline", f"-I{HERE}", code, "-lm", "-o", Path(d) / "a"], check=True)
+            below, wrong, met = map(int, subprocess.run([Path(d) / "a"], text=True, capture_output=True, check=True).stdout.split())
+        self.assertGreater(below, 0)
+        self.assertEqual((wrong, met), (0, 0))
 
     def test_batch_keeps_the_first_owner_of_a_frame(self):
         with TemporaryDirectory() as d:

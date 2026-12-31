@@ -1,6 +1,7 @@
 // The command line: `bob eval`, `bob render`, `bob check` and the rest.
 
 use std::io::Read;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use crate::lang::*;
@@ -1413,7 +1414,13 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let t0 = std::time::Instant::now();
     let src = src.as_ref().map_err(|e| st(e))?;
     let fps0 = if o.fps > 0 { o.fps } else { 30 };
-    let res = eval_loaded(&mut it, &src, o, rl(0.0), o.frames.max(1), fps0);
+    let mut res = eval_loaded(&mut it, &src, o, rl(0.0), o.frames.max(1), fps0);
+    let film = it.scene.render.frames;
+    if o.frames == 0 && film > rl(1.0) && res.is_err() {
+        // It may only be wrong with the one frame that there seemed to be.
+        let_go(res);
+        res = eval_loaded(&mut it, &src, o, rl(0.0), film.to_usize(), fps0);
+    }
     let t_eval = t0.elapsed().as_secs_f64() * 1000.0;
     if let Err(e) = res {
         if o.json {
@@ -1912,6 +1919,9 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
 #[inline(never)]
 fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) -> Result<(), Fail> {
     let mut rounds = 0;
+    for f in &it.assets {
+        f.used.store(0, Ordering::Relaxed);
+    }
     let mut res = eval_at(it, src, o, f, n, fps);
     while !it.missing_assets.is_empty() && rounds < 1000 {
         let wanted = std::mem::take(&mut it.missing_assets);
@@ -1919,6 +1929,18 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
         rounds = rounds.plus(1);
         res = eval_at(it, src, o, f, n, fps);
         let_go(wanted);
+    }
+    // A film may read a file for each picture. Those that are not needed now go once they have a million points.
+    let old = |f: &read::Loaded| f.how == 0 && f.used.load(Ordering::Relaxed) == 0;
+    if n > 1 && it.assets.iter().filter(|f| old(f)).flat_map(|f| f.parts.iter()).fold(0usize, |k, p| k.plus(p.1.verts.len())) > 1 << 20 {
+        let mut i = 0;
+        while let Some(f) = it.assets.get(i) {
+            if old(f) {
+                let_go(it.assets.swap_remove(i));
+            } else {
+                i = i.up();
+            }
+        }
     }
     res
 }

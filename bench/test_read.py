@@ -56,6 +56,9 @@ MESH = ("<mesh><vertices>" + "".join('<vertex x="%d" y="%d" z="%d"/>' % p for p 
         + "".join("<triangle v1='%d' v2='%d' v3='%d'/>" % t for t in TRIANGLES) + "</triangles></mesh>")
 
 
+UV_TRIANGLE = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n"
+
+
 class Read(unittest.TestCase):
     def setUp(self):
         self.folder = TemporaryDirectory()
@@ -181,10 +184,19 @@ class Read(unittest.TestCase):
         run = self.bob("eval", "--json", "-", script=f'load("{path}", parts=true, to="mm")')
         self.check(json.loads(run.stdout)["parts"]["two"], (5000, -3000, 0), (6000, 0, 2000), 6e9, 1)
 
+    def test_load_in_unused_branch(self):
+        # Until the UVs arrive the first statement cannot say whether a is true.
+        path = self.dir / "a.obj"
+        path.write_text(UV_TRIANGLE)
+        fallback = (self.dir / "unused.obj").as_posix()
+        script = f'a = load("{path.as_posix()}") | mat("clay", normal_tex="n.png")\nb = box(1) if a else load("{fallback}")'
+        run = self.bob("eval", "--json", "-", script=script)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(json.loads(run.stdout)["parts"]["b"]["volume"], 1)
+
     @unittest.skipUnless(hasattr(os, "mkfifo") and (os.cpu_count() or 1) > 1, "needs pipes with names and two threads")
     def test_files_are_read_at_the_same_time(self):
         # normal_tex= needs UVs, which a part has only once its file is there. The pipes are filled last one first.
-        text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n"
         names = ["a.obj", "b.obj"]
         for name in names:
             os.mkfifo(self.dir / name)
@@ -192,7 +204,7 @@ class Read(unittest.TestCase):
         run = subprocess.Popen([BOB, "eval", "f.pipe"], cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         fill = "import sys\nfor n in sys.argv[2:]: open(n, 'w').write(sys.argv[1])"
         try:
-            subprocess.run([sys.executable, "-c", fill, text, *reversed(names)], cwd=self.dir, timeout=20, check=True)
+            subprocess.run([sys.executable, "-c", fill, UV_TRIANGLE, *reversed(names)], cwd=self.dir, timeout=20, check=True)
             out = run.communicate(timeout=20)[0]
         finally:
             run.kill()

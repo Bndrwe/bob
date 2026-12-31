@@ -12,6 +12,7 @@ use crate::rig::Quat;
 use crate::num::parse_f64;
 use crate::text::{after, ends, find as find_text, has, nth, starts, is, parse_usize, st, which, Fail, Packed, pick, Word};
 use crate::uv::{byte, corners, inflate};
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
 /// The parts of a file with their names.
@@ -44,6 +45,8 @@ pub struct Loaded {
     /// 0, or for a picture 4, and 2 if it has smaller copies, and 1 if it is a colour.
     pub how: usize,
     pub im: Option<Arc<Img>>,
+    /// Whether the last run of the script asked for it (1).
+    pub used: AtomicUsize,
     /// How much of each pixel of it is there, if not all.
     pub alpha: Option<Arc<Img>>,
     /// The names of the pictures on its parts, as `place` reads them, "" for one that can not be read. `Material::ti` counts
