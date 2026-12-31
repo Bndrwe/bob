@@ -26,8 +26,8 @@ impl Act {
     }
 }
 
-/// Of a gait: the part of a cycle a foot is down, the ground covered, the lift; how low the hips are and go up, down and aside; twist, arms, elbow, lean; where in its cycle a
-/// front leg is when the hind leg of its side lands.
+/// Of a gait: the part of a cycle a foot is down, the ground covered, the lift; how low the hips are and go up, down and aside; twist,
+/// arms, elbow, lean; where in its cycle a front leg is when the hind leg of its side lands.
 const GAITS: [[f64; 11]; 3] = [
     [0.6, 1.25, 0.045, 0.05, 0.02, 0.027, 1.0, 27.0, 24.0, 1.0, 0.75],
     [0.36, 2.4, 0.26, 0.06, -0.04, 0.01, 1.5, 38.0, 88.0, 4.0, 0.5],
@@ -271,11 +271,13 @@ fn blow(r: &mut Rig, n: Real, s: Real, long: Real) -> Real {
     if long != short {
         let arm = joint(r, "arm_r");
         let d = joint(r, "hand_r").sub_far(&arm);
-        let way = |ks: &[Key], x: Real| -> Real { by(&|| {
-            let x = x / long;
-            ((held(ks, n, x) - x) * s + x) * long
-        }) };
-        let to = arm.add_far(&v3(way(X, d.x), way(Y, d.y), way(Z, d.z)));
+        let mut to = [d.x, d.y, d.z];
+        for (x, ks) in to.iter_mut().zip([X, Y, Z].iter()) {
+            calm();
+            let far = *x / long;
+            *x = ((held(ks, n, far) - far) * s + far) * long;
+        }
+        let to = arm.add_far(&v3(to[0], to[1], to[2]));
         short = rl(f64::INFINITY);
         if let Some(i) = r.find("hand_r", false) {
             short = r.reach(i, [to, vf(-0.6, 0.5, -0.7), V3::splat(short)]).unwrap_or(short);

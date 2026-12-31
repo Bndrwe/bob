@@ -40,7 +40,6 @@ pub fn hung(ps: &Vec<V3>, long: Real, r: Real, link: Real) -> Option<(Real, Vec<
 }
 
 /// How flat the catenary is that is `l` long, `w` wide and `v` higher at its end, and how far along it is lowest.
-#[inline(never)]
 fn sag(l: Real, v: Real, w: Real) -> [Real; 2] {
     // sinh(x) / x = k, by Newton's method from above.
     let k = fmax_far(fmax_far(l * l - v * v, rl(0.0)).sqrt() / w, rl(1.0 + 1e-6));
@@ -207,7 +206,6 @@ impl Leaf {
     }
 
     /// Leaf number `c` of the picture, which lies along x with its face up, and the UVs of its points.
-    #[inline(never)]
     fn one(&self, rows: usize, c: usize, look: &[Real; 6], vt: &mut Vec<V3>) -> BoxMesh {
         let mut m = Mesh::new();
         empty(vt);
@@ -312,7 +310,6 @@ fn covered(up: &V3, p: &V3, high: Real, l: Real, seed: Real, far: Real) -> bool 
 }
 
 /// The place `p` with the way `h` along the part, and `lift` off it. A leaf that hangs is no lower than `least`, or it goes through what the part stands on.
-#[inline(never)]
 fn lying(p: &V3, n: &V3, h: &V3, lift: Real, least: Real) -> [V3; 3] {
     let w = way(h.sub_far(&n.mul_far(h.dot_far(n)))).lerp(*n, lift);
     [v3(p.x, p.y, if w.z > rl(0.0) { p.z } else { fmax_far(p.z, least) }), w, *n]

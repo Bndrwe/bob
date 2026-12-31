@@ -122,8 +122,7 @@ pub fn told(brush: usize, p: &Vec<V3>, r: &Vec<Real>, by: &V3, [high, hard]: [Re
     let mut ways = Vec::new();
     for x in wide.iter_mut() {
         calm();
-        let w = by.mul_far(x.x);
-        ways.put(v3(w.x / big, w.y / big, w.z / big));
+        ways.put(by.mul_far(x.x / big));
         (x.y, x.z) = (big, steps);
     }
     both(&mut out, &wide, sides.map(|_| V3::splat(one)));

@@ -2537,7 +2537,8 @@ impl<'a> Ctx<'a> {
                     }
                     nb = nb.norm();
                 }
-                if dd < r && nb.len2() > rl(0.0) {
+                // On the edge itself `dd` can be a hair below 0, and without round= `r` is 0.
+                if fmax(dd, rl(0.0)) < r && nb.len2() > rl(0.0) {
                     if much < rl(0.0) {
                         // Of what is finer than a pixel no side is seen more than the other.
                         let least = fmin(r, a2 / fmax(ls[0], fmax(ls[1], ls[2]))) * ng.dot(*d).abs();
