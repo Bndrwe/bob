@@ -8,7 +8,7 @@ use crate::math::*;
 use crate::morph::Shapes;
 use crate::render::value_noise;
 use crate::rig::Bind;
-use crate::text::{is, st, which};
+use crate::text::{is, st, pick};
 use std::sync::Arc;
 
 /// A picture read from a file, top row first.
@@ -265,7 +265,7 @@ pub fn shader_kind(s: &str) -> u8 {
         return 0;
     }
     // In the order of the constants.
-    (which(s, "checker noise marble wood gradient brick voronoi wave stripes alpine windows ripple").min(12) + 1) as u8
+    (pick(s, w!("checker noise marble wood gradient brick voronoi wave stripes alpine windows ripple")).min(12) + 1) as u8
 }
 
 impl Material {

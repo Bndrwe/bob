@@ -9,7 +9,7 @@ use crate::mesh::*;
 use crate::morph::Shapes;
 use crate::num::parse_f64;
 use crate::uv::{self, byte, decode_png, shrink};
-use crate::text::{fail, Fail, Words, find, has, is, among, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
+use crate::text::{fail, Fail, Words, find, has, is, among, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which, pick, any_of};
 use crate::{coat, export, files, merge, read, render};
 use crate::conv::{Strict, ToF64, ToUsize};
 use crate::at::cold::{At, AtMut, Span, StrSpan};
@@ -141,7 +141,7 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
     while i < args.len() {
         calm();
         let a = args[i].as_str();
-        let k = which(a, "--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge");
+        let k = pick(a, w!("--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge"));
         // From --out on they have a value.
         let mut v = String::new();
         if (10..25).contains(&k) {
@@ -166,7 +166,7 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
             }
             /* --render */ 13 => {
                 // A PNG by one of these names would not open. Others, as f.png.tmp, are fine.
-                if among(after(&v, b'.'), "jpg jpeg webp exr hdr tif tiff bmp avif mp4 mov webm mkv avi JPG MP4") {
+                if any_of(after(&v, b'.'), w!("jpg jpeg webp exr hdr tif tiff bmp avif mp4 mov webm mkv avi JPG MP4")) {
                     return Err(words!(m!("--render writes .png, .gif or .y4m (for a video: ffmpeg -i f.y4m f.mp4), not "), v));
                 }
                 once(&mut o.renders, v);
@@ -1796,7 +1796,7 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
             let end = find(text, "\n", i).unwrap_or(text.len());
             let line = text.span(i, end);
             i = end.plus(1);
-            let w = which(nth(line, 0), "v f vt vertex endloop");
+            let w = pick(nth(line, 0), w!("v f vt vertex endloop"));
             if stl != (w > 2) || w > 4 {
                 continue;
             }
@@ -1965,9 +1965,9 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
         say_line(&usage());
         return Ok(());
     }
-    match which(args[1].as_str(), "eval render spec version --version -V inspect help --help -h convert") {
+    match pick(args[1].as_str(), w!("eval render spec version --version -V inspect help --help -h convert")) {
         /* eval render convert */ 0 | 1 | 10 => {
-            if args.iter().skip(2).any(|a| among(a, "--help -h")) {
+            if args.iter().skip(2).any(|a| any_of(a, w!("--help -h"))) {
                 say_line(&usage());
                 return Ok(());
             }
@@ -2027,7 +2027,7 @@ pub fn run() {
     match real_main(&args) {
         Ok(()) => {}
         Err(e) => {
-            if args.iter().any(|a| among(a, "--json --full")) {
+            if args.iter().any(|a| any_of(a, w!("--json --full"))) {
                 say_error("", &e);
             } else if !e.is_empty() {
                 complain(&e);

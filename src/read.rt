@@ -10,7 +10,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::rig::Quat;
 use crate::num::parse_f64;
-use crate::text::{after, ends, find as find_text, has, nth, starts, is, parse_usize, st, which, Fail, Packed};
+use crate::text::{after, ends, find as find_text, has, nth, starts, is, parse_usize, st, which, Fail, Packed, pick, Word};
 use crate::uv::{byte, corners, inflate};
 use std::sync::Arc;
 
@@ -916,7 +916,8 @@ impl<'a> Tags<'a> {
 
 /// The value of attribute `key`, or "".
 #[inline(never)]
-fn attr<'a>(t: &'a str, key: &str) -> &'a str {
+fn attr<'a>(t: &'a str, key: Word) -> &'a str {
+    let key = key.on();
     let b = t.as_bytes();
     let mut i = 0;
     while let Some(k) = find_text(t, key, i) {
@@ -949,7 +950,7 @@ fn plain(s: &str) -> String {
         while n < 6 && byte(s.as_bytes(), k.plus(n)) != 59 {
             n = n.up();
         }
-        let c = which(s.get(k..k.plus(n)).unwrap_or(""), "&amp &lt &gt &quot &apos");
+        let c = pick(s.get(k..k.plus(n)).unwrap_or(""), w!("&amp &lt &gt &quot &apos"));
         put!(out, s.get(i..k).unwrap_or(""), *b"&<>\"'&".at(c.min(5)) as char);
         i = k.plus(if c < 5 { n.up() } else { 1 });
     }
@@ -987,7 +988,7 @@ fn real(s: &str) -> Real {
 
 /// The number under `key` in a tag.
 #[inline(never)]
-fn num(a: &str, key: &str) -> Real {
+fn num(a: &str, key: Word) -> Real {
     real(attr(a, key))
 }
 
@@ -1015,10 +1016,10 @@ impl<'a> Model<'a> {
     #[inline(never)]
     fn tag(&mut self, tag: &str, a: &'a str, got: &mut Loaded) {
         let file = self.file;
-        let kind = which(tag, "vertex triangle item component object basematerials base model file Relationship");
-        let path = attr(a, "path").get(1..).unwrap_or("");
-        if kind == 9 && ends(attr(a, "Type"), "/3dmodel") {
-            self.root = attr(a, "Target");
+        let kind = pick(tag, w!("vertex triangle item component object basematerials base model file Relationship"));
+        let path = attr(a, w!("path")).get(1..).unwrap_or("");
+        if kind == 9 && ends(attr(a, w!("Type")), "/3dmodel") {
+            self.root = attr(a, w!("Target"));
         }
         if kind == 2 || kind == 3 {
             let mut of = self.meshes.len().wrapping_sub(1);
@@ -1029,13 +1030,13 @@ impl<'a> Model<'a> {
                     put!(got.unit, self.unit);
                 }
             }
-            self.links.put((of, Place { file: if path.is_empty() { file } else { path }, id: attr(a, "objectid"), at: matrix(attr(a, "transform")) }));
+            self.links.put((of, Place { file: if path.is_empty() { file } else { path }, id: attr(a, w!("objectid")), at: matrix(attr(a, w!("transform"))) }));
         }
         if kind == 4 {
             let mut m = Mesh::new();
-            let mut n = index(num(a, "pindex")) as usize;
+            let mut n = index(num(a, w!("pindex"))) as usize;
             for (k, l) in self.looks.iter().enumerate() {
-                if is(l.0, file) && is(l.1, attr(a, "pid")) {
+                if is(l.0, file) && is(l.1, attr(a, w!("pid"))) {
                     if n == 0 {
                         renew(&mut m.mat.name, plain(l.2));
                         m.mat.color = *self.colors.at(k);
@@ -1045,28 +1046,28 @@ impl<'a> Model<'a> {
                 }
             }
             got.go(self.looks.len().times(8));
-            self.objects.put((file, attr(a, "id"), attr(a, "name")));
+            self.objects.put((file, attr(a, w!("id")), attr(a, w!("name"))));
             self.meshes.put(m);
         }
         if kind == 5 {
-            self.list = attr(a, "id");
+            self.list = attr(a, w!("id"));
         }
         if kind == 8 {
             self.file = path;
         }
         if kind == 6 {
-            self.looks.put((file, self.list, attr(a, "name")));
-            self.colors.put(hex(attr(a, "displaycolor").get(..7).unwrap_or("")).unwrap_or(V3::splat(rl(0.8))));
+            self.looks.put((file, self.list, attr(a, w!("name"))));
+            self.colors.put(hex(attr(a, w!("displaycolor")).get(..7).unwrap_or("")).unwrap_or(V3::splat(rl(0.8))));
         }
         if kind == 7 {
-            self.unit = attr(a, "unit");
+            self.unit = attr(a, w!("unit"));
         }
         if let Some(m) = self.meshes.last_mut() {
             if kind == 0 {
-                m.verts.put(v3(num(a, "x"), num(a, "y"), num(a, "z")));
+                m.verts.put(v3(num(a, w!("x")), num(a, w!("y")), num(a, w!("z"))));
             }
             if kind == 1 {
-                m.tri(index(num(a, "v1")), index(num(a, "v2")), index(num(a, "v3")));
+                m.tri(index(num(a, w!("v1"))), index(num(a, w!("v2"))), index(num(a, w!("v3"))));
             }
         }
     }
@@ -1254,10 +1255,10 @@ pub fn ply(b: &[u8], got: &mut Loaded, m: &mut Mesh) {
         r.next(0);
     }
     while !text && !r.bad {
-        match which(r.word(), "comment obj_info format element property end_header") {
+        match pick(r.word(), w!("comment obj_info format element property end_header")) {
             0 | 1 => r.line(),
-            2 => r.kind = which(r.word(), "ascii binary_little_endian binary_big_endian"),
-            3 => all.push((which(r.word(), "vertex face"), parse_usize(r.word()).unwrap_or(NO), 0)),
+            2 => r.kind = pick(r.word(), w!("ascii binary_little_endian binary_big_endian")),
+            3 => all.push((pick(r.word(), w!("vertex face")), parse_usize(r.word()).unwrap_or(NO), 0)),
             4 => {
                 let (mut t, mut l) = (which(r.word(), TYPES), NO);
                 if t == 16 {
@@ -1265,7 +1266,7 @@ pub fn ply(b: &[u8], got: &mut Loaded, m: &mut Mesh) {
                     t = which(r.word(), TYPES);
                 }
                 r.bad = t > 15 || l == 16 || props.len() > 999;
-                let name = which(r.word(), "x y z red green blue vertex_indices vertex_index").min(8);
+                let name = pick(r.word(), w!("x y z red green blue vertex_indices vertex_index")).min(8);
                 if let Some(e) = all.last_mut() {
                     e.2 = 1;
                     props.push((t, l, all.len().minus(1).times(16).plus(name)));

@@ -8,7 +8,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::ops::{close, corner, crosses};
 use crate::real::{rl, Real};
-use crate::text::{Fail, which};
+use crate::text::{Fail, pick};
 
 type P = (Real, Real);
 
@@ -18,7 +18,7 @@ pub fn picked(sel: &str, n: V3) -> bool {
     if sel.is_empty() {
         return true;
     }
-    let along = match which(sel, "all top bottom left right front back sides side") {
+    let along = match pick(sel, w!("all top bottom left right front back sides side")) {
         /* all */ 0 => rl(1.0),
         /* top */ 1 => n.z,
         /* bottom */ 2 => -n.z,

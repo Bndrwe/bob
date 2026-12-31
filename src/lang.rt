@@ -27,7 +27,7 @@ use crate::export::unit_mm;
 use crate::cli::close;
 use crate::read::Loaded;
 use crate::uv::byte;
-use crate::text::{fail, Fail, Packed, Quoted, Sep, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, st, Fixed, which, Word};
+use crate::text::{fail, Fail, Packed, Quoted, Sep, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, st, Fixed, which, Word, pick, any_of};
 
 // ------------------------------------------------------------------ lexer
 
@@ -743,7 +743,7 @@ fn explain(p: &Parser, mut e: Fail) -> Fail {
         i -= 1;
     }
     if let Tok::Id(w) = &p.toks.far(i).t {
-        if among(w, " for if while import from return def ") {
+        if any_of(w, w!(" for if while import from return def ")) {
             put!(e, m!("; there are no blocks or imports: use [f(i) for i in range(n)], a if c else b, def f(x) = expr"));
         }
     }
@@ -857,7 +857,7 @@ impl Light {
     /// The kind as an L_ constant: "sun" and "directional" are both L_SUN, unknown kinds L_POINT.
     #[inline(never)]
     pub fn ty(&self) -> u8 {
-        match which(&self.kind, "sun directional area spot") {
+        match pick(&self.kind, w!("sun directional area spot")) {
             0 | 1 => L_SUN,
             2 => L_AREA,
             3 => L_SPOT,
@@ -1385,9 +1385,9 @@ fn unread(prog: &Vec<Stmt>, n: &str, mut e: &Expr) -> bool {
         crate::math::calm();
         let Expr::Call(it, _, _) = e else { return false };
         let Some(x) = it.1.first() else { return false };
-        k = which(&it.0, "bind mat smooth");
+        k = pick(&it.0, w!("bind mat smooth"));
         // A look with UVs wants them in the part.
-        if k > 2 || it.2.iter().any(|w| among(&w.0, "uv normal_tex")) {
+        if k > 2 || it.2.iter().any(|w| any_of(&w.0, w!("uv normal_tex"))) {
             return false;
         }
         e = x;
@@ -1395,7 +1395,7 @@ fn unread(prog: &Vec<Stmt>, n: &str, mut e: &Expr) -> bool {
     for st in prog {
         let e: &Expr = match st {
             Stmt::Def(f) => {
-                if among(&f.name, "bind mat smooth") || f.params.iter().any(|p| p.1.iter().any(|e| reads(e, n))) {
+                if any_of(&f.name, w!("bind mat smooth")) || f.params.iter().any(|p| p.1.iter().any(|e| reads(e, n))) {
                     return false;
                 }
                 &f.body
@@ -1454,7 +1454,8 @@ enum To<'a> {
 impl Args<'_> {
     /// Puts the values of the keywords `names` where `to` says, in turn. What isn't given stays as it is.
     #[inline(never)]
-    fn set(&self, names: &str, to: &mut [To]) {
+    fn set(&self, names: Word, to: &mut [To]) {
+        let names = names.on();
         let mut i = 0;
         for x in to {
             let name = crate::text::word(names, &mut i);
@@ -1654,7 +1655,8 @@ impl Args<'_> {
     }
     /// A word that must be one of the space-separated words of `ok`: its place in that list.
     #[inline(never)]
-    fn choice(&self, i: usize, name: Word, dflt: usize, ok: &str) -> usize {
+    fn choice(&self, i: usize, name: Word, dflt: usize, ok: Word) -> usize {
+        let ok = ok.on();
         let w = match self.get(i, name) {
             Some(Value::Str(s)) => s,
             Some(Value::Sym(s)) => s,
@@ -1842,7 +1844,7 @@ fn is_false(s: &str) -> bool {
 
 #[inline(never)]
 fn pivot_mode(s: &str) -> Result<u8, Fail> {
-    match which(s, "origin center base") {
+    match pick(s, w!("origin center base")) {
         k @ 0..=2 => Ok(k as u8 + 2),
         _ => Err(words!(m!("pivot: unknown pivot '"), s, m!("' (origin center base)"))),
     }
@@ -1964,7 +1966,7 @@ fn to_pts3(v: &Value) -> Option<Vec<V3>> {
     }
 }
 
-const CAPS: &str = "flat round round_tip";
+const CAPS: Word = w!("flat round round_tip");
 
 /// How large a sweep's profile is along its path: 1 to scale_end=, or scale= or scales=, one number or
 /// some.
@@ -2285,7 +2287,7 @@ fn bx(e: Expr) -> Box<Expr> {
 
 #[inline(never)]
 pub fn axis_index(s: &str) -> usize {
-    match which(s, "x X y Y") {
+    match pick(s, w!("x X y Y")) {
         0 | 1 => 0,
         2 | 3 => 1,
         _ => 2,
@@ -2680,7 +2682,7 @@ impl Interp {
         let [speed, spin] = [w!("speed"), w!("spin")].map(|w| a.vec3(99, w, V3::zero()));
         let (mut one, mut two) = (FALLS[2], FALLS[3]);
         let mut hollow = false;
-        a.set("bounce friction gravity density mass floor hollow", &mut [To::Num(&mut one.x), To::Num(&mut one.y), To::Num(&mut one.z), To::Num(&mut two.x), To::Num(&mut two.y), To::Num(&mut two.z), To::Flag(&mut hollow)]);
+        a.set(w!("bounce friction gravity density mass floor hollow"), &mut [To::Num(&mut one.x), To::Num(&mut one.y), To::Num(&mut one.z), To::Num(&mut two.x), To::Num(&mut two.y), To::Num(&mut two.z), To::Flag(&mut hollow)]);
         if !(one.x <= rl(1.0) && fmin(fmin(one.x, one.y), fmin(one.z, two.y)) >= rl(0.0) && two.x > rl(0.0)) {
             return Err(m!("drop: takes bounce= 0 to 1, friction=, gravity= and mass= from 0 and density= above 0").fail());
         }
@@ -2827,7 +2829,7 @@ impl Interp {
         let wind = if let Some(Value::Num(x)) = a.get(3, w!("wind")) { v3(*x, rl(0.0), rl(0.0)) } else { a.vec3(3, w!("wind"), V3::splat(rl(f64::INFINITY))) };
         let mut more = v3(rl(-1.0), bool_num(held), bool_num(w!("soft").is(a.fname)));
         let mut look = v3(rl(0.3), rl(0.5), rl(0.0));
-        a.set("gust stiffness friction every", &mut [To::Num(&mut more.x), To::Num(&mut look.x), To::Num(&mut look.y), To::Num(&mut look.z)]);
+        a.set(w!("gust stiffness friction every"), &mut [To::Num(&mut more.x), To::Num(&mut look.x), To::Num(&mut look.y), To::Num(&mut look.z)]);
         if !(look.x >= rl(0.0) && look.x <= rl(1.0) && look.y >= rl(0.0) && look.z >= rl(0.0)) {
             a.fail(m!("cloth, soft: stiffness= is from 0 (silk, jelly) to 1 (canvas, rubber), friction= and every= from 0 on").fail(), ());
         }
@@ -2867,7 +2869,7 @@ impl Interp {
         // The boxes that hold what is nearest to them: far off on a side, points, or that round what it is tied to.
         let (lo, hi) = m.bbox();
         let pin = j.pin.as_ref().unwrap_or(&Value::None);
-        let side = which(word(pin), "x y z -x -y -z corners");
+        let side = pick(word(pin), w!("x y z -x -y -z corners"));
         let ps = if side == 6 {
             copied(&m.verts)
         } else if side < 6 {
@@ -3073,7 +3075,7 @@ impl Interp {
     #[inline(never)]
     fn step_of<'a>(&self, e: &'a Expr) -> Option<&'a (String, Vec<Expr>, Vec<Kwarg>)> {
         match e {
-            Expr::Call(it, _, _) if !self.keep && it.1.len() > 1 && among(&it.0, " cut add union subtract difference ") && !self.funcs.iter().any(|f| is(&f.name, &it.0)) => Some(&**it),
+            Expr::Call(it, _, _) if !self.keep && it.1.len() > 1 && any_of(&it.0, w!(" cut add union subtract difference ")) && !self.funcs.iter().any(|f| is(&f.name, &it.0)) => Some(&**it),
             _ => None,
         }
     }
@@ -3191,7 +3193,7 @@ impl Interp {
                 }
                 // The time names: seconds, the frame, the number of frames and frames a second.
                 let [f, nf, fps] = self.time;
-                let k = which(n.as_str(), "t frame frames fps");
+                let k = pick(n.as_str(), w!("t frame frames fps"));
                 self.timed = self.timed || k < 4;
                 match k {
                     /* t */ 0 => return Ok(Value::Num(f / fps)),
@@ -3279,7 +3281,7 @@ impl Interp {
                     Ok(Value::List(xs))
                 }
                 // dir=-x: a way, not a number.
-                Value::Sym(w) if among(&w, " x y z ") => Ok(Value::Sym(Box::new(cat!('-', w)))),
+                Value::Sym(w) if any_of(&w, w!(" x y z ")) => Ok(Value::Sym(Box::new(cat!('-', w)))),
                 v => Err(words!(t!("cannot negate a "), v.kind())),
             },
             Expr::Not(a) => {
@@ -3360,7 +3362,7 @@ impl Interp {
                     kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
                 // A part that is only measured is still shown and written.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope cloth soft") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (any_of(name, w!("volume bbox section clearance print drop push hinge slider rope cloth soft")) || among(name, CHECKS)) {
                     self.unuse(mark);
                 }
                 if let (true, Some(Expr::Name(n))) = (w!("inst").is(name) || w!("instance").is(name), args.first()) {
@@ -3530,7 +3532,7 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        let k = which(name, "drop push hinge slider rope cloth soft leaves tree leaf");
+        let k = pick(name, w!("drop push hinge slider rope cloth soft leaves tree leaf"));
         if k == 4 {
             return self.rope(a);
         }
@@ -3569,7 +3571,7 @@ impl Interp {
     /// Skeletons: skeleton, pose, reach, bone and bind. An unknown name gives None.
     #[inline(never)]
     fn rig_op(&mut self, name: &str, a: &mut Args) -> Result<Option<Value>, Fail> {
-        let k = match which(name, "skeleton pose reach bone bind cycle follow clips jiggle morph") {
+        let k = match pick(name, w!("skeleton pose reach bone bind cycle follow clips jiggle morph")) {
             /* skeleton */ 0 => 0,
             /* pose */ 1 => 1,
             /* reach */ 2 => 2,
@@ -3922,7 +3924,7 @@ impl Interp {
         let mut i = 0;
         while i < 3 {
             let mut v = a.get(i, if i == 0 { w!("bones") } else { w!("add") }).unwrap_or(&Value::None).clone();
-            let k = which(word(&v), "biped bird quadruped");
+            let k = pick(word(&v), w!("biped bird quadruped"));
             if k < 3 {
                 v = self.eval_text(word(&v), k)?;
             }
@@ -3948,7 +3950,7 @@ impl Interp {
             }
             r.get_mut(0).on = false;
         }
-        r.like = a.choice(99, w!("names"), 0, "bob humanoid mixamo unreal");
+        r.like = a.choice(99, w!("names"), 0, w!("bob humanoid mixamo unreal"));
         a.used.set(!0);
         if !ok || r.bones.is_empty() || r.bones.len() > rig::MOST {
             return Err(words!(m!("skeleton: takes biped, bird, quadruped or 1 to "), rig::MOST, m!(" bones [(name, head, tail, parent), ...]")));
@@ -4202,7 +4204,7 @@ impl Interp {
             return Ok(mesh_val(m));
         }
         let more = std::mem::replace(&mut self.more, false);
-        let k = which(name, "add union cut subtract difference intersect pivot smooth flat units unit group join inst instance del remove section clearance volume bbox print light lamp sun camera world sky render settings ground floor photo snow rain fog wind load import");
+        let k = pick(name, w!("add union cut subtract difference intersect pivot smooth flat units unit group join inst instance del remove section clearance volume bbox print light lamp sun camera world sky render settings ground floor photo snow rain fog wind load import"));
         // All but these may change more than a part.
         self.timed = self.timed || match k { 0..=8 | 12 | 19 | 20 => false, 13 | 14 => !a.boolean(99, w!("join"), false), _ => true };
         match k {
@@ -4512,7 +4514,7 @@ impl Interp {
                 let c = &mut self.scene.camera;
                 c.pos = a.vec3(0, w!("at"), c.pos);
                 c.target = a.vec3(1, w!("look"), c.target);
-                a.set("fov aperture focus ortho", &mut [To::Num(&mut c.fov), To::Num(&mut c.aperture), To::Num(&mut c.focus), To::Flag(&mut c.ortho)]);
+                a.set(w!("fov aperture focus ortho"), &mut [To::Num(&mut c.fov), To::Num(&mut c.aperture), To::Num(&mut c.focus), To::Flag(&mut c.ortho)]);
                 if a.kw(w!("aperture")).is_some() && c.aperture <= rl(0.0) {
                     c.aperture = rl(-1.0);
                 }
@@ -4528,7 +4530,7 @@ impl Interp {
                     w.horizon = c;
                     w.bottom = c;
                 }
-                a.set("top horizon bottom strength fog fog_color fog_height physical glow glow_height", &mut [
+                a.set(w!("top horizon bottom strength fog fog_color fog_height physical glow glow_height"), &mut [
                     To::Colour(&mut w.top), To::Colour(&mut w.horizon), To::Colour(&mut w.bottom), To::Num(&mut w.strength),
                     To::Num(&mut w.fog), To::Colour(&mut w.fog_color), To::Num(&mut w.fog_height), To::Num(&mut w.physical),
                     To::Colour(&mut w.glow), To::Num(&mut w.glow_height),
@@ -4544,7 +4546,7 @@ impl Interp {
                         }
                     }
                 }
-                a.set("sun_strength sun_color sun_size", &mut [To::Num(&mut w.sun_strength), To::Colour(&mut w.sun_color), To::Num(&mut w.sun_size)]);
+                a.set(w!("sun_strength sun_color sun_size"), &mut [To::Num(&mut w.sun_strength), To::Colour(&mut w.sun_color), To::Num(&mut w.sun_size)]);
                 if let Some(Value::Str(f)) = a.kw(w!("hdri")) {
                     renew(&mut w.hdri, st(f));
                 }
@@ -4567,17 +4569,17 @@ impl Interp {
                 if let Some((w, h)) = size {
                     (r.width, r.height) = (w.to_usize(), h.to_usize());
                 }
-                a.set("spp bounces denoise exposure shutter ground", &mut [
+                a.set(w!("spp bounces denoise exposure shutter ground"), &mut [
                     To::Count(&mut r.spp), To::Count(&mut r.bounces), To::Flag(&mut r.denoise), To::Num(&mut r.exposure),
                     To::Num(&mut r.shutter), To::Flag(&mut r.ground),
                 ]);
                 r.deep = r.deep && a.kw(w!("bounces")).is_none();
                 r.meter = r.meter && a.kw(w!("exposure")).is_none();
-                r.view = a.choice(99, w!("view"), r.view, "iso front back left right top");
-                r.tonemap = a.choice(99, w!("tonemap"), r.tonemap, "aces agx filmic none linear standard");
-                a.set("threads studio", &mut [To::Count(&mut r.threads), To::Flag(&mut r.studio)]);
+                r.view = a.choice(99, w!("view"), r.view, w!("iso front back left right top"));
+                r.tonemap = a.choice(99, w!("tonemap"), r.tonemap, w!("aces agx filmic none linear standard"));
+                a.set(w!("threads studio"), &mut [To::Count(&mut r.threads), To::Flag(&mut r.studio)]);
                 r.seed = a.num(99, w!("seed"), rl(r.seed.f64())).to_i64().cast_unsigned();
-                a.set("clamp bloom round lens frames fps transparent fast", &mut [
+                a.set(w!("clamp bloom round lens frames fps transparent fast"), &mut [
                     To::Num(&mut r.clamp), To::Num(&mut r.bloom), To::Num(&mut r.round), To::Num(&mut r.lens),
                     To::Num(&mut r.frames), To::Num(&mut r.fps), To::Flag(&mut r.transparent), To::Flag(&mut r.fast),
                 ]);
@@ -4626,7 +4628,7 @@ impl Interp {
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
     fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, Fail> {
-        let k = which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag wear sculpt");
+        let k = pick(name, w!("move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair unwrap smooth_add smooth_cut smooth_intersect sadd scut sintersect repair vcolor tangents decal_anchor intent flip tag wear sculpt"));
         if k == usize::MAX {
             return Ok(None);
         }
@@ -4741,7 +4743,7 @@ impl Interp {
             }
             /* align */ 19 => {
                 let ax = a.axis(1, 2);
-                let mode = a.choice(2, w!("mode"), 1, "min center max mid");
+                let mode = a.choice(2, w!("mode"), 1, w!("min center max mid"));
                 let val = a.num(3, w!("val"), rl(0.0));
                 ops::align(&m, ax, mode, val)
             }
@@ -4850,7 +4852,7 @@ impl Interp {
             /* deform */ 26 => {
                 // Sculta's deform(mode, ...): bend, twist and taper take axis and angle or factor,
                 // lattice 8 corners; curve bends along a 3D path.
-                let md = match which(a.word(1, w!("mode"), "").as_str(), "bend twist taper lattice curve shear noise") {
+                let md = match pick(a.word(1, w!("mode"), "").as_str(), w!("bend twist taper lattice curve shear noise")) {
                     /* bend */ 0 => 0,
                     /* twist */ 1 => 1,
                     /* taper */ 2 => 2,
@@ -5254,7 +5256,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
             }
         }
     }
-    a.set("metallic roughness alpha transmission ior depth clearcoat sheen emission_strength", &mut [
+    a.set(w!("metallic roughness alpha transmission ior depth clearcoat sheen emission_strength"), &mut [
         To::Num(&mut m.metallic), To::Num(&mut m.roughness), To::Num(&mut m.alpha), To::Num(&mut m.transmission), To::Num(&mut m.ior),
         To::Num(&mut m.depth), To::Num(&mut m.clearcoat), To::Num(&mut m.sheen), To::Num(&mut m.emission_strength),
     ]);
@@ -5274,7 +5276,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
             _ => "",
         });
     }
-    a.set("color2 scale bump snow lit round wear dirt", &mut [
+    a.set(w!("color2 scale bump snow lit round wear dirt"), &mut [
         To::Colour(&mut m.color2), To::Num(&mut m.shader_scale), To::Num(&mut m.bump), To::Num(&mut m.snow), To::Num(&mut m.lit),
         To::Num(&mut m.fx.x), To::Num(&mut m.fx.y), To::Num(&mut m.fx.z),
     ]);
@@ -5285,14 +5287,14 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
     if a.kw(w!("wear")).is_some() {
         m.fin = FN_NONE;
     }
-    a.set("aniso rough_var", &mut [To::Num(&mut m.aniso), To::Num(&mut m.rough_var)]);
+    a.set(w!("aniso rough_var"), &mut [To::Num(&mut m.aniso), To::Num(&mut m.rough_var)]);
     let mut b = a.word(99, w!("brush"), "");
     if !b.is_empty() {
         m.brush = if w!("spun").is(&b) { 1 } else if w!("sunburst").is(&b) { 2 } else { 0 };
     }
     free!(b);
-    a.set("plank", &mut [To::Num(&mut m.snow)]);
-    a.set("grime bay vary edge subsurface", &mut [
+    a.set(w!("plank"), &mut [To::Num(&mut m.snow)]);
+    a.set(w!("grime bay vary edge subsurface"), &mut [
         To::Num(&mut m.snow), To::Num(&mut m.bump), To::Num(&mut m.vary), To::Colour(&mut m.edge), To::Num(&mut m.sss),
     ]);
     m.sss_radius = match a.kw(w!("sss_radius")) {
@@ -5479,7 +5481,7 @@ fn hue(name: &str, c: V3, known: bool) -> Option<V3> {
             to = to.plus(1);
             continue;
         }
-        let i = which(name.as_str().span(from, to), "red orange yellow green blue purple pink white black gray grey brown beige navy teal dark light");
+        let i = pick(name.as_str().span(from, to), w!("red orange yellow green blue purple pink white black gray grey brown beige navy teal dark light"));
         to = to.plus(1);
         from = to;
         if i < 15 {
@@ -6168,7 +6170,7 @@ fn alone(m: &mut Shared) -> &mut Shared {
 #[inline(never)]
 fn way(a: &Args, i: usize, name: Word, dflt: &str) -> V3 {
     let v = a.get(i, name);
-    let k = which(v.map_or(dflt, word), "x y z -x -y -z");
+    let k = pick(v.map_or(dflt, word), w!("x y z -x -y -z"));
     let d = if k < 6 { AXES[k % 3].mul_far(rl(if k > 2 { -1.0 } else { 1.0 })) } else { v.and_then(to_v3).unwrap_or(V3::zero()) };
     if d.len2() > rl(0.0) { d.norm() } else { a.fail(words!(a.fname, w!(": "), name, m!(" must be x, y, z, -x, -y, -z or a vector")), AXES[2]) }
 }
@@ -6265,7 +6267,7 @@ fn loops_at(a: &Args, i: usize, name: Word) -> flat::Loops {
 /// unknown name gives None.
 #[inline(never)]
 fn sketch(name: &str, a: &Args) -> Result<Option<Value>, Fail> {
-    let k = which(name, "rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d");
+    let k = pick(name, w!("rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d"));
     if k > 10 {
         return Ok(None);
     }
@@ -6327,7 +6329,7 @@ fn sketch(name: &str, a: &Args) -> Result<Option<Value>, Fail> {
         } else {
             let d = a.req(1, if k == 5 { w!("r") } else { w!("d") });
             if k == 7 {
-                let round = a.choice(2, w!("join"), 0, "miter round");
+                let round = a.choice(2, w!("join"), 0, w!("miter round"));
                 let o = flat::offset(&ls, d, round.times(segs2(a, 3, 6.0, 2.0)));
                 renew(&mut ls, o);
             } else {
@@ -6448,7 +6450,7 @@ fn extruded(a: &Args, z0: Real, z1: Real, strict: bool, warn: &mut Vec<String>, 
 }
 
 fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>, tex: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
-    let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import mesh");
+    let k = pick(name, w!("box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import mesh"));
     let mut m = match k {
         /* box cube */ 0 | 1 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
@@ -6597,7 +6599,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             let mut t = a.word(0, w!("text"), "");
             let h = a.num(1, w!("size"), a.num(99, w!("h"), rl(0.5)));
             let d = a.num(2, w!("depth"), a.num(99, w!("d"), a.num(99, w!("t"), rl(0.1))));
-            let tr = a.choice(99, w!("lang"), 0, "en tr") == 1;
+            let tr = a.choice(99, w!("lang"), 0, w!("en tr")) == 1;
             let n = text_len(&t, tr);
             if n == 0 || n > 64 || !(h > rl(1e-5) && d > rl(1e-5)) {
                 free!(t);

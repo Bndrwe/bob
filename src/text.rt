@@ -443,6 +443,17 @@ pub fn has(hay: &str, pat: &str) -> bool {
     find(hay, pat, 0).is_some()
 }
 
+/// The same for words in the list of all texts.
+#[inline(never)]
+pub fn any_of(w: &str, list: Word) -> bool {
+    pick(w, list) != usize::MAX
+}
+
+#[inline(never)]
+pub fn pick(w: &str, list: Word) -> usize {
+    which(w, list.on())
+}
+
 /// Whether `w` is one of the words of `list`.
 pub fn among(w: &str, list: &str) -> bool {
     which(w, list) != usize::MAX

@@ -10,7 +10,7 @@ use crate::math::*;
 use crate::merge::Merged;
 use crate::mesh::*;
 use crate::rig::{self, Rig};
-use crate::text::{fail, Fail, is, nth, same as same_text, lower, Packed, st, trim, Piece, Quoted, Sep, starts};
+use crate::text::{fail, Fail, is, nth, same as same_text, lower, Packed, st, trim, Piece, Word, Quoted, Sep, starts};
 
 /// Render-ready triangle soup with crease-aware vertex normals.
 #[derive(Drop)]
@@ -1047,7 +1047,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
                     push_u32(&mut data.bin, *i);
                 }
             }
-            data.table(at, sh.idx.len(), if short { "5123" } else { "5125" }, ",\"target\":34963", ",\"type\":\"SCALAR\"");
+            data.table(at, sh.idx.len(), if short { w!("5123") } else { w!("5125") }, w!(",\"target\":34963"), w!(",\"type\":\"SCALAR\""));
             while data.bin.len() % 4 != 0 {
                 data.bin.put(0);
             }
@@ -1059,7 +1059,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         if !sh.uv.is_empty() {
             let at = data.bin.len();
             push_uvs(&mut data.bin, &sh.uv);
-            data.table(at, sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
+            data.table(at, sh.uv.len(), w!("5126,\"type\":\"VEC2\""), w!(",\"target\":34962"), w!(""));
         }
         let mat = material(&m.mat, m.mat.thin > 0 && (one.is_some() || is_open(m)), one.is_some(), scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
@@ -1295,14 +1295,14 @@ fn shares(t: &Take, src: &[u32], data: &mut Data) {
         }
         push_u32(&mut data.bin, four);
     }
-    data.table(at, n, "5121,\"type\":\"VEC4\"", ",\"target\":34962", "");
+    data.table(at, n, w!("5121,\"type\":\"VEC4\""), w!(",\"target\":34962"), w!(""));
     let at = data.bin.len();
     for i in src {
         for w in b.rest.at(*i as usize).s.some() {
             push_f32(&mut data.bin, *w);
         }
     }
-    data.table(at, n, "5126,\"type\":\"VEC4\"", ",\"target\":34962", "");
+    data.table(at, n, w!("5126,\"type\":\"VEC4\""), w!(",\"target\":34962"), w!(""));
 }
 
 /// The binary part of a GLB as it is written, and its `n` buffer views and accessors: each has one of its own.
@@ -1318,7 +1318,7 @@ impl Data {
     /// A view of all from byte `at` on and its accessor, of `count` items of `kind`; `more` and `last` stand at
     /// the end of the two. Gives their number.
     #[inline(never)]
-    fn table(&mut self, at: usize, count: usize, kind: &str, more: &str, last: &str) -> usize {
+    fn table(&mut self, at: usize, count: usize, kind: Word, more: Word, last: Word) -> usize {
         let k = self.n;
         put!(self.views, Sep, t!("{\"buffer\":0,\"byteOffset\":"), at, p!(",\"byteLength\":"), self.bin.len().minus(at), more, '}');
         put!(self.accessors, Sep, p!("{\"bufferView\":"), k, p!(",\"componentType\""), ':', kind, p!(",\"count\":"), count, last, '}');
@@ -1331,13 +1331,15 @@ impl Data {
     fn points(&mut self, ps: &Vec<V3>, ns: &Vec<V3>, from: V3) -> usize {
         let (lo, hi) = extent(ps);
         let (a, b) = (yup(lo.sub(from)), yup(hi.sub(from)));
-        let mut last = cat!(",\"type\":\"VEC3\"", p!(",\"min\":"), &stl_point(a.min(b)), p!(",\"max\":"), &stl_point(a.max(b)));
+        let mut last = cat!(p!(",\"type\":\"VEC3\""), p!(",\"min\":"), &stl_point(a.min(b)), p!(",\"max\":"), &stl_point(a.max(b)));
         let first = self.n;
         for (ps, from) in [(ps, from), (ns, V3::zero())] {
             if !ps.is_empty() {
                 let at = self.bin.len();
                 push_points(&mut self.bin, ps, from);
-                self.table(at, ps.len(), "5126", ",\"target\":34962", &last);
+                self.table(at, ps.len(), w!("5126"), w!(",\"target\":34962"), w!(""));
+                self.accessors.pop();
+                put!(self.accessors, &last, '}');
             }
             last.truncate(14);
         }
@@ -1391,7 +1393,7 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
             free!(under);
         }
         put!(*nodes, t!(",{\"name\":\"skeleton\",\"children\":["), kids, w!("]}"), bones);
-        let back = data.table(at, n.times(2), "5126,\"type\":\"MAT4\"", "", "");
+        let back = data.table(at, n.times(2), w!("5126,\"type\":\"MAT4\""), w!(""), w!(""));
         put!(out, Sep, p!("{\"skeleton\":"), top, t!(",\"inverseBindMatrices\":"), back, p!(",\"joints\":["), joints, w!("]}"));
         top = top.up().plus(n.times(2));
         free!(kids, joints, bones);
@@ -1548,7 +1550,7 @@ fn keyed(c: &mut Film, node: usize, path: usize, keys: &Vec<usize>, q: &Vec<Real
         }
     }
     if times == usize::MAX {
-        times = data.table(from, keys.len(), "5126,\"type\":\"SCALAR\"", "", "");
+        times = data.table(from, keys.len(), w!("5126,\"type\":\"SCALAR\""), w!(""), w!(""));
         c.times.put((from, len, times));
         // The accessor of times must give its range.
         data.accessors.pop();
@@ -1560,10 +1562,10 @@ fn keyed(c: &mut Film, node: usize, path: usize, keys: &Vec<usize>, q: &Vec<Real
     for x in q {
         push_f32(&mut data.bin, *x);
     }
-    let (kind, n) = if path == 0 { ("5126,\"type\":\"VEC4\"", 4) } else if path == 3 { ("5126,\"type\":\"SCALAR\"", 1) } else { ("5126,\"type\":\"VEC3\"", 3) };
-    let values = data.table(from, q.len() / n, kind, "", "");
+    let (kind, n) = if path == 0 { (w!("5126,\"type\":\"VEC4\""), 4) } else if path == 3 { (w!("5126,\"type\":\"SCALAR\""), 1) } else { (w!("5126,\"type\":\"VEC3\""), 3) };
+    let values = data.table(from, q.len() / n, kind, w!(""), w!(""));
     put!(c.samplers, Sep, p!("{\"input\":"), times, p!(",\"output\":"), values, '}');
-    put!(c.channels, Sep, p!("{\"sampler\":"), c.samples, t!(",\"target\":{\"node\":"), node, p!(",\"path\":\""), ["rotation", "translation", "scale", "weights"][path % 4], w!("\"}}"));
+    put!(c.channels, Sep, p!("{\"sampler\":"), c.samples, t!(",\"target\":{\"node\":"), node, p!(",\"path\":\""), nth(w!("rotation translation scale weights").on(), path), w!("\"}}"));
     c.samples = c.samples.plus(1);
 }
 
