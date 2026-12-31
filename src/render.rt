@@ -3725,7 +3725,9 @@ fn tells(s: &Scene) -> u64 {
     for (_, p) in &s.parts {
         let m = &p.mat;
         tally(&mut h, m.color.add(m.color2).add(V3::splat(m.alpha)).add(m.emissive.mul(m.emission_strength)), &[v3(m.shader_scale, m.snow + m.lit, m.tscale + p.verts.len().f64())]);
-        tally(&mut h, m.ink_color, &[v3(rl(f64::from(m.ink)), rl(0.0), rl(0.0))]);
+        // Even a small change in ink colour needs its own shutter samples.
+        h = crate::rig::mix(h, m.ink_color);
+        h = crate::rig::mix(h, v3(rl(f64::from(m.ink)), rl(0.0), rl(0.0)));
         tally(&mut h, V3::zero(), m.uv());
     }
     h

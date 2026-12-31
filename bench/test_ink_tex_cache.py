@@ -385,7 +385,7 @@ render(size=({WIDTH},{HEIGHT}), spp=8, shutter=1, fps=10, exposure=0, ground=fal
         self.assertEqual(proc.returncode, 0, f"distinct maps under shutter failed: {proc.stdout}\n{proc.stderr}")
 
     def test_ink_color_only_animation_matches_stills(self):
-        # These distinct linear colours round to the same value in the motion
+        # These distinct linear colours used to round to the same value in the motion
         # estimate. Material reuse must still distinguish them on a fixed slot.
         write_png_rgba8(self.dir / "solid.png", 16, 16, lambda x, y: (255, 255, 255, 255))
         cpu = ("--cpu",) if has_gpu_flag() else ()
@@ -409,6 +409,45 @@ render(size=({WIDTH},{HEIGHT}), spp=8, frames={frames}, shutter=0, ground=false,
             for index, key in enumerate(order):
                 with self.subTest(order=order, frame=index):
                     self.assert_same_pixels(self.dir / f"{order}_{index:04d}.png", stills[key])
+
+    def test_ink_color_only_shutter_matches_independent_paths(self):
+        write_png_rgba8(self.dir / "ink.png", 16, 16, lambda x, y: (255, 255, 255, 255))
+        (self.dir / "other.png").write_bytes((self.dir / "ink.png").read_bytes())
+        colors = {"A": "#b8b8b8", "B": "#c3c3c3", "C": "#555555"}
+        cpu = ("--cpu",) if has_gpu_flag() else ()
+
+        def render(pair, split):
+            x, y = pair
+            # A different path with identical bytes independently triggers full sampling.
+            plate = '("ink.png" if frame < 0.5 else "other.png")' if split else '"ink.png"'
+            # Allow the initial evaluation and motion probes, then only the
+            # midpoints of the expected one or four moments (spp=8).
+            times = (0.125, 0.375, 0.625, 0.875) if split or x != y else (0.5,)
+            guard = " or ".join(f"frame == {t}" for t in (0, 0.4, 1, *times))
+            script = f"""assert {guard}
+c = "{colors[x]}" if frame < 0.5 else "{colors[y]}"
+p = load("plate.obj") | mat(color=(0.15,0.15,0.15), ink_tex={plate}, ink_color=c, uv=true)
+world(color=(0.8,0.8,0.8), strength=0.6)
+light("area", at=(0,-3,2), look=(0,0,0), size=2.0, power=60)
+camera((0,-3.5,0), (0,0,0), fov=42)
+render(size=({WIDTH},{HEIGHT}), spp=8, frames=1, shutter=1, fps=10, exposure=0, ground=false, seed=7, threads=1, denoise=false)
+"""
+            name = pair + ("_split" if split else "_shared")
+            proc, out = self.run_bob(script, name + ".png", cpu)
+            self.assertEqual(proc.returncode, 0, f"{name}: {proc.stdout}\n{proc.stderr}")
+            return out
+
+        constant = {}
+        for key in "AB":
+            render(key * 2, False)
+            constant[key] = read_png_rgba8(render(key * 2, True))[2]
+        for pair in ("AB", "BA", "AC", "CA"):
+            with self.subTest(order=pair):
+                reference = render(pair, True)
+                self.assert_same_pixels(render(pair, False), reference)
+                if "C" not in pair:
+                    for pixels in constant.values():
+                        self.assertNotEqual(read_png_rgba8(reference)[2], pixels)
 
     def test_ink_cache_multi_frame_animation_allowed(self):
         script = f"""
