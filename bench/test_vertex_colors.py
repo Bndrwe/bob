@@ -54,7 +54,86 @@ def glb(colors, kind=5126, width=3, factor=None, stride=False, positions=POSITIO
             + struct.pack("<I4s", len(data), b"BIN\0") + data)
 
 
+def read(doc, buf, index):
+    acc = doc["accessors"][index]
+    view = doc["bufferViews"][acc["bufferView"]]
+    start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    fmt = {5123: "H", 5125: "I", 5126: "f"}[acc["componentType"]]
+    n = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[acc["type"]]
+    step = view.get("byteStride", struct.calcsize(f"<{n}{fmt}"))
+    return [struct.unpack_from(f"<{n}{fmt}", buf, start + i * step) for i in range(acc["count"])]
+
+
+def effective_color(doc, buf, prim):
+    """Mean colour of the equal-area triangles of the cube, including the material factor."""
+    base = doc["materials"][prim["material"]]["pbrMetallicRoughness"]["baseColorFactor"][:3]
+    if "COLOR_0" not in prim["attributes"]:
+        return base
+    rgb = read(doc, buf, prim["attributes"]["COLOR_0"])
+    corners = [rgb[i] for i, in read(doc, buf, prim["indices"])]
+    return [b * sum(c[k] for c in corners) / len(corners) for k, b in enumerate(base)]
+
+
 class VertexColors(unittest.TestCase):
+    def export(self, data, line, scene=True):
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "in.glb").write_bytes(data)
+            cmd = [BOB, "eval", "--out", "out.glb", "-"]
+            if scene:
+                cmd.insert(2, "--scene")
+            subprocess.run(cmd, input=line, cwd=folder, text=True, capture_output=True, timeout=60, check=True)
+            out = (Path(folder) / "out.glb").read_bytes()
+        size, = struct.unpack_from("<I", out, 12)
+        return json.loads(out[20:20 + size]), out[28 + size:]
+
+    def test_round_trip(self):
+        positions = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 0), (0, 1, 0), (-1, 0, 0)]
+        # The two triangles share positions and normals but disagree on colour.
+        for scene in (False, True):
+            for kind, width in ((5126, 3), (5121, 4), (5123, 4)):
+                with self.subTest(scene=scene, kind=kind, width=width):
+                    factor = [0.5, 0.25, 1, 1]
+                    colors = [(*c, i / 5)[:width] for i, c in enumerate(SIX)]
+                    data = glb(colors, kind, width, factor, True, positions, range(6), [(0, 0)] * 6)
+                    doc, buf = self.export(data, 'part = load("in.glb")', scene)
+                    prim = doc["meshes"][0]["primitives"][0]
+                    attrs = prim["attributes"]
+                    self.assertIn("COLOR_0", attrs)
+                    self.assertIn("TEXCOORD_0", attrs)
+                    mat = doc["materials"][prim["material"]]
+                    self.assertEqual(mat["pbrMetallicRoughness"]["baseColorFactor"], factor)
+
+                    got = read(doc, buf, attrs["COLOR_0"])
+                    self.assertEqual(len(got), len(read(doc, buf, attrs["POSITION"])))
+                    self.assertEqual(len(got[0]), width)
+                    corners = [got[i] for i, in read(doc, buf, prim["indices"])]
+                    self.assertEqual(len(corners), len(colors))
+                    for c, expected in zip(corners, colors):
+                        for value, want in zip(c, expected):
+                            self.assertAlmostEqual(value, want, places=5)
+
+    def test_triangle_without_a_material(self):
+        data = glb(SIX[:3], positions=POSITIONS[:3], indices=range(3))
+        for scene in (False, True):
+            doc, _ = self.export(data, 'part = load("in.glb")', scene)
+            prim = doc["meshes"][0]["primitives"][0]
+            self.assertIn("COLOR_0", prim["attributes"])
+            self.assertEqual(doc["materials"][prim["material"]]["pbrMetallicRoughness"]["baseColorFactor"], [1] * 4)
+
+    def test_repainting_a_mesh_replaces_imported_colors(self):
+        doc, _ = self.export(glb(SIDES), 'cube = load("in.glb") | color(0,1,0)')
+        prim = doc["meshes"][0]["primitives"][0]
+        self.assertNotIn("COLOR_0", prim["attributes"])
+        self.assertEqual(doc["materials"][prim["material"]]["pbrMetallicRoughness"]["baseColorFactor"], [0, 1, 0, 1])
+
+    def test_uncolored_mesh_beside_a_colored_one(self):
+        doc, _ = self.export(glb(SIDES), 'a = load("in.glb"); b = box(1)')
+        attrs = [m["primitives"][0]["attributes"] for m in doc["meshes"]]
+        self.assertEqual(["COLOR_0" in a for a in attrs], [True, False])
+        for a in attrs:
+            self.assertEqual(doc["accessors"][a["POSITION"]]["type"], "VEC3")
+            self.assertEqual(doc["accessors"][a["NORMAL"]]["type"], "VEC3")
+
     def load(self, data, line):
         """The parts that `line` makes of the file, each with its colour, and what inspect says of them."""
         with TemporaryDirectory() as folder:
@@ -63,9 +142,10 @@ class VertexColors(unittest.TestCase):
                                  text=True, capture_output=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)
             out = (Path(folder) / "out.glb").read_bytes()
-            doc = json.loads(out[20:20 + struct.unpack_from("<I", out, 12)[0]])
-            colors = {n["name"]: doc["materials"][doc["meshes"][n["mesh"]]["primitives"][0]["material"]]
-                      ["pbrMetallicRoughness"]["baseColorFactor"][:3] for n in doc["nodes"] if "mesh" in n}
+            size, = struct.unpack_from("<I", out, 12)
+            doc, buf = json.loads(out[20:20 + size]), out[28 + size:]
+            colors = {n["name"]: effective_color(doc, buf, doc["meshes"][n["mesh"]]["primitives"][0])
+                      for n in doc["nodes"] if "mesh" in n}
             report = subprocess.run([BOB, "inspect", "--json", "out.glb"], cwd=folder, text=True, capture_output=True, timeout=60)
             return colors, json.loads(report.stdout)["parts"]
 
@@ -129,6 +209,8 @@ class VertexColors(unittest.TestCase):
             self.assertEqual(len(got), expected)
 
     def test_colors_that_do_not_fit_the_vertices_are_left_out(self):
+        doc, _ = self.export(glb(SIDES[:8]), 'cube = load("in.glb")')
+        self.assertNotIn("COLOR_0", doc["meshes"][0]["primitives"][0]["attributes"])
         got, _ = self.load(glb(SIDES[:8]), 'cube = load("in.glb")')
         self.assertEqual(got, {"cube": [0.8, 0.8, 0.8]})
 

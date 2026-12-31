@@ -90,8 +90,8 @@ fn bends(root: &mut Vec<u32>, n: &Vec<V3>, bent: &Vec<Bent>) -> Vec<bool> {
 }
 
 pub fn shade(m: &Mesh) -> Box<Shaded> {
-    // UVs and weights are for the triangles as they are.
-    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() { m.even_mesh() } else { m.tri_mesh() };
+    // UVs, weights and colours are for the triangles as they are.
+    let (vs, ts) = if m.mat.uv().is_empty() && m.mat.bind().is_none() && m.colors.is_none() { m.even_mesh() } else { m.tri_mesh() };
     let nt = ts.len();
     let mut fnorm: Vec<V3> = room(nt);
     let mut farea: Vec<Real> = room(nt);
@@ -285,6 +285,12 @@ fn tex_path<'a>(scene: Option<&'a Scene>, ti: u8) -> &'a str {
 /// bones may move them apart. It is empty for other parts.
 #[inline(never)]
 pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
+    weld_colors(sh, src, &mut Vec::new())
+}
+
+/// Compact colour indices alongside the skin indices, keeping seams of either.
+#[inline(never)]
+fn weld_colors(sh: &Shaded, src: &mut Vec<u32>, colors: &mut Vec<u32>) -> Box<Shaded> {
     let n = sh.idx.len();
     let mut cap = 64;
     while cap < n {
@@ -298,7 +304,7 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
     let mut i = 0;
     while i < n {
         // The same as an earlier corner in all but its UVs.
-        if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty()) {
+        if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty() && colors.is_empty()) {
             if (r as usize) < i {
                 let c = *out.idx.at(r as usize);
                 out.idx.put(c);
@@ -316,7 +322,8 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
         let mut c = (*last.at(k));
         while c != u32::MAX {
             let d = c as usize;
-            if same((*out.pos.at(d)), p) && same((*out.nrm.at(d)), q) && src.get(d) == src.get(i) && t.map_or(true, |t| same(*out.uv.at(d), *t)) {
+            if same((*out.pos.at(d)), p) && same((*out.nrm.at(d)), q) && src.get(d) == src.get(i)
+                && colors.get(d) == colors.get(i) && t.map_or(true, |t| same(*out.uv.at(d), *t)) {
                 break;
             }
             c = (*before.at(d));
@@ -334,6 +341,9 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
             // At most i of them so far: the corners to come still have theirs.
             if let Some(v) = src.get(i).copied() {
                 *src.at_mut(d) = v;
+            }
+            if let Some(v) = colors.get(i).copied() {
+                *colors.at_mut(d) = v;
             }
         }
         out.idx.put(c);
@@ -782,7 +792,7 @@ fn picture(im: &Img, k: u32, alpha: Option<&std::sync::Arc<Img>>, bin: &mut Vec<
 
 /// The JSON of a material, of `Merged` if `one`; `pics` and `ext_used` take the pictures and extensions it needs.
 #[inline(never)]
-fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &mut Vec<u32>, ext_used: &mut Vec<usize>) -> String {
+fn material(mt: &Material, base: V3, open: bool, one: bool, scene: Option<&Scene>, pics: &mut Vec<u32>, ext_used: &mut Vec<usize>) -> String {
     // Pictures on by UVs go into the file. The boxed ones are named in extras.
     let sheet = !mt.uv().is_empty();
     let mut ext = String::new();
@@ -807,7 +817,6 @@ fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &
         put!(ext, Sep, t!("\"KHR_materials_sheen\":{\"sheenColorFactor\":"), &mt.color.mul(mt.sheen), t!(",\"sheenRoughnessFactor\":0.5}"));
         uses(ext_used, 4);
     }
-    let base = mean_color(mt);
     let (alpha, cut) = scene.map_or((mt.alpha, rl(0.0)), |s| s.cut(mt));
     let alpha = normalized_factor(alpha);
     let mut mat = String::new();
@@ -959,7 +968,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
-        let still = take.is_none() && m.mat.uv().is_empty();
+        let colors = if one.is_none() { m.vertex_colors() } else { None };
+        let still = take.is_none() && m.mat.uv().is_empty() && colors.is_none();
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
         let own_sh;
         let soup = if let Some(a) = one {
@@ -986,7 +996,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             mi = mi.plus(1);
         }
         let mut src = take.map_or(Vec::new(), |t| t.corners());
-        let mut sh = weld(soup, &mut src);
+        let colors = colors.filter(|c| c.corners.len() == soup.idx.len());
+        let mut ids = colors.map_or(Vec::new(), |c| copied(&c.corners));
+        let mut sh = weld_colors(soup, &mut src, &mut ids);
         let mut from: Vec<u32> = Vec::new();
         let (mut n_nrm, mut own) = (n_acc.plus(1), true);
         if let Some(i) = as_one {
@@ -1055,7 +1067,25 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             push_uvs(&mut bin, &sh.uv);
             table(&mut views, &mut accessors, n_view.plus(more), at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962", "");
         }
-        let mat = material(&m.mat, m.mat.thin && (one.is_some() || is_open(m)), one.is_some(), scene, &mut pics, &mut ext_used);
+        let color_at = more.plus(if sh.uv.is_empty() { 0 } else { 1 });
+        if let Some(c) = colors {
+            let at = bin.len();
+            for id in ids.span(0, sh.pos.len()) {
+                let v = *c.rgb.at(*id as usize);
+                push_f32(&mut bin, normalized_factor(v.x));
+                push_f32(&mut bin, normalized_factor(v.y));
+                push_f32(&mut bin, normalized_factor(v.z));
+                if let Some(a) = c.alpha.get(*id as usize) {
+                    push_f32(&mut bin, normalized_factor(*a));
+                }
+            }
+            table(&mut views, &mut accessors, n_view.plus(color_at), at, bin.len().minus(at), sh.pos.len(), "5126", near,
+                if c.alpha.is_empty() { kind } else { ",\"type\":\"VEC4\"" });
+        }
+        free!(ids);
+        // glTF multiplies COLOR_0 by the base, so do not tint it by the mean a second time.
+        let base = colors.map_or_else(|| mean_color(&m.mat), |c| c.base);
+        let mat = material(&m.mat, base, m.mat.thin && (one.is_some() || is_open(m)), one.is_some(), scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
         let mat_i = mat_keys.iter().position(|k| is(k, &mat)).unwrap_or(mat_keys.len());
         if mat_i == mat_keys.len() {
@@ -1069,8 +1099,11 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         if !sh.uv.is_empty() {
             put!(meshes, p!(",\"TEXCOORD_0\":"), n_acc.plus(more));
         }
+        if colors.is_some() {
+            put!(meshes, w!(",\"COLOR_0\":"), n_acc.plus(color_at));
+        }
         put!(meshes, p!("},\"indices\":"), n_nrm.plus(1), p!(",\"material\":"), mat_i, '}');
-        n_acc = n_acc.plus(more).plus(if sh.uv.is_empty() { 0 } else { 1 });
+        n_acc = n_acc.plus(color_at).plus(usize::from(colors.is_some()));
         n_view = n_acc;
         free!(src);
     }
