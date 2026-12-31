@@ -31,7 +31,7 @@ pub fn hung(ps: &Vec<V3>, long: Real, r: Real, link: Real) -> Option<(Real, Vec<
         let on = all(i) / all(n);
         out.put(if ask(slack) {
             let x = l / all(n) * all(i) - s;
-            let mut at = p.lerp(*q, a / w * (asinh(x / a) + asinh(s / a)));
+            let mut at = p.lerp_far(q, a / w * (asinh(x / a) + asinh(s / a)));
             at.z = p.z + (a * a + x * x).sqrt() - (a * a + s * s).sqrt();
             at
         } else { way.point(way.len * on) });

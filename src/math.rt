@@ -100,6 +100,10 @@ impl V3 {
         self.dot(*o)
     }
     #[inline(never)]
+    pub fn lerp_far(&self, o: &V3, t: Real) -> V3 {
+        self.lerp(*o, t)
+    }
+    #[inline(never)]
     pub fn cross_far(&self, o: &V3) -> V3 {
         self.cross(*o)
     }

@@ -6105,7 +6105,7 @@ fn nurbs(c: &Vec<V3>, w: &Vec<Real>, degree: usize, segs: usize) -> Vec<V3> {
                 let lo = knot(first.plus(j).plus(degree.minus(left)).plus(1));
                 let t = (u - lo) / (knot(first.plus(j).plus(degree).plus(1)) - lo);
                 let wt = wa + (wb - wa) * t;
-                *p.at_mut(j) = (a.lerp(b, t * wb / wt), wt);
+                *p.at_mut(j) = (a.lerp_far(&b, t * wb / wt), wt);
                 j = j.up();
             }
             left = left.minus(1);

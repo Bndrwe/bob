@@ -967,7 +967,7 @@ impl<'a> Fill<'a> {
         }
         self.set(FIRST, g, from);
         // None is the outer one of a face all round.
-        self.word = if self.wall(from).is_none() && sum.dot(*self.sh.nrm.at(g)) > rl(0.0) { "OUTER_" } else { "" };
+        self.word = if self.wall(from).is_none() && sum.dot_far(self.sh.nrm.at(g)) > rl(0.0) { "OUTER_" } else { "" };
         let k = self.put(LOOP, 0);
         self.lots.at_mut(g).put(k);
     }

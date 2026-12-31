@@ -246,7 +246,7 @@ impl Spring {
                     // Out of a capsule around the bone.
                     let p = r.posed(o, rl(0.0));
                     let l = r.posed(o, rl(1.0)).sub(p);
-                    let near = p.add(l.mul(clamp(x.sub(p).dot(l) / l.len2(), rl(0.0), rl(1.0))));
+                    let near = p.add(l.mul(clamp(x.sub(p).dot_far(&l) / l.len2(), rl(0.0), rl(1.0))));
                     let d = x.sub(near);
                     if d.len() < self.radius {
                         x = near.add(d.norm().mul(self.radius));
@@ -264,8 +264,8 @@ impl Spring {
             if !self.slide {
                 // The spring goes on freely; what shows of it nears the limit softly.
                 let (n, d) = (to.sub(head).norm(), x.sub(head).norm());
-                let side = d.sub(n.mul(d.dot(n)));
-                let f = side.len().atan2(d.dot(n));
+                let side = d.sub(n.mul(d.dot_far(&n)));
+                let f = side.len().atan2(d.dot_far(&n));
                 let f1 = f / (rl(1.0) + (f / self.bend) * (f / self.bend)).sqrt();
                 x = head.add(n.mul(f1.cos()).add(side.norm().mul(f1.sin())).mul(to.sub(head).len()));
             }

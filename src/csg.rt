@@ -991,7 +991,7 @@ pub fn bisect(m: &Mesh, n: V3, w: Real) -> Option<BoxMesh> {
                 touches.put(a);
                 if (n.dot_far(&b) - w).abs() <= eps {
                     edges.put((b, a));
-                    touches.put(a.lerp(b, rl(0.5)));
+                    touches.put(a.lerp_far(&b, rl(0.5)));
                 }
             }
             i = i.up();
@@ -1872,7 +1872,7 @@ pub fn cap_openings(m: &Mesh, tris: &mut Vec<(V3, V3, V3)>) -> bool {
     if loops.iter().any(|r| r.len() < 3) { return false; }
     for ring in &loops {
         let mut center = V3::zero();
-        for p in ring { center = center.add_far(&*p); }
+        for p in ring { center = center.add_far(p); }
         center = center.mul_far(rl(1.0) / ring.len().f64());
         let mut prev = *ring.at(ring.len().minus(1));
         for p in ring {
@@ -2628,7 +2628,7 @@ fn pair_radial(m: &Mesh, dcount: &Vec<usize>, corners: &Vec<(usize, usize)>, cv:
         let d = (*m.verts.at(b as usize)).sub(pa).norm_in();
         let u = if d.x.abs() < rl(0.9) { v3(rl(1.0), rl(0.0), rl(0.0)) } else { v3(rl(0.0), rl(1.0), rl(0.0)) };
         let u = u.sub(d.mul(u.dot(d))).norm_in();
-        let w = d.cross(u);
+        let w = d.cross_far(&u);
         // Angle of each face around the edge; corners f0..f1 run a->b.
         let mut ks: Vec<u64> = Vec::new();
         let mut cs: Vec<(usize, bool)> = Vec::new();
@@ -2639,7 +2639,7 @@ fn pair_radial(m: &Mesh, dcount: &Vec<usize>, corners: &Vec<(usize, usize)>, cv:
             let c = (*sc.at(if is_fwd { j } else { j.minus(f1).plus(b0) }));
             let n = m.face_normal(&(*m.faces.at((*corners.at(c)).0)));
             // Direction from the edge into the face.
-            let t = if is_fwd { n.cross(d) } else { d.cross(n) };
+            let t = if is_fwd { n.cross_far(&d) } else { d.cross_far(&n) };
             ks.put(fkey(t.dot(w).atan2(t.dot(u))));
             cs.push((c, is_fwd));
             j = j.plus(1);

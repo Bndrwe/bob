@@ -241,7 +241,7 @@ impl Rig {
     #[inline(never)]
     pub fn posed(&self, i: usize, along: Real) -> V3 {
         let b = self.get(i);
-        b.motion.moved(b.head.lerp(b.tail, along))
+        b.motion.moved(b.head.lerp_far(&b.tail, along))
     }
 
     /// Puts the joint of bone `i` at `p`. The end of its parent, if it was there, comes along, and so

@@ -1082,7 +1082,7 @@ pub fn stl_point(p: V3) -> V3 {
 #[inline(never)]
 fn faces_forward(m: &Mesh, t: [u32; 3], n: V3) -> bool {
     let [a, b, c] = tri_points(&m.verts, &t);
-    tri_normal(a, b, c).dot(n) > rl(0.0)
+    tri_normal(a, b, c).dot_far(&n) > rl(0.0)
 }
 
 /// Clips the ears of a ring of corners 0..n, always the one with the lowest index. A corner that
@@ -1227,7 +1227,7 @@ impl Flats<'_> {
     /// Whether the triangles of h and g are in one plane.
     #[inline(never)]
     fn level(&self, h: u32, g: u32) -> bool {
-        self.up.at(h as usize / 3).dot_far(&*self.up.at(g as usize / 3)) > rl(1.0 - 1e-11)
+        self.up.at(h as usize / 3).dot_far(self.up.at(g as usize / 3)) > rl(1.0 - 1e-11)
     }
 
     #[inline(never)]
@@ -2323,7 +2323,7 @@ fn loft_ring(p: &Vec<(Real, Real)>, n: usize) -> Vec<V3> {
         let mut best = 0;
         let mut step = rl(-1.0);
         for i in 0..m {
-            let s = q.far(i.up() % m).sub_far(&*q.far(i)).len() / (cnt.far(i).f64());
+            let s = q.far(i.up() % m).sub_far(q.far(i)).len() / (cnt.far(i).f64());
             if s > step {
                 step = s;
                 best = i;
@@ -2545,8 +2545,8 @@ pub fn smooth_path(path: &[V3], amount: Real) -> Vec<V3> {
         if i == 0 || i.plus(1) == path.len() {
             out.put(*p);
         } else {
-            let q = p.mul(rl(0.48)).add(path.at(i.minus(1)).mul(rl(0.26))).add(path.at(i.plus(1)).mul(rl(0.26)));
-            out.put(if amount >= rl(1.0) { q } else { p.lerp(q, amount) });
+            let q = p.mul_far(rl(0.48)).add_far(&path.at(i.minus(1)).mul_far(rl(0.26))).add_far(&path.at(i.plus(1)).mul_far(rl(0.26)));
+            out.put(if amount >= rl(1.0) { q } else { p.lerp_far(&q, amount) });
         }
         i = i.plus(1);
     }

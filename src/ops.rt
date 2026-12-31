@@ -89,7 +89,7 @@ pub fn is_sharp(e: &EdgeInfo, angle_deg: Real) -> bool {
     // The margin keeps edges at exactly the threshold angle (e.g. the 30
     // degree side edges of a 12-segment cylinder) on one side regardless of
     // rounding, so the selection does not change under rigid motions.
-    e.n1.dot(e.n2) < deg(angle_deg).cos() - 1e-9
+    e.n1.dot_far(&e.n2) < deg(angle_deg).cos() - 1e-9
 }
 
 /// The names of edges that bevel() and fillet() take.
@@ -297,7 +297,7 @@ fn reach(ps: &Vec<V3>, ax: V3) -> (Real, Real) {
 fn level_rims(m: &Mesh, es: &Vec<(V3, V3, V3, V3)>, ax: V3, tol: Real) -> &'static str {
     let mut at = Vec::new();
     for e in es {
-        if e.0.sub(e.1).dot(ax).abs() > tol || !upright(e.2, ax) || !upright(e.3, ax) {
+        if e.0.sub_far(&e.1).dot(ax).abs() > tol || !upright(e.2, ax) || !upright(e.3, ax) {
             return "";
         }
         at.put(e.0);
@@ -2216,9 +2216,9 @@ fn catmull_clark(m: &Mesh, crease: Real) -> BoxMesh {
     for f in &m.faces {
         let mut c = V3::zero();
         for i in f {
-            c = c.add(*m.verts.at(*i as usize));
+            c = c.add_far(m.verts.at(*i as usize));
         }
-        let c = c.mul(rl(1.0) / f.len().f64());
+        let c = c.mul_far(rl(1.0) / f.len().f64());
         for i in f {
             meet(&mut near, *i, 0, c);
         }
@@ -2232,14 +2232,14 @@ fn catmull_clark(m: &Mesh, crease: Real) -> BoxMesh {
     while i < list.len() {
         let (a, b, f0) = list[i];
         i = i.up();
-        let both = m.verts.at(a as usize).add(*m.verts.at(b as usize));
-        let mid = both.mul(rl(0.5));
+        let both = m.verts.at(a as usize).add_far(m.verts.at(b as usize));
+        let mid = both.mul_far(rl(0.5));
         let (mut at, mut kinds) = (mid, 3);
         if let Some((c, d, f1)) = list.get(i) {
             if *c == a && *d == b {
                 i = i.up();
                 if !(crease > rl(0.0) && m.face_normal(m.faces.at(f0)).dot(m.face_normal(m.faces.at(*f1))) < ct) {
-                    (at, kinds) = (both.add(*fpts.at(f0)).add(*fpts.at(*f1)).mul(rl(0.25)), 2);
+                    (at, kinds) = (both.add_far(fpts.at(f0)).add_far(fpts.at(*f1)).mul_far(rl(0.25)), 2);
                 }
             }
         }
@@ -2258,13 +2258,13 @@ fn catmull_clark(m: &Mesh, crease: Real) -> BoxMesh {
         out.add_vert(if f.1 == 0 || b.1 > 2 || (b.1 > 0 && crease <= rl(0.0)) {
             *p
         } else if b.1 == 2 {
-            b.0.mul(rl(0.25)).add(p.mul(rl(0.5)))
+            b.0.mul_far(rl(0.25)).add_far(&p.mul_far(rl(0.5)))
         } else if b.1 == 1 {
-            b.0.add(*p).mul(rl(0.5))
+            b.0.add_far(p).mul_far(rl(0.5))
         } else {
             let n = f.1.f64();
-            let r = e.0.mul(rl(1.0) / e.1.f64_in());
-            f.0.mul(rl(1.0) / n).add(r.mul(rl(2.0))).add(p.mul(rl(n) - 3.0)).mul(rl(1.0) / n)
+            let r = e.0.mul_far(rl(1.0) / e.1.f64_in());
+            f.0.mul_far(rl(1.0) / n).add_far(&r.mul_far(rl(2.0))).add_far(&p.mul_far(rl(n) - 3.0)).mul_far(rl(1.0) / n)
         });
     }
     let fbase = out.verts.len();
@@ -2412,7 +2412,7 @@ pub fn deform(m: &Mesh, md: usize, ax: usize, ang: Real, k: Real, steps: usize, 
     } else {
         ((ang.abs() / 12.0).ceil().to_usize()).max(8).min(24)
     };
-    let c = lo.lerp(hi, rl(0.5));
+    let c = lo.lerp_far(&hi, rl(0.5));
     let span = fmax(len, rl(1e-6));
     let g = deg(ang);
     let unit = |a: usize| put(V3::zero(), a, rl(1.0));
@@ -2472,8 +2472,8 @@ pub fn deform(m: &Mesh, md: usize, ax: usize, ang: Real, k: Real, steps: usize, 
         } else {
             let h = |a: usize| clamp(r.axis(a) / fmax(sz.axis(a), rl(1e-6)) + rl(0.5), rl(0.0), rl(1.0));
             let (h0, h1) = (h(0), h(1));
-            let e = |a: usize| c8.at(a).lerp(*c8.at(a.up()), h0).lerp(c8.at(a.plus(2)).lerp(*c8.at(a.plus(3)), h0), h1);
-            e(0).lerp(e(4), h(2))
+            let e = |a: usize| c8.at(a).lerp_far(c8.at(a.up()), h0).lerp_far(&c8.at(a.plus(2)).lerp_far(c8.at(a.plus(3)), h0), h1);
+            e(0).lerp_far(&e(4), h(2))
         };
     }
     o.drape(None);
