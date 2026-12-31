@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add sculpt smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope cloth soft tag leaves tree leaf
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add sculpt smooth_cut terrain volume bbox section clearance print assert drop push hinge slider rope cloth soft fluid tag leaves tree leaf
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -90,6 +90,8 @@ sheet = plane(1.5,1.2,t=0,z0=1) | cloth(): falls and drapes over what is there, 
  It passes through itself. The log tells what it hits or goes through and how far it is stretched. In a GLB it is one morph target a frame
 ball = sphere(0.2,z0=1) | soft(): a closed solid of jelly (stiffness=0), foam (0.3) or rubber (1) that squashes and springs back, on what is there and with loose parts. soft(plate) sticks to it where they touch; pin, wind, friction, every as in cloth(); drop(ball, density=600) says how heavy
  Cylinders and bevels get new even squares, a little rounder at the rims. Keep it thicker than 4 every=. Soft parts and cloths pass through each other, which no report tells: look
+fluid(water, viscosity=0.001, density=1000, size=m, speed=(x,y,z), flow=s, gravity=9.81): this closed part, modelled inside a jug or in the air, runs, splashes and settles; honey: viscosity=10, density=1400. push(jug) if the script tips it; what falls with drop() floats or sinks
+ size= is how far its drops are apart, else 8000 in all: thrice as many for finer splashes, slower. flow=2 lets it run from there for 2 s. Start it a little off the walls. A still shows it at rest. Files have it as a still
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video (ffmpeg -i f.y4m f.mp4)
 --out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still, but for morph() (rig). STL, OBJ, 3MF have frame 0
 each frame is a full render: try --fast, or --preview --frames 4, first

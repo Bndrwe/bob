@@ -16,6 +16,7 @@ use crate::cloth::Cloth;
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
 use crate::csg::{tri_box, Grid};
 use crate::lang::Value;
+use crate::fluid::Fluid;
 use crate::math::*;
 use crate::mesh::*;
 use crate::render::one_on;
@@ -209,12 +210,14 @@ pub struct Tumble {
     rate: Real,
     unit: Real,
     /// Where the lowest part starts, or the floor=.
-    floor: Small,
+    pub floor: Small,
     /// Whether anything is driven, and whether nothing moves any more.
     drives: bool,
     pub rest: bool,
     /// Every cloth, once it is worked out.
     pub sheets: Vec<Box<Joint>>,
+    /// The fluids.
+    pub pools: Vec<Box<Fluid>>,
     /// The clip that it is for.
     pub clip: usize,
 }
@@ -328,7 +331,7 @@ pub fn then(m: &Four, to: &mut Four) {
 
 /// Whether `v` is not all 0.
 #[inline(always)]
-fn some(v: &Lane) -> bool {
+pub fn some(v: &Lane) -> bool {
     v.simd_ne(all(O)).any()
 }
 
@@ -430,7 +433,7 @@ fn swing(a: &Four, b: &Four) -> Lane {
 
 /// Puts in `f` the way from `a` to `b` as far as `x` says, 0 to 1.
 #[inline(never)]
-fn between(a: &Four, b: &Four, x: Small, f: &mut Four) {
+pub fn between(a: &Four, b: &Four, x: Small, f: &mut Four) {
     for i in 0..4 {
         f[i] = mad(a[i], b[i] - a[i], x);
     }
@@ -447,6 +450,12 @@ pub fn falls(way: &Four) -> bool {
 #[inline(never)]
 pub fn holds(way: &Four) -> bool {
     parts(way[3])[0] < O
+}
+
+/// And whether it is a fluid.
+#[inline(never)]
+pub fn flows(way: &Four) -> bool {
+    !falls(way) && !holds(way)
 }
 
 /// Puts in `out` how `a` is turned if `b` is that part later, and where its zero point is. Not if that has another shape or size.
@@ -802,7 +811,13 @@ impl Body {
         if !some(d) {
             return;
         }
-        let mut c = cross(*arm, *d);
+        self.wash(d, &cross(*arm, *d));
+    }
+
+    /// Pushes it by `d` and turns it by `c`.
+    #[inline(always)]
+    pub fn wash(&mut self, d: &Lane, c: &Lane) {
+        let mut c = *c;
         self.go[0] = mad(self.go[0], *d, self.light);
         self.go[4] += c;
         bend(&self.easy, &mut c);
@@ -909,7 +924,7 @@ impl Tumble {
     /// A world for `n` parts, where a unit is `unit` metres long.
     #[inline(never)]
     pub fn new(unit: Real, rate: Real, n: usize) -> Box<Tumble> {
-        Box::new(Tumble { who: Vec::new(), bodies: filled(n.up(), Body::new()), movers: Vec::new(), poses: Vec::new(), owners: Vec::new(), ends: Vec::new(), frames: 0, walls: Vec::new(), boxes: Vec::new(), touches: Vec::new(), path: Vec::new(), steps: 0, work: 0, h: I / 60.0, rate, unit, floor: O, drives: false, rest: false, sheets: Vec::new(), clip: 0 })
+        Box::new(Tumble { who: Vec::new(), bodies: filled(n.up(), Body::new()), movers: Vec::new(), poses: Vec::new(), owners: Vec::new(), ends: Vec::new(), frames: 0, walls: Vec::new(), boxes: Vec::new(), touches: Vec::new(), path: Vec::new(), steps: 0, work: 0, h: I / 60.0, rate, unit, floor: O, drives: false, rest: false, sheets: Vec::new(), pools: Vec::new(), clip: 0 })
     }
 
     /// Adds the part `m`. It falls if there is a `way`: the speed in m/s, the spin in radians per second, (bounce, friction, gravity in
@@ -924,12 +939,14 @@ impl Tumble {
             // What is hollow falls too: its triangles are about its middle, as its corners are.
             let a = self.body(name);
             let by = thin(self.bodies.at(a).from);
-            if moves {
+            if let Some(way) = way {
                 let k = self.movers.len();
                 let b = self.bodies.at_mut(self.who.len().plus(k));
                 (b.free, b.touch, b.real) = (*self.poses.at(k.minus(1)), self.walls.len(), a);
                 b.size = small(lo.len() + hi.len());
-                self.bodies.at_mut(a).real = a;
+                if holds(way) {
+                    self.bodies.at_mut(a).real = a;
+                }
             }
             let (mut vs, mut ts) = m.tri_mesh();
             for p in vs.iter_mut() {
@@ -997,10 +1014,19 @@ impl Tumble {
             }
         }
         self.keep();
+        let mut pools = std::mem::take(&mut self.pools);
+        for p in &mut pools {
+            p.start(self);
+        }
         // The step that `t` is in must have an end.
         while !self.rest && self.time() < t + f64::from(bare(self.h)) && self.path.len().plus(self.work) < MOST {
             self.step(joints);
+            for p in &mut pools {
+                p.step(self);
+                self.rest = self.rest && p.calm;
+            }
         }
+        self.pools = pools;
     }
 
     /// Notes that something hangs on body `k`, and gives how light a rope of one link may be for that: it weighs a hundredth of it, or
@@ -1192,7 +1218,7 @@ impl Tumble {
 
     /// The number of the body that has the part `name`.
     #[inline(never)]
-    fn body(&self, name: &str) -> usize {
+    pub fn body(&self, name: &str) -> usize {
         let n = self.who.len();
         let at = |v: &Vec<String>| v.iter().position(|x| is(x, name));
         at(&self.who).unwrap_or_else(|| n.plus(at(&self.owners).map_or(0, |k| k.plus(self.movers.len()).up().saturating_sub(self.owners.len()))))
@@ -1430,8 +1456,8 @@ impl Tumble {
         let b = self.who.len().plus(k);
         let (size, real) = (self.bodies.at(a).size, self.bodies.at(a).real);
         let y = self.bodies.at(b);
-        // Of two hollow ones the smaller lies in the other.
-        if y.real == a || real.max(y.real) < self.who.len() && size > self.bodies.at(y.real).size {
+        // Of two hollow ones the smaller lies in the other. What is not hollow has its triangles only for the fluids.
+        if y.real == a || y.real < self.who.len() && self.bodies.at(y.real).real != y.real || real.max(y.real) < self.who.len() && size > self.bodies.at(y.real).size {
             return;
         }
         let first = y.touch;
