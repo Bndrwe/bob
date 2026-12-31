@@ -1319,9 +1319,11 @@ pub struct Interp {
     /// 1 if there is --set: what comes with it is on the first line of a text of its own, so that line is not kept.
     pub set: u32,
     /// Parts that come out the same in every frame, each with the variables that hold a part and were
-    /// read for it, and where the script makes them.
+    /// read for it, and where the script makes them; and if it has pictures, all that the scene had by then, whose
+    /// numbers it knows.
     kept: Vec<(String, Shared)>,
     kept_at: Vec<u64>,
+    kept_tex: Vec<Vec<String>>,
     /// The cuts and adds not yet done to the part that the first argument of a call gave, or that a
     /// variable holds, and the name of that one; whether the next call can leave its own there.
     owed: Vec<Step>,
@@ -2308,6 +2310,11 @@ static PUSHES: [V3; 4] = [vf(-1.0, -1.0, -1.0); 4];
 static FALLS: [V3; 4] = [vf(0.0, 0.0, 0.0), vf(0.0, 0.0, 0.0), vf(0.2, 0.5, 9.81), vf(1000.0, 0.0, 0.0)];
 
 impl Interp {
+    /// Whether a part or what it wears has pictures.
+    fn painted(m: &Mesh) -> bool {
+        m.mat.ti != [0; 6] || m.mat.kid().is_some_and(|k| k.mat.ti != [0; 6])
+    }
+
     /// One in a box, see `Scene::boxed`.
     #[inline(never)]
     pub fn boxed() -> Box<Interp> {
@@ -2316,7 +2323,7 @@ impl Interp {
 
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, spot: Pos(0, 0), posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, spot: Pos(0, 0), posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), kept_tex: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2330,6 +2337,7 @@ impl Interp {
         std::mem::swap(&mut self.moves, &mut old.moves);
         std::mem::swap(&mut self.kept, &mut old.kept);
         std::mem::swap(&mut self.kept_at, &mut old.kept_at);
+        std::mem::swap(&mut self.kept_tex, &mut old.kept_tex);
         std::mem::swap(&mut self.texts, &mut old.texts);
         self.defs = old.defs;
         self.renew();
@@ -2497,10 +2505,20 @@ impl Interp {
     fn eval_kept(&mut self, e: &Expr, at: Pos) -> Result<Value, Fail> {
         let at = pkey(at.0, at.1);
         let n = self.kept.len();
+        let had = self.scene.tex.len();
         let mut size = 0usize;
         for i in 0..n {
             calm();
             if *self.kept_at.at(i) == at {
+                // The numbers of its pictures have to be what they were.
+                let tex = self.kept_tex.at(i);
+                if !tex.iter().zip(&self.scene.tex).all(|(a, b)| is(a, b)) {
+                    // It gives its place to a new one.
+                    *self.kept_at.at_mut(i) = 0;
+                    replace_by(&mut self.kept.at_mut(i).1, Arc::new(Mesh::new()));
+                    continue;
+                }
+                for k in had..tex.len() { self.scene.tex.put(st(tex.at(k))); }
                 let (read, m) = self.kept.at(i);
                 let (mut read, v) = (st(read), Value::Mesh(m.clone()));
                 let mut from = 0;
@@ -2524,9 +2542,15 @@ impl Interp {
                 while self.kept.len() > n {
                     discard(self.kept.pop());
                     self.kept_at.pop();
+                    discard(self.kept_tex.pop());
                 }
                 self.kept.put((st(&self.read), m.clone()));
                 self.kept_at.put(at);
+                let mut tex = Vec::new();
+                if self.scene.tex.len() > had || Interp::painted(m) {
+                    for f in &self.scene.tex { tex.put(st(f)); }
+                }
+                self.kept_tex.put(tex);
             }
         }
         std::mem::swap(&mut warn, &mut self.scene.warn);
@@ -4179,8 +4203,8 @@ impl Interp {
         }
         let more = std::mem::replace(&mut self.more, false);
         let k = which(name, "add union cut subtract difference intersect pivot smooth flat units unit group join inst instance del remove section clearance volume bbox print light lamp sun camera world sky render settings ground floor photo snow rain fog wind load import");
-        // All but the booleans and join() may change more than a part.
-        self.timed = self.timed || k > 5 && k != 12;
+        // All but these may change more than a part.
+        self.timed = self.timed || match k { 0..=8 | 12 | 19 | 20 => false, 13 | 14 => !a.boolean(99, w!("join"), false), _ => true };
         match k {
             /* add union */ 0 | 1 => {
                 if a.pos.len() == 1 && a.kw(w!("at")).is_none() {
@@ -4237,6 +4261,7 @@ impl Interp {
                     match v {
                         Value::Str(s) | Value::Sym(s) => {
                             self.scene.pivot_default = pivot_mode(s.as_str())?;
+                            self.timed = true;
                             return Ok(Value::None);
                         }
                         _ => return Err(m!("pivot: a point pivot applies to one part: part | pivot((x, y, z))").fail()),
@@ -4263,6 +4288,9 @@ impl Interp {
                         mesh_val(m)
                     }
                     None => {
+                        // What copies are made with it may differ in each frame.
+                        self.keep = self.keep && !self.timed;
+                        self.timed = true;
                         self.scene.default_smooth = angle;
                         Value::None
                     }
@@ -4732,8 +4760,6 @@ impl Interp {
                     self.note(words!(w!("mat(\""), m.mat.name, t!("\") is no preset, so it looks plain; give color= etc. (see `bob spec materials`)")));
                 }
                 // Sculta's faces= paints only some faces; Bob has one material a part.
-                // Which picture has which number depends on what came before.
-                self.timed = self.timed || m.mat.ti != [0; 6];
                 if a.kw(w!("faces")).is_some() {
                     self.note(words!(m!("mat(faces=) is not supported: the material covers the whole part")));
                 }
