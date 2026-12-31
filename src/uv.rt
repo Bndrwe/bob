@@ -677,7 +677,8 @@ pub fn sheet(im: &Img, uv: &[V3; 3], off: V3) -> V3 {
         at = smaller(at);
         n = n * 0.5;
     }
-    around(im, at, u, v).lerp(around(im, smaller(at), u, v), fmax(n - 1.0, rl(0.0)))
+    let c = around(im, at, u, v);
+    if n > rl(1.0) { c.lerp(around(im, smaller(at), u, v), n - 1.0) } else { c }
 }
 
 /// Bilinear lookup at (u, v), v up, of a repeating picture that starts at `at` in `im`.

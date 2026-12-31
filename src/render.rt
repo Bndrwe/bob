@@ -616,10 +616,10 @@ impl Bvh {
         widen(&nodes, &first, wides);
     }
 
-    /// Closest hit; with `opaque`, an any-hit query that returns a hit on an
-    /// opaque triangle as soon as one is found and otherwise multiplies the
+    /// Closest hit, but with `c` for one where the picture on a surface has a hole; with `shadow`, an any-hit
+    /// query that returns a hit on an opaque triangle as soon as one is found and otherwise multiplies the
     /// transmittance of every see-through triangle into `tr` (order-free).
-    fn traverse(&self, o: &V3, d: &V3, tmax: Real, shadow: Option<&Ctx>, tr: &mut V3, stack: &mut Stack) -> Option<Hit> {
+    fn traverse(&self, o: &V3, d: &V3, tmax: Real, c: Option<&Ctx>, shadow: bool, tr: &mut V3, stack: &mut Stack) -> Option<Hit> {
         let mut ray = Ray::new(o, d, tmax);
         stack[0] = (0, -1.0);
         let mut at = [f64x4::splat(0.0); 4];
@@ -628,13 +628,13 @@ impl Bvh {
         let mut tbest = tmax;
         let mut nearest = (u64::MAX, u32::MAX);
         loop {
-            let c = self.leaf(&mut ray, stack);
-            if c == 0 {
+            let at_leaf = self.leaf(&mut ray, stack);
+            if at_leaf == 0 {
                 return best;
             }
             {
                 // Four triangles at a time, as lanes; then the hits in order.
-                let (mut g, mut left) = ((c >> 5) as usize, (c & 31) as usize);
+                let (mut g, mut left) = ((at_leaf >> 5) as usize, (at_leaf & 31) as usize);
                 while left > 0 {
                     let qd = &(*self.quads.at(g));
                     let mut bits = meet(qd, o, d, tbest, &mut at);
@@ -646,8 +646,19 @@ impl Bvh {
                             let (u, v, tt) = (rl(ua[j % 4]), rl(va[j % 4]), rl(ta[j % 4]));
                             if tt < tbest {
                                 let k = (qd.base as usize).plus(j);
-                                match shadow {
-                                    None => {
+                                match c {
+                                    Some(c) if shadow => {
+                                        let mi = (*self.attrs.at(k)).mat as usize;
+                                        if (*c.opaque.at(mi)) {
+                                            return Some(Hit { t: tt, u, v, tri: k });
+                                        }
+                                        let t = &(*self.tris.at(k));
+                                        *tr = tr.hadamard(pass_through(&(*c.mats.at(mi)), c.there(mi, (k, u, v)), across(t.e1, t.e2), *d, tt));
+                                        if tr.max_comp() < rl(1e-3) {
+                                            return Some(Hit { t: tt, u, v, tri: k });
+                                        }
+                                    }
+                                    _ => {
                                         // Where two surfaces lie in one plane, as those of a glass and
                                         // the table under it, a ray enters the one, and does not leave
                                         // the other into a gap that is not there. Of two alike, it meets
@@ -657,21 +668,16 @@ impl Bvh {
                                         // Without the last 19 bits, equal is what differs by a ten billionth.
                                         let cell = far.get().to_bits() >> 19;
                                         if cell < nearest.0 || cell == nearest.0 && best.as_ref().is_some_and(|b| self.above(k, b.tri, was < nearest.1)) {
+                                            if let Some(c) = c {
+                                                let mi = self.attrs.at(k).mat as usize;
+                                                if !*c.opaque.at(mi) && c.there(mi, (k, u, v)) <= rl(0.0) {
+                                                    continue;
+                                                }
+                                            }
                                             nearest = (cell, was);
                                             tbest = fmin(tmax, far * (1.0 + 2e-9));
                                             ray.best = bound(tbest);
                                             best = Some(Hit { t: tt, u, v, tri: k });
-                                        }
-                                    }
-                                    Some(c) => {
-                                        let mi = (*self.attrs.at(k)).mat as usize;
-                                        if (*c.opaque.at(mi)) {
-                                            return Some(Hit { t: tt, u, v, tri: k });
-                                        }
-                                        let t = &(*self.tris.at(k));
-                                        *tr = tr.hadamard(pass_through(&(*c.mats.at(mi)), c.there(mi, (k, u, v)), across(t.e1, t.e2), *d, tt));
-                                        if tr.max_comp() < rl(1e-3) {
-                                            return Some(Hit { t: tt, u, v, tri: k });
                                         }
                                     }
                                 }
@@ -2434,8 +2440,9 @@ impl<'a> Ctx<'a> {
         let m = self.mats.at(mat);
         let mut a = clamp(m.alpha, rl(0.0), rl(1.0));
         if m.cut > rl(0.0) && on.0 < STRAND {
-            let [p, e1, e2] = self.rest(m, on);
-            a = a * tri(&(self.imgs, p, across(e1, e2), m.tscale, &self.uv(mat, on, rl(0.0))), (m.ti[0] as usize).plus(self.imgs.len() / 2), &V3::zero()).x;
+            let uv = self.uv(mat, on, rl(0.0));
+            let [p, e1, e2] = if uv[0].z > rl(0.0) { uv } else { self.rest(m, on) };
+            a = a * tri(&(self.imgs, p, across(e1, e2), m.tscale, &uv), (m.ti[0] as usize).plus(self.imgs.len() / 2), &V3::zero()).x;
             if m.cut <= rl(1.0) {
                 a = rl(if a < m.cut { 0.0 } else { 1.0 });
             }
@@ -2597,7 +2604,7 @@ fn intersect_scene(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack) -> Optio
     if let Some(h) = &hit {
         best_t = h.t;
     }
-    if let Some(h) = c.bvh.traverse(o, d, best_t, None, &mut dummy, st) {
+    if let Some(h) = c.bvh.traverse(o, d, best_t, Some(c), false, &mut dummy, st) {
         best_t = h.t;
         (hit, fur) = (Some(h), false);
     }
@@ -2651,7 +2658,7 @@ fn shadow(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack) -> V3 {
         }
     }
     let mut tr = V3::splat(rl(1.0));
-    if c.bvh.traverse(o, d, tmax, Some(c), &mut tr, st).is_some() || !c.hair.tris.is_empty() && c.hair.strands(o, d, tmax, true, &mut tr, st).is_some() {
+    if c.bvh.traverse(o, d, tmax, Some(c), true, &mut tr, st).is_some() || !c.hair.tris.is_empty() && c.hair.strands(o, d, tmax, true, &mut tr, st).is_some() {
         return V3::zero();
     }
     tr
@@ -3525,7 +3532,7 @@ fn flake(c: &Ctx, cam: &Cam, i: usize, st: &mut Stack, seed: u64, spp: usize, op
     let gleam = 1.0 + 0.5 * round(pace * a.t * 1.3 + own.y * 40.0).1;
     // Hidden, unless something of it may look out past what hides it.
     let small = far < rl(3.0);
-    if small && c.bvh.traverse(&o, &d, far_off, None, &mut V3::zero(), st).is_some() {
+    if small && c.bvh.traverse(&o, &d, far_off, None, false, &mut V3::zero(), st).is_some() {
         return None;
     }
     let spp = if small { 1 } else { spp };
@@ -3838,7 +3845,7 @@ fn photograph(cam: &mut Cam, sc: &Scene, bvh: &Bvh, aspect: Real, unit: Real) {
         let mut dummy = V3::zero();
         for i in 0..289 {
             let (o, d) = cam.ray((i.modulo(17).f64_in() * rl(1.0) - 8.0) / 14.0, (i.over(17).f64_in() * rl(1.0) - 8.0) / 14.0, aspect);
-            if let Some(h) = bvh.traverse(&o, &d, rl(1e30), None, &mut dummy, &mut st) {
+            if let Some(h) = bvh.traverse(&o, &d, rl(1e30), None, false, &mut dummy, &mut st) {
                 let p = o.add(d.mul(h.t));
                 let far = p.sub(aim).len();
                 if far < near {
@@ -4947,7 +4954,7 @@ pub fn visibility(sc: &Scene) -> Visibility {
         for x in 0..w {
             let px = (rl(x.f64()) + 0.5) / w.f64() * 2.0 - 1.0;
             let (o, d) = cam.ray(px, py, rl(w.f64()) / h.f64());
-            if let Some(hit) = bvh.traverse(&o, &d, rl(1e30), None, &mut dummy, &mut st) {
+            if let Some(hit) = bvh.traverse(&o, &d, rl(1e30), None, false, &mut dummy, &mut st) {
                 let mut seen = true;
                 if let Some(gz) = ground_z {
                     if d.z.abs() > rl(1e-12) {
