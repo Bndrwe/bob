@@ -58,7 +58,7 @@ rain(amount=1, size=1, wind=, gust=, fog=, wet=0..1) also wets what faces up, wi
 fog(amount=0.02, height=m, wind=, gust=): with halos and beams of the lights; 0.02 hides what is 200 m off. wind((x,y,z), gust=0.4): the wind for snow, rain, fog and fur. Render on the CPU
 terrain(sx,sy,height,res=128,seed=0,octaves=6,ridged=false,falloff=0..0.5,scale=feature size,flat=(x,y,r) lake basin): solid heightfield, flat ground at z=0
 @scene
-light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend=, size=m|(w,h)) sun(dir, strength=); camera(at, look, fov=40, aperture=, focus=, ortho=false)
+light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend=, size=m|(w,h)) sun(dir, strength=); camera(at, look, fov=40, aperture=, focus=, roll=deg, ortho=false)
  a sun shines along dir=, power=3; others need 10 W at 0.5 m, 40 at 1 m, 1000 at 5 m, outside of solids
 world(top=, horizon=, bottom=, color=, strength=, sun=(x,y,z), sun_strength=, sun_color=, sun_size=deg, fog=density, fog_color=, fog_height=m, glow=(r,g,b), glow_height=0.12)
  sun= points toward the sun (low z: sunset); glow=: city light near the horizon

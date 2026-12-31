@@ -3817,11 +3817,7 @@ fn frame_camera(sc: &Scene, tris: &Vec<Tri>, lo: V3, hi: V3, aspect: Real) -> Ca
         (center.add_far(&dir.mul(dist)), center)
     };
     let fwd = target.sub(pos).norm_in();
-    let mut right = fwd.cross(vf(0.0, 0.0, 1.0));
-    if right.len() < rl(1e-6) {
-        right = vf(1.0, 0.0, 0.0);
-    }
-    let right = right.norm();
+    let right = right_of(fwd, AXES[2], c.roll);
     let up = right.cross(fwd).norm();
     let focus = if c.focus > rl(0.0) { c.focus } else { target.sub(pos).len() };
     let mut pos = pos;

@@ -931,7 +931,8 @@ impl Held {
 pub struct Camera {
     pub pos: V3,
     pub target: V3,
-    pub up: V3,
+    /// How far it is turned about the way it looks, in degrees counterclockwise.
+    pub roll: Real,
     pub fov: Real,
     pub aperture: Real,
     pub focus: Real,
@@ -1138,7 +1139,7 @@ impl Scene {
             camera: Camera {
                 pos: vf(4.0, -6.0, 4.0),
                 target: V3::zero(),
-                up: vf(0.0, 0.0, 1.0),
+                roll: rl(0.0),
                 fov: rl(40.0),
                 aperture: rl(0.0),
                 focus: rl(0.0),
@@ -4680,7 +4681,7 @@ impl Interp {
                 let c = &mut self.scene.camera;
                 c.pos = a.vec3(0, w!("at"), c.pos);
                 c.target = a.vec3(1, w!("look"), c.target);
-                a.set(w!("fov aperture focus ortho"), &mut [To::Num(&mut c.fov), To::Num(&mut c.aperture), To::Num(&mut c.focus), To::Flag(&mut c.ortho)]);
+                a.set(w!("fov aperture focus roll ortho"), &mut [To::Num(&mut c.fov), To::Num(&mut c.aperture), To::Num(&mut c.focus), To::Num(&mut c.roll), To::Flag(&mut c.ortho)]);
                 if a.kw(w!("aperture")).is_some() && c.aperture <= rl(0.0) {
                     c.aperture = rl(-1.0);
                 }
