@@ -107,6 +107,20 @@ fn closest(p: &Lane, w: &Four) -> Lane {
     if inside { on } else { rim }
 }
 
+/// Whether triangle `q` is farther than `far` from `w`, whose normal is `n`, beyond its plane or an edge.
+#[inline(never)]
+fn apart(q: &Four, w: &Four, n: &Lane, far: Small) -> bool {
+    let mut out = false;
+    for i in 0..count(4) {
+        calm();
+        let a = w[i % 3];
+        let m = if i < 3 { cross(w[(i + 1) % 3] - a, *n) } else { *n };
+        let x = low(low(dot(q[0] - a, m), dot(q[1] - a, m)), dot(q[2] - a, m));
+        out = out || x > O && x * x > far * far * dot(m, m) * 1.01;
+    }
+    out
+}
+
 /// The place of the point of triangle `w` nearest to `p`, and whether that is over the inside.
 #[inline(never)]
 fn onto(p: &Lane, w: &Four, to: &mut Lane) -> bool {
@@ -528,6 +542,9 @@ impl Tumble {
                     let reach = reach + y.reach;
                     let mut up = facing(&w);
                     unit(&mut up);
+                    if apart(&q, &w, &up, reach + c.gap * 0.06) {
+                        continue;
+                    }
                     for i in 0..count(3) {
                         // From a corner to and fro, to where they are nearest.
                         let (mut at, mut to) = (q[i % 4], up);
