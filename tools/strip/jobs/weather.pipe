@@ -1,0 +1,8 @@
+render(size=(64, 48), spp=4, frames=1)
+rug = plane(3, 3, t=0.02) | mat("cloth") | fur(length=0.05, density=0.3)
+wall = box(1, 0.2, 1, at=(0, 1, 0.5)) | mat("brick")
+glass = sphere(0.3, at=(0, 0, 0.35)) | mat("glass")
+leafy = tree(height=2, seed=3) | move(1.5, 1, 0)
+snow(amount=2, wind=(3, 0, 0), fog=0.02, drift=0.5)
+light("spot", at=(2, -2, 3), look=(0, 0, 0), power=200)
+camera((3, -4, 2), (0, 0, 0.5))

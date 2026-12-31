@@ -1,0 +1,5 @@
+photo(size=(64, 48), spp=4)
+a = box(1, 1, 1, z0=0) | mat("plaster", texture="p.jpg", bump_tex="q.jpg", tscale=0.7)
+b = sphere(0.5, at=(1.2, 0, 0.5)) | mat("metal", roughness=0.2, texture="p.png")
+world(hdri="s.hdr", rotation=30)
+c = box(1, 1, 1, z0=0) | move(-1.3, 0, 0) | mat("plaster", texture="s.hdr", tscale=1)

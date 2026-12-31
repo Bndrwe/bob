@@ -1,6 +1,6 @@
 """Writes often.txt: which instructions of Bob run often. tools/strip leaves these as they are, and makes the rest shorter.
 
-Usage: python3 tools/strip/often.py BOB_WITH_SYMBOLS [FOLDER]   needs valgrind, and some 20 minutes
+Usage: python3 tools/strip/often.py BOB_WITH_SYMBOLS [FOLDER]   needs valgrind and Pillow, and about an hour
 
 Run it again when much has changed, and before a release. A function that has another size than it
 has here stays as it is, all of it: the program gets larger. One that is not here at all counts as
@@ -24,22 +24,59 @@ EXAMPLES = HERE.parents[1] / "examples"
 OFTEN = 1e-5
 # Ranges this near to each other are one.
 NEAR = 12
-PICTURES = "buildings v8_engine shader_showcase interior_table character_real animation"
+JOBS = HERE / "jobs"
 FILES = "buildings.obj teapot.step teapot.stl teapot.3mf game_kit.usdz animation.glb"
+FAST = "buildings v8_engine shader_showcase interior_table character_real animation"
+
+
+def prepare(bob, folder):
+    """Puts in the folder what the jobs read: their scripts, photographs and a model in each format."""
+    from PIL import Image
+
+    for f in JOBS.glob("*.pipe"):
+        (folder / f.name).write_bytes(f.read_bytes())
+    photo = Image.effect_mandelbrot((640, 480), (-2, -1.2, 1, 1.2), 60).convert("RGB")
+    photo.save(folder / "p.jpg", quality=85)
+    photo.save(folder / "p.png")
+    photo.save(folder / "q.jpg", quality=85, progressive=True)
+    # A sky, brighter at the top.
+    sky = b"".join(bytes([90 + y, 120 + y, 200 - x % 40, 131 - y // 16]) for y in range(64) for x in range(128))
+    (folder / "s.hdr").write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 64 +X 128\n" + sky)
+    for kind in "glb stl ply obj 3mf".split():
+        subprocess.run([bob, "eval", "-q", "--scene", "--out", "fine." + kind, "fine.pipe"], cwd=folder, check=True)
 
 
 def jobs():
     """The name and the arguments of each run. OUT is where the result goes."""
-    for f in sorted(EXAMPLES.glob("*.pipe")):
+    examples = sorted(EXAMPLES.glob("*.pipe"))
+    for f in examples:
         yield "eval_" + f.stem, ["eval", "-q", "--scene", "--out", "OUT.glb", f]
-    for name in PICTURES.split():
-        f = EXAMPLES / (name + ".pipe")
-        yield "traced_" + name, ["render", "--size", "80x60", "--spp", "4", "--out", "OUT.png", f]
-        yield "fast_" + name, ["render", "--fast", "--size", "160x120", "--out", "OUT.png", f]
     for name in FILES.split():
         stem, kind = name.split(".")
         yield "write_" + name.replace(".", "_"), ["eval", "-q", "--scene", "--out", "OUT." + kind, EXAMPLES / (stem + ".pipe")]
-    yield "film", ["render", "--size", "64x48", "--spp", "2", "--frames", "3", "--out", "OUT.gif", EXAMPLES / "animation.pipe"]
+    for name in FAST.split():
+        yield "fast_" + name, ["render", "-q", "--fast", "--size", "160x120", "--frames", "1", "--out", "OUT.png", EXAMPLES / (name + ".pipe")]
+    for f in examples:
+        if ".hdr" in f.read_text(encoding="utf-8"):
+            # Its photographs have to be fetched first.
+            continue
+        size = "80x60" if f.stem in FAST.split() else "40x30"
+        yield "traced_" + f.stem, ["render", "-q", "--size", size, "--spp", "4", "--frames", "1", "--out", "OUT.png", f]
+    yield "film", ["render", "-q", "--size", "64x48", "--spp", "2", "--frames", "3", "--out", "OUT.gif", EXAMPLES / "animation.pipe"]
+    for f in sorted(JOBS.glob("*.pipe")):
+        yield "job_" + f.stem, ["eval", "-q", "--scene", "--out", "OUT.glb", f.name]
+    for name in ("weather", "rain", "photo"):
+        yield "job_traced_" + name, ["render", "-q", "--out", "OUT.png", name + ".pipe"]
+        yield "job_fast_" + name, ["render", "-q", "--fast", "--out", "OUT.png", name + ".pipe"]
+    for kind in "step usdz 3mf stl svg".split():
+        yield "job_write_" + kind, ["eval", "-q", "--scene", "--out", "OUT." + kind, "shapes.pipe"]
+    yield "job_merge", ["eval", "-q", "--scene", "--merge", "--out", "OUT.glb", "shapes.pipe"]
+    yield "job_json", ["eval", "--full", "cuts.pipe"]
+    yield "job_visibility", ["eval", "--json", "--visibility", "weather.pipe"]
+    yield "job_y4m", ["render", "-q", "--size", "64x48", "--spp", "2", "--frames", "2", "--out", "OUT.y4m", "body.pipe"]
+    yield "job_inspect", ["inspect", "--json", "fine.glb"]
+    yield "job_convert", ["convert", "fine.stl", "OUT.ply"]
+    yield "job_tasks", ["eval", "-q", *sorted((HERE.parents[1] / "bench/tasks").glob("*.pipe"))]
 
 
 def count(bob, folder, job):
@@ -48,10 +85,13 @@ def count(bob, folder, job):
     out = folder / name
     if not out.is_file() or out.stat().st_size < 1000:
         args = [str(x).replace("OUT", str(folder / ("out_" + name))) for x in args]
-        subprocess.run(["valgrind", "--tool=callgrind", "--dump-instr=yes", "--dump-line=no", "--callgrind-out-file=%s" % out, bob, *args],
-                       check=True, capture_output=True, cwd=EXAMPLES)
-        for made in folder.glob("out_%s.*" % name):
+        ran = subprocess.run(["valgrind", "--tool=callgrind", "--dump-instr=yes", "--dump-line=no", "--callgrind-out-file=%s" % out, bob, *args],
+                             capture_output=True, text=True, cwd=folder)
+        for made in folder.glob("out_%s*" % name):
             made.unlink()
+        if ran.returncode:
+            out.unlink(missing_ok=True)
+            sys.exit("%s failed: %s" % (name, ran.stderr[-500:]))
     counts, at, inside = {}, 0, False
     for line in out.open():
         if line[0] in "0+-*":
@@ -78,6 +118,7 @@ def main():
         bob = Path(scratch, "bob")
         bob.write_bytes(data.replace(call, bytes.fromhex("48c7c0eaffffff")))
         bob.chmod(0o755)
+        prepare(whole, folder)
         often = set()
         with ThreadPoolExecutor(2) as pool:
             for counts in pool.map(lambda job: count(bob, folder, job), jobs()):

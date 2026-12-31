@@ -1,0 +1,4 @@
+table = cylinder(0.4, 0.7, at=(0, 0, 0.35))
+sheet = plane(1.5, 1.2, t=0, z0=0.8) | cloth()
+flag = plane(1, 0.7, t=0) | rot(90, 0, 0) | move(2, 0, 1.5) | cloth(pin="-x", wind=(3, 1, 0))
+render(frames=8, fps=24)
