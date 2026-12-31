@@ -307,9 +307,9 @@ looping GIF, `clip.y4m` a video (`ffmpeg -i clip.y4m clip.mp4`) and `f.png` numb
   part must be watertight. It holds no printer settings or bed layout. `bob inspect --json part.stl`
   reports a file's bounds, volume and watertightness.
 - **CAD:** STEP. Each part is a solid with its name, colour and size; coplanar triangles are one face.
-  The sides of `cyl` and `pipe`, upright sides of `revolve` and holes cut with them are true cylinders with
-  the radius and axis of the script. Where two of them cross, one keeps its facets, as do cones, spheres,
-  rounded edges and everything else that is curved.
+  The sides of `cyl`, `pipe` and `cone`, straight sides of `revolve` and holes cut with them are true cylinders and
+  cones with the radius and axis of the script. Where two of them cross, one keeps its facets, as do a cone that is
+  cut at a slant, spheres, rounded edges and everything else that is curved.
 - **iPhone and iPad, USD tools:** USDZ or USDA, with names and plain materials, in metres.
 - **Everything else:** OBJ, PLY, OFF, AMF, DAE, X3D or WRL.
 - **From one to another:** `bob convert part.glb part.step --from mm`.
