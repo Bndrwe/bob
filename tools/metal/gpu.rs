@@ -146,7 +146,7 @@ fn material(m: &Material, tex: Place) -> RawMat {
     let more = m.ti[3] as u32
         | (u32::from(has_ink_color) << 8)
         | ((m.ti[4] as u32) << 16)
-        | ((m.ti[5] as u32) << 24);
+        | ((m.ink as u32) << 24);
     let brush_ink = (m.brush as u32 & 3) | if has_ink_color { srgb_10bit(m.ink_color) } else { 0 };
     RawMat {
         fields: [
@@ -270,13 +270,13 @@ pub(super) fn render(
             xyz(img.at(j), if env { ctx.env.cdf[j].to_f32() } else if has_alpha { img.alpha[j] } else { 0.0 })
         }));
     }
-    if ctx.mats.iter().flat_map(|m| m.ti).any(|id| id as usize > images.len()) {
+    if ctx.mats.iter().flat_map(|m| m.ti.into_iter().chain([m.ink])).any(|id| id as usize > images.len()) {
         return Err("missing texture referenced by a material".to_owned());
     }
-    if ctx.mats.iter().any(|m| m.ti[5] > 0 && ctx.imgs[m.ti[5] as usize - 1].alpha.is_empty()) {
+    if ctx.mats.iter().any(|m| m.ink > 0 && ctx.imgs[m.ink as usize - 1].alpha.is_empty()) {
         return Err("ink_tex slot is missing its alpha channel".to_owned());
     }
-    if ctx.mats.iter().any(|m| m.ti[5] > 0 && m.transmission > super::rl(0.0)) {
+    if ctx.mats.iter().any(|m| m.ink > 0 && m.transmission > super::rl(0.0)) {
         return Err("ink_tex is not supported with transmission>0".to_owned());
     }
     // The pieces of the strands of fur, for the build in ../gpu: Metal gets none. Each is its start and

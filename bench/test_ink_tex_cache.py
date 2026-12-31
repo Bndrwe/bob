@@ -174,7 +174,7 @@ class InkTexCache(unittest.TestCase):
         # Left half: bright blue opaque ink (a=255).
         # Right half: transparent yellow (255, 220, 40, a=0).
         # Under ink_tex (premultiplied), right half becomes (0, 0, 0).
-        # Under ordinary texture (RGB decode), right half stays bright yellow.
+        # Under ordinary texture, the right half is a hole since Bob 1.4.
         write_png_rgba8(
             self.dir / "ink_yellow_alpha0.png",
             16,
@@ -269,19 +269,88 @@ render(size=({WIDTH},{HEIGHT}), spp=8, shutter=1, fps=10, exposure=0, ground=fal
         proc, _ = self.run_bob(script, "late_ink.png", extra_args=("--cpu",) if has_gpu_flag() else ())
         self.assert_mixed_role_rejected(proc, "late ink_tex on existing texture")
 
-    def test_ink_cache_shutter_disjoint_role_swap_reloads_rgb(self):
-        # Moment 0 (frame=0): ink_tex only. Moments with frame > 0.2: texture only (ink_tex removed).
-        # Must succeed and reload normal RGB so the alpha=0 yellow region is NOT black.
+    def shutter_render(self, material, name, board=None):
+        behind = ""
+        if board:
+            behind = f'b = box(9,0.1,9,at=(0,1,0)) | mat("b", color={board}, emissive={board}, emission=1)\n'
         script = f"""
 _p = load("plate.obj")
-p = (_p | mat(texture="ink_yellow_alpha0.png", uv=true)) if frame > 0.2 else (_p | mat(color=(0.2, 0.2, 0.2), ink_tex="ink_yellow_alpha0.png", uv=true))
-world(color=(0.8, 0.8, 0.8), strength=0.6)
+p = {material}
+{behind}world(color=(0.8, 0.8, 0.8), strength=0.6)
 light("area", at=(0, -3, 2), look=(0, 0, 0), size=2.0, power=60)
 camera((0, -3.2, 0), (0, 0, 0), fov=42)
 render(size=({WIDTH},{HEIGHT}), spp=8, shutter=1, fps=10, exposure=0, ground=false, seed=7)
 """
-        proc, out = self.run_bob(script, "role_swap.png", extra_args=("--cpu",) if has_gpu_flag() else ())
-        self.assertEqual(proc.returncode, 0, f"disjoint role swap failed: {proc.stdout}\n{proc.stderr}")
+        proc, out = self.run_bob(script, "render_" + name + ".png", extra_args=("--cpu",) if has_gpu_flag() else ())
+        self.assertEqual(proc.returncode, 0, f"{name}: {proc.stdout}\n{proc.stderr}")
+        self.assertEqual(read_png_rgba8(out)[:2], (WIDTH, HEIGHT))
+        return out
+
+    def assert_same_pixels(self, actual, reference):
+        # Compare decoded RGBA, including the entire opaque side and the edge.
+        a, b = read_png_rgba8(actual)[2], read_png_rgba8(reference)[2]
+        self.assertEqual(len(a), WIDTH * HEIGHT * 4)
+        self.assertEqual(len(b), len(a))
+        different = sum(a[i:i + 4] != b[i:i + 4] for i in range(0, len(a), 4))
+        self.assertEqual(different, 0, f"{actual.name} vs {reference.name}: {different} pixels differ")
+
+    def role_swap(self, name, condition, board=None):
+        # A is ink, B is ordinary colour. Only B's path changes in the control.
+        ink = '(_p | mat(color=(0.2, 0.2, 0.2), ink_tex="ink_yellow_alpha0.png", uv=true))'
+        (self.dir / "copy.png").write_bytes((self.dir / "ink_yellow_alpha0.png").read_bytes())
+
+        def render(path, suffix):
+            material = f'(_p | mat(texture="{path}", uv=true)) if {condition} else {ink}'
+            return self.shutter_render(material, name + suffix, board)
+
+        reference = render("copy.png", "_split")
+        actual = render("ink_yellow_alpha0.png", "_shared")
+        self.assert_same_pixels(actual, reference)
+        return actual
+
+    def test_ink_cache_shutter_disjoint_role_swap_reloads_rgb(self):
+        # The four shutter samples see ABBB, BAAA, ABBA and BAAB respectively.
+        for name, condition in (
+            ("AB", "frame > 0.2"),
+            ("BA", "frame < 0.2"),
+            ("ABA", "(frame - 0.5) * (frame - 0.5) < 0.0625"),
+            ("BAB", "(frame - 0.5) * (frame - 0.5) > 0.0625"),
+        ):
+            with self.subTest(order=name):
+                self.role_swap(name, condition)
+
+    def test_texture_holes_and_ink_coverage(self):
+        # Since 1.4 an ordinary texture cuts holes. The hidden RGB has no effect.
+        write_png_rgba8(self.dir / "hidden.png", 16, 16,
+                        lambda x, _y: (20, 80, 240, 255) if x < 8 else (255, 0, 255, 0))
+        original = (self.dir / "hidden.png").read_bytes()
+        ordinary = '_p | mat(texture="ink_yellow_alpha0.png", uv=true)'
+        hidden = '_p | mat(texture="hidden.png", uv=true)'
+        self.assert_same_pixels(self.shutter_render(ordinary, "ordinary"),
+                                self.shutter_render(hidden, "hidden"))
+        # Two independent backdrops must show through the right half only.
+        for name, board in (("yellow", "(1,0.8,0)"), ("blue", "(0,0,1)")):
+            out = self.shutter_render(ordinary, name, board)
+            self.assert_same_pixels(out, self.shutter_render(hidden, name + "_hidden", board))
+            r, g, b = region_mean_rgb(out, 0.62, 0.35, 0.82, 0.65)
+            if name == "yellow":
+                self.assertGreater(min(r, g) - b, 40.0)
+            else:
+                self.assertGreater(b - max(r, g), 40.0)
+            r, g, b = region_mean_rgb(out, 0.18, 0.35, 0.38, 0.65)
+            self.assertGreater(b - max(r, g), 40.0)
+
+        self.assertEqual((self.dir / "hidden.png").read_bytes(), original)
+
+        # Ink coverage zero must instead preserve the substrate everywhere.
+        write_png_rgba8(self.dir / "clear.png", 16, 16, lambda x, y: (255, 220, 40, 0))
+        bare = '_p | mat(color=(0.2, 0.2, 0.2), uv=true)'
+        clear = '_p | mat(color=(0.2, 0.2, 0.2), ink_tex="clear.png", uv=true)'
+        self.assert_same_pixels(self.shutter_render(clear, "clear"), self.shutter_render(bare, "bare"))
+
+    def test_ink_cache_shutter_visible_yellow_control(self):
+        # Keep the original yellow thresholds where yellow is visible through the hole.
+        out = self.role_swap("yellow_AB", "frame > 0.2", "(1,0.8,0)")
         r, g, b = region_mean_rgb(out, 0.62, 0.35, 0.82, 0.65)
         self.assertGreater(r, 80.0, f"alpha=0 region stayed dark (stale premultiplied ink cache): rgb=({r:.1f},{g:.1f},{b:.1f})")
         self.assertGreater(g, 70.0, f"alpha=0 region lost yellow green channel: rgb=({r:.1f},{g:.1f},{b:.1f})")
@@ -314,6 +383,32 @@ render(size=({WIDTH},{HEIGHT}), spp=8, shutter=1, fps=10, exposure=0, ground=fal
 """
         proc, _ = self.run_bob(script, "distinct_maps.png", extra_args=("--cpu",) if has_gpu_flag() else ())
         self.assertEqual(proc.returncode, 0, f"distinct maps under shutter failed: {proc.stdout}\n{proc.stderr}")
+
+    def test_ink_color_only_animation_matches_stills(self):
+        # These distinct linear colours round to the same value in the motion
+        # estimate. Material reuse must still distinguish them on a fixed slot.
+        write_png_rgba8(self.dir / "solid.png", 16, 16, lambda x, y: (255, 255, 255, 255))
+        cpu = ("--cpu",) if has_gpu_flag() else ()
+
+        def render(name, color, frames):
+            script = f"""
+p = load("plate.obj") | mat(ink_tex="solid.png", ink_color={color}, uv=true)
+world(color=(0.8,0.8,0.8), strength=0.6)
+camera((0,-3.2,0), (0,0,0), fov=42)
+render(size=({WIDTH},{HEIGHT}), spp=8, frames={frames}, shutter=0, ground=false, exposure=0, seed=7)
+"""
+            proc, out = self.run_bob(script, name + ".png", cpu)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            return out
+
+        colors = {"a": '"#b8b8b8"', "b": '"#c3c3c3"'}
+        stills = {key: render(key, color, 1) for key, color in colors.items()}
+        self.assertNotEqual(read_png_rgba8(stills["a"])[2], read_png_rgba8(stills["b"])[2])
+        for order in ("aba", "bab"):
+            render(order, f"{colors[order[1]]} if frame == 1 else {colors[order[0]]}", 3)
+            for index, key in enumerate(order):
+                with self.subTest(order=order, frame=index):
+                    self.assert_same_pixels(self.dir / f"{order}_{index:04d}.png", stills[key])
 
     def test_ink_cache_multi_frame_animation_allowed(self):
         script = f"""
