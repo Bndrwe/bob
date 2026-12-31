@@ -18,7 +18,6 @@ use crate::mesh::*;
 use crate::ops::{grid_point, separate_cells, surface_net};
 use crate::text::Fixed;
 use std::simd::cmp::SimdPartialOrd;
-use std::simd::num::SimdFloat;
 use std::simd::{simd_swizzle, Select, StdFloat};
 use std::sync::Mutex;
 
@@ -188,13 +187,13 @@ impl Fluid {
             s = (all_in / 8000.0).powf(third);
         }
         // So many are in the part, a little off their places: in rows they would stand still.
-        let n = (span * all(small(rl(1.0) / s))).round().simd_max(all(I));
-        let [x, y, z, _] = parts(n);
+        let [x, y, z, _] = parts(span * all(small(rl(1.0) / s))).map(|x| high(num(whole(x + 0.5)), I));
+        let n = lane(x, y, z, I);
         if !(all_in / (s * s * s) < rl(1e6) && x * y * z < 1e8) {
             return None;
         }
         let (mut seeds, mut keys, mut inside) = (Vec::new(), Vec::new(), 0usize);
-        let (many, x, y) = (whole(x * y * z), whole(x).max(1), whole(y).max(1));
+        let (many, x, y) = (whole(x * y * z), whole(x), whole(y));
         for i in 0..many {
             let r = hash32(i as u32) as usize;
             let j = lane(num(r & 1023), num(r >> 10 & 1023), num(r >> 20 & 1023), O) * all(I * 1e-4) + all(I * 0.45);
