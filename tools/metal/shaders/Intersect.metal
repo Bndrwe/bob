@@ -120,7 +120,7 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
                         }
                         nb = unit(nb);
                     }
-                    if (at < r && len > 0.0f)
+                    if (r > 0.0f && at < r && len > 0.0f)
                         n = mix(n, nb, 0.5f - 0.5f * at / r);
                 }
                 n = unit(n);

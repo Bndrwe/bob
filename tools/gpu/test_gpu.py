@@ -169,6 +169,50 @@ camera((0.6,-4.4,1.6), (0.3,0,1), fov=38)
                         self.assertEqual(hashlib.sha256(got.read_bytes()).digest(), hashlib.sha256(named).digest())
                         got.unlink()
 
+    def test_rays_that_are_no_numbers(self):
+        # A part without round= has a radius of 0, and one with fur has the normals across its edges all the same. On an edge
+        # the place across can be a hair below 0, which must not turn the normal. A ray that is no number meets nothing.
+        if not shutil.which(build.clang()[0]):
+            self.skipTest("no clang")
+        with TemporaryDirectory() as d:
+            code = Path(d) / "a.cpp"
+            code.write_text("""#include "kernels.cpp"
+extern "C" int printf(const char *, ...);
+int main() {
+    float4 v[] = {float4(0.0f), float4(3.0f, 0.0f, 0.0f, 0.0f), float4(0.0f, 3.0f, 0.0f, 0.0f)}, across[3];
+    for (float4 &x : across) x = float4(1.0f, 0.0f, 0.0f, 0.0f);
+    Attr at = {};
+    at.n0.z = at.n1.z = at.n2.z = 1.0f;
+    RawMat mat = {};
+    Config cfg = {};
+    cfg.counts = uint4(0xffffffffu, 0u, 0u, 1u);
+    float4 low(-1.0f), high(4.0f);
+    low.w = as_type<float>(uint(TREE_LEAF));
+    high.w = as_type<float>(uint(TREE_NONE));
+    TreeNode node = {low, high, float4(1e30f), float4(1e30f)};
+    Scene sc = {};
+    sc.cfg = &cfg, sc.vertices = v, sc.attrs = &at, sc.edges = across, sc.materials = &mat;
+    sc.geometry.nodes = &node, sc.geometry.corners = v;
+    uint below = 0u, wrong = 0u, met = 0u;
+    for (uint i = 1u; i < 100000u; ++i) {
+        Hit s;
+        float x = float(i) * 1e-5f;
+        float3 o(x, 3.0f - x, 1.0f), d(0.0f, 0.0f, -1.0f);
+        if (!surface(sc, o, d, 1e30f, s)) continue;
+        float2 uv = intersector<triangle_data>().intersect(ray(o, d, 0.0f, 1e30f), sc.geometry).triangle_barycentric_coord;
+        below += uint(1.0f - uv.x - uv.y < 0.0f);
+        wrong += uint(!(s.n.z == 1.0f));
+    }
+    ray none(float3(0.2f, 0.2f, 1.0f), float3(__builtin_nanf("")), 0.0f, 1e30f);
+    tree_walk(none, &node, none.hi, 1.0f, [&](uint) { ++met; return false; });
+    printf("%u %u %u", below, wrong, met);
+}
+""")
+            subprocess.run([*build.clang(), *build.FLAGS, "-DCALLED=inline", f"-I{HERE}", code, "-lm", "-o", Path(d) / "a"], check=True)
+            below, wrong, met = map(int, subprocess.run([Path(d) / "a"], text=True, capture_output=True, check=True).stdout.split())
+        self.assertGreater(below, 0)
+        self.assertEqual((wrong, met), (0, 0))
+
     def test_batch_keeps_the_first_owner_of_a_frame(self):
         with TemporaryDirectory() as d:
             for name, frames in [("cup", 2), ("cup_0001", 1), ("tail", 1)]:
