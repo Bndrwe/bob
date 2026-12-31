@@ -562,6 +562,26 @@ class Browser(Case):
         print("  " + r.stdout.strip().replace("\n", "\n  "))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_footer_shows_script_units(self):
+        node = shutil.which("node")
+        if not node or subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode:
+            self.skipTest("needs node with Playwright")
+        v = self.live('units("mm")\nblock = box(80,40,30)\n')
+        script = r"""
+const {chromium} = require('playwright');
+(async () => {
+  const browser = await chromium.launch({args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']});
+  const page = await browser.newPage({viewport: {width: 800, height: 560}});
+  await page.goto(process.argv[1]);
+  await page.waitForFunction(() => window.bobLive && bobLive.frames > 0, {timeout: 20000});
+  const info = await page.evaluate(() => document.getElementById('info').textContent);
+  if (info !== '80 x 40 x 30 mm, 6 faces, grid 10 mm') throw new Error(info);
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        r = subprocess.run([node, "-e", script, v.url], capture_output=True, text=True, timeout=40)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 @unittest.skipIf(WINDOWS, "uses shell scripts")
 class Window(unittest.TestCase):
