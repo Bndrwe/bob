@@ -1,6 +1,6 @@
 //! Translate the evaluated Bob scene to the packed buffers in shaders/Shared.metal.
 //! No intermediate files or second interpretation of the .pipe language.
-use super::{Cam, Ctx, Image, Material, Place, RLight, Real, RenderSettings, V3};
+use super::{Cam, Ctx, Image, Material, Place, RLight, Real, RenderSettings, V3, large};
 use std::ffi::{c_char, c_void};
 use std::mem::size_of_val;
 use std::slice;
