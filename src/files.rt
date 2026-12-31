@@ -739,10 +739,13 @@ impl<'a> Fill<'a> {
                 let mut k = if k > none { 0 } else { k };
                 let fits = |j: usize| self.walls.get(j).is_some_and(|w| self.fits(s, w));
                 if k < none && !fits(k) {
-                    let (lo, hi) = self.around(s, 3);
-                    grid.candidates(lo, hi, self.tol, &mut near);
+                    near.clear();
+                    if nth == 0 {
+                        let (lo, hi) = self.around(s, 3);
+                        grid.candidates(lo, hi, self.tol, &mut near);
+                    }
                     // The first of the later ones that it fits.
-                    k = near.iter().map(|j| *j as usize).filter(|j| nth == 0 && *j > k && fits(*j)).min().unwrap_or(none);
+                    k = near.iter().map(|j| *j as usize).filter(|j| *j > k && fits(*j)).min().unwrap_or(none);
                 }
                 self.set(STRIP, g, k);
                 self.set(LEAVE, s, g);
@@ -764,10 +767,13 @@ impl<'a> Fill<'a> {
         }
         let_go(grid);
         let mut grid = Grid::new(boxes);
+        // The sides of what may still be round: nothing else changes from one time to the next.
+        let mut act: Vec<usize> = (0..ns).filter(|s| self.wall(*s).is_some()).collect();
         self.work = 1;
         while self.work > 0 {
             self.work = 0;
-            for s in 0..ns {
+            for s in &act {
+                let s = *s;
                 if self.wall(s).is_none() {
                     self.set(STRIP, self.of(LEAVE, s), none);
                 }
@@ -776,19 +782,23 @@ impl<'a> Fill<'a> {
             }
             // The strips of one round side that lie side by side are a face.
             let mut face = iota32(self.sh.nrm.len().u32());
-            for s in 0..ns {
+            for s in &act {
+                let s = *s;
                 let (a, b) = (self.of(LEAVE, s), self.of(LEAVE, self.of(TWIN, s)));
                 let k = self.of(STRIP, a);
                 if k < none && k == self.of(STRIP, b) {
                     unite(&mut face, a, b);
                 }
             }
-            for s in 0..ns {
+            for s in &act {
+                let s = *s;
                 let g = find(&mut face, self.of(LEAVE, s));
                 self.set(FLAT, s, g);
             }
             free!(face);
-            for s in 0..ns {
+            act.retain(|s| self.wall(*s).is_some());
+            for s in &act {
+                let s = *s;
                 if self.rim(s) {
                     self.settle(s, old.at(self.start(s)));
                 }
@@ -797,10 +807,11 @@ impl<'a> Fill<'a> {
             let mut stay = false;
             while !stay {
                 stay = true;
-                for s in 0..ns {
+                for s in &act {
+                    let s = *s;
                     if self.wall(s).is_some() && self.rim(s) {
                         let o = self.part_of(self.of(TWIN, s));
-                        if old.at(self.start(after(s))).sub_far(old.at(self.start(s))).dot_far(&self.way(s)) <= rl(0.0) || self.meet(s) == 2 && (o == none || o < self.part_of(s)) {
+                        if old.at(self.start(after(s))).sub_far(old.at(self.start(s))).dot_far(&self.way(s)) <= rl(0.0) || self.meet(s) == 2 && (o >= none || o < self.part_of(s)) {
                             self.fails(s);
                             stay = false;
                         }
@@ -809,7 +820,8 @@ impl<'a> Fill<'a> {
             }
             if self.work == 0 {
                 // Nothing may be between a strip and its round side.
-                for s in 0..ns {
+                for s in &act {
+                    let s = *s;
                     let Some(w) = self.wall(s) else { continue };
                     // A slanted edge goes off its line along the surface, by up to three times as far as it is inside.
                     let far = if self.rim(s) { w.beside(&self.mid(s)) / self.way(s).len() } else { rl(0.0) };
