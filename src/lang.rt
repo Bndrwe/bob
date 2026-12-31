@@ -6823,8 +6823,10 @@ fn loaded<'a>(a: &Args, assets: &'a Vec<Box<Loaded>>, missing: &mut Vec<(String,
         _ => return Err(m!("load: missing path string").fail()),
     };
     let f = assets.iter().find(|f| f.how == 0 && is(&f.path, &path));
-    if f.is_none() && !missing.iter().any(|m| is(&m.0, &path)) {
-        missing.put((path, line));
+    match f {
+        Some(f) => f.used.store(1, std::sync::atomic::Ordering::Relaxed),
+        None if !missing.iter().any(|m| is(&m.0, &path)) => missing.put((path, line)),
+        _ => {}
     }
     Ok(f.map(|f| &**f))
 }
