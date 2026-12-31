@@ -9,7 +9,7 @@
 
 use crate::at::{At, AtMut, Span, SpanMut};
 use crate::cli::G;
-use crate::cloth::onto;
+use crate::cloth::{facing, onto};
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
 use crate::csg::{buckets, RayGrid};
 use crate::fall::*;
@@ -77,7 +77,7 @@ pub struct Fluid {
     hits: Vec<Vec<Four>>,
     /// Where each mover is before and after a part of a step.
     movers: Vec<Four>,
-    /// After each step the movers, then the drops by their numbers. In a still that of each thirtieth step will do.
+    /// After each step the movers, two times each, then the drops by their numbers. In a still that of each thirtieth step will do.
     path: Vec<Lane>,
     steps: usize,
     pub calm: bool,
@@ -126,10 +126,11 @@ fn num(x: usize) -> Small {
     small(rl(x.f64()))
 }
 
-/// `p` put at those of the walls `hits` that are nearer than `near`, not behind others and on this side of the water, then out of
+/// `p` put at those of the walls `hits` that are near, not behind others and on this side of the water, then out of
 /// all, but for a little.
 #[inline(never)]
-fn clip(hits: &Vec<Four>, mut p: Lane, mut near: Small) -> Lane {
+fn clip(hits: &Vec<Four>, mut p: Lane) -> Lane {
+    let mut near = I * 0.6;
     for _ in 0..count(2) {
         for h in hits {
             calm();
@@ -263,7 +264,7 @@ impl Fluid {
     /// from that, how that point moves and how much of the water behind that wall is behind no nearer one, then the number of the drop,
     /// which is the last lane of `p`, that of the body, how hard it hits there, and whether it is the ground.
     #[inline(never)]
-    fn feel(&self, w: &Tumble, movers: &Vec<Four>, p: &Lane, out: &mut Vec<Four>) {
+    fn feel(&self, w: &Tumble, movers: &[Four], p: &Lane, out: &mut Vec<Four>) {
         let (mut near, mut some, mut far) = (Vec::new(), Vec::new(), Vec::new());
         for (k, [was, now]) in movers.as_chunks::<2>().0.iter().enumerate() {
             let mut q = *p * all(self.s) - was[3];
@@ -284,7 +285,14 @@ impl Fluid {
                     // It is so large that only its plane is exact.
                     c.as_mut_array()[2] = bare(w.floor);
                 } else {
-                    let _ = onto(&q, w.walls.at(i), &mut c);
+                    let t = w.walls.at(i);
+                    let n = facing(t);
+                    let x = dot(n, q - t[0]);
+                    // It is before the wall and near its plane.
+                    if x < O || x * x > dot(n, n) * self.s * self.s * 4.0 {
+                        continue;
+                    }
+                    let _ = onto(&q, t, &mut c);
                 }
                 let mut n = q - c;
                 let d = len(&n) / self.s;
@@ -338,7 +346,7 @@ impl Fluid {
                 let s = self.sums(d, tie);
                 if pass == 0 {
                     let first = hits.len();
-                    self.feel(w, &self.movers, &d[0], hits);
+                    self.feel(w, self.movers.span(0, self.movers.len()), &d[0], hits);
                     // What no push moves far must not get hard ones: that between walls, say.
                     let (mut wall, mut more, mut ease) = (all(O), last(s[0]), last(s[1]) + 0.05);
                     let n = hits.len();
@@ -505,7 +513,7 @@ impl Fluid {
         }
         if self.film || self.steps % 30 == 0 {
             for m in &to {
-                for i in 0..count(4) {
+                for i in 0..count(8) {
                     self.path.put(m[i % 4]);
                 }
             }
@@ -517,7 +525,7 @@ impl Fluid {
                 *self.path.at_mut(from.wrapping_add(whole(last(d[0])))) = d[0];
             }
             // It lies when in thirty steps they get nowhere, but for some trembling.
-            let back = self.path.len().wrapping_sub(from).wrapping_add(self.movers.len().wrapping_mul(2)).wrapping_mul(if self.film { 30 } else { 1 });
+            let back = self.path.len().wrapping_sub(from).wrapping_add(self.movers.len().wrapping_mul(4)).wrapping_mul(if self.film { 30 } else { 1 });
             let (mut most, mut sum) = (O, O);
             if let Some(old) = self.path.get(from.wrapping_sub(back)..) {
                 for (a, b) in old.iter().take(self.all).zip(self.path.span(from, self.path.len())) {
@@ -552,34 +560,29 @@ impl Fluid {
     #[inline(never)]
     pub fn skin(&self, w: &Tumble, t: Real) -> BoxMesh {
         let x = t / real(w.h);
-        let many = self.movers.len().wrapping_mul(2);
+        let many = self.movers.len().wrapping_mul(4);
         let all = many.plus(self.all);
         let i = x.to_usize().min(self.path.len().over(all).minus(1)).times(all);
         let x = small(x - x.floor());
         // Between two steps, or as it is after the last one.
         let a = self.path.span(i, i.plus(all));
         let b = self.path.get(i.plus(all)..).and_then(|b| b.get(..all)).unwrap_or(a);
-        let (mut movers, mut ps) = (Vec::new(), Vec::new());
+        let mut ps = Vec::new();
         for (a, b) in a.iter().zip(b) {
             let p = mad(*a, *b - *a, x);
             if parts(p)[0] < 1e9 {
                 ps.put(p);
             }
         }
-        for m in ps.span(0, many).as_chunks::<4>().0 {
-            for _ in 0..count(2) {
-                movers.put(*m);
-            }
-        }
         let mut out = Mesh::new();
-        self.wrap(w, &movers, ps.span(many, ps.len()), &mut out);
-        free!(movers, ps);
+        self.wrap(w, ps.span(0, many).as_chunks::<4>().0, ps.span(many, ps.len()), &mut out);
+        free!(ps);
         out
     }
 
     /// Adds the skin around the drops `ps` to `out`.
     #[inline(never)]
-    fn wrap(&self, w: &Tumble, movers: &Vec<Four>, ps: &[Lane], out: &mut BoxMesh) {
+    fn wrap(&self, w: &Tumble, movers: &[Four], ps: &[Lane], out: &mut BoxMesh) {
         let mut some = Vec::new();
         for p in ps {
             some.put(thin(*p));
@@ -694,7 +697,7 @@ impl Fluid {
                 }
             }
             for (v, s) in vs.iter_mut().zip(&sum) {
-                let p = clip(walls.at(whole(last(*v))), mad(*v, *s * all(I / last(*s)) - *v, k), I * 0.6);
+                let p = clip(walls.at(whole(last(*v))), mad(*v, *s * all(I / last(*s)) - *v, k));
                 *v = with(p, last(*v));
             }
             k = O - k - 0.02;

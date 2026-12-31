@@ -77,7 +77,7 @@ pub struct Cloth {
 
 /// The way that the triangle `w` faces, as long as twice its area.
 #[inline(never)]
-fn facing(w: &Four) -> Lane {
+pub fn facing(w: &Four) -> Lane {
     cross(w[1] - w[0], w[2] - w[0])
 }
 
