@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -13,6 +14,10 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 TEXTS = {"spec.txt", "files.txt"}
 # Where a script is read: the user's, and a value of --set.
 READS = {("lang.rt", "parsed"), ("cli.rt", "set_var")}
+# How a file of each kind that Bob writes from a pattern of files.txt starts.
+HEADS = {"3mf": "PK", "step": "ISO-10303-21;", "stp": "ISO-10303-21;", "ply": "ply\n", "off": "OFF\n", "amf": "<?xml version=\"1.0\"?>\n<amf ",
+         "dae": "<?xml version=\"1.0\"?>\n<COLLADA ", "x3d": "<?xml version=\"1.0\"?>\n<X3D ", "wrl": "#VRML V2.0 utf8\n", "usda": "#usda 1.0\n",
+         "usdz": "PK", "svg": "<svg "}
 
 
 def calls(name):
@@ -40,9 +45,32 @@ class Sources(unittest.TestCase):
         self.assertEqual(set(calls("parse")), READS)
         self.assertEqual([f for f, _ in calls("parsed")], ["cli.rt"])
 
+    def test_packed_texts_are_known_by_name(self):
+        """Never by a number, which would point to another text once one is added or taken out."""
+        files, lang, text = ((SRC / n).read_text(encoding="utf-8") for n in ("files.rt", "lang.rt", "text.rt"))
+        names = [line.split(": ", 1)[0] for line in (SRC / "files.txt").read_text(encoding="utf-8").splitlines()]
+        for name in names:
+            self.assertRegex(name, r"^[A-Z][A-Z0-9_]*$")
+            self.assertNotRegex(files + lang + text, r"\bconst %s\b" % name)
+        for call in re.findall(r"\b(?:unpacked|text_start)\(([^,)]*)", files + lang + text) + re.findall(r"self\.(?:add|spot|put)\(([^,)]*)", files):
+            self.assertNotRegex(call, r"(?<![\w.])\d+(?![\d.])|\b(?:%s)\b *[-+.]" % "|".join(names))
+        # One is reached from another: those of the kinds from PLY on, by their places in the list of kinds.
+        kinds = re.search(r'const WRITES: &str = "([^"]*)"', (SRC / "cli.rt").read_text(encoding="utf-8"))[1].upper().split()
+        self.assertEqual((kinds.index("PLY"), kinds.index("USDA")), (6, 12))
+        self.assertEqual(names[names.index("PLY"):][:7], kinds[6:13])
+
 
 @unittest.skipUnless(os.environ.get("BOB"), "needs BOB")
-class Errors(unittest.TestCase):
+class Program(unittest.TestCase):
+    def test_each_kind_of_file_has_its_pattern(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for kind, head in HEADS.items():
+                with self.subTest(kind):
+                    out = Path(folder, "a." + kind)
+                    r = subprocess.run([os.environ["BOB"], "eval", "-q", "--out", out, "-"], input="a = box(1)", capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual(out.read_bytes()[:len(head)], head.encode())
+
     def test_errors_are_at_the_line_of_the_script(self):
         for line, says in [
             ('a = box(1) | leaves("ivy", size="big")', "leaves: argument 'size' must be a number"),

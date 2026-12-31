@@ -7314,7 +7314,7 @@ fn place(mut m: BoxMesh, a: &Args) -> Result<BoxMesh, Fail> {
 /// topic, everything for `all`, and for another word what is said of it.
 #[inline(never)]
 pub fn spec_text(t: &str) -> String {
-    let s = cat!(unpacked(2, 0, usize::MAX), '\n');
+    let s = cat!(unpacked(packed::SPEC, 0, usize::MAX), '\n');
     if w!("all").is(t) {
         return s;
     }
@@ -7369,10 +7369,10 @@ fn has_word(s: &str, t: &str) -> bool {
 /// Where packed text `k` starts. What comes after the language is noted without the first 32768.
 #[inline(never)]
 pub fn text_start(k: usize) -> usize {
-    (*packed::STARTS.at(k) as usize).plus((k > 2) as usize * 32768)
+    (*packed::STARTS.at(k) as usize).plus((k > packed::SPEC) as usize * 32768)
 }
 
-/// One of the packed texts: 0 is a 3MF file, 1 the messages, 2 the language; from 3 on the other patterns of files.txt. Gives the `len`
+/// One of the packed texts, by its name in packed.rt. Gives the `len`
 /// bytes from `at` on, or as many as there are.
 #[inline(never)]
 pub fn unpacked(k: usize, at: usize, len: usize) -> String {
