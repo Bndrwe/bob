@@ -1397,7 +1397,7 @@ fn bevel_split(m: &Mesh, w: Real, segs: usize, eps: Real) -> Option<BoxMesh> {
         if bad.is_empty() {
             add_sides(&e, &norm, &pos, &mut o, &mut bad);
             let ts = tri_list(&o);
-            for i in crossings(&ts, eps) {
+            for i in crossings(&ts, &Vec::new(), eps) {
                 let (a, b, c) = (*ts.at(i));
                 bad.put(a);
                 bad.put(b);

@@ -679,7 +679,7 @@ impl Grid {
         // part gets no layers of cells across its thickness.
         let mut n = (1, 1, 1);
         let mut c = size;
-        while n.0.times(n.1).times(n.2) < count.min(65536) {
+        while n.0.times(n.1).times(n.2) < count.min(1 << 20) {
             if c.x >= c.y && c.x >= c.z {
                 n.0 = n.0.times(2);
                 c.x = c.x * 0.5;
@@ -746,17 +746,19 @@ pub fn enters(a: &(V3, V3, V3), b: &(V3, V3, V3), eps: Real) -> bool {
     pierces(a.0, a.1, b, eps) || pierces(a.1, a.2, b, eps) || pierces(a.2, a.0, b, eps)
 }
 
-/// The triangles that pass through one another.
+/// The triangles that pass through one another, but for two of those that `old` has.
 #[inline(never)]
-pub fn crossings(ts: &Vec<(V3, V3, V3)>, eps: Real) -> Vec<usize> {
+pub fn crossings(ts: &Vec<(V3, V3, V3)>, old: &Vec<bool>, eps: Real) -> Vec<usize> {
     let mut g = Grid::of(ts);
     let (mut near, mut out) = (Vec::new(), Vec::new());
+    let known = |i: usize| old.get(i) == Some(&true);
     for (i, t) in ts.iter().enumerate() {
+        if known(i) { continue; }
         let (lo, hi) = *g.boxes.at(i);
         g.candidates(lo, hi, rl(0.0), &mut near);
         for j in &near {
             let j = *j as usize;
-            if j > i && (enters(t, ts.at(j), eps) || enters(ts.at(j), t, eps)) {
+            if (j > i || known(j)) && (enters(t, ts.at(j), eps) || enters(ts.at(j), t, eps)) {
                 out.put(i);
                 out.put(j);
             }
