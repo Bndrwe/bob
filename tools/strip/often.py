@@ -21,7 +21,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parents[1] / "examples"
 # An instruction runs often if that is more than this part of all that ran, in any of the jobs.
-OFTEN = 1e-5
+OFTEN = 3e-5
 # A small job is over before anything runs often: what it takes is to read the code. All that one of these runs counts.
 SMALL = "bolt vent_panel shelled_box washer"
 # Cases for what is done when the first way does not work out.
@@ -69,7 +69,7 @@ def jobs():
     yield "film", ["render", "-q", "--size", "64x48", "--spp", "2", "--frames", "3", "--out", "OUT.gif", EXAMPLES / "animation.pipe"]
     for f in sorted(JOBS.glob("*.pipe")):
         yield "job_" + f.stem, ["eval", "-q", "--scene", "--out", "OUT.glb", f.name]
-    for name in ("weather", "rain", "photo", "fog"):
+    for name in ("weather", "rain", "photo", "fog", "water"):
         yield "job_traced_" + name, ["render", "-q", "--out", "OUT.png", name + ".pipe"]
         yield "job_fast_" + name, ["render", "-q", "--fast", "--out", "OUT.png", name + ".pipe"]
     for kind in "step usdz 3mf stl svg".split():
