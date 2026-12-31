@@ -1,0 +1,6 @@
+render(size=(64, 48), spp=2, frames=24, fps=24)
+f = plane(6, 6)
+p = box(0.6) | move(t * 2 - 1.5, 0, 0.3)
+inst(icosphere(0.15, 3), at=[(i % 4 * 0.35, i // 4 * 0.35, 0.16) for i in range(16)], name="b")
+drop("b")
+push(p)

@@ -1,0 +1,4 @@
+r = skeleton("biped", size=1.8)
+p = pose(r, arm_l=(0, 40, 0), forearm_l=(0, 0, 60))
+a = sphere(0.1, segs=48, at=bone(p, "hand_l"))
+b = sphere(0.1, segs=48, at=bone(p, "hand_l", along=1))

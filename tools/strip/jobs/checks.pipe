@@ -1,0 +1,9 @@
+units("mm")
+a = cyl(10, 20, segs=96) | cut(cyl(6, 30, segs=96)) | cut(box(4, 30, 4)) | align_z0(0)
+b = cyl(5.5, 30, segs=96) | align_z0(0)
+c = torus(8, 1, segs=96) | move(0, 0, 30)
+assert clearance(a, b) >= 0.2
+assert grounded(a) and connected(a)
+assert volume(a) > 100 and size_x(a) > 19 and section_loops(a, 5) >= 1 and section_area(a, 5) > 10
+assert swing_clear(a, b, axis=z, deg=90, steps=24) >= 0 and slide_clear(b, c, dir=z, dist=2) >= 0
+print(bbox(a), volume(b), section(a, 10), section(c, 30))

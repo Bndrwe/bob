@@ -120,6 +120,9 @@ if ! python3 tools/metal/test_compat.py; then status=1; fi
 echo "== the FBX build still fits the sources (tools/fbx/test_build.py)"
 if ! python3 tools/fbx/test_build.py; then status=1; fi
 
+echo "== every feature has a job that tells what runs often (tools/strip/test_jobs.py)"
+if ! python3 tools/strip/test_jobs.py; then status=1; fi
+
 echo "== fuzz seeds $SEEDS"
 if ! python3 bench/fuzz.py run --seeds "$SEEDS" --jobs "$JOBS"; then status=1; fi
 

@@ -24,6 +24,8 @@ EXAMPLES = HERE.parents[1] / "examples"
 OFTEN = 1e-5
 # A small job is over before anything runs often: what it takes is to read the code. All that one of these runs counts.
 SMALL = "bolt vent_panel shelled_box washer"
+# Cases for what is done when the first way does not work out.
+RARE = "33_far 57_bevel 125_bevel 129_bevel 143_cut 146_coaxial 171_sharp 177_shell"
 # Ranges this near to each other are one.
 NEAR = 12
 JOBS = HERE / "jobs"
@@ -67,7 +69,7 @@ def jobs():
     yield "film", ["render", "-q", "--size", "64x48", "--spp", "2", "--frames", "3", "--out", "OUT.gif", EXAMPLES / "animation.pipe"]
     for f in sorted(JOBS.glob("*.pipe")):
         yield "job_" + f.stem, ["eval", "-q", "--scene", "--out", "OUT.glb", f.name]
-    for name in ("weather", "rain", "photo"):
+    for name in ("weather", "rain", "photo", "fog"):
         yield "job_traced_" + name, ["render", "-q", "--out", "OUT.png", name + ".pipe"]
         yield "job_fast_" + name, ["render", "-q", "--fast", "--out", "OUT.png", name + ".pipe"]
     for kind in "step usdz 3mf stl svg".split():
@@ -78,6 +80,7 @@ def jobs():
     yield "job_y4m", ["render", "-q", "--size", "64x48", "--spp", "2", "--frames", "2", "--out", "OUT.y4m", "body.pipe"]
     yield "job_inspect", ["inspect", "--json", "fine.glb"]
     yield "job_convert", ["convert", "fine.stl", "OUT.ply"]
+    yield "job_rare", ["eval", "-q", *(f for name in RARE.split() for f in sorted((HERE.parents[1] / "bench/cases").glob(name + "*.pipe")))]
     yield "small_version", ["--version"]
     for name in SMALL.split():
         yield "small_" + name, ["eval", "-q", "--scene", "--out", "OUT.glb", HERE.parents[1] / "bench/tasks" / (name + ".pipe")]

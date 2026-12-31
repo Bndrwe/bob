@@ -1,0 +1,8 @@
+units("mm")
+s = rect2d(60, 40) | fillet2d(6) | cut2d(circle2d(5, segs=96)) | cut2d(slot2d(20, 5, at=(15, 8))) | union2d(ellipse2d(35, 12)) | intersect2d(regpoly2d(12, 32))
+a = extrude2d(s | offset2d(-1) | chamfer2d(0.4), 0, 5) | fillet(top_rim, 0.4, segs=4)
+b = polygon(6, 10, 12) | offset(0.5) | flip() | flip() | align(x, min, 40) | on(a) | pivot("base")
+c = tube(bezier([(0, 0, 0), (30, 0, 20), (30, 40, 40), (0, 40, 60)], segs=200), 2, segs=24) | color(0.8, 0.2, 0.1, 1)
+d = mesh([(i % 60, i // 60, 6 * noise(i % 60 / 9, i // 60 / 9, 0)) for i in range(3600)], [(i, i + 1, i + 61, i + 60) for i in range(3539) if i % 60 < 59]) | move(0, 80, 0)
+e = box(3) | tag(node=[("spare", 1)])
+del("e")
