@@ -133,7 +133,7 @@ fn held(ks: &[Key], t: Real, end: Real) -> Real {
     loop {
         let (mut t1, mut b, mut how) = (rl(1.0), if end.is_nan() { a } else { end }, 0);
         if let Some(k) = ks.get(i) {
-            (t1, b, how) = (rl(f64::from(k[0])) / 100.0, rl(f64::from(k[1])) / 100.0, k[2] as usize);
+            (t1, b, how) = (rl(f64::from(k[0])) / 100.0, rl(f64::from(k[1])) / 100.0, usize::from(k[2].unsigned_abs()));
         }
         if a.is_nan() { a = b; }
         if t < t1 || i >= ks.len() {

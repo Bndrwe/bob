@@ -2962,7 +2962,7 @@ impl Interp {
         if let Some(j) = &one {
             let mut uv = Vec::new();
             for i in 0..n {
-                let x = grow::copy(j, v3(l * (i.f64() + 0.5), rl(0.0), rl(0.0)), v3(rl(if i % 2 == 0 { 0.0 } else { 90.0 }), rl(0.0), rl(0.0)), rl(1.0));
+                let x = grow::copy(j, v3(l * (rl(i.f64()) + 0.5), rl(0.0), rl(0.0)), v3(rl(if i % 2 == 0 { 0.0 } else { 90.0 }), rl(0.0), rl(0.0)), rl(1.0));
                 gather(&mut mesh_val(x), &mut m, &mut uv);
             }
             if !uv.is_empty() {
@@ -3002,7 +3002,7 @@ impl Interp {
     #[inline(never)]
     fn foliage(&mut self, k: usize, a: &mut Args) -> Result<Value, Fail> {
         let i = usize::from(k == 0);
-        let kind = a.choice(i, w!("kind"), k * 2 % 4, crate::leaf::KINDS);
+        let kind = a.choice(i, w!("kind"), if k == 1 { 2 } else { 0 }, crate::leaf::KINDS);
         if a.get(i, w!("kind")).is_some_and(|v| word(v).is_empty()) {
             a.fail(bad_arg(a.fname, "kind", m!("a word in quotes"), ""), ());
         }

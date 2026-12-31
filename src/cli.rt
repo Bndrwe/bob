@@ -1421,7 +1421,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         let_go(res);
         res = eval_loaded(&mut it, &src, o, rl(0.0), film.to_usize(), fps0);
     }
-    let t_eval = t0.elapsed().as_secs_f64() * 1000.0;
+    let t_eval = since(t0);
     if let Err(e) = res {
         if o.json {
             say_error(tag, &e);
@@ -1572,7 +1572,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     }
     let r = if o.renders.is_empty() { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
     let total = (spent + rl(t1.elapsed().as_secs_f64())) * 1000.0;
-    let r = r.map(|stats| tell(o, &it.scene, tag, rl(t_eval), total, [&warns, &log, &*written], &pj, &lines, stats));
+    let r = r.map(|stats| tell(o, &it.scene, tag, t_eval, total, [&warns, &log, &*written], &pj, &lines, stats));
     // Here, and not at each of the places where `tell` returns.
     free!(pj, log, warns);
     r

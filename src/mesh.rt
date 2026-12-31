@@ -2047,7 +2047,7 @@ pub fn sweep(path_in: &Vec<V3>, prof: &Vec<(Real, Real)>, mut scale: &[Real], tw
         path.pop();
         // Its size goes with it.
         if scale.len() == path_in.len() {
-            scale = &scale[..scale.len().minus(1)];
+            if let Some((_, rest)) = scale.split_last() { scale = rest; }
         }
     }
     let n = path.len();
