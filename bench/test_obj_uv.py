@@ -174,6 +174,42 @@ camera((0,0,3.2),(0,0,0),fov=42)
 render(size=({WIDTH},{HEIGHT}),spp=8,bounces=1,seed=11,threads=1,denoise=false,ground=false)
 """
 
+    def test_padding_either_texture_axis_keeps_the_same_detail(self):
+        def render_checker(w, h):
+            # Show the same 64 x 64 texels on the same quad, regardless of the padding.
+            def checker(x, y):
+                level = 224 if (x // 4 + y // 4) % 2 else 16
+                return level, level, level
+
+            write_hdr_grid(self.dir / "checker.hdr", w, h, checker)
+            u, v = 64 / w, 64 / h
+            scene = f"""\
+_verts = [(-1,-1,0),(1,-1,0),(1,1,0),(-1,1,0)]
+_uv = [(0,0),({u},0),({u},{v}),(0,{v})]
+p = mesh(_verts,[(0,1,2,3)],uvs=_uv) | mat("sample",texture="checker.hdr")
+world(color=(1,1,1))
+camera((0,0,3.2),(0,0,0),fov=42)
+render(size=({WIDTH},{HEIGHT}),spp=8,bounces=1,seed=11,threads=1,denoise=false,ground=false,studio=false)
+"""
+            luma = self.render_y4m(scene)[0]
+            return [luma[y * WIDTH + x] for y in range(8, HEIGHT - 8) for x in range(8, WIDTH - 8)]
+
+        reference = render_checker(256, 256)
+        self.assertGreater(max(reference) - min(reference), 30)
+        for w, h in ((64, 256), (256, 64)):
+            with self.subTest(size=(w, h)):
+                rendered = render_checker(w, h)
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(rendered, reference)), 1)
+
+    def test_constant_uv_samples_one_texel(self):
+        vertices = UNIT_QUAD_OBJ.split("vt ", 1)[0]
+        (self.dir / "point_uv.obj").write_text(vertices + "vt 0.25 0.75\nf 1/1 2/1 3/1 4/1\n", encoding="utf-8")
+        planes = self.render_y4m(self.quad_scene('texture="quad.hdr"', obj_name="point_uv.obj"))
+        for y in (12, 28):
+            for x in (12, 28):
+                r, g, b = sample_region_rgb(planes, WIDTH, HEIGHT, x, y, x + 6, y + 6)
+                self.assertGreater(r, max(g, b) + 40, (r, g, b))
+
     def test_uv_orientation_and_non_square_no_aspect_warp(self):
         # Camera at +Z looking at origin with Z-up: +X is right, +Y is up.
         # OBJ v-up: vt (0,1)=top-left(red), (1,1)=top-right(green), (0,0)=bot-left(blue), (1,0)=bot-right(yellow).

@@ -11,7 +11,7 @@ use crate::lang::*;
 use crate::math::*;
 use crate::mesh::*;
 use crate::text::{is, st, Fixed};
-use crate::uv::{sheet, three};
+use crate::uv::{sheet, three, Sheet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::simd::cmp::SimdPartialOrd;
@@ -1131,7 +1131,7 @@ fn grain(x: V3, up: V3) -> [V3; 3] {
 
 /// `tex` = (part centre, half height): patterns live in object space so
 /// they stick to the part, and the gradient spans the part's height.
-fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, imgs: &Vec<Arc<Img>>, uv: &[V3; 3]) -> (Mat, V3) {
+fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, imgs: &Vec<Arc<Img>>, uv: &Sheet) -> (Mat, V3) {
     let mut base = m.color;
     let mut rough = m.roughness;
     let mut metallic = m.metallic;
@@ -1400,7 +1400,7 @@ fn inside(o: &V3, e: &V3, wide: Real, bay: Real, r: Real) -> (Real, Real) {
 /// roughness, clearcoat weight, and heights one texel apart along the two tangents or a normal map
 /// tilting the normal. They lie by `uv` (see `Ctx::uv`) if the surface has it, else boxed.
 /// The light the surface gives off, `emit`, shows the picture too.
-fn photo(m: &Material, imgs: &Vec<Arc<Img>>, p: V3, n: V3, base: V3, rough: Real, uv: &[V3; 3], emit: &mut V3, metal: &mut Real) -> (V3, Real, V3, Real) {
+fn photo(m: &Material, imgs: &Vec<Arc<Img>>, p: V3, n: V3, base: V3, rough: Real, uv: &Sheet, emit: &mut V3, metal: &mut Real) -> (V3, Real, V3, Real) {
     let at: Spot = (imgs, p, n, m.tscale, uv);
     let t = |k: usize, off: V3| tri(&at, m.ti[k % 6] as usize, &off);
     let mut r = (base, rough, n, m.clearcoat);
@@ -1426,7 +1426,7 @@ fn photo(m: &Material, imgs: &Vec<Arc<Img>>, p: V3, n: V3, base: V3, rough: Real
     }
     let k = if m.ti[4] > 0 { 4 } else { 2 };
     if m.ti[k] > 0 {
-        let (t1, t2) = if uv[0].z > rl(0.0) { (uv[1], uv[2]) } else { onb(n) };
+        let (t1, t2) = if uv.at.z > rl(0.0) { (uv.u, uv.v) } else { onb(n) };
         let c = t(k, V3::zero());
         // Slopes along the tangents: of a normal map (OpenGL style, v up), or of the heights.
         let g = if k == 4 {
@@ -1441,7 +1441,7 @@ fn photo(m: &Material, imgs: &Vec<Arc<Img>>, p: V3, n: V3, base: V3, rough: Real
 }
 
 /// Where a picture is looked up: the pictures, the point p, the normal n, `Material::tscale` and `Ctx::uv`.
-type Spot<'a> = (&'a Vec<Arc<Img>>, V3, V3, Real, &'a [V3; 3]);
+type Spot<'a> = (&'a Vec<Arc<Img>>, V3, V3, Real, &'a Sheet);
 
 /// Triplanar (box) lookup of picture i (1-based) at world point p moved by `off` texels: one
 /// planar projection per axis, tiles s metres wide and as tall as the picture's aspect, blended
@@ -1450,13 +1450,13 @@ type Spot<'a> = (&'a Vec<Arc<Img>>, V3, V3, Real, &'a [V3; 3]);
 fn tri((imgs, p, n, s, uv): &Spot, i: usize, off: &V3) -> V3 {
     let (off, n, s) = (*off, *n, *s);
     let im: &Img = imgs.at(i.minus(1));
-    if uv[0].z > rl(0.0) {
+    if uv.at.z > rl(0.0) {
         return sheet(im, uv, off);
     }
     let p = p.mul(1.0 / if s < rl(0.0) { rl(1.0) } else { s });
     // Scattered light sees each picture at 31 x 31 places only, which stay in the processor's cache.
     let q = p.mul(rl(31.0));
-    let p = if uv[0].z < rl(0.0) { v3(q.x.floor(), q.y.floor(), q.z.floor()).mul(rl(1.0 / 31.0)) } else { p };
+    let p = if uv.at.z < rl(0.0) { v3(q.x.floor(), q.y.floor(), q.z.floor()).mul(rl(1.0 / 31.0)) } else { p };
     let p = p.add(off.mul(rl(1.0) / im.w.f64_in()));
     let a = n.hadamard(n);
     let a = a.hadamard(a);
@@ -2395,7 +2395,7 @@ impl<'a> Ctx<'a> {
 
     /// The (u, v) where a ray `fp` metres wide met a surface, with how much of the picture that
     /// covers, and the directions of u and v on the surface; zeros where it has no UVs.
-    fn uv(&self, mat: usize, on: (usize, Real, Real), fp: Real) -> [V3; 3] {
+    fn uv(&self, mat: usize, on: (usize, Real, Real), fp: Real) -> Sheet {
         let n = self.mats.at(mat).tscale;
         if n < rl(0.0) {
             let k = (self.bvh.attrs.at(on.0).edge as usize).times(3).plus((-n).to_usize());
@@ -2404,14 +2404,16 @@ impl<'a> Ctx<'a> {
                 let (p, q) = (b.sub(a), c.sub(a));
                 let d = p.x * q.y - q.x * p.y;
                 let (u, v) = (t.e1.mul(q.y).sub(t.e2.mul(p.y)), t.e2.mul(p.x).sub(t.e1.mul(q.x)));
-                let mut o = a.add(p.mul(on.1)).add(q.mul(on.2));
-                // Where all of a triangle has one colour, `d` is 0.
-                o.z = fmax(fp * d.abs() / fmax(fmin(u.len(), v.len()), rl(1e-30)), rl(1e-9));
+                let mut at = a.add(p.mul(on.1)).add(q.mul(on.2));
+                at.z = rl(1.0);
+                let span = fp * d.abs();
+                let du = span / fmax(u.len(), rl(1e-30));
+                let dv = span / fmax(v.len(), rl(1e-30));
                 let d = d.signum();
-                return [o, u.mul(d).norm(), v.mul(d).norm()];
+                return Sheet { at, u: u.mul(d).norm(), v: v.mul(d).norm(), du, dv };
             }
         }
-        [V3::zero(); 3]
+        Sheet { at: V3::zero(), u: V3::zero(), v: V3::zero(), du: rl(0.0), dv: rl(0.0) }
     }
 
     /// The point `on` of a triangle and its two sides, where they were before the part was bent.
@@ -2447,8 +2449,8 @@ impl<'a> Ctx<'a> {
     #[inline(never)]
     fn material(&self, mat: usize, p: &V3, n: &V3, on: (usize, Real, Real), d: &V3, fp: Real, pix: Real) -> (Mat, V3) {
         let (m, tex, mut uv) = (self.mats.at(mat), self.tex.at(mat), self.uv(mat, on, pix));
-        if uv[0].z <= rl(0.0) && fp > pix * 2.0 {
-            uv[0].z = rl(-1.0);
+        if uv.at.z <= rl(0.0) && fp > pix * 2.0 {
+            uv.at.z = rl(-1.0);
         }
         if m.rest == 0 {
             return eval_material(m, p, n, tex, d, fp, self.imgs, &uv);
@@ -2456,11 +2458,11 @@ impl<'a> Ctx<'a> {
         let t = self.bvh.tris.at(on.0);
         let [q, e1, e2] = self.rest(m, on);
         let (from, to) = (frame(t.e1, t.e2), frame(e1, e2));
-        let mut v = [*n, *d, uv[1], uv[2]];
+        let mut v = [*n, *d, uv.u, uv.v];
         for x in v.iter_mut() {
             *x = turned(*x, &from, &to);
         }
-        (uv[1], uv[2]) = (v[2], v[3]);
+        (uv.u, uv.v) = (v[2], v[3]);
         let (mut x, n) = eval_material(m, &q, &v[0], tex, &v[1], fp, self.imgs, &uv);
         x.bt = turned(x.bt, &to, &from);
         (x, turned(n, &to, &from))
