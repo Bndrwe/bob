@@ -18,6 +18,15 @@ use crate::uv::{three, three_more, Near};
 /// No more triangles than this are made.
 pub const MOST: usize = 600_000;
 
+pub const BRUSHES: crate::text::Word = w!("draw clay dig crease ridge pinch pull grab inflate flatten fill smooth");
+/// Of each, in tenths: how far it goes along the normal of the path and along that of each corner, by its height; how much it pinches,
+/// always and by the height; how much it flattens and smooths, by the height; how much of its radius moves all the way, and how sharp its middle is.
+const BRUSH: [[i8; 8]; 12] = [
+    [10, 0, 0, 0, 0, 0, 0, 0], [10, 0, 0, 0, 0, 0, 5, 0], [-10, 0, 0, 0, 0, 0, 0, 0], [-10, 0, 3, 0, 0, 0, 0, 10],
+    [10, 0, 3, 0, 0, 0, 0, 10], [0, 0, 0, 6, 0, 0, 0, 10], [0; 8], [0; 8],
+    [0, 10, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 10, 0, 5, 0], [0, 0, 0, 0, -10, 0, 5, 0], [0, 0, 0, 0, 0, 10, 0, 0],
+];
+
 /// No point.
 const NONE: u32 = u32::MAX;
 
@@ -28,7 +37,7 @@ const PART: usize = 8;
 pub struct Clay {
     /// The points and the triangles.
     pub m: (Vec<V3>, Vec<[u32; 3]>),
-    /// The stroke, as `_do` in anim.txt gives it: three with numbers, then `n` points of its path, for each its radius,
+    /// The stroke, as `told` gives it: three with numbers, then `n` points of its path, for each its radius,
     /// the largest and the number of steps, and where it is pulled. Here the normals of the path follow.
     s: Vec<V3>,
     n: usize,
@@ -48,6 +57,75 @@ pub struct Clay {
     /// For each corner that is in the middle of an edge the end with the larger number and the next in the middle of one
     /// from the other end; and for each the first such from it.
     mids: Vec<[u32; 3]>,
+}
+
+/// Puts the points `l` behind `out`; before them, with `sides`, the same from the last to the first, on the other side.
+#[inline(never)]
+fn both(out: &mut Vec<V3>, l: &Vec<V3>, sides: Option<V3>) {
+    if let Some(c) = sides {
+        for p in l.iter().rev() {
+            calm();
+            out.put(p.hadamard(c));
+        }
+    }
+    join(out, l);
+}
+
+/// The stroke of brush number `brush` through the points `p` with the radii `r`, for `Clay::stroke`: pulled by `by`, or as high and as hard as
+/// `nums` has it. With `sides` the other side has it too, and it goes from the end there over the plane between to the end here. None if
+/// its size is no size.
+#[inline(never)]
+pub fn told(brush: usize, p: &Vec<V3>, r: &Vec<Real>, by: V3, nums: [Option<Real>; 2], sides: Option<V3>, detail: Real) -> Option<Vec<V3>> {
+    let (zero, one) = (rl(0.0), rl(1.0));
+    let b = BRUSH.at(brush).map(|x| rl(f64::from(x)) / 10.0);
+    let big = r.iter().fold(zero, |m, x| fmax(m, *x));
+    let moves = b[0] != zero || b[1] != zero;
+    let h = nums[0].unwrap_or(if by.len2() > zero { zero } else if moves { big / 4.0 } else { one });
+    let (mut long, mut most) = (zero, zero);
+    for (i, a) in p.iter().enumerate() {
+        calm();
+        let d = p.get(i.up()).map_or(zero, |b| a.sub(*b).len());
+        (long, most) = (long + d, fmax(most, d));
+    }
+    let all = by.len() + if moves { h.abs() } else { zero };
+    if !(big > zero && big + all + h.abs() + long < rl(1e9) && p.at(0).len() < rl(1e9)) {
+        return None;
+    }
+    // Points as far apart as is fine for the radius, and steps so short that nothing is passed by.
+    let n = p.len().minus(1).times(clamp(most / big / 0.4 + 1.0, one, rl(64.0)).to_usize()).min(65536);
+    let steps = clamp(all / big / 0.35 + 0.999, one, rl(99.0)).trunc();
+    let mut path = if n > 0 { sample_path(p, n, true) } else { copied(p) };
+    let mut wide = Vec::new();
+    for x in r {
+        wide.put(v3(if n > 0 && r.len() > 1 { fmax(*x, big / 9.0) } else { *x }, zero, zero));
+    }
+    let end = path.len();
+    let more = if n > 0 && r.len() > 1 { sample_path(&wide, n, false) } else { filled(end, *wide.at(0)) };
+    renew(&mut wide, more);
+    let mut out = room(end.times(6).plus(3));
+    let up = clamp(h, zero, one);
+    out.put(v3(b[0] * h, b[1] * h, b[2] + b[3] * up));
+    out.put(v3(b[4] * clamp(h, -one, one), clamp(nums[1].unwrap_or(b[6]), zero, rl(0.95)), b[7]));
+    let soft = b[5] * h * h / (long * 4.6 / big + 7.0) / if sides.is_some() { 2.0 } else { 1.0 };
+    let fine = if detail > zero { fmax((if b[7] > zero { rl(0.1) } else { rl(0.2) }) / detail, ((long / big + 1.0) / 4e4).sqrt()) } else { zero };
+    let many = steps > one;
+    out.put(v3(soft + if many { 1e-9 } else { 0.0 }, if many { one } else { zero }, fine));
+    both(&mut out, &path, sides);
+    let mut ways = Vec::new();
+    for x in wide.iter_mut() {
+        calm();
+        ways.put(v3(by.x * x.x / big, by.y * x.x / big, by.z * x.x / big));
+        (x.y, x.z) = (big, steps);
+    }
+    both(&mut out, &wide, sides.map(|_| V3::splat(one)));
+    // The two halves are apart where they start far from the plane between.
+    let first = path.at(0);
+    if sides.is_some_and(|c| first.sub(first.hadamard(c)).len() > big * 1.6) {
+        out.at_mut(end.times(3).plus(3)).y = zero;
+    }
+    both(&mut out, &ways, sides);
+    free!(path, wide, ways);
+    Some(out)
 }
 
 impl Clay {

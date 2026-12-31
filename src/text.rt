@@ -152,7 +152,7 @@ impl Packed {
 impl Piece for Packed {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        put!(*out, crate::lang::unpacked(5, (self.0 & 0xffff) as usize, (self.0 >> 16) as usize));
+        put!(*out, crate::lang::unpacked(1, (self.0 & 0xffff) as usize, (self.0 >> 16) as usize));
     }
 }
 

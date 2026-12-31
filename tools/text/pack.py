@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack src/lines.txt, src/anim.txt, the messages in the sources (`m!("...")`), src/spec.txt and src/files.txt into
+"""Pack the messages in the sources (`m!("...")`), src/spec.txt and src/files.txt into
 src/packed.rt, which Bob unpacks when it needs them. The pieces (`t!`, `p!` and `w!`) go there too, as they are,
 since each on its own would take 16 bytes or more.
 
@@ -64,9 +64,10 @@ def literal(text):
 
 
 def texts():
-    """Each line of lines.txt, then the motions, the messages and the language, then each line of files.txt."""
-    lines, anim, spec, files = ((SRC / (n + ".txt")).read_text().removesuffix("\n") for n in ("lines", "anim", "spec", "files"))
-    return [*lines.split("\n"), anim, messages(), spec, *files.split("\n")]
+    """The first line of files.txt, the messages, the language, then the other lines of files.txt."""
+    spec, files = ((SRC / (n + ".txt")).read_text().removesuffix("\n") for n in ("spec", "files"))
+    first, *files = files.split("\n")
+    return [first, messages(), spec, *files]
 
 
 def deflate(data):
@@ -82,15 +83,15 @@ def deflate(data):
 def module(all_texts, data):
     starts = [len("".join(all_texts[:i])) for i in range(len(all_texts) + 1)]
     # In 16 bits, for `text_start` in lang.rt: what comes after the language without the first 32768.
-    starts = [n - 32768 * (i > 6) for i, n in enumerate(starts)]
+    starts = [n - 32768 * (i > 2) for i, n in enumerate(starts)]
     if not all(0 <= n < 65536 for n in starts):
         sys.exit(f"pack.py: the texts are too long for STARTS, 16 bits for each: {starts}")
     if len(messages()) >= 65536:
         sys.exit("pack.py: the messages are too long for `place` in text.rt")
     lit = "".join("\\x%02x" % b for b in data)
-    return f'''// Made by tools/text/pack.py from lines.txt, anim.txt, spec.txt, files.txt and the messages. Change those, not this.
+    return f'''// Made by tools/text/pack.py from spec.txt, files.txt and the messages. Change those, not this.
 
-/// Where each text starts, the lines, the motions, the messages, the language and the file patterns, and where the last one ends.
+/// Where each text starts, the first file pattern, the messages, the language and the other patterns, and where the last one ends.
 /// `text_start` in lang.rt reads it.
 pub const STARTS: [u16; {len(starts)}] = {starts};
 

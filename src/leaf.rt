@@ -1,4 +1,4 @@
-// The pictures of leaves, with holes, that Bob draws itself. What is on them, and where leaves grow, is in anim.txt.
+// The pictures of leaves, with holes, that Bob draws itself. What is on them, and where leaves grow, is in grow.rt.
 
 use crate::at::Span;
 use crate::conv::{ToF64, Strict};
@@ -12,7 +12,7 @@ const SIZE: usize = 384;
 
 pub const KINDS: crate::text::Word = w!("leaf beech oak maple ivy willow box fern palm spruce monstera grass");
 
-/// Draws the picture that `leaf()` in anim.txt has put in the path `name`: "leaf:", and a list of whole numbers, 100000 and
+/// Draws the picture that `Leaf::picture` has put in the path `name`: "leaf:", and a list of whole numbers, 100000 and
 /// the thousandths of these: how many pixels a leaf is wide, how many numbers there are for each leaf, how wide it is to
 /// its length; of all leaflets, how wide they are, two powers for how round the foot and the tip are, how many lobes they
 /// have, how deep and how sharp; how the veins show and where the stalk ends. Then for

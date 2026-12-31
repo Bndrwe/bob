@@ -1,0 +1,304 @@
+// The ready-made motions of cycle(), and the skeletons that come with Bob, as tables.
+//
+// Timing and angles are those of adults (Perry, Gait Analysis; Novacheck, The biomechanics of running).
+
+use crate::anim::eased;
+use crate::at::cold::{At, AtMut};
+use crate::conv::Strict;
+use crate::math::*;
+use crate::rig::{Quat, Rig};
+use crate::text::nth;
+
+/// What a motion does besides the pose: how far the whole turns, and of each foot, as `anim::stand` puts it, the height, heel up, turn
+/// and way forward, by the length of the legs. `short` is how far a hand is from where it should be, or infinite without an arm.
+#[derive(Clone, Copy)]
+pub struct Act {
+    pub turn: Real,
+    pub feet: [[Real; 4]; 4],
+    pub many: usize,
+    pub short: Real,
+}
+
+/// Of a gait, in thousandths: the part of a cycle a foot is down, the ground covered, degrees the toes are up as the heel lands and the
+/// heel is up as they leave, the lift; how low the hips are and go up, down and aside; twist, arms, elbow, lean; where in its cycle a
+/// front leg is when the hind leg of its side lands.
+const GAITS: [[i32; 13]; 3] = [
+    [600, 1250, 20000, 48000, 45, 50, 20, 27, 1000, 27000, 24000, 1000, 750],
+    [360, 2400, 6000, 52000, 260, 60, -40, 10, 1500, 38000, 88000, 4000, 500],
+    [1000, 0, 0, 0, 0, 16, 8, 50, 500, 4000, 12000, 0, 0],
+];
+
+/// Bones, by their numbers in this list. Without `ONE` or `RIGHT` a turn is of both sides, where y and z are the other way on the right.
+const BONES: &str = "hips spine chest neck head body tail shoulder_l arm_l forearm_l hand_l fingers_l thigh_l wing_l forewing_l wingtip_l";
+const ONE: u8 = 64;
+const RIGHT: u8 = 128;
+const HIPS: u8 = 64;
+const SPINE: u8 = 65;
+const CHEST: u8 = 66;
+const NECK: u8 = 67;
+const HEAD: u8 = 68;
+const BODY: u8 = 69;
+const TAIL: u8 = 70;
+const SHOULDER: u8 = 7;
+const ARM: u8 = 8;
+const FOREARM: u8 = 9;
+const HAND: u8 = 10;
+const FINGERS: u8 = 11;
+const THIGH: u8 = 12;
+const WING: u8 = 13;
+const FOREWING: u8 = 14;
+const WINGTIP: u8 = 15;
+
+/// Part of a turn: the bone, the axis x, y or z (3: that of its hinge), and tenths of degrees times which number of the motion: 0 is 1, and
+/// 1 is the other way on the right.
+type Bend = (u8, u8, i16, u8);
+
+/// The numbers are lean, twist, sway, lift, how far the arms hang from straight down, and elbow.
+const FOUR: &[Bend] = &[
+    (HIPS, 1, -10, 3), (HIPS, 2, -20, 4), (SPINE, 1, 10, 3), (SPINE, 2, 15, 4), (CHEST, 2, 20, 4), (NECK, 0, -5, 5), (NECK, 2, -10, 4), (TAIL, 2, 60, 3),
+];
+const TWO: &[Bend] = &[
+    (HIPS, 0, 30, 2), (HIPS, 1, -35, 3), (HIPS, 2, -60, 4), (SPINE, 0, 10, 2), (SPINE, 1, 30, 3), (SPINE, 2, 50, 4),
+    (CHEST, 0, 20, 2), (CHEST, 0, 5, 5), (CHEST, 1, 20, 3), (CHEST, 2, 80, 4), (NECK, 0, -30, 2), (NECK, 0, -5, 5), (NECK, 1, -10, 3), (NECK, 2, -40, 4),
+    (HEAD, 0, -20, 2), (HEAD, 2, -40, 4),
+    (ARM, 0, 10, 1), (SHOULDER, 1, 40, 0), (ARM, 1, 10, 6), (FOREARM, 0, 5, 1), (FOREARM, 0, -10, 7), (HAND, 0, -80, 0), (FINGERS, 1, 220, 0),
+];
+/// The numbers are how large the beat is, its cosine, and what follows it by the degrees in `LATE`.
+const FLAP: &[Bend] = &[
+    (WING, 0, 90, 4), (WING, 1, -360, 3), (WING, 1, -60, 0), (WING, 2, 40, 5), (WING, 2, -40, 2),
+    (FOREWING, 0, 40, 6), (FOREWING, 1, 90, 0), (FOREWING, 1, -170, 7), (FOREWING, 2, 50, 2), (FOREWING, 2, -50, 6),
+    (WINGTIP, 0, 70, 10), (WINGTIP, 1, 80, 0), (WINGTIP, 1, -240, 10), (WINGTIP, 2, 110, 2), (WINGTIP, 2, -110, 9),
+    (THIGH, 0, -600, 0), (BODY, 0, 20, 8), (NECK, 0, -15, 8), (TAIL, 0, 70, 11),
+];
+const LATE: [u8; 9] = [0, 10, 20, 25, 30, 40, 50, 100, 15];
+/// Crouch and arms.
+const JUMP: &[Bend] = &[(HIPS, 3, 280, 2), (SPINE, 3, 120, 2), (CHEST, 3, 80, 2), (NECK, 3, -240, 2), (ARM, 3, 10, 3), (FOREARM, 3, 250, 2)];
+const TURN: &[Bend] = &[(CHEST, 2, 100, 2), (HEAD, 2, 220, 2)];
+/// The arm up, and what waves.
+const WAVE: &[Bend] = &[
+    (CHEST, 1, -30, 2), (HEAD, 1, -60, 2), (HEAD, 2, -60, 2), (ARM | RIGHT, 1, -720, 2), (FOREARM | RIGHT, 1, -780, 2), (FOREARM | RIGHT, 1, -200, 3), (HAND | RIGHT, 1, -100, 3),
+];
+/// The turn into the blow, the step, how far the first is back, and its size.
+const BLOW: &[Bend] = &[
+    (HIPS, 0, 50, 3), (HIPS, 2, 140, 2), (SPINE, 0, 60, 3), (SPINE, 2, 90, 2), (CHEST, 0, 50, 3), (CHEST, 0, -30, 2), (CHEST, 2, 200, 2), (HEAD, 0, -100, 3), (HEAD, 2, -340, 2),
+    (SHOULDER | RIGHT, 1, -120, 4), (ARM | ONE, 3, -250, 3), (ARM | ONE, 3, 120, 2), (FOREARM | ONE, 0, 350, 5),
+];
+
+/// Keys in hundredths: the time, the value, and the number of the easing toward it, as `eased` has them.
+type Key = [i16; 3];
+const IN: i16 = 3;
+const OUT: i16 = 4;
+const CROUCH: &[Key] = &[[0, 0, 0], [22, 100, 0], [36, 0, 0], [62, 15, 0], [76, 70, 0], [100, 0, 0]];
+const ARMS: &[Key] = &[[0, 0, 0], [22, -4500, 0], [42, 12500, 0], [64, 6000, 0], [78, -1000, 0], [100, 0, 0]];
+const RISE: &[Key] = &[[0, 0, 0], [22, -30, 0], [34, 4, IN], [50, 40, OUT], [66, 2, IN], [76, -20, OUT], [100, 0, 0]];
+const FEET_UP: &[Key] = &[[34, 0, 0], [50, 46, OUT], [66, 0, IN]];
+const HEELS: &[Key] = &[[24, 0, 0], [35, 5000, 0], [50, 3000, 0], [64, -600, 0], [70, 0, 0]];
+const LOOK: &[Key] = &[[5, 0, 0], [35, 100, 0], [90, 0, 0]];
+const ROUND: &[Key] = &[[8, 0, 0], [85, 100, 0]];
+const HELLO: &[Key] = &[[0, 0, 0], [22, 100, 0], [80, 100, 0], [100, 0, 0]];
+const SWING: &[Key] = &[[0, 0, 0], [28, -100, 0], [36, -110, 0], [52, 100, IN], [64, 115, OUT], [100, 0, 0]];
+const LUNGE: &[Key] = &[[32, 0, 0], [48, 100, 0], [68, 100, 0], [95, 0, 0]];
+const STEP: &[Key] = &[[30, 0, 0], [38, 8, 0], [47, 0, 0], [70, 0, 0], [82, 7, 0], [95, 0, 0]];
+/// Where the hand is in a blow, by the length of the arm; it starts and ends where the pose has it.
+const X: &[Key] = &[[12, -55, 0], [28, -85, 0], [36, -86, 0], [44, -50, IN], [54, 50, 1], [66, 58, OUT], [84, -5, 0]];
+const Y: &[Key] = &[[12, -35, 0], [28, 0, 0], [36, 6, 0], [44, -85, IN], [54, -72, 1], [66, -62, OUT], [84, -62, 0]];
+const Z: &[Key] = &[[12, -10, 0], [28, 40, 0], [36, 45, 0], [44, 15, IN], [54, -38, 1], [66, -50, OUT], [84, -60, 0]];
+/// How the blade is held.
+const TILT: &[Key] = &[[10, 0, 0], [30, 5000, 0], [36, 4000, 0], [52, 10000, IN], [66, 11500, OUT], [100, 0, 0]];
+const ROLL: &[Key] = &[[0, 0, 0], [10, -5000, 0], [40, -5500, 0], [52, -2500, 0], [80, -2500, 0], [100, 0, 0]];
+
+/// The value at `t` of keys with the time, the value and the easing.
+#[inline(never)]
+fn keyed(ks: &[[Real; 3]], t: Real) -> Real {
+    let last = ks.len().minus(1);
+    let mut i = 0;
+    while i.up() < last && ks.at(i.up())[0] <= t {
+        i = i.up();
+    }
+    let ([t0, a, _], [t1, b, how]) = (*ks.at(i), *ks.at(i.up().min(last)));
+    let k = eased(how.to_usize(), (t - t0) / fmax_far(t1 - t0, rl(1e-12)));
+    if k == rl(1.0) { b } else { a + (b - a) * k }
+}
+
+/// The same for a table, `end` its value before and after.
+#[inline(never)]
+fn held(ks: &[Key], t: Real, end: Option<Real>) -> Real {
+    let (mut all, mut n) = ([[rl(0.0); 3]; 9], 0);
+    if let Some(x) = end {
+        all[0] = [rl(0.0), x, rl(0.0)];
+        n = 1;
+    }
+    for [t, x, how] in ks {
+        calm();
+        *all.at_mut(n) = [rl(f64::from(*t)) / 100.0, rl(f64::from(*x)) / 100.0, rl(f64::from(*how))];
+        n = n.up();
+    }
+    if let Some(x) = end {
+        *all.at_mut(n) = [rl(1.0), x, rl(0.0)];
+        n = n.up();
+    }
+    keyed(all.get(..n).unwrap_or(&[]), t)
+}
+
+fn curve(ks: &[Key], t: Real) -> Real {
+    held(ks, t, None)
+}
+
+/// Turns bones as `all` says with the numbers `v`, and shifts the pose by `by`. What a skeleton does not have is left out.
+#[inline(never)]
+fn turn(r: &mut Rig, all: &[Bend], v: &[Real; 12], by: V3) {
+    for side in [ONE, RIGHT] {
+        let sign = if side == ONE { 1.0 } else { -1.0 };
+        let (mut p, mut hinge) = (V3::zero(), rl(0.0));
+        for (i, (bone, axis, much, of)) in all.iter().enumerate() {
+            let mut x = *v.at(usize::from(*of)) * (f64::from(*much) / 10.0);
+            if *axis == 1 || *axis == 2 || *of == 1 { x = x * sign; }
+            match *axis { 0 => p.x = p.x + x, 1 => p.y = p.y + x, 2 => p.z = p.z + x, _ => hinge = hinge + x }
+            if all.get(i.up()).is_some_and(|n| n.0 == *bone) { continue; }
+            // On one side only, or on both.
+            if *bone & (ONE | RIGHT) & !side == 0 {
+                if let Some(k) = r.find(nth(BONES, usize::from(*bone & 63)), side == RIGHT) {
+                    let b = r.get_mut(k);
+                    b.q = b.q.mul(if *axis == 3 { Quat::about(b.hinge(), hinge) } else { Quat::euler(p) });
+                }
+            }
+            (p, hinge) = (V3::zero(), rl(0.0));
+        }
+    }
+    r.shift(by);
+    r.settle(0);
+}
+
+/// Where the joint `name` is, or the origin if there is none.
+#[inline(never)]
+fn joint(r: &Rig, name: &str) -> V3 {
+    r.find(name, false).map_or(V3::zero(), |i| r.posed(i, rl(0.0)))
+}
+
+/// Walks as `GAITS` has it: the place of a foot at `n`.
+#[inline(never)]
+fn foot(g: &[Real; 13], n: Real) -> [Real; 4] {
+    let (down, zero) = (g[0], rl(0.0));
+    let u = n - n.floor();
+    let q = fmax(u - down, zero) / fmax(1.0 - down, rl(1e-9));
+    let tip = keyed(&[[zero, -g[2], zero], [rl(0.1), zero, zero], [down * 0.55, zero, zero], [down, g[3], zero], [down * 0.05 + 0.95, -g[2], zero]], u);
+    [g[4] * deg(q * 180.0).sin(), tip, zero, g[1] * (down / 2.0 - u + eased(0, q))]
+}
+
+#[inline(never)]
+fn gait(r: &mut Rig, kind: usize, n: Real, s: Real, size: Real) -> Act {
+    let mut g = [rl(0.0); 13];
+    for (x, k) in g.iter_mut().zip(GAITS.at(kind).iter()) {
+        calm();
+        *x = rl(f64::from(*k)) / 1000.0;
+    }
+    let half = deg(rl(180.0));
+    let w = half * 2.0 * n;
+    let (v, k) = (w - half * g[0], s * g[8]);
+    let (c, m, b) = (k * w.cos(), k * v.cos(), s * (v * 2.0).cos());
+    let (p, q) = (joint(r, "arm_l"), joint(r, "forearm_l"));
+    let hang = (q.x - p.x).atan2(p.z - q.z) * 180.0 / PI - 13.0;
+    let four = joint(r, "hand_l").z < size;
+    let zero = rl(0.0);
+    turn(r, if four { FOUR } else { TWO }, &[rl(1.0), s * g[9] * w.cos(), g[11], m, c, b, hang, g[10], zero, zero, zero, zero], v3(m * g[7] * size, zero, (b * g[6] - g[5]) * size));
+    Act { turn: zero, feet: [foot(&g, n), foot(&g, n + 0.5), foot(&g, n - g[12]), foot(&g, n + 0.5 - g[12])], many: if four { 4 } else { 2 }, short: zero }
+}
+
+/// Puts the skeleton `r` in the pose that motion `kind` of `anim::NAMES` has after `n` cycles: `s` is how large it is, `size` the length
+/// of the legs or the wingspan.
+#[inline(never)]
+pub fn act(r: &mut Rig, kind: usize, n: Real, s: Real, size: Real) -> Act {
+    let zero = rl(0.0);
+    if kind < 3 {
+        return gait(r, kind, n, s, size);
+    }
+    let mut v = [zero; 12];
+    v[0] = rl(1.0);
+    if kind < 5 {
+        let k = if kind == 3 { s } else { s * 0.08 };
+        (v[2], v[3]) = (k, k * deg(n * 360.0).cos());
+        let mut lift = zero;
+        for (i, late) in LATE.iter().enumerate() {
+            lift = k * deg(n * 360.0 - f64::from(*late)).sin();
+            if i < 8 { *v.at_mut(i.plus(4)) = lift; }
+        }
+        turn(r, FLAP, &v, v3(zero, zero, lift * -0.016 * size));
+        return Act { turn: zero, feet: [[zero; 4]; 4], many: 0, short: zero };
+    }
+    let arm = joint(r, "arm_r");
+    let elbow = joint(r, "forearm_r");
+    let long = elbow.sub(arm).len() + elbow.sub(joint(r, "hand_r")).len();
+    let mut a = gait(r, 2, zero, rl(1.0), size);
+    a.feet = [[zero; 4]; 4];
+    a.many = 2;
+    if kind == 5 {
+        v[2] = s * curve(CROUCH, n);
+        v[3] = s * curve(ARMS, n);
+        turn(r, JUMP, &v, v3(zero, size * 0.12 * v[2], s * size * curve(RISE, n)));
+        a.feet = [[s * curve(FEET_UP, n), s * curve(HEELS, n), zero, zero]; 4];
+    } else if kind == 6 {
+        v[2] = s * curve(LOOK, n);
+        turn(r, TURN, &v, v3(zero, zero, size * -0.03 * v[2]));
+        a.turn = s * 90.0 * curve(ROUND, n);
+        for (f, t) in a.feet.iter_mut().zip([0.1, 0.45]) {
+            let t = rl(t);
+            f[0] = keyed(&[[t, zero, zero], [t + 0.2, rl(0.09), zero], [t + 0.4, zero, zero]], n);
+            f[2] = s * 90.0 * keyed(&[[t, zero, zero], [t + 0.4, rl(1.0), zero]], n);
+        }
+    } else if kind == 7 {
+        v[2] = s * curve(HELLO, n);
+        v[3] = v[2] * deg(n * 1080.0).sin();
+        turn(r, WAVE, &v, V3::zero());
+    } else {
+        let (w, g) = (s * curve(SWING, n), s * curve(LUNGE, n));
+        (v[2], v[3], v[4], v[5]) = (w, g, fmax(-w, zero), w.abs());
+        turn(r, BLOW, &v, v3(zero, size * -0.17 * g, size * -0.05 * fmax(g, w * -0.5)));
+        a.feet[0] = [curve(STEP, n), zero, zero, g * 0.42];
+        a.feet[1][1] = g * 24.0;
+        // The hand goes its own way.
+        if long != zero {
+            let from = joint(r, "arm_r");
+            let z = fmax(long, rl(1e-9));
+            let d = joint(r, "hand_r").sub(from);
+            let way = |ks: &[Key], x: Real| {
+                let x = x / z;
+                z * (x + (held(ks, n, Some(x)) - x) * s)
+            };
+            let to = from.add(v3(way(X, d.x), way(Y, d.y), way(Z, d.z)));
+            a.short = rl(f64::INFINITY);
+            if let Some(i) = r.find("hand_r", false) {
+                a.short = r.reach(i, [to, vf(-0.6, 0.5, -0.7), V3::splat(rl(f64::INFINITY))]).unwrap_or(a.short);
+                r.settle(0);
+                let b = r.get_mut(i);
+                b.q = b.q.mul(Quat::euler(v3(s * curve(TILT, n), zero, s * curve(ROLL, n))));
+                r.settle(0);
+            }
+        }
+    }
+    a
+}
+
+/// The skeletons that come with Bob: the names of the bones, then of each the parent by its place in the list (below 0: none), its head and its
+/// tail, in thousandths. They face -y, at a size of 1: of a biped its height, of a bird its wingspan, of a quadruped the height of its
+/// shoulders. An `_l` stands for both sides.
+pub const STOCK: [(&str, &[[i16; 7]]); 3] = [
+    ("hips spine chest neck head shoulder_l arm_l forearm_l hand_l fingers_l thigh_l shin_l foot_l toes_l", &[
+        [-1, 0, 0, 500, 0, 0, 575], [0, AT_UP, 0, 0, 0, 0, 670], [1, AT_UP, 0, 0, 0, 0, 800], [2, 0, 12, 815, 0, 0, 872],
+        [3, AT_UP, 0, 0, 0, -12, 1000], [2, 20, 0, 805, 105, 0, 818], [5, AT_UP, 0, 0, 225, 4, 676], [6, AT_UP, 0, 0, 313, -10, 559],
+        [7, AT_UP, 0, 0, 340, -18, 514], [8, AT_UP, 0, 0, 366, -24, 468], [0, 50, 0, 525, 52, -4, 285], [10, AT_UP, 0, 0, 54, 6, 45],
+        [11, AT_UP, 0, 0, 56, -75, 14], [12, AT_UP, 0, 0, 57, -110, 12],
+    ]),
+    ("body neck head tail wing_l forewing_l wingtip_l thigh_l shin_l foot_l", &[
+        [-1, 0, 80, 0, 0, -80, 10], [0, AT_UP, 0, 0, 0, -130, 35], [1, AT_UP, 0, 0, 0, -200, 40], [0, 0, 80, 0, 0, 240, 0],
+        [0, 30, -50, 20, 160, -70, 22], [4, AT_UP, 0, 0, 320, -50, 22], [5, AT_UP, 0, 0, 500, 10, 20], [0, 25, 30, -20, 28, 20, -65],
+        [7, AT_UP, 0, 0, 28, 45, -105], [8, AT_UP, 0, 0, 28, 0, -125],
+    ]),
+    ("hips spine chest neck head tail tail2 arm_l forearm_l hand_l thigh_l shin_l foot_l", &[
+        [-1, 0, 460, 820, 0, 260, 840], [0, AT_UP, 0, 0, 0, -100, 820], [1, AT_UP, 0, 0, 0, -440, 840], [2, AT_UP, 0, 0, 0, -680, 1100],
+        [3, AT_UP, 0, 0, 0, -980, 1040], [0, 0, 470, 840, 0, 680, 760], [5, AT_UP, 0, 0, 0, 820, 560], [2, 100, -420, 680, 100, -340, 460],
+        [7, AT_UP, 0, 0, 100, -370, 200], [8, AT_UP, 0, 0, 100, -380, 50], [0, 100, 400, 740, 100, 300, 460], [10, AT_UP, 0, 0, 100, 480, 240],
+        [11, AT_UP, 0, 0, 100, 450, 50],
+    ]),
+];
+/// For the first number of a head: where the parent ends.
+pub const AT_UP: i16 = i16::MIN;
