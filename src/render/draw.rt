@@ -1120,7 +1120,7 @@ impl<'a> Stage<'a> {
         }
         let (p, q) = (self.c.bvh.attrs.at(a as usize - 1), self.c.bvh.attrs.at(b as usize - 1));
         // Of windows each point is looked at.
-        p.mat == q.mat && p.n0.dot(q.n0) > rl(0.96) && self.c.mats.at(p.mat as usize).sk != SH_WINDOWS
+        p.mat == q.mat && large(&p.n0).dot(large(&q.n0)) > rl(0.96) && self.c.mats.at(p.mat as usize).sk != SH_WINDOWS
     }
 
     /// The way to the point (x, y) of the picture v, how far off what is there is, and that, if it is of `id`. For

@@ -46,12 +46,26 @@ pub struct Section {
 
 pub type Hair = Vec<Section>;
 
+/// A direction or a colour as it is kept, in half the room.
+type Small = [f32; 3];
+
+#[inline(never)]
+fn small(v: V3) -> Small {
+    [v.x.to_f32(), v.y.to_f32(), v.z.to_f32()]
+}
+
+#[inline(always)]
+fn large(v: &Small) -> V3 {
+    let [x, y, z] = v.map(|x| rl(f64::from(x)));
+    v3(x, y, z)
+}
+
 /// Shading attributes, kept apart from Tri so traversal touches less memory.
 #[derive(Clone, Copy)]
 struct TriAttr {
-    n0: V3,
-    n1: V3,
-    n2: V3,
+    n0: Small,
+    n1: Small,
+    n2: Small,
     mat: u32,
     edge: u32, // rounded-edge record (Ctx::edges), u32::MAX = none
 }
@@ -572,6 +586,10 @@ impl Bvh {
         let mut mid = tris.first().map_or(V3::zero(), |t| t.p0);
         let (tris, attrs) = (tris.split_at_mut(from).1, attrs.split_at_mut(from).1);
         let n = tris.len();
+        if n > 10000 {
+            // The heap gives back what freed lists still hold when it is refused memory, and so much it always is.
+            let _ = Vec::<u8>::new().try_reserve_exact(1 << 47);
+        }
         let mut boxes: Vec<Bin> = Vec::with_capacity(n);
         let (mut all, mut mids) = (none(), none());
         for (i, t) in tris.iter().enumerate() {
@@ -2484,7 +2502,7 @@ impl<'a> Ctx<'a> {
         if strand {
             // The way of the strand is the normal ng, and n faces the ray.
             let (t, at) = (c.hair.tris.at(h.tri), c.hair.attrs.at(h.tri));
-            let ng = at.n0.lerp(at.n1, h.u).norm();
+            let ng = large(&at.n0).lerp(large(&at.n1), h.u).norm();
             return Surf { p: t.p0.add(t.e1.mul(h.u)), n: ng.mul(ng.dot(*d)).sub(*d).norm_in(), ng, front: false, mat: at.mat as usize, on: (h.tri.plus(STRAND), h.u, h.v) };
         }
         let t = &(*c.bvh.tris.at(h.tri));
@@ -2494,7 +2512,7 @@ impl<'a> Ctx<'a> {
         let side = t.e1.cross(t.e2);
         let a2 = side.len();
         let ng = if a2 > rl(1e-300) { side.mul(1.0 / a2) } else { vf(0.0, 0.0, 1.0) };
-        let mut n = at.n0.mul(w).add(at.n1.mul(h.u)).add(at.n2.mul(h.v)).norm_in();
+        let mut n = large(&at.n0).mul(w).add(large(&at.n1).mul(h.u)).add(large(&at.n2).mul(h.v)).norm_in();
         if at.edge != u32::MAX {
             // Rounded edges: within `round` of a hard edge the normal turns toward the
             // neighbouring face's, reaching the mean of the two on the edge itself.
@@ -2548,10 +2566,10 @@ impl<'a> Ctx<'a> {
     #[inline(never)]
     fn hair(&self, s: &Surf) -> Mat {
         let flying = s.on.0 == AIR;
-        let at = if flying { &TriAttr { n0: V3::zero(), n1: V3::zero(), n2: V3::zero(), mat: 0, edge: 0 } } else { self.hair.attrs.at(s.on.0.minus(STRAND)) };
+        let at = if flying { &TriAttr { n0: [0.0; 3], n1: [0.0; 3], n2: [0.0; 3], mat: 0, edge: 0 } } else { self.hair.attrs.at(s.on.0.minus(STRAND)) };
         Mat {
             // Lamps and the sun glint on a flake's many faces.
-            base: if flying { V3::splat(rl(if self.env.img.is_none() { 2.5 } else { 1.0 })) } else { bright(at.n2.lerp(unpack(at.edge), s.on.1)) },
+            base: if flying { V3::splat(rl(if self.env.img.is_none() { 2.5 } else { 1.0 })) } else { bright(large(&at.n2).lerp(unpack(at.edge), s.on.1)) },
             metallic: rl(0.0),
             rough: if flying { s.on.1 } else { self.mats.at(s.mat).roughness },
             transmission: rl(0.0),
@@ -3978,7 +3996,7 @@ fn add_tris(sh: &Shaded, mi: u32, eb: u32, tris: &mut Vec<Tri>, attrs: &mut Vec<
         *lo = lo.min(p0).min(p1).min(p2);
         *hi = hi.max(p0).max(p1).max(p2);
         tris.put(Tri { p0, e1: p1.sub(p0), e2: p2.sub(p0) });
-        attrs.put(TriAttr { n0: (*sh.nrm.at(a)), n1: (*sh.nrm.at(b)), n2: (*sh.nrm.at(cc)), mat: mi, edge: if eb == u32::MAX { eb } else { eb.plus((k / 3).u32_in()) } });
+        attrs.put(TriAttr { n0: small(*sh.nrm.at(a)), n1: small(*sh.nrm.at(b)), n2: small(*sh.nrm.at(cc)), mat: mi, edge: if eb == u32::MAX { eb } else { eb.plus((k / 3).u32_in()) } });
         k = k.plus(3);
     }
 }
@@ -4426,7 +4444,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass
                 let last = dice(&mut s);
                 let root = on(&now, u, v);
                 let far = if cam.ortho { cam.ortho_h / cam.tan_half } else { root.sub(cam.pos).len() };
-                let up = on(&[at.n0, at.n1, at.n2], u, v).norm();
+                let up = on(&[&at.n0, &at.n1, &at.n2].map(large), u, v).norm();
                 // Fewer do on the far side, which only shadows and mirrors show.
                 let pixel = c.pix * far * clamp(5.0 * up.dot(root.sub(cam.pos)) / far, rl(1.0), rl(4.0));
                 let some = fmin(if file { much / density } else { thick / (0.5 * pixel) }, rl(1.0));
@@ -4502,7 +4520,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass
                         out.put(Section { p: p0.add(e), low: up.mul_far(r * -0.5), side: thin(end).cross_far(&up).mul_far(r), dark: thin(mad(base, tip, (x + y) * 0.5)), near, strand: count, root: j == 0 });
                     } else {
                         tris.put(Tri { p0, e1: e, e2: v3(at_x(x), at_x(y) - at_x(x), rl(0.0)) });
-                        attrs.put(TriAttr { n0: thin(way), n1: thin(end), n2: thin(mad(base, tip, x)), mat: at.mat, edge: pack(mad(base, tip, y)) });
+                        attrs.put(TriAttr { n0: small(thin(way)), n1: small(thin(end)), n2: small(thin(mad(base, tip, x))), mat: at.mat, edge: pack(mad(base, tip, y)) });
                     }
                     j = j.plus(1);
                     (p0, way, x) = (p0.add(e), end, y);
