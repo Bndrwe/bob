@@ -321,7 +321,6 @@ fn add(a: &mut Four, b: &Four, k: Small) {
 #[inline(never)]
 pub fn then(m: &Four, to: &mut Four) {
     for c in rows(to) {
-        calm();
         turn(m, c);
     }
 }

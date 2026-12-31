@@ -38,7 +38,7 @@ impl Img {
     }
 
     /// The same for one that is there.
-    #[inline(always)]
+    #[inline(never)]
     pub fn at_in(&self, i: usize) -> V3 {
         let px = |i: usize| self.px.at(i).map(|x| rl(f64::from(x)));
         let Some(c) = self.raw.get(i) else {
@@ -311,7 +311,6 @@ impl Material {
         self.more.as_ref().map_or("", |m| &m.tags)
     }
 
-    #[inline(never)]
     pub fn set_tags(&mut self, t: String) {
         if let Some(m) = self.own() {
             renew(&mut m.tags, t);
@@ -1774,7 +1773,7 @@ fn terrain_h(x: Real, y: Real, z: Real, oct: usize, ridged: Real) -> Real {
         let r = 1.0 - (2.0 * n - 1.0).abs();
         let r = r * r * w;
         w = clamp(r * 2.0, rl(0.0), rl(1.0));
-        g = g.add(dn.mul(a));
+        g = g.add_far(&dn.mul_far(a));
         s += a * (ridged * r + (1.0 - ridged) * (2.0 * n - 1.0) / (1.0 + g.x * g.x + g.y * g.y));
         let qx = px * 1.6 - py * 1.2 + 3.1;
         py = px * 1.2 + py * 1.6 + 7.7;
@@ -2655,6 +2654,7 @@ impl PGrid {
     fn near(&self, k: (i64, i64, i64), p: V3, eps: Real, pts: &Vec<V3>, mut found: u32) -> u32 {
         let mut c = self.first(k);
         while c != u32::MAX {
+            calm();
             let (id, more) = self.next(c);
             c = more;
             let q = (*pts.at(id as usize));
@@ -2687,7 +2687,7 @@ impl PGrid {
         self.insert_at(self.key(p), id);
     }
     /// `insert` for a point whose key is k.
-    #[inline(always)]
+    #[inline(never)]
     fn insert_at(&mut self, k: (i64, i64, i64), id: u32) {
         let at = self.hash(k);
         let e = self.pts.len().u32_in();

@@ -783,7 +783,6 @@ pub fn tris_in(m: &Mesh, lo: V3, hi: V3, pad: Real) -> Vec<(V3, V3, V3)> {
 }
 
 /// Those of a tri_mesh's triangles whose boxes are within `pad` of the box lo..hi.
-#[inline(never)]
 pub fn tris_near((vs, ts): &(Vec<V3>, Vec<[u32; 3]>), lo: V3, hi: V3, pad: Real) -> Vec<(V3, V3, V3)> {
     let all = pad >= rl(1e300);
     let mut out = Vec::new();
@@ -805,6 +804,7 @@ pub fn pierced(m: &Mesh) -> bool {
     let mut near = Vec::new();
     let mut hit = false;
     for (a, b, c) in &tris {
+        calm();
         if hit { break; }
         let ends = [*a, *b, *c, *a];
         let mut e = 0;
@@ -1269,6 +1269,7 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
     // none but the last.
     let mut grown: Vec<(V3, V3)> = Vec::new();
     for t in tools {
+        calm();
         let (l, h) = t.bbox();
         grown.put((l.sub(V3::splat(pad)), h.add(V3::splat(pad))));
     }
@@ -1276,6 +1277,7 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
     for p in &a.verts {
         let mut c = u64::MAX;
         for (l, h) in &grown {
+            calm();
             c = c << 8 | (p.x < l.x) as u64 | ((p.y < l.y) as u64) << 1 | ((p.y > h.y) as u64) << 2 | ((p.z < l.z) as u64) << 3 | ((p.z > h.z) as u64) << 4 | ((p.x > h.x) as u64) << 5;
         }
         code.put(c);
@@ -1744,6 +1746,7 @@ fn merge_fragments(ps: Vec<Poly>, originals: &mut Vec<(Poly, usize)>, general: b
         }
         pour(std::mem::take(g), &mut out);
     }
+    free!(groups);
     out
 }
 
@@ -2026,6 +2029,7 @@ fn pt_in_loop(p: (Real, Real), l: &Vec<(Real, Real)>) -> bool {
     let mut c = false;
     let mut i = 0;
     while i < k {
+        calm();
         let a = l[i];
         let b = l[(i + 1) % k];
         if (a.1 > p.1) != (b.1 > p.1) {
@@ -2250,6 +2254,7 @@ pub fn triangulate_loops(mut loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<V
         let flat = flat(l, n);
         let mut bx = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
         for q in &flat {
+            calm();
             let r = v3(q.0, q.1, rl(0.0));
             bx = (bx.0.min(r), bx.1.max(r));
         }
@@ -3357,6 +3362,7 @@ impl RayGrid {
         let end = (*self.start.at(cell.plus(1)));
         let one = crate::math::count(1);
         while k < end {
+            calm();
             let ti = (*self.idx.at(k)) as usize;
             k = k.wrapping_add(one);
             let (a, b, c) = (*self.tris.at(ti));

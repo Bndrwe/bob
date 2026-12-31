@@ -362,7 +362,7 @@ impl Parser {
     }
     #[inline(never)]
     fn peek(&self) -> &Tok {
-        &(*self.toks.at(self.pos)).t
+        &(*self.toks.far(self.pos)).t
     }
     fn peek_at(&self, k: usize) -> &Tok {
         let i = if self.pos.plus(k) < self.toks.len() { self.pos.plus(k) } else { self.toks.len().minus(1) };
@@ -1231,6 +1231,7 @@ impl Scene {
         }
     }
 
+    #[inline(never)]
     pub fn del_part(&mut self, name: &str) {
         if let Some(i) = self.place(name) {
             discard(cut_out(&mut self.parts, i));
@@ -2430,6 +2431,7 @@ impl Interp {
     fn lookup(&self, name: &str) -> Option<Value> {
         let mut i = self.vars.len();
         while i > 0 {
+            calm();
             i -= 1;
             if same(&(*self.vars.at(i)).0, name) {
                 return Some((*self.vars.at(i)).1.clone());
@@ -4105,7 +4107,6 @@ impl Interp {
     }
 
     /// All versions of the part that `call` makes as `s`, mixed in `out`.
-    #[inline(never)]
     fn versions(&mut self, a: &Args, call: &mut Expr, out: &mut BoxMesh, s: &mut Shapes, told: &mut String) -> Result<(), Fail> {
         let rest = self.version(call, usize::MAX)?;
         // Triangles, as how a face is cut into them may differ from shape to shape.

@@ -381,8 +381,10 @@ const EXTENSIONS: Packed = m!("KHR_materials_emissive_strength KHR_materials_tra
 pub fn stl(parts: &Vec<&Mesh>) -> Vec<u8> {
     let mut tris: Vec<(V3, V3, V3)> = Vec::new();
     for m in parts {
+        calm();
         let (mut vs, ts) = m.stl_mesh();
         for t in ts {
+            calm();
             let [a, b, c] = tri_points(&vs, &t);
             tris.put((a, b, c));
         }
@@ -392,16 +394,19 @@ pub fn stl(parts: &Vec<&Mesh>) -> Vec<u8> {
     let header = b"bob binary stl";
     let mut i = 0;
     while i < 80 {
+        calm();
         b.put(if i < header.len() { header[i] } else { 0 });
         i += 1;
     }
     push_u32(&mut b, tris.len().u32());
     for (a, bb, c) in tris {
+        calm();
         let n = bb.sub(a).cross(c.sub(a)).norm();
         push_f32(&mut b, n.x);
         push_f32(&mut b, n.y);
         push_f32(&mut b, n.z);
         for p in [a, bb, c] {
+            calm();
             push_f32(&mut b, p.x);
             push_f32(&mut b, p.y);
             push_f32(&mut b, p.z);
@@ -473,7 +478,6 @@ pub fn unit_mm(unit: &str) -> Real {
 }
 
 /// A linear colour channel as two sRGB hex digits.
-#[inline(never)]
 pub fn put_channel(s: &mut String, x: Real) {
     put_hex(s, (clamp_far(crate::render::srgb(x), rl(0.0), rl(1.0)) * 255.0).round().to_usize());
 }
@@ -1912,19 +1916,23 @@ pub fn y4m(w: usize, h: usize, fps: usize, px: &Vec<u8>, head: bool) -> Vec<u8> 
     }
     add(&mut out, b"FRAME\n");
     for c in YUV {
+        calm();
         let s = c[0].min(1).plus(1);
         let mut y = 0;
         while y < h {
             calm();
             let mut x = 0;
             while x < w {
+                calm();
                 // The block's red, green and blue, summed.
                 let mut t = [0usize; 3];
                 let mut d = 0;
                 while d < s.times(s) {
+                    calm();
                     let i = (y.plus(d >> 1).min(h.minus(1)).times(w).plus(x.plus(d & 1).min(w.minus(1)))).times(3);
                     let mut j = 0;
                     while j < 3 {
+                        calm();
                         t[j] = t[j].plus((*px.at(i.plus(j))) as usize);
                         j = j.up();
                     }

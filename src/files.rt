@@ -111,6 +111,7 @@ impl<'a> Piece for Step<'a> {
     fn put_to(self, out: &mut String) {
         put!(*out, '\'');
         for c in self.0.chars() {
+            calm();
             if c >= ' ' && c < '\u{7f}' {
                 put!(*out, if c == '\'' { t!("'") } else if c == '\\' { t!("\\") } else { t!("") }, c);
             } else {
@@ -373,7 +374,7 @@ fn srgb3(c: V3) -> V3 {
 
 #[inline(never)]
 fn srgb4(x: Real) -> Real {
-    (clamp(crate::render::srgb(x), rl(0.0), rl(1.0)) * 1e4).round() / 1e4
+    (clamp_far(crate::render::srgb(x), rl(0.0), rl(1.0)) * 1e4).round() / 1e4
 }
 
 // ------------------------------------------------------------------ flat faces
@@ -709,6 +710,7 @@ impl<'a> Fill<'a> {
         if let Some(w) = self.wall(s) {
             let (at, r) = (w.at, w.r);
             for w in &mut self.walls {
+                calm();
                 if w.r != r && w.at.to(at) == rl(0.0) {
                     w.r = rl(0.0);
                 }

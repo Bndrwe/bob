@@ -145,7 +145,6 @@ fn sum(knots: &Vec<Four>, t: &[u32], k: usize, by: &Lane) -> Lane {
 #[inline(never)]
 fn give(knots: &mut Vec<Four>, t: &[u32], k: usize, d: &Lane, by: &Lane) {
     for i in 0..t.len() {
-        calm();
         let knot = knots.at_mut(*t.at(i) as usize);
         let light = parts(knot[0])[3];
         knot[k % 4] = mad(knot[k % 4], *d, parts(*by)[i % 4] * if light > O { light } else { I });
