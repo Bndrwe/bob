@@ -245,7 +245,7 @@ impl Clay {
             let mut r = rl(0.0);
             for k in from..to {
                 calm();
-                r = fmax(r, self.spot(k).1);
+                r = fmax_far(r, self.spot(k).1);
             }
             self.rims.put((lo, hi, r));
         }

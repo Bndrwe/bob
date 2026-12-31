@@ -556,7 +556,7 @@ impl Mesh {
     /// edges up to 35 degrees, so round shapes look round and corners stay sharp.
     #[inline(never)]
     pub fn crease(&self) -> Real {
-        if self.smooth == rl(0.0) { rl(35.0) } else { fmax(self.smooth, rl(0.0)) }
+        if self.smooth == rl(0.0) { rl(35.0) } else { fmax_far(self.smooth, rl(0.0)) }
     }
 
     /// Takes the material and smoothing of `m`.

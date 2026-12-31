@@ -1504,7 +1504,7 @@ impl<'a> Stage<'a> {
         let mut near = rl(1e30);
         for i in 0..v.w.wrapping_mul(v.h) / 256 {
             let (x, y) = ((i % n).wrapping_mul(16).wrapping_add(8), (i / n).wrapping_mul(16).wrapping_add(8));
-            near = fmin(near, self.note(&v, x, y, self.id(front, x, y, 0), &mut seen));
+            near = fmin_far(near, self.note(&v, x, y, self.id(front, x, y, 0), &mut seen));
         }
         // What stands about a place before the camera, as far on as nothing is in the way, on the sides of a box
         // around it.

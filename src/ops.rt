@@ -2063,7 +2063,7 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
         let_go(split);
         return out;
     }
-    let tol = 1e-6 * fmax(hi.to(lo), rl(1.0));
+    let tol = 1e-6 * fmax_far(hi.to(lo), rl(1.0));
     let mut inner = offset_raw(m, t, hi.z, if open_top { tol } else { rl(-1.0) }, rl(1e-9));
     // The boolean can still close such a surface, with folds of zero
     // thickness that break the next boolean, so look at the faces themselves.
@@ -2080,7 +2080,7 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
             let z = (*m.verts.at(i)).z;
             // The faces that open can slope by 0.0448, see offset_raw.
             if hi.z - z < 0.045 * hi.to(lo) {
-                below = fmin(below, z - tol);
+                below = fmin_far(below, z - tol);
             }
             // Top vertices off a flat top face (a peak) still go straight up, out through
             // the faces beside them.
@@ -2093,7 +2093,7 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
     }
     // Corners whose fillet radius shrank to zero collapse into one point.
     let (ilo, ihi) = inner.bbox();
-    weld(&mut inner, 1e-6 * fmax(rl(1.0), ihi.to(ilo)));
+    weld(&mut inner, 1e-6 * fmax_far(rl(1.0), ihi.to(ilo)));
     // Walls that meet in a notch can pass through one another without a face turning over. The
     // boolean takes the inside of such a surface for outside, or not, by how the part is turned.
     if pierced(&inner) {
@@ -2465,12 +2465,12 @@ pub fn deform(m: &Mesh, md: usize, ax: usize, ang: Real, k: Real, steps: usize, 
                 p.add(da.mul(q * s - x)).add(db.mul(q - q * k))
             }
         } else if md < 3 {
-            let (turn, sc) = if md == 1 { (g * (u - rl(0.5)), rl(1.0)) } else { (rl(0.0), fmax(rl(1.0) + clamp(k, rl(-0.95), rl(4.0)) * u, rl(0.05))) };
+            let (turn, sc) = if md == 1 { (g * (u - rl(0.5)), rl(1.0)) } else { (rl(0.0), fmax(rl(1.0) + clamp_far(k, rl(-0.95), rl(4.0)) * u, rl(0.05))) };
             let (s, cs) = (turn.sin(), turn.cos());
             let (x, y) = (r.dot(di), r.dot(dj));
             p.add(di.mul((x * cs - y * s) * sc - x)).add(dj.mul((x * s + y * cs) * sc - y))
         } else {
-            let h = |a: usize| clamp(r.axis(a) / fmax(sz.axis(a), rl(1e-6)) + rl(0.5), rl(0.0), rl(1.0));
+            let h = |a: usize| clamp_far(r.axis(a) / fmax(sz.axis(a), rl(1e-6)) + rl(0.5), rl(0.0), rl(1.0));
             let (h0, h1) = (h(0), h(1));
             let e = |a: usize| c8.at(a).lerp_far(c8.at(a.up()), h0).lerp_far(&c8.at(a.plus(2)).lerp_far(c8.at(a.plus(3)), h0), h1);
             e(0).lerp_far(&e(4), h(2))

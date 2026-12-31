@@ -1112,7 +1112,7 @@ impl Clip {
     /// How many frames it has.
     #[inline(never)]
     pub fn frames(&self, fps: Real) -> Real {
-        fmax((self.secs * fps).round(), rl(1.0))
+        fmax_far((self.secs * fps).round(), rl(1.0))
     }
 }
 
@@ -6242,7 +6242,7 @@ fn follow(a: &Args) -> Result<Value, Fail> {
     let i = matches!(v, Value::Mesh(_) | Value::Rig(_)) as usize;
     let p = path_arg(a, i)?;
     let u = a.req(i.plus(1), w!("u"));
-    let u = if p.closed { u } else { clamp(u, rl(0.0), rl(1.0)) };
+    let u = if p.closed { u } else { clamp_far(u, rl(0.0), rl(1.0)) };
     let f = p.place(p.len * u, a.num(99, w!("bank"), rl(0.0)), false);
     match &mut v {
         Value::Rig(r) => anim::moved(r, f),
@@ -6254,7 +6254,7 @@ fn follow(a: &Args) -> Result<Value, Fail> {
         }
         _ => {
             let (x, y, z) = (f.0.turn(vf(1.0, 0.0, 0.0)), f.0.turn(vf(0.0, 1.0, 0.0)), f.0.turn(vf(0.0, 0.0, 1.0)));
-            let turn = v3(y.z.atan2(z.z), -clamp(x.z, rl(-1.0), rl(1.0)).asin(), x.y.atan2(x.x)).mul(rl(180.0) / PI);
+            let turn = v3(y.z.atan2(z.z), -clamp_far(x.z, rl(-1.0), rl(1.0)).asin(), x.y.atan2(x.x)).mul(rl(180.0) / PI);
             v = pair(v3val(f.1), v3val(turn));
             if let Value::List(l) = &mut v {
                 l.put(Value::Num(p.len));

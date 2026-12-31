@@ -164,9 +164,9 @@ pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n:
     let mut o = m;
     if n > 0 {
         let long = longest_edge(&t.0, &t.1);
-        let k = (long * n.f64() / fmax(lo.to(hi), rl(1e-300))).ceil();
+        let k = (long * n.f64() / fmax_far(lo.to(hi), rl(1e-300))).ceil();
         let most = (rl(200000.0) / t.1.len().f64()).sqrt();
-        o = deform_grid(&o, &t.0, &t.1, clamp(k, rl(1.0), most.max(rl(1.0))).to_usize(), lo.to(hi) * 1e-9);
+        o = deform_grid(&o, &t.0, &t.1, clamp_far(k, rl(1.0), most.max(rl(1.0))).to_usize(), lo.to(hi) * 1e-9);
     }
     free!(t);
     let mut normals = normals(&o);

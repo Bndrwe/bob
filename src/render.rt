@@ -1024,10 +1024,10 @@ fn voronoi(p: V3) -> Real {
             cy.f64_in() + hash3(cy, cz, cx.plus(7)),
             cz.f64_in() + hash3(cz, cx, cy.plus(13)),
         );
-        best = fmin(best, fp.sub(p).len2());
+        best = fmin_far(best, fp.sub(p).len2());
         i = i.plus(1);
     }
-    fmin(best.sqrt(), rl(1.0))
+    fmin_far(best.sqrt(), rl(1.0))
 }
 
 /// Mortar lines of the brick pattern, in pattern space.
@@ -2458,7 +2458,7 @@ impl<'a> Ctx<'a> {
     #[inline(never)]
     fn there(&self, mat: usize, on: (usize, Real, Real)) -> Real {
         let m = self.mats.at(mat);
-        let mut a = clamp(m.alpha, rl(0.0), rl(1.0));
+        let mut a = clamp_far(m.alpha, rl(0.0), rl(1.0));
         if m.cut > rl(0.0) && on.0 < STRAND {
             let uv = self.uv(mat, on, rl(0.0));
             let [p, e1, e2] = if uv[0].z > rl(0.0) { [uv[0], uv[1], uv[2]] } else { self.rest(m, on) };
@@ -3894,7 +3894,7 @@ fn aces(x: Real) -> Real {
 /// in an inset gamut so bright saturated light rolls off to white instead of clipping hue.
 #[inline(never)]
 fn agx_curve(x: Real) -> Real {
-    let v = clamp((fmax(x, rl(1e-10)).ln() * 1.442695 + 12.47393) / 16.5, rl(0.0), rl(1.0));
+    let v = clamp_far((fmax_far(x, rl(1e-10)).ln() * 1.442695 + 12.47393) / 16.5, rl(0.0), rl(1.0));
     let v2 = v * v;
     let v4 = v2 * v2;
     15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232

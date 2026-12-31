@@ -1450,7 +1450,7 @@ fn skeletons(skins: &Vec<&Take>, movers: &Vec<Mover>, spans: &mut Vec<Clip>, fps
                     q.put(x);
                     still = still && x == *t.much.at(i);
                     if span.loops && f.up() == span.n {
-                        span.open = fmax(span.open, (x - *q.at(i)).abs());
+                        span.open = fmax_far(span.open, (x - *q.at(i)).abs());
                     }
                 }
             }
