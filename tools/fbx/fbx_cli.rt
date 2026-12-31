@@ -268,7 +268,7 @@ fn fbx_file(it: &mut Interp, chosen: &Vec<usize>, roots: &Vec<Vec<crate::fbx_sha
         }
     }
     let images = fbx_images(&it.scene, chosen)?;
-    let data = crate::fbx::write(&picked(&it.scene, chosen), &it.scene, &takes, &mut spans, &rec, fps, &images)?;
+    let data = crate::fbx::write(&picked(&it.scene, chosen, false), &it.scene, &takes, &mut spans, &rec, fps, &images)?;
     for c in &spans {
         // A GLB of the same run tells of them itself.
         if !c.name.is_empty() && !o.outs.iter().any(|p| kind(p, "glb") == 0) {
