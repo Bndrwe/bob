@@ -84,7 +84,7 @@ def main():
                 least = OFTEN * sum(counts.values())
                 often.update(at for at, n in counts.items() if n > least)
     places = sorted(often)
-    lines = []
+    found, lines = {}, []
     table = subprocess.run(["nm", "-S", "--defined-only", whole], capture_output=True, text=True, check=True).stdout
     for start, size, _, name in sorted(set(re.findall(r"^(\w+) (\w+) ([tT]) (.*)$", table, re.M))):
         start, size = int(start, 16), int(size, 16)
@@ -95,11 +95,16 @@ def main():
                 ranges[-1][1] = at + 1
             else:
                 ranges.append([at, at + 1])
-        if ranges:
+        found[name] = size, ranges
+    # What is made of one function for different types has names that differ behind a `#`. If one of them
+    # is in the list, so are the others: a new one, for which nothing is known, is left as it is.
+    listed = {name.split("#")[0] for name, (_, ranges) in found.items() if ranges}
+    for name, (size, ranges) in found.items():
+        if name.split("#")[0] in listed:
             ends = [0] + [b for _, b in ranges]
-            lines.append("%s %x %s\n" % (name, size, " ".join("%x+%x" % (a - end, b - a) for (a, b), end in zip(ranges, ends))))
+            lines.append(" ".join([name, "%x" % size] + ["%x+%x" % (a - end, b - a) for (a, b), end in zip(ranges, ends)]) + "\n")
     (HERE / "often.txt").write_text("".join(sorted(lines)))
-    print("%d functions, %d instructions" % (len(lines), len(often)))
+    print("%d functions, %d instructions" % (len([x for _, x in found.values() if x]), len(often)))
 
 
 if __name__ == "__main__":

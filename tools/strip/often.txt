@@ -3,8 +3,17 @@ _spawn 364 c3+b
 _start 536 2d+c e+38 5e+2b 3c5+1e
 _unmap_pages 2b 0+2b
 alloc::boxed::impl-Clone-for-Box-T::clone#f40a0e9818b4e286 e6 0+df
+alloc::boxed::impl-Drop-for-Box-T-A::drop#10c44ee643df43e0 110
 alloc::boxed::impl-Drop-for-Box-T-A::drop#1322a60a8a6dc416 2e 0+2a
+alloc::boxed::impl-Drop-for-Box-T-A::drop#231ed2d23d9a5b11 14c
 alloc::boxed::impl-Drop-for-Box-T-A::drop#30d47661a48a8293 8c 0+88
+alloc::boxed::impl-Drop-for-Box-T-A::drop#56e4320335222961 227
+alloc::boxed::impl-Drop-for-Box-T-A::drop#59f4fd7c3880276f bb
+alloc::boxed::impl-Drop-for-Box-T-A::drop#66906a9f4814e782 12b
+alloc::boxed::impl-Drop-for-Box-T-A::drop#835f0086d99837d0 33e
+alloc::boxed::impl-Drop-for-Box-T-A::drop#b8dd472e8cee5ee5 46
+alloc::boxed::impl-Drop-for-Box-T-A::drop#ba3a1289e531907d d3
+alloc::boxed::impl-Drop-for-Box-T-A::drop#f7eba6b32567afa1 197
 alloc::vec::buffer::resize#24979f36f429118a de 0+91
 alloc::vec::buffer::resize_or_abort#860bcf57ce3e7fa5 27 0+20
 alloc::vec::editing::impl-Vec-T-A::append_clones#2fa93611ccefadf1 36d 0+72 1a3+c2 60+2c
@@ -12,8 +21,24 @@ alloc::vec::gap::replace_with#8fa56b4559174dfb 429 39c+20
 alloc::vec::impl-Clone-for-Vec-T-A::clone#abb83a1a07268381 103 0+24 d+7d
 alloc::vec::impl-Clone-for-Vec-T-A::clone#e3a14d02f33af49f 235 1b5+1e
 alloc::vec::impl-Drop-for-Vec-T-A::drop#1ee5f30dbcafec5a 81 0+1a 42+1b
+alloc::vec::impl-Drop-for-Vec-T-A::drop#2bde40296c5e9686 bf
+alloc::vec::impl-Drop-for-Vec-T-A::drop#2c91335411fdaa1d 94
+alloc::vec::impl-Drop-for-Vec-T-A::drop#37fd38c177261458 b9
+alloc::vec::impl-Drop-for-Vec-T-A::drop#405eee29a40b40a1 94
+alloc::vec::impl-Drop-for-Vec-T-A::drop#604e42ae73610435 93
+alloc::vec::impl-Drop-for-Vec-T-A::drop#6506c16c99d4d821 85
+alloc::vec::impl-Drop-for-Vec-T-A::drop#83ac7f12dd01f170 c0
 alloc::vec::impl-Drop-for-Vec-T-A::drop#8490de3718838fb7 200 93+28 118+11
+alloc::vec::impl-Drop-for-Vec-T-A::drop#872de26ac292c5c4 e7
+alloc::vec::impl-Drop-for-Vec-T-A::drop#9724019e3990af45 7d
+alloc::vec::impl-Drop-for-Vec-T-A::drop#b0c4560ca861593e d7
+alloc::vec::impl-Drop-for-Vec-T-A::drop#b20baa724afb9de1 bf
+alloc::vec::impl-Drop-for-Vec-T-A::drop#e5e2f8436a666bee 171
+alloc::vec::impl-Drop-for-Vec-T-A::drop#ebd13ceecc62367e 1ee
+alloc::vec::impl-Drop-for-Vec-T-A::drop#ed2d35be875a29cb c6
 alloc::vec::impl-Vec-T-A-2::truncate#7aee723b5e8ecd52 7b 0+7b
+alloc::vec::impl-Vec-T-A-2::truncate#c2ebb9d4861a66be 66
+alloc::vec::impl-Vec-T-A-2::truncate#fb49006b9f8020d5 1da
 bob_with_symbols::anim::farthest 2a0 138+50 d+5c 22+59 d+a
 bob_with_symbols::anim::impl-Moved::of 8e 0+8e
 bob_with_symbols::anim::impl-Path::heading 178 0+151
@@ -22,37 +47,89 @@ bob_with_symbols::anim::impl-Path::point 167 0+160
 bob_with_symbols::anim::impl-Spring::swing 1020 11d+d8 b2+e 2a8+17
 bob_with_symbols::anim::motion 990 85b+81 11+8
 bob_with_symbols::anim::moved 125 2d+15
+bob_with_symbols::at::cold::impl-At-T-for-T-N::at#15e7fb6b6fab3f46 24
+bob_with_symbols::at::cold::impl-At-T-for-T-N::at#19c887d540e48581 20
+bob_with_symbols::at::cold::impl-At-T-for-T-N::at#1c32e78e28645ee2 20
+bob_with_symbols::at::cold::impl-At-T-for-T-N::at#1e45f90bb08d3e09 20
+bob_with_symbols::at::cold::impl-At-T-for-T-N::at#2fa5611a6af6b2e0 20
 bob_with_symbols::at::cold::impl-At-T-for-T-N::at#9afa9a02fc71eb35 20 0+b
+bob_with_symbols::at::cold::impl-At-T-for-T-N::at#fb0e24b0d0d15eeb 20
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#012a8fe430fcf7e2 2a 0+15
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#0ae8a1194c6f2c16 27 0+12
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#0af92713baaa06d6 27 0+12
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#0cffb2cf41d6b184 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#16d1a0776bf48bf1 27 0+12
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#235b718b9d5c42db 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#321108be720bcafa 2a
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#344a9f7110cb7a9a 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#3cf81027ae73fa66 23 0+e
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#3dd7ed19ea6b5931 2b 0+16
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#405b85962166ee15 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#4497c41a0f3c0bb2 27 0+12
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#4e1480017e37e38a 23
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#55aa33cf1e359d9d 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#560a6ae7273a564b 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#59882302e1f5769d 2b
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#5bf5fc3485bff78d 2b
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#5d0d07ee6111b441 2b
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#5d405fc1d9eeaff8 2b
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#5e01e0de996047c2 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#6002466edc7e8167 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#6c156fda4d3de154 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#6e654874d45d7b82 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#7a48991d14abed74 23
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#7a6dd26e29d4986c 23 0+e
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#7e4ede5cc07ced10 27 0+12
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#86290378f67fb6af 2b
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#87e53c93ad4de742 23 0+e
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#8ad8300a783b7b46 27 0+12
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#8f04aa15e1e94442 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#957ee12da92bcef8 27 0+12
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#970bbfb53b9479ac 27 0+12
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#98e1e1e7758f7de1 27 0+12
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#9cc4bcf36f5ca4e8 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#9f921d831d996941 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#a25c9a3e93d0912b 23 0+e
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#a61f078d9652b150 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#ad4108b7e630116e 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#b8b2aec27d58fa66 27 0+12
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#c8bd5d96724a3d75 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#cef48748d5fac91e 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#d02c01c40711ffe9 2b 0+16
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#d819a86ae42d2680 27
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#e408e00b322e18f5 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#e9b8f05e837f5f5c 27 0+12
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#f616d292fd4b9046 27
 bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#ff29fef9c9286893 23 0+e
+bob_with_symbols::at::cold::impl-At-T-for-Vec-T::at#ff46fa25ee7eeee5 23
 bob_with_symbols::at::cold::impl-At-T-for-a-T::at#041ffd38d6ca0536 23 0+e
 bob_with_symbols::at::cold::impl-At-T-for-a-T::at#37648774a12462d6 27 0+12
+bob_with_symbols::at::cold::impl-AtMut-T-for-T-N::at_mut#5334597c87be42b1 20
 bob_with_symbols::at::cold::impl-AtMut-T-for-T-N::at_mut#750f6533a20be37c 20 0+b
+bob_with_symbols::at::cold::impl-AtMut-T-for-T-N::at_mut#7f0585d08e0fdb3d 20
+bob_with_symbols::at::cold::impl-AtMut-T-for-T-N::at_mut#b467767f6ef013e2 20
+bob_with_symbols::at::cold::impl-AtMut-T-for-T-N::at_mut#e052d97f764c1056 24
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#1865405081f51e27 27 0+12
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#33ec304421c97379 27
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#3eaa1f57e2f527f1 23
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#4ab58eee68a95479 27
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#4ca2c23746f5a817 2b
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#4dce5a2322701a30 27
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#5d5f2443505f77e2 27 0+12
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#6db9f615b366d099 2b
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#70c4edebefeaad50 27
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#7305c2921822c285 2a 0+15
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#80c1809d5a7dec02 27
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#835efe15192e32a5 23
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#898946fabefa06e3 27 0+12
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#8b3ccab5f95caa55 2a
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#98070b8fcb3d4a1d 27 0+12
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#a86f2bef7c3dabcb 27 0+12
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#bb3e25a174e922bc 23 0+e
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#c6269658cae942ca 23 0+e
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#d0f21825cc24fab8 23
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#d5d2577377f631fe 2b
+bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#e1dceedfe15aef74 27
 bob_with_symbols::at::cold::impl-AtMut-T-for-Vec-T::at_mut#f9973127aa3d47ef 23 0+e
 bob_with_symbols::at::cold::impl-StrSpan-for-a-str::span 57 0+42
 bob_with_symbols::blend::blend 1738 982+56 11c+152 16+e9 2e6+132 4e+223
@@ -371,43 +448,103 @@ bob_with_symbols::math::add_up#d4a8297c09bcb1a3 4f 22+23
 bob_with_symbols::math::add_up#e52945345d754341 53 22+27
 bob_with_symbols::math::back#a439a75cc80cedc2 88 0+6a
 bob_with_symbols::math::back#dd00a9bec1115542 a8 20+5f
+bob_with_symbols::math::by#55b69165e60eb69a 2e0
+bob_with_symbols::math::by#5a30f9926d95746d 88
+bob_with_symbols::math::by#6ea166379ea2ca30 58
+bob_with_symbols::math::by#724eb0e8d9d48a82 d5
 bob_with_symbols::math::by#74789fde7887ffe7 2a 0+2a
+bob_with_symbols::math::by#85d556cfa1b46ce7 60
+bob_with_symbols::math::by#cb4749b177aba6fe 33
+bob_with_symbols::math::by#d9914f9a506cc8c9 6c
 bob_with_symbols::math::by#dcf0413097ef2d76 8f 0+8e
+bob_with_symbols::math::by#ea48baa40f037584 89
 bob_with_symbols::math::calm 1 0+1
 bob_with_symbols::math::clamp_far 28 0+28
+bob_with_symbols::math::copied#02b4a47f40b1d880 73
 bob_with_symbols::math::copied#0ad85b05faa3866d 73 45+18
+bob_with_symbols::math::copied#7b69a1e77791397f a9
 bob_with_symbols::math::copied#86cc025ff1ab543b 73 45+18
 bob_with_symbols::math::copied#9188e9636d3e552b 93 0+93
+bob_with_symbols::math::copied#93230f682bd77705 7f
 bob_with_symbols::math::count 4 0+4
 bob_with_symbols::math::deg 30 0+1c
 bob_with_symbols::math::ekey 1b 0+1b
+bob_with_symbols::math::empty#019bce6953718729 3e
 bob_with_symbols::math::empty#0bfd5c3db4474c12 3e 0+3e
+bob_with_symbols::math::empty#0d4aee906604cbee 42
 bob_with_symbols::math::empty#0d55d662bf3925a3 98 0+36 40+18
 bob_with_symbols::math::empty#14d46f2eabc7e9bf 3e 0+3e
+bob_with_symbols::math::empty#1aa3ef3b55dcc776 42
+bob_with_symbols::math::empty#23f27d3689ab2357 3e
+bob_with_symbols::math::empty#26af8621e378be19 3e
+bob_with_symbols::math::empty#2778ce12d4cfb4ae 31
+bob_with_symbols::math::empty#2887e13f01b08f51 81
+bob_with_symbols::math::empty#312149278e465b13 3e
 bob_with_symbols::math::empty#32dd88426c6afb32 3e 0+3e
+bob_with_symbols::math::empty#3b3b194e1ee4a4a9 13
+bob_with_symbols::math::empty#431675515763b550 a1
+bob_with_symbols::math::empty#4550377739549d20 3e
+bob_with_symbols::math::empty#479fb276b5c96389 3e
 bob_with_symbols::math::empty#49f079f959678a77 3e 0+3e
+bob_with_symbols::math::empty#50fe5d194a2db605 3e
+bob_with_symbols::math::empty#53c1c9e3a061fd69 42
+bob_with_symbols::math::empty#564ca8625bdfab42 3b
+bob_with_symbols::math::empty#56d614c6f26fa59c 3b
+bob_with_symbols::math::empty#5e9983aa1f0ef30f 96
+bob_with_symbols::math::empty#68cbca6bf7adc987 c4
+bob_with_symbols::math::empty#6a2990c65f395646 42
+bob_with_symbols::math::empty#6bf01bf1dc2ff8ee 30
+bob_with_symbols::math::empty#71b0b6e8c86f70bf 41
+bob_with_symbols::math::empty#77660e000adc43a0 3e
 bob_with_symbols::math::empty#78dae3363696c43b c4 25+24
+bob_with_symbols::math::empty#7ab221d7ef181e3b cb
 bob_with_symbols::math::empty#7af83211404939a4 38 0+38
+bob_with_symbols::math::empty#83971de5e922201a 75
+bob_with_symbols::math::empty#869e7463237d9af3 31
+bob_with_symbols::math::empty#895276ea636b83e2 42
+bob_with_symbols::math::empty#8cd27395e0c4ecc9 4d
 bob_with_symbols::math::empty#95074e7dc2399215 42 0+42
+bob_with_symbols::math::empty#9a30427c96a52a5c 3e
+bob_with_symbols::math::empty#9ddd15b354cacbe3 213
 bob_with_symbols::math::empty#9e6a9e8991b0caeb 38 0+1d
 bob_with_symbols::math::empty#9fc61dcbc6e7fdb3 ca 25+28
+bob_with_symbols::math::empty#a5b04bbbaed40836 c8
+bob_with_symbols::math::empty#a5fbc5c04be296d4 99
+bob_with_symbols::math::empty#a6abbc93e780ddae 7f
 bob_with_symbols::math::empty#a89ed2d80f996d30 3e 0+3e
 bob_with_symbols::math::empty#aa22bbd46cca7a40 3e 0+3e
+bob_with_symbols::math::empty#b7737972731751cd b4
 bob_with_symbols::math::empty#b94407c1acb4b339 c4 0+c4
+bob_with_symbols::math::empty#ba4e7db36c7e152e 42
 bob_with_symbols::math::empty#ba6cf48dc48366b7 3e 0+3e
 bob_with_symbols::math::empty#c0e5d87a25384101 3e 0+23
+bob_with_symbols::math::empty#c2600dc8b28a0389 ca
 bob_with_symbols::math::empty#c74010944cd74d20 31 0+31
+bob_with_symbols::math::empty#d62e7f986f6848f3 3e
 bob_with_symbols::math::empty#d8acb2557be592e1 3e 0+3e
+bob_with_symbols::math::empty#dcf35904a4c86a52 c4
+bob_with_symbols::math::empty#de5dcf68de01bee5 31
+bob_with_symbols::math::empty#e3aaa8a1a687ff41 165
+bob_with_symbols::math::empty#e52cfc41e2f87d4d 98
+bob_with_symbols::math::empty#e7846b2908f5d9da c4
+bob_with_symbols::math::empty#ee0a2a924f10f0e9 4b
+bob_with_symbols::math::empty#ef1170d919e0d130 46
 bob_with_symbols::math::empty#ef4b2af332479f3d cb 25+20 19+4e
 bob_with_symbols::math::empty#ef977968a9fb7b45 42 0+42
 bob_with_symbols::math::empty#f08d8847e0692ba6 3e 0+3e
+bob_with_symbols::math::empty#f1a445f725eeff65 3e
 bob_with_symbols::math::empty#f372dd1c87ed60a7 ce 25+24 15+4e
+bob_with_symbols::math::empty#f49f94c623b9898a 41
 bob_with_symbols::math::empty#f882e47315e23525 c4 25+24 11+4b
 bob_with_symbols::math::empty#f990ae2ce96db8cb 38 0+38
+bob_with_symbols::math::empty#fd89dec3e963e683 98
 bob_with_symbols::math::filled#08635acf908f7821 61 0+60
 bob_with_symbols::math::filled#0b5ce61e54e555f5 61 46+18
+bob_with_symbols::math::filled#1420d69b48a227cc 7f
 bob_with_symbols::math::filled#2ede324033449195 61 46+18
 bob_with_symbols::math::filled#405e11e86da973b9 78 45+18
+bob_with_symbols::math::filled#433ffab205bf9065 90
+bob_with_symbols::math::filled#4c4d4a3862c78a3f 90
 bob_with_symbols::math::filled#4e28442376a5de3b 73 4d+23
 bob_with_symbols::math::filled#5b74f9c21f8fa89d 73 4d+23
 bob_with_symbols::math::filled#6e1f2e0a9c5b5551 88 46+3f
@@ -427,45 +564,87 @@ bob_with_symbols::math::impl-Mat::mul 161 0+15d
 bob_with_symbols::math::impl-Mat::rot_x 77 0+77
 bob_with_symbols::math::impl-Mat::rot_y 82 0+82
 bob_with_symbols::math::impl-Mat::vector 86 0+86
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#042cdb656948dfe0 cf
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#04f96e45290d0bde b6
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#06a48fdf94c2148e bd
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#0c41054ca5c7dd86 d2
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#0d2efcbc078d358c b8
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#13e1765dc8858a3b a2 0+9e
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#15c9d39aa246b357 ab 0+34
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#15e9e4f5a1d6c5b6 a8
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#1733696d52d19f4c b0
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#17ba93bc627122d1 ab 0+34
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#1ed54a75a2ca8a49 90 0+8c
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#20863a16d53df509 ab
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#23865674073890e9 a2 0+9e
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#279c2892f05a31eb 90
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#329e5aede6a8048b a8 0+31
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#32f7b41c5287e66d 12b 0+b4
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#330ff9e27ce664d1 a2
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#36a92b35e6df08c1 90 0+19
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#37eadc9ae4de7aca b3
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#3e0e2c43e7d71da8 90
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#3e416272be121cfd e2 0+6b
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#43fb9a93bc5ac579 b6
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#46f9a32c110863b5 b8 0+41
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#4aeb04917a213000 a8
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#4c8f21b40e504446 90 0+19
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#4e19dd6b31709ce0 ab
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#4ed4d5c4989c8867 ab 0+a7
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#51aaec0727a397e1 b0
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#5decb85d4d1e9d3f 86 0+85
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#61036d4d29685fb9 ab 0+28
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#622c7645ea42b7d0 bb
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#623f1d39cb987793 a8
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#646eeb17a2bceb6d 90
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#657997a66ec70ca0 ab 0+a7
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#68efb02e1dc7a599 a8
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#71056137ca850115 ab 0+28
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#784b50e4c1f3276a ad 0+36
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#7860095029714057 f3
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#7b6dd07d761bd87d ab
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#7c80e849484532bd b8
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#7cfaeaff243abe75 90
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#7d9e390c38e96c1a b6 0+3f
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#7fe223e20b2d471f a2 0+9e
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#8113976f814b7ac8 a8 0+31
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#8308227f6e22494a b6
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#8a38cfe260602282 b0 0+39
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#8ad74eba0712d088 b6 0+3f
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#8c1dcf64966e2577 ad
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#8cd1ebfdce71961f bb
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#963fb128f98d5dde a8
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#9756afced0656458 b3 0+3c
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#97b10b7549eb60fc b6 0+3f
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#9c70c46426b5628c b3 0+af
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#9f33ed38d2fb856c a8
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#a27a439d5d6a9001 b2 0+2e
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#a2876d7ca0c23c2f 11a
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#aa77dddd4d95a423 a2
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#b12ca5d5f9201eed 90 0+19
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#b44127093cd04665 95
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#b6be208d160ca655 90 0+8c
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#bef08a76184e832e b0 0+39
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#bf26e407d549c6a5 b3 0+af
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#c004cfad9847229e b0
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#c0cd94e79eb6d730 ab 0+a7
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#c20c624d90d7c200 c6
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#c2b4e35fddc6687f ab
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#c81de917dcb33435 a2
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#c864550f1ac4021d 11c
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#d3e167972b7353a6 b0 0+39
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#d786f1c24289c90a b3 0+3c
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#d78822377303c8d6 a8 0+a4
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#dded824fdb89b476 122 0+11e
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#e1ee62600470ebb9 90
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#e7a150f239e139ad a8 0+31
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#e871d52d6b127b18 bd
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#e9d04567ba463e41 a2 0+9e
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#ebe9604fb3b36b98 90
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#f1bd9960a604055d aa 0+a6
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#f2d43d7f34bbcf93 a2
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#f6efb1894480937d a8 0+a4
+bob_with_symbols::math::impl-Put-T-for-Vec-T::put#fbdc2b6fbef603ae ab
 bob_with_symbols::math::impl-Put-T-for-Vec-T::put#fc90e7cd1e078cfd 90 0+8c
 bob_with_symbols::math::impl-Rng::f d8 0+be
 bob_with_symbols::math::impl-Rng::new 2b0 0+204
@@ -481,22 +660,66 @@ bob_with_symbols::math::impl-V3::sub_far 2c 0+2c
 bob_with_symbols::math::impl-V3::to 35 0+35
 bob_with_symbols::math::iota 6d 0+6d
 bob_with_symbols::math::iota32 64 36+13
+bob_with_symbols::math::let_go#024d31f616f728ec 2b
+bob_with_symbols::math::let_go#1416abfd4e7e2768 2b
+bob_with_symbols::math::let_go#150cbee06b8f9d2c 63
+bob_with_symbols::math::let_go#16c63293931913da 8c
+bob_with_symbols::math::let_go#239eab57dd78b5d6 62
+bob_with_symbols::math::let_go#27188da04e7e2542 d1
+bob_with_symbols::math::let_go#31d0796bddb890ca 40
+bob_with_symbols::math::let_go#38db1e421804d506 1
+bob_with_symbols::math::let_go#3ae49c599077be65 78
+bob_with_symbols::math::let_go#4585c25eb3907653 2b
+bob_with_symbols::math::let_go#49f53210c0ec1ecc 2b
+bob_with_symbols::math::let_go#4f00465dafd6f7e2 be
+bob_with_symbols::math::let_go#59bce2bac4aa91ff 5f
+bob_with_symbols::math::let_go#62d1d39ea0fe3ce2 bc
+bob_with_symbols::math::let_go#662d50106c28a466 1f
 bob_with_symbols::math::let_go#78f5c882e486591e 2f 0+2f
+bob_with_symbols::math::let_go#82bc574be14d4611 6f
+bob_with_symbols::math::let_go#93850faaf5495504 467
+bob_with_symbols::math::let_go#9d07f39e60c852a9 2b
+bob_with_symbols::math::let_go#a1499d1afaa5a3ac 24
 bob_with_symbols::math::let_go#a863f1477db2fc45 63 0+10
+bob_with_symbols::math::let_go#b973e4c72388fb8e 1f
+bob_with_symbols::math::let_go#bb013b3ae06f7b35 154
+bob_with_symbols::math::let_go#bd0e2c3a19e9dd30 2e
+bob_with_symbols::math::let_go#c23bf68e90c776d5 1f
+bob_with_symbols::math::let_go#d89175b1a3d6bd41 6c
+bob_with_symbols::math::let_go#dcecc7bbb6b2a588 73
+bob_with_symbols::math::let_go#e91963934824df69 2b
+bob_with_symbols::math::let_go#ec79eacaaf462c97 43
 bob_with_symbols::math::lists 67 3a+2a
 bob_with_symbols::math::order_by 16e 5e+3e 1d+4a 3d+13
 bob_with_symbols::math::radix 22d 8f+17c
+bob_with_symbols::math::room#09724bafe504c5d7 58
 bob_with_symbols::math::room#0b3ac611133c4c3d 5b 0+45
 bob_with_symbols::math::room#1c1ab8df40416353 5f 0+49
+bob_with_symbols::math::room#24893cc3c09109ed 65
 bob_with_symbols::math::room#2e1f7a26dab2020a 47 0+31
+bob_with_symbols::math::room#2fb0167f4dff6531 5b
+bob_with_symbols::math::room#33457efa38d3e382 5f
+bob_with_symbols::math::room#3b9a93a1a5ea66e5 5b
+bob_with_symbols::math::room#498632dd03ab0f31 5f
 bob_with_symbols::math::room#4c69aaf56d9e3a95 5b 0+45
+bob_with_symbols::math::room#4d7d6b255a2f0170 67
+bob_with_symbols::math::room#5b62ecdeefe273ca 5c
+bob_with_symbols::math::room#6f1e6464e7da6464 5c
 bob_with_symbols::math::room#73c11837916a09db 5c 0+46
 bob_with_symbols::math::room#75d269130082e554 5f 0+49
+bob_with_symbols::math::room#7760749c504ac025 58
 bob_with_symbols::math::room#77a3cf5da5536c32 5f 0+27
+bob_with_symbols::math::room#79bb7b4632be6df3 5b
+bob_with_symbols::math::room#7b9e56256860ea04 5c
+bob_with_symbols::math::room#7c0c4cf4fc909982 5c
 bob_with_symbols::math::room#83fb2f817073fe0c 5f 0+49
 bob_with_symbols::math::room#84844904dc9a35a0 5b 0+45
 bob_with_symbols::math::room#8cb497a1d989e4ce 47 0+31
+bob_with_symbols::math::room#bca93f5bf555e09f 5c
+bob_with_symbols::math::room#cb6e0dd9fba6007e 5f
+bob_with_symbols::math::room#cbd531460796342c 5c
 bob_with_symbols::math::room#d26ddd35062a3a97 5f 0+49
+bob_with_symbols::math::room#d4d5604b624f12c1 5c
 bob_with_symbols::math::sin_cos a0 0+8d
 bob_with_symbols::math::sort_dedup 76 2f+33
 bob_with_symbols::math::sort_dedup_u32 1d0 0+4a e+d6 29+16 27+1f
@@ -827,6 +1050,8 @@ core::num::elementary::trig::impl-f64::cos 518 0+100 2c+f1 1cf+9
 core::num::elementary::trig::impl-f64::sin 510 0+102 2e+f8
 kernel::is_closed fe3 1c+1c ed+11b 492+39 2b+54 10+19 db+3c 35a+40 331+3e
 kernel::text 18a 0+90 ee+c
+os::thread_local::destroy 265
+os::thread_local::destroy#488ef3ac07b6f401 1
 os::thread_local::destroy#64e964c0796acb1d 456 d9+16
 pool::abandoned::visits::settle 252 11d+1d 29+19
 pool::alloc::allocate_natural ed 0+d 22+55 21+44
@@ -849,6 +1074,18 @@ pool::page::extend 103 0+103
 pool::page::remote::collect ca 0+12 b7+1
 pool::size::spaced_bin_of 66 0+65
 std::fs::path::impl-Terminated::of 1da 52+1a
+std::sync::arc::counts::impl-Observer-T::release 99
 std::sync::arc::counts::impl-Observer-T::release#00e81682881d2463 34 0+c 1e+6
+std::sync::arc::counts::impl-Observer-T::release#099aafd91d21dce2 34
+std::sync::arc::counts::impl-Observer-T::release#3877b9d4fa528c11 34
+std::sync::arc::counts::impl-Observer-T::release#476b19bf3a529dde 34
+std::sync::arc::counts::impl-Observer-T::release#616838ad69021d0e 34
+std::sync::arc::counts::impl-Observer-T::release#6a00d59311060ccc 34
 std::sync::arc::counts::impl-Observer-T::release#c58dfe3e7da4482d 34 0+c 1e+6
+std::sync::arc::counts::impl-Observer-T::release#e21557cb7cab149b 34
+std::sync::arc::impl-Drop-for-Arc-T::drop b0
 std::sync::arc::impl-Drop-for-Arc-T::drop#0f926b2a25441cf5 151 0+27 1d+3f 1d+9 20+9 20+16 20+8
+std::sync::arc::impl-Drop-for-Arc-T::drop#3798f5e8a985cbb5 35
+std::sync::arc::impl-Drop-for-Arc-T::drop#6edeb5acb6d17f42 9a
+std::sync::arc::impl-Drop-for-Arc-T::drop#ce530f7d099c5445 35
+std::sync::arc::impl-Drop-for-Arc-T::drop#f383d3f28142789b 35
