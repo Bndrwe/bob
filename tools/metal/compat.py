@@ -117,8 +117,7 @@ def convert(name: str, source: str) -> str:
         source = source.replace("MaybeNan::<f32>::new(", "f32::from(")
     elif name == "fluid":
         edit("use std::simd::cmp::SimdPartialOrd;", "")
-        edit("use std::simd::{simd_swizzle, Select, StdFloat};", "use crate::render::lanes::{swizzle_two, Mutex};")
-        source = re.sub(r"simd_swizzle!\((\w+), (\w+), ", r"swizzle_two(\1, \2, ", source)
+        edit("use std::simd::{Select, StdFloat};", "use crate::render::lanes::Mutex;")
         edit("use std::sync::Mutex;", "")
         source = source.replace("derive(Default, Drop)", "derive(Default)")
     elif name == "real":

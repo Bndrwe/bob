@@ -3718,21 +3718,16 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
 }
 
 impl Grid {
-    /// Puts in `out` the boxes that meet lo..hi, in cell order, some twice.
+    /// Puts in `out` the boxes of the cells that meet lo..hi, some twice.
     #[inline(never)]
-    pub fn near(&self, lo: V3, hi: V3, out: &mut Vec<u32>) {
-        if !boxes_overlap(lo, hi, self.lo, self.lo.add(self.size), rl(0.0)) {
-            return;
-        }
+    pub fn rows(&self, lo: V3, hi: V3, out: &mut Vec<u32>) {
         let ((x0, y0, z0), (x1, y1, z1)) = (self.coord(lo), self.coord(hi));
         for z in z0..z1.wrapping_add(1) {
             for y in y0..y1.wrapping_add(1) {
+                // The cells of a row follow one another in the list.
                 let c = z.wrapping_mul(self.n.1).wrapping_add(y).wrapping_mul(self.n.0);
                 for i in self.idx.span(*self.start.at(c.wrapping_add(x0)), *self.start.at(c.wrapping_add(x1).wrapping_add(1))) {
-                    let (a, b) = self.boxes.at(*i as usize);
-                    if boxes_overlap(lo, hi, *a, *b, rl(0.0)) {
-                        out.put(*i);
-                    }
+                    out.put(*i);
                 }
             }
         }

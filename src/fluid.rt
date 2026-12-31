@@ -18,7 +18,7 @@ use crate::mesh::*;
 use crate::ops::{grid_point, separate_cells, surface_net};
 use crate::text::Fixed;
 use std::simd::cmp::SimdPartialOrd;
-use std::simd::{simd_swizzle, Select, StdFloat};
+use std::simd::{Select, StdFloat};
 use std::sync::Mutex;
 
 /// How many drops a thread takes at once.
@@ -33,6 +33,9 @@ const STICK: Small = 0.25;
 
 /// How much farther than the drops feel each other the skin looks.
 const WIDE: Small = 0.68;
+
+/// How many cells there are.
+const CELLS: usize = 1 << 15;
 
 /// Where a drop is that is not there, or no more.
 const GONE: Small = 1e30;
@@ -59,29 +62,22 @@ pub struct Fluid {
     g: Small,
     thick: Small,
     every: Small,
+    /// How fast it goes at first.
+    go: Lane,
     /// Of each drop, in the order of their cells: where it is, with its number; how fast it goes, with how much harder it pushes
     /// since the last pass; what the walls do to it along each axis, and how hard it pushed; then how dense it is, how much less
     /// so for a push, and how hard it pushes.
     drops: Vec<Four>,
     /// As it is modelled, with when each gets to the front if it flows, the first one first.
-    seeds: Vec<Four>,
-    /// How many there were so far and are in the end, and where they were at the last look.
+    seeds: Vec<Lane>,
+    /// How many there were so far and are in the end, and where those of each cell start.
     count: usize,
-    all: usize,
-    mark: Vec<Lane>,
-    /// Of four drops at a time: x, y, z and the number of each, then the same of their speeds and pushes.
-    packs: Vec<Four>,
-    /// The corner of the first cell, how many cells there are along x and in a layer, and where the drops of each start.
-    from: Lane,
-    row: usize,
-    layer: usize,
+    pub all: usize,
     start: Vec<usize>,
     hits: Vec<Vec<Four>>,
-    /// Where each mover is before and after a step, then before and after a part of it.
+    /// Where each mover is before and after a part of a step.
     movers: Vec<Four>,
-    /// How hard the drops push and turn each body.
-    push: Vec<Four>,
-    /// After each step the movers, then the drops by their numbers.
+    /// After each step the movers, then the drops by their numbers. In a still that of each thirtieth step will do.
     path: Vec<Lane>,
     steps: usize,
     pub calm: bool,
@@ -115,28 +111,19 @@ fn whole(x: Small) -> usize {
 }
 
 #[inline(never)]
+fn within(m: &RayGrid, p: &Lane) -> bool {
+    m.inside(thin(*p))
+}
+
+/// The side of a cube of that volume.
+#[inline(never)]
+fn root(x: Small) -> Small {
+    small(real(x).powf(rl(1.0 / 3.0)))
+}
+
+#[inline(never)]
 fn num(x: usize) -> Small {
     small(rl(x.f64()))
-}
-
-/// Makes rows of the columns of `m`.
-#[inline(never)]
-fn flip(m: &mut Four) {
-    let [a, b, c, d] = *m;
-    let (e, f) = (simd_swizzle!(a, b, [0, 4, 1, 5]), simd_swizzle!(a, b, [2, 6, 3, 7]));
-    let (g, h) = (simd_swizzle!(c, d, [0, 4, 1, 5]), simd_swizzle!(c, d, [2, 6, 3, 7]));
-    *m = [simd_swizzle!(e, g, [0, 1, 4, 5]), simd_swizzle!(e, g, [2, 3, 6, 7]), simd_swizzle!(f, h, [0, 1, 4, 5]), simd_swizzle!(f, h, [2, 3, 6, 7])];
-}
-
-/// The box round each `n`-th of `ps`.
-#[inline(never)]
-fn round(ps: &[Lane], n: usize) -> [Lane; 2] {
-    let mut b = [all(I * 1e9), all(O - 1e9)];
-    for p in ps.iter().step_by(n) {
-        calm();
-        b = [p.simd_lt(b[0]).select(*p, b[0]), p.simd_gt(b[1]).select(*p, b[1])];
-    }
-    b
 }
 
 /// `p` put at those of the walls `hits` that are nearer than `near`, not behind others and on this side of the water, then out of
@@ -160,116 +147,90 @@ impl Fluid {
     /// The fluid in `m`: `told` is its speed, then (viscosity, spacing, seconds of flow), then (gravity, density). A unit is `unit` metres.
     /// Where one of the parts in `solid` is, there is none.
     #[inline(never)]
-    pub fn new(name: &str, m: &Mesh, told: &Four, unit: Real, solid: &Mesh) -> Option<Box<Fluid>> {
+    pub fn new(name: &str, m: &Mesh, told: &Four, unit: Real, solid: &Mesh) -> Box<Fluid> {
+        let [go, one, two, _] = *told;
+        let ([thick, size, flow, _], [g, heavy, ..]) = (parts(one), parts(two));
         let (lo, hi) = m.bbox();
-        let (vs, ts) = m.tri_mesh();
-        let vol = tri_volume(&vs, &ts).abs();
-        let third = rl(1.0 / 3.0);
-        let (mut go, one, two) = (told[0] * flat(), thin(told[1]), thin(told[2]));
         let (own, others) = (RayGrid::new(m, lo, hi), RayGrid::new(solid, lo, hi));
+        let (mut vs, mut ts) = m.tri_mesh();
+        let vol = small(tri_volume(&vs, &ts).abs());
         let (lo, span) = (wide(&lo), wide(&hi) - wide(&lo));
-        if !some(&go) {
-            go = lane(O, O, -I, O);
+        let (mut go, mut k, mut lots) = (go * flat(), all(O), I);
+        let (mut first, mut end) = (O, O);
+        if flow > O {
+            if !some(&go) {
+                go = lane(O, O, -I, O);
+            }
+            // What flows is as if pushed out at the front of the part: when each point gets there, from the last one on.
+            k = go * all(I / dot(go, go));
+            (first, end) = (O - 1e30, I * 1e30);
+            for v in &vs {
+                let x = dot(wide(v), k);
+                (first, end) = (high(first, x), low(end, x));
+            }
+            lots = flow / (first - end);
         }
-        // What flows is as if pushed out at the front of the part: when each point gets there, from the last one on.
-        let flows = one.z > rl(0.0);
-        let k = go * all(if flows { I / dot(go, go) } else { O });
-        let (mut first, mut end) = (O - 1e30, I * 1e30);
-        for v in &m.verts {
-            let x = dot(wide(v), k);
-            (first, end) = (high(first, x), low(end, x));
-        }
-        let every = first - end;
-        let lots = if flows { one.z / real(every) } else { rl(1.0) };
-        let all_in = vol * lots;
-        let mut s = one.y;
-        if !(s > rl(0.0)) {
-            s = (all_in / 8000.0).powf(third);
-        }
-        // So many are in the part, a little off their places: in rows they would stand still.
-        let [x, y, z, _] = parts(span * all(small(rl(1.0) / s))).map(|x| high(num(whole(x + 0.5)), I));
-        let n = lane(x, y, z, I);
-        if !(all_in / (s * s * s) < rl(1e6) && x * y * z < 1e8) {
-            return None;
-        }
-        let (mut seeds, mut keys, mut inside) = (Vec::new(), Vec::new(), 0usize);
-        let (many, x, y) = (whole(x * y * z), whole(x), whole(y));
-        for i in 0..many {
+        let s = if size > O { size } else { root(vol * lots / 8000.0) };
+        let [x, y, z, _] = parts(span * all(I / s));
+        let fits = vol * lots / (s * s * s) < 1e6 && x * y * z < 1e8;
+        let ([x, y, z], mut inside) = ([x, y, z].map(|x| whole(x).wrapping_add(1)), 0usize);
+        let (mut seeds, mut keys) = (Vec::new(), Vec::new());
+        for i in 0..if fits { x.wrapping_mul(y).wrapping_mul(z) } else { 0 } {
+            // A little off their places: in rows they would stand still.
             let r = hash32(i as u32) as usize;
             let j = lane(num(r & 1023), num(r >> 10 & 1023), num(r >> 20 & 1023), O) * all(I * 1e-4) + all(I * 0.45);
-            let p = lo + (lane(num(i % x), num(i / x % y), num(i / x / y), O) + j) * span / n;
-            if own.inside(thin(p)) {
+            let p = mad(lo, lane(num(i % x), num(i / x % y), num(i / x / y), O) + j, s);
+            if within(&own, &p) {
                 inside = inside.wrapping_add(1);
-                if !others.inside(thin(p)) {
+                if !within(&others, &p) {
                     let late = first - dot(p, k);
                     keys.put(fkey(real(late)));
-                    seeds.put([p, go, all(late), all(O)]);
+                    seeds.put(with(p, late));
                 }
             }
         }
-        if seeds.is_empty() {
-            return None;
-        }
-        s = (vol / inside.f64()).powf(third);
-        let u = small(unit * s);
-        let to = all(small(rl(1.0) / s));
+        let_go(own);
+        let_go(others);
+        // So large is what each has.
+        let s = root(vol / num(inside));
+        let u = s * small(unit);
+        let to = all(I / s);
         let mut f = Box::new(Fluid::default());
-        f.name = crate::text::st(name);
-        (f.s, f.mass, f.g, f.thick) = (small(s), small(two.y) * u * u * u, small(two.x) / u, small(one.x / two.y) / (u * u));
+        renew(&mut f.name, crate::text::st(name));
+        (f.s, f.mass, f.g, f.thick) = (s, heavy * u * u * u, g / u, thick / heavy / (u * u));
         (f.mid, f.far) = ((lo + span * all(I * 0.5)) * to, len(&(span * to)) * 4.0 + 100.0);
-        (f.every, f.all) = (every, (seeds.len().f64() * lots).to_usize());
+        (f.go, f.every, f.all) = (go * all(I / u), first - end, whole(num(seeds.len()) * lots));
         for i in sort_order(&keys) {
-            let [p, v, late, o] = *seeds.at(i);
-            f.seeds.put([p * to, v * all(I / u), late, o]);
+            let p = *seeds.at(i);
+            f.seeds.put(with(p * to, last(p)));
         }
-        Some(f)
+        free!(vs, ts, seeds, keys);
+        f
     }
 
-    /// The numbers of the cell where `p` is.
+    /// The number of the cell where `p` is. Those that are far apart may have the same.
     #[inline(never)]
-    fn cell(&self, p: &Lane) -> (usize, usize, usize) {
-        let [x, y, z, _] = parts((*p - self.from) * all(I * 0.5));
-        (whole(x), whole(y), whole(z))
+    fn cell(&self, p: &Lane) -> usize {
+        let [x, y, z, _] = parts((*p - self.mid) * all(I * 0.5) + all(self.far)).map(whole);
+        x.wrapping_add(y.wrapping_mul(32)).wrapping_add(z.wrapping_mul(1024))
     }
 
     /// Sorts the drops by their cells.
     #[inline(never)]
     fn sort(&mut self) {
-        let old = std::mem::take(&mut self.drops);
-        let [lo, hi] = round(old.as_flattened(), 4);
-        self.from = lo - all(I * 5.0);
-        let (x, y, z) = self.cell(&(hi + all(I * 7.0)));
         let mut cells = Vec::new();
-        for d in &old {
-            let c = self.cell(&d[0]);
+        for d in &self.drops {
+            let c = (self.cell(&d[0]) % CELLS, 0, 0);
             cells.put((c, c));
         }
-        (self.row, self.layer) = (x, x.times(y));
-        let (start, order) = buckets((x, y), self.layer.times(z), &cells);
-        self.start = start;
+        let (start, mut order) = buckets((1, 1), CELLS, &cells);
+        renew(&mut self.start, start);
+        let mut new = Vec::new();
         for i in &order {
-            self.drops.put(*old.at(*i as usize));
+            new.put(*self.drops.at(*i as usize));
         }
-        self.pack();
-    }
-
-    /// Makes the packs. Gives how much denser the drops are about to get, all in all.
-    #[inline(never)]
-    fn pack(&mut self) -> Small {
-        self.packs.clear();
-        let mut sum = O;
-        for d in self.drops.chunks(4) {
-            let mut p = [[all(I * 1e6); 4]; 2];
-            for (i, d) in d.iter().enumerate() {
-                (p[0][i % 4], p[1][i % 4]) = (d[0], d[1]);
-                sum += last(d[3]);
-            }
-            flip(&mut p[0]);
-            flip(&mut p[1]);
-            self.packs.put(p[0]);
-            self.packs.put(p[1]);
-        }
-        sum
+        renew(&mut self.drops, new);
+        free!(cells, order);
     }
 
     /// Sums over the drops near `d`, by how much it feels each: the ways from them and how dense they make it; those times how hard
@@ -277,65 +238,41 @@ impl Fluid {
     /// come nearer.
     #[inline(never)]
     fn sums(&self, d: &Four, tie: Small) -> [Lane; 3] {
-        let (x, y, z) = self.cell(&d[0]);
-        let c = x.wrapping_add(y.wrapping_mul(self.row)).wrapping_add(z.wrapping_mul(self.layer)).wrapping_sub(self.layer).wrapping_sub(self.row).wrapping_sub(1);
-        let (p, v) = (each(d[0]), each(d[1]));
-        let mut sum = [[all(O); 4]; 3];
-        let mut next = 0;
-        for i in 0..count(9) {
-            let c = c.wrapping_add((i / 3).wrapping_mul(self.layer)).wrapping_add((i % 3).wrapping_mul(self.row));
-            let (a, b) = (*self.start.at(c), *self.start.at(c.wrapping_add(3)));
-            if a == b {
-                continue;
-            }
-            // Each pack once, whatever cells it has drops of: those too far away count nothing.
-            next = next.max(a / 4);
-            while next.wrapping_mul(4) < b {
-                calm();
-                let Some([o, u]) = self.packs.get(next.wrapping_mul(2)..).and_then(|x| x.first_chunk()) else { break };
-                next = next.wrapping_add(1);
-                let way = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
-                let r2 = way[0] * way[0] + way[1] * way[1] + way[2] * way[2];
-                let near = r2.simd_lt(all(I * 4.0));
-                if near.to_bitmask() == 0 {
-                    continue;
+        let c = self.cell(&d[0]).wrapping_sub(1057);
+        let mut sum = [all(O); 3];
+        for i in 0..count(27) {
+            let c = c.wrapping_add(i % 3).wrapping_add((i / 3 % 3).wrapping_mul(32)).wrapping_add((i / 9).wrapping_mul(1024)) % CELLS;
+            for o in self.drops.span(*self.start.at(c), *self.start.at(c.wrapping_add(1))) {
+                let way = d[0] - o[0];
+                let r2 = dot(way, way);
+                if r2 < 4.0 {
+                    let t = I - r2.sqrt() * 0.5;
+                    let f = t * t * t * 2.0889;
+                    let w = f * t * (I - t * 0.8);
+                    let e = o[1] - d[1];
+                    sum[0] += with(way * all(f), w);
+                    sum[1] += with(way * all(f * (last(o[1]) + last(d[1])) - t * tie), f * f * r2);
+                    sum[2] += with(e * all(w), dot(way, e) * f);
                 }
-                let t = all(I) - near.select(r2, all(I * 4.0)).sqrt() * all(I * 0.5);
-                let f = t * t * t * all(I * 2.0889);
-                let w = f * t * (all(I) - t * all(I * 0.8));
-                let (m, mut come) = (f * (u[3] + v[3]) - t * all(tie), all(O));
-                for i in 0..3 {
-                    let (x, e) = (way[i] * f, u[i] - v[i]);
-                    sum[0][i] += x;
-                    sum[1][i] += way[i] * m;
-                    sum[2][i] += w * e;
-                    come += x * e;
-                }
-                sum[0][3] += w;
-                sum[1][3] += f * f * r2;
-                sum[2][3] += come;
             }
         }
-        sum.map(|mut s| {
-            flip(&mut s);
-            s[0] + s[1] + s[2] + s[3]
-        })
+        sum
     }
 
-    /// Finds the walls up to two spacings from `p`, while the movers go from `movers[2]` to `movers[3]` (of each), and puts them in `out`: the way from each to `p` and how far along that it is, its nearest point and how far `p` is
+    /// Finds the walls up to two spacings from `p`, while the movers go from the first to the second of each two in `movers`, and puts them in `out`: the way from each to `p` and how far along that it is, its nearest point and how far `p` is
     /// from that, how that point moves and how much of the water behind that wall is behind no nearer one, then the number of the drop,
     /// which is the last lane of `p`, that of the body, how hard it hits there, and whether it is the ground.
     #[inline(never)]
     fn feel(&self, w: &Tumble, movers: &Vec<Four>, p: &Lane, out: &mut Vec<Four>) {
-        let (mut near, mut some) = (Vec::new(), Vec::new());
-        for (k, [_, _, was, now]) in movers.as_chunks::<4>().0.iter().enumerate() {
+        let (mut near, mut some, mut far) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, [was, now]) in movers.as_chunks::<2>().0.iter().enumerate() {
             let mut q = *p * all(self.s) - was[3];
             unturn(was, &mut q);
-            q *= flat();
+            q = with(q, I);
             let y = w.bodies.at(w.who.len().wrapping_add(k));
             let r = all(self.s * 2.0);
             near.clear();
-            w.movers.at(k).near(thin(q - r), thin(q + r), &mut near);
+            w.movers.at(k).rows(thin(q - r), thin(q + r), &mut near);
             if k == 0 {
                 near.put(w.walls.len().wrapping_sub(1) as u32);
             }
@@ -343,43 +280,33 @@ impl Fluid {
                 let i = y.touch.wrapping_add(*i as usize);
                 let ground = i.wrapping_add(1) == w.walls.len();
                 let mut c = q;
-                let _ = onto(&q, w.walls.at(i), &mut c);
                 if ground {
                     // It is so large that only its plane is exact.
-                    c = q;
                     c.as_mut_array()[2] = bare(w.floor);
+                } else {
+                    let _ = onto(&q, w.walls.at(i), &mut c);
                 }
-                let mut n = (q - c) * flat();
+                let mut n = q - c;
                 let d = len(&n) / self.s;
-                if !(d < 2.0 && d > 1e-6) {
-                    continue;
+                if d < 2.0 && d > 1e-6 {
+                    unit(&mut n);
+                    let mut at = c;
+                    crate::fall::turn(was, &mut c);
+                    crate::fall::turn(now, &mut at);
+                    crate::fall::turn(now, &mut n);
+                    let k = all(I / self.s);
+                    at *= k;
+                    far.put(fkey(real(d)));
+                    some.put([with(n, dot(n, at)), with(at, d), at - c * k, lane(last(*p), num(y.real.min(9999)), O, num(usize::from(ground)))]);
                 }
-                unit(&mut n);
-                let mut b = c;
-                bend(was, &mut c);
-                bend(now, &mut b);
-                bend(now, &mut n);
-                let k = all(I / self.s);
-                let at = (b + now[3]) * k;
-                some.put([with(n, dot(n, at)), with(at, d), at - (c + was[3]) * k, lane(last(*p), num(y.real.min(9999)), O, num(usize::from(ground)))]);
             }
         }
         let first = out.len();
-        loop {
-            // The nearest one that is left.
-            let (mut best, mut at) = (I * 1e9, 0);
-            for (i, h) in some.iter().enumerate() {
-                calm();
-                if last(h[1]) < best {
-                    (best, at) = (last(h[1]), i);
-                }
-            }
-            if !(best < 1e9) {
-                break;
-            }
-            let mut h = some.swap_remove(at);
+        // The nearest first.
+        for i in sort_order(&far) {
+            let mut h = *some.at(i);
             let (mut k, mut same) = (I, O);
-            for o in out.iter().skip(first) {
+            for o in out.span(first, out.len()) {
                 calm();
                 // What is not before the plane of a nearer one is hidden. One in the same way says it all.
                 let x = high(dot(o[0], h[0]), O);
@@ -391,6 +318,7 @@ impl Fluid {
                 out.put(h);
             }
         }
+        free!(near, some, far);
     }
 
     /// Part `pass` of a step of `h` for the drops `ds`: 0 how dense they are, the walls, their weight and what sticks,
@@ -413,13 +341,13 @@ impl Fluid {
                     self.feel(w, &self.movers, &d[0], hits);
                     // What no push moves far must not get hard ones: that between walls, say.
                     let (mut wall, mut more, mut ease) = (all(O), last(s[0]), last(s[1]) + 0.05);
-                    for x in hits.iter_mut().skip(first) {
+                    let n = hits.len();
+                    for x in hits.span_mut(first, n) {
                         let t = I - last(x[1]) * 0.5;
                         let k = last(x[2]);
-                        let t5 = t * t * t * t * t * k;
-                        // How that grows with the way.
-                        let f = -t5 * (I * 10.5 + t * (t * 6.0 - 15.75));
-                        more += t5 * t * (I * 3.5 + t * (t * 1.5 - 4.5)) - dot(x[0], x[2]) * f * 2.0;
+                        // What is behind it counts about as much as this, and as much less a little farther off.
+                        let f = -t * t * t * k;
+                        more -= (t * 0.5 + dot(x[0], x[2]) * 2.0) * f;
                         wall = mad(wall, x[0], f * 2.0);
                         ease += f * f;
                         // It sticks to the wall as to itself.
@@ -432,7 +360,7 @@ impl Fluid {
                     d[2] = with(wall, push * h);
                     d[3] = lane(more, dot(grad, grad) + ease, push * h, O);
                 } else if pass == 1 {
-                    let e = (much - 1.0) * 0.2 + (last(s[2]) + dot(d[2], v)) * h;
+                    let e = (much - 1.05) * 0.2 + (last(s[2]) + dot(d[2], v)) * h;
                     let new = high(push + e * 0.5 / (h * ease), O);
                     v = with(v, new - push);
                     d[3] = lane(much, ease, new, high(e, O));
@@ -477,10 +405,10 @@ impl Fluid {
         }
     }
 
-    /// Lets the threads do part `pass` of a step. Gives what `pack` does.
+    /// Lets the threads do part `pass` of a step. Gives how much denser the drops are about to get, all in all.
     #[inline(never)]
     fn pass(&mut self, w: &Tumble, pass: usize, h: Small) -> Small {
-        let (mut ds, mut hits) = (std::mem::take(&mut self.drops), std::mem::take(&mut self.hits));
+        let (mut ds, mut hits) = (copied(&self.drops), std::mem::take(&mut self.hits));
         while hits.len() <= ds.len() / JOB {
             hits.put(Vec::new());
         }
@@ -490,42 +418,52 @@ impl Fluid {
         }
         crate::render::flow(self.threads.min(jobs.len()), self, w, pass, h, &jobs);
         let_go(jobs);
-        (self.drops, self.hits) = (ds, hits);
-        self.pack()
+        // What is there is empty.
+        std::mem::swap(&mut self.hits, &mut hits);
+        std::mem::forget(hits);
+        self.drops.clear();
+        let mut sum = O;
+        for d in &ds {
+            sum += last(d[3]);
+            // What gets too far away is gone.
+            if len(&((d[0] - self.mid) * flat())) < self.far {
+                self.drops.put(*d);
+            }
+        }
+        free!(ds);
+        sum
     }
 
     /// One step, after that of the solids. The first time only what is there before the first step.
     #[inline(never)]
     pub fn step(&mut self, w: &mut Tumble) {
         // Where the movers get, and how fast anything goes.
-        let h = w.h;
+        let (h, real) = (w.h, w.who.len());
         let mut most = O;
         for d in &self.drops {
             most = high(most, len(&d[1]));
         }
+        let mut to = Vec::new();
+        // What never moves has only that.
+        let b = w.bodies.at_mut(real);
+        b.free = b.out;
         for k in 0..w.movers.len() {
-            let b = w.bodies.at(w.who.len().wrapping_add(k));
-            let to = if b.real < w.who.len() { w.bodies.at(b.real).out } else if k > 0 { b.free } else { b.out };
-            for _ in self.movers.len()..k.wrapping_add(1).wrapping_mul(4) {
-                self.movers.put(to);
-            }
-            let Some([a, new, _, now]) = self.movers.as_chunks_mut::<4>().0.get_mut(k) else { break };
-            (*a, *new) = (*now, to);
-            most = high(most, (len(&(to[3] - a[3])) + (len(&(to[0] - a[0])) + len(&(to[1] - a[1]))) * b.size) / (h * self.s));
+            let b = w.bodies.at(real.wrapping_add(k));
+            let new = if b.real < real { w.bodies.at(b.real).out } else { b.free };
+            to.put(new);
+            most = high(most, b.reach / (h * self.s));
         }
-        for _ in self.push.len()..w.who.len() {
-            self.push.put([all(O); 4]);
+        while self.movers.len() < to.len().wrapping_mul(2) {
+            self.movers.put(*to.at(self.movers.len() / 2));
         }
-        let n = whole(high(low(self.thick * h * 7.5, I * 20.0), high((most + self.g * h) * h * 1.25, h * self.g.sqrt() * 5.0))).min(63);
-        let mut k = 0usize;
-        while k <= n && !self.drops.is_empty() {
-            k = k.wrapping_add(1);
-            let part = I / num(n.wrapping_add(1));
-            let dt = h * part;
-            for [a, new, was, now] in self.movers.as_chunks_mut::<4>().0 {
+        let mut n = whole(high(low(self.thick * h * 7.5, I * 20.0), high((most + self.g * h) * h * 1.25, h * self.g.sqrt() * 5.0))).min(63);
+        let dt = h / num(n.wrapping_add(1));
+        while n < 64 && !self.drops.is_empty() {
+            for ([was, now], to) in self.movers.as_chunks_mut::<2>().0.iter_mut().zip(&to) {
                 *was = *now;
-                between(a, new, num(k) * part, now);
+                between(was, to, I / num(n.wrapping_add(1)), now);
             }
+            n = n.wrapping_sub(1);
             self.sort();
             self.pass(w, 0, dt);
             for i in 0..60 {
@@ -540,70 +478,57 @@ impl Fluid {
             for x in self.hits.iter().flatten() {
                 let [_, i, k, _] = parts(x[3]);
                 let i = whole(i);
-                if let Some([f, c, ..]) = self.push.get_mut(i) {
+                if i < real {
                     let d = x[0] * flat() * all(-k * self.mass * self.s);
-                    *f += d;
-                    *c += cross(x[1] * all(self.s) - w.bodies.at(i).out[3], d);
+                    let b = w.bodies.at_mut(i);
+                    let arm = x[1] * all(self.s) - b.out[3];
+                    b.push(&arm, &d, false, false);
                 }
             }
-            // What gets too far away is gone.
-            let mut i = 0;
-            while let Some(d) = self.drops.get(i) {
-                if len(&((d[0] - self.mid) * flat())) < self.far {
-                    i = i.wrapping_add(1);
-                } else {
-                    self.drops.swap_remove(i);
-                }
-            }
-        }
-        for (p, b) in self.push.iter_mut().zip(w.bodies.iter_mut()) {
-            calm();
-            // It feels that little by little, else what is light would jump ever higher.
-            b.wash(&(p[0] * all(I * 0.3) * flat()), &(p[1] * all(I * 0.3) * flat()));
-            p[0] *= all(I * 0.7);
-            p[1] *= all(I * 0.7);
         }
         while self.count < self.all {
-            let mut d = *self.seeds.at(self.count.modulo(self.seeds.len()));
-            let late = small(w.time()) - self.every * num(self.count.over(self.seeds.len())) - last(d[2]);
+            let p = *self.seeds.at(self.count.modulo(self.seeds.len()));
+            let late = small(w.time()) - self.every * num(self.count.over(self.seeds.len())) - last(p);
             if late < O {
                 break;
             }
             // It falls from there on.
             let fall = lane(O, O, self.g * late, O);
-            d[0] = with(mad(d[0], d[1], late + last(d[2])) - fall * all(late * 0.5), num(self.count));
-            d[1] -= fall;
-            d[2] = all(O);
+            let d = [with(mad(p, self.go, late + last(p)) - fall * all(late * 0.5), num(self.count)), self.go - fall, all(O), all(O)];
+            // It was on its way when the step began.
+            let i = self.path.len().wrapping_sub(self.all).wrapping_add(self.count);
+            if let Some(p) = self.path.get_mut(i) {
+                *p = less(d[0], d[1], h);
+            }
             self.drops.put(d);
             self.count = self.count.wrapping_add(1);
         }
-        if !self.film {
-            self.path.clear();
-        }
-        for [_, m, ..] in self.movers.as_chunks::<4>().0 {
-            for x in m {
-                self.path.put(*x);
+        if self.film || self.steps % 30 == 0 {
+            for m in &to {
+                for i in 0..count(4) {
+                    self.path.put(m[i % 4]);
+                }
             }
-        }
-        let from = self.path.len();
-        for _ in 0..self.all {
-            self.path.put(all(GONE));
-        }
-        for d in &self.drops {
-            *self.path.at_mut(from.wrapping_add(whole(last(d[0])))) = d[0];
-        }
-        // It lies when in thirty steps they get nowhere, but for some trembling.
-        self.steps = self.steps.wrapping_add(1);
-        if self.steps % 30 == 0 {
-            let ps = self.path.span(from, self.path.len());
+            let from = self.path.len();
+            for _ in 0..self.all {
+                self.path.put(all(GONE));
+            }
+            for d in &self.drops {
+                *self.path.at_mut(from.wrapping_add(whole(last(d[0])))) = d[0];
+            }
+            // It lies when in thirty steps they get nowhere, but for some trembling.
+            let back = self.path.len().wrapping_sub(from).wrapping_add(self.movers.len().wrapping_mul(2)).wrapping_mul(if self.film { 30 } else { 1 });
             let (mut most, mut sum) = (O, O);
-            for (a, b) in ps.iter().zip(&self.mark) {
-                let x = len(&(*a - *b));
-                (most, sum) = (high(most, x), sum + x);
+            if let Some(old) = self.path.get(from.wrapping_sub(back)..) {
+                for (a, b) in old.iter().take(self.all).zip(self.path.span(from, self.path.len())) {
+                    let x = len(&((*a - *b) * flat()));
+                    (most, sum) = (high(most, x), sum + x);
+                }
+                self.calm = self.count == self.all && self.steps > 30 && most < 5.0 && sum < num(self.all) * 0.8;
             }
-            self.calm = self.count == self.all && self.steps > 30 && most < 5.0 && sum < num(ps.len()) * 0.8;
-            self.mark = copied(ps);
         }
+        self.steps = self.steps.wrapping_add(1);
+        free!(to);
     }
 
     /// What came of it.
@@ -613,9 +538,13 @@ impl Fluid {
         for x in self.hits.iter().flatten() {
             wet = wet.wrapping_add(usize::from(last(x[3]) > O && last(x[1]) < 1.0));
         }
-        let (vs, ts) = self.skin(w, rl(1e9)).tri_mesh();
+        let m = self.skin(w, rl(1e9));
+        let (mut vs, mut ts) = m.tri_mesh();
+        let_go(m);
+        let vol = tri_volume(&vs, &ts).abs();
+        free!(vs, ts);
         let (s, all, left) = (real(self.s), self.count.f64(), self.drops.len().f64());
-        let parts = [tri_volume(&vs, &ts).abs() / (s * s * s * fmax(rl(left), rl(1.0))), rl(wet.f64() / all), rl(1.0 - left / all)].map(|x| Fixed(x * 100.0, 0));
+        let parts = [vol / (s * s * s * fmax(rl(left), rl(1.0))), rl(wet.f64() / all), rl(1.0 - left / all)].map(|x| Fixed(x * 100.0, 0));
         cat!(&self.name, w!(": "), self.count, t!(" drops, size "), G(s, false), t!(", volume "), parts[0], t!(" %, on the ground "), parts[1], t!(" %, left the scene "), parts[2], if self.calm { t!(" %, at rest after ") } else { t!(" %, still moving after ") }, Fixed(w.time(), 2), w!(" s"))
     }
 
@@ -623,7 +552,7 @@ impl Fluid {
     #[inline(never)]
     pub fn skin(&self, w: &Tumble, t: Real) -> BoxMesh {
         let x = t / real(w.h);
-        let many = self.movers.len();
+        let many = self.movers.len().wrapping_mul(2);
         let all = many.plus(self.all);
         let i = x.to_usize().min(self.path.len().over(all).minus(1)).times(all);
         let x = small(x - x.floor());
@@ -632,27 +561,32 @@ impl Fluid {
         let b = self.path.get(i.plus(all)..).and_then(|b| b.get(..all)).unwrap_or(a);
         let (mut movers, mut ps) = (Vec::new(), Vec::new());
         for (a, b) in a.iter().zip(b) {
-            // What only comes in this step was on its way before.
-            let a = if parts(*a)[0] > 1e9 { less(*b, self.seeds.at(0)[1], w.h) } else { *a };
-            let p = mad(a, *b - a, x);
+            let p = mad(*a, *b - *a, x);
             if parts(p)[0] < 1e9 {
                 ps.put(p);
             }
         }
         for m in ps.span(0, many).as_chunks::<4>().0 {
-            for _ in 0..count(4) {
+            for _ in 0..count(2) {
                 movers.put(*m);
             }
         }
         let mut out = Mesh::new();
         self.wrap(w, &movers, ps.span(many, ps.len()), &mut out);
+        free!(movers, ps);
         out
     }
 
     /// Adds the skin around the drops `ps` to `out`.
     #[inline(never)]
     fn wrap(&self, w: &Tumble, movers: &Vec<Four>, ps: &[Lane], out: &mut BoxMesh) {
-        let [lo, hi] = round(ps, 1);
+        let mut some = Vec::new();
+        for p in ps {
+            some.put(thin(*p));
+        }
+        let [lo, hi] = corners(&some);
+        let (lo, hi) = (wide(&lo), wide(&hi));
+        free!(some);
         // Those that are far apart each by themselves: a few that fly far would need too large a grid.
         for i in 0..count(3) {
             let i = i % 3;
@@ -661,7 +595,9 @@ impl Fluid {
             for p in ps {
                 *full.at_mut(whole(parts(*p)[i] - lo)) = 1;
             }
-            if let Some(k) = full.windows(5).position(|x| x.iter().all(|x| *x == 0)) {
+            let gap = full.windows(5).position(|x| x.iter().all(|x| *x == 0));
+            free!(full);
+            if let Some(k) = gap {
                 for side in 0..count(2) {
                     let mut some = Vec::new();
                     for p in ps {
@@ -670,6 +606,7 @@ impl Fluid {
                         }
                     }
                     self.wrap(w, movers, &some, out);
+                    free!(some);
                 }
                 return;
             }
@@ -687,7 +624,6 @@ impl Fluid {
             on.put(a.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2])) as u32);
         }
         // Of each the way to the middle of the drops near it and how dense they are, then which one is the nearest and how far that is.
-        // As much again is beyond the walls.
         let mut mids = filled(total, all(O));
         let mut whose = filled32(total, 0);
         let mut dist = filled(total, rl(4.0));
@@ -695,10 +631,11 @@ impl Fluid {
         for (k, p) in ps.iter().enumerate() {
             let mut hits = Vec::new();
             self.feel(w, movers, p, &mut hits);
+            // As much again is beyond the walls.
             for j in 0..hits.len().up() {
                 let mut q = *p;
                 if let Some(h) = hits.get(j.wrapping_sub(1)) {
-                    if !(last(h[2]) > O && last(h[1]) < 1.4) {
+                    if !(last(h[2]) > O && last(h[1]) < 0.9) {
                         continue;
                     }
                     q = less(q, h[0], last(h[1]) * 2.0);
@@ -707,6 +644,7 @@ impl Fluid {
                 let [a, b, c, _] = parts(q).map(whole);
                 let first = a.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2])).wrapping_sub(step[2].wrapping_add(x).wrapping_add(1).wrapping_mul(5));
                 q -= lane(num(a), num(b), num(c), O) - all(I * 5.0);
+                let most = if j == 0 { I * 4.0 } else { O };
                 for (o, i) in ball.iter().zip(&on) {
                     let way = (q - *o) * flat();
                     let r2 = dot(way, way) * (WIDE * WIDE * 0.25);
@@ -714,9 +652,8 @@ impl Fluid {
                     if let (true, Some(m)) = (r2 < 4.0, mids.get_mut(i)) {
                         let t = I - r2.sqrt() * 0.5;
                         *m += with(way * all(I * 0.5), I) * all(t * t * t * t * (I - t * 0.8) * 2.0889);
-                        let r2 = real(r2);
-                        if j == 0 && r2 < *dist.at(i) {
-                            *dist.at_mut(i) = r2;
+                        if r2 < most && real(r2) < *dist.at(i) {
+                            *dist.at_mut(i) = real(r2);
                             *whose.at_mut(i) = k as u32;
                         }
                     }
@@ -724,26 +661,14 @@ impl Fluid {
             }
             walls.put(hits);
         }
-        let mut votes = filled(total, 0u8);
-        let mut i = 0usize;
-        for c in 0..z {
-            for b in 0..y {
-                for a in 0..x {
-                    calm();
-                    let (m, d) = (*mids.at(i), dist.at_mut(i));
-                    let mut to = I * 2.0;
-                    if *d < rl(4.0) {
-                        let p = from + wide(&grid_point(a, b, c)) * all(I * 0.5);
-                        let much = last(m) * (WIDE * WIDE * WIDE);
-                        to = low(high(len(&(m * flat())) / last(m) - 0.5, (I * 0.06 - much) * 8.0), (I * 0.55 - much) * 1.8);
-                        to = high(to, len(&(clip(walls.at(*whose.at(i) as usize), p, O) - p)) - 0.005);
-                    }
-                    *votes.at_mut(i) = if to < O { 3 } else { 0 };
-                    *d = clamp(real(to).abs(), rl(1e-3), rl(2.0));
-                    i = i.wrapping_add(1);
-                }
-            }
+        let mut votes = Vec::new();
+        for (m, d) in mids.iter().zip(dist.iter_mut()) {
+            let much = last(*m) * (WIDE * WIDE * WIDE);
+            let to = low(high(len(&(*m * flat())) / high(last(*m), 1e-9) - 0.5, (I * 0.06 - much) * 8.0), (I * 0.55 - much) * 1.8);
+            votes.put(if to < O { 3u8 } else { 0 });
+            *d = clamp(real(to).abs(), rl(1e-3), rl(2.0));
         }
+        free!(mids, ball, on);
         let _ = separate_cells(step, &mut votes, &dist);
         let mut net = surface_net([x, y, z], step, &votes, &dist, rl(0.02));
         let mut vs = Vec::new();
@@ -754,7 +679,8 @@ impl Fluid {
             let who = *whose.at(a.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2])));
             vs.put(with(from + v * all(I * 0.5), num(who as usize)));
         }
-        let first = copied(&vs);
+        free!(votes, dist, whose);
+        let mut first = copied(&vs);
         // Smoother, but not smaller (Taubin 1995), and what is at a wall stays there.
         let mut k = I * 0.6;
         for _ in 0..count(24) {
@@ -772,6 +698,7 @@ impl Fluid {
                 *v = with(p, last(*v));
             }
             k = O - k - 0.02;
+            free!(sum);
         }
         for ((v, p), q) in net.verts.iter_mut().zip(&vs).zip(&first) {
             calm();
@@ -779,5 +706,8 @@ impl Fluid {
             *v = thin(mad(*p, *q - *p, 0.02) * all(self.s));
         }
         out.append(&net);
+        free!(vs, first);
+        let_go(walls);
+        let_go(net);
     }
 }

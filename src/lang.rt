@@ -2930,6 +2930,39 @@ impl Interp {
         Ok(first.unwrap())
     }
 
+    /// Makes the drops of all fluids.
+    #[inline(never)]
+    fn pour(&self, w: &mut Tumble, film: bool) -> Result<(), Fail> {
+        let sc = &self.scene;
+        // What they are not in.
+        let mut solid = Mesh::new();
+        let mut bad = None;
+        for pass in 0..count(2) {
+            for (name, m) in &sc.parts {
+                if !sc.shown(name) {
+                    continue;
+                }
+                let Some(way) = self.way(name).filter(|x| fall::flows(x)) else {
+                    if pass == 0 && is_watertight(m) {
+                        solid.append(m);
+                    }
+                    continue;
+                };
+                if pass > 0 {
+                    let mut f = Fluid::new(name, m, way, w.unit, &solid);
+                    (f.film, f.threads) = (film, if sc.render.threads > 0 { sc.render.threads } else { 8 });
+                    if f.all == 0 {
+                        bad = Some(name);
+                    }
+                    w.pools.put(f);
+                }
+            }
+        }
+        let_go(solid);
+        let Some(name) = bad else { return Ok(()) };
+        Err(words!(m!("fluid: no room for drops, or too many: check that the part is closed and outside of all others, and say size=, how far they are apart, not so for '"), name, '\''))
+    }
+
     /// Lets the parts fall that drop() named: where they are at the time t, or, in a still, once they lie.
     #[inline(never)]
     fn fall(&mut self, prog: &Vec<Stmt>) -> Result<(), Fail> {
@@ -2958,21 +2991,9 @@ impl Interp {
             let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, more);
             w.clip = self.clip;
             (w.poses, w.frames) = (poses, frames);
-            // What a fluid is not in.
-            let mut solid = Mesh::new();
             for pass in 0..count(2) {
                 for (name, m) in &sc.parts {
                     let way = it.way(name);
-                    if let Some(way) = way.filter(|x| pass > 0 && sc.shown(name) && fall::flows(x)) {
-                        let Some(mut f) = Fluid::new(name, m, way, unit_mm(&sc.units) * 0.001, &solid) else {
-                            return Err(words!(m!("fluid: no room for drops, or too many: check that the part is closed and outside of all others, and say size=, how far they are apart, not so for '"), name, '\''));
-                        };
-                        (f.film, f.threads) = (film, if sc.render.threads > 0 { sc.render.threads } else { 8 });
-                        w.pools.put(f);
-                    }
-                    if pass == 0 && sc.shown(name) && !way.is_some_and(fall::flows) && it.floods() && is_watertight(m) {
-                        solid.append(m);
-                    }
                     if sc.shown(name) && if pass > 0 { it.pushes(name, &joints) } else { way.is_none_or(|w| fall::falls(w)) } {
                         // The last line that names it counts.
                         let mut links = 0;
@@ -2994,6 +3015,9 @@ impl Interp {
                 if pass == 0 {
                     w.still();
                 }
+            }
+            if it.floods() {
+                it.pour(&mut w, film)?;
             }
             let mut lost = None;
             for x in &it.drops {
