@@ -665,13 +665,13 @@ fn once(x: Real, how: usize, n: Real) -> Real {
 
 /// Lookup of a repeating picture at `uv` (see `Ctx::uv`), v up, moved by `off` texels: between the two
 /// copies whose texels are about as big as what the ray covers.
-pub fn sheet(im: &Img, uv: &[V3; 3], off: V3) -> V3 {
+pub fn sheet(im: &Img, uv: &[V3; 4], off: V3) -> V3 {
     let (w, h) = (rl(im.w.f64()), rl(im.h.f64()));
     let (mut u, mut v) = (uv[0].x + off.dot(uv[1]) / w, uv[0].y + off.dot(uv[2]) / h);
     if im.wrap & 15 > 0 {
         (u, v) = (once(u, im.wrap & 3, w), once(v, im.wrap >> 2, h));
     }
-    let mut n = uv[0].z * fmax(w, h);
+    let mut n = fmax(uv[3].x * w, uv[3].y * h);
     let mut at = (0usize, im.w, im.h);
     while n >= rl(2.0) && at.0 < im.len() {
         at = smaller(at);
