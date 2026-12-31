@@ -8,5 +8,5 @@ gold = sphere(0.5, segs=64, rings=32, at=(-1.2, 0, 0.5)) | mat("gold", roughness
 ground(color=(0.735, 0.735, 0.735), roughness=0.8)
 world(hdri="bench/photoreal/hdr/venice_sunset_1k.hdr", rotation=0)
 camera((0, -4.5, 1.4), (0, 0, 0.6), fov=40)
-render(size=(640, 360), spp=64, tonemap="agx")
+render(size=(640, 360), spp=32, tonemap="agx")
 # colours: sRGB (tools/srgb_convert.py)

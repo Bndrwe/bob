@@ -538,6 +538,17 @@ pub fn fmax_far(a: Real, b: Real) -> Real {
     fmax(a, b)
 }
 
+/// The numbers of a table, `per` in 1, and zeros.
+#[inline(never)]
+pub fn numbers(row: &[i16], per: f64) -> [Real; 24] {
+    let mut out = [rl(0.0); 24];
+    for (x, k) in out.iter_mut().zip(row.iter()) {
+        calm();
+        *x = rl(f64::from(*k)) / per;
+    }
+    out
+}
+
 /// `vec![x]`, by a call.
 #[inline(never)]
 pub fn one<T>(x: T) -> Vec<T> {

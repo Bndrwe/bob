@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack src/lines.txt, src/anim.txt, the messages in the sources (`m!("...")`), src/spec.txt and src/files.txt into
+"""Pack the messages in the sources (`m!("...")`), src/spec.txt and src/files.txt into
 src/packed.rt, which Bob unpacks when it needs them. The pieces (`t!`, `p!` and `w!`) go there too, as they are,
 since each on its own would take 16 bytes or more.
 
@@ -64,9 +64,18 @@ def literal(text):
 
 
 def texts():
-    """Each line of lines.txt, then the motions, the messages and the language, then each line of files.txt."""
-    lines, anim, spec, files = ((SRC / (n + ".txt")).read_text().removesuffix("\n") for n in ("lines", "anim", "spec", "files"))
-    return [*lines.split("\n"), anim, messages(), spec, *files.split("\n")]
+    """The first pattern of files.txt, the messages, the language, then the other patterns, each as (name, text).
+    A line of files.txt is `NAME: pattern`; Bob's sources know a text only by its name."""
+    spec = (SRC / "spec.txt").read_text().removesuffix("\n")
+    first, *files = (tuple(l.split(": ", 1)) for l in (SRC / "files.txt").read_text().removesuffix("\n").split("\n"))
+    return [first, ("SAID", messages()), ("SPEC", spec), *files]
+
+
+def used():
+    """The names of texts that the sources take from this module; the others are reached from the one before."""
+    code = "\n".join(p.read_text() for p in sorted(SRC.rglob("*.rt")) if p.name != "packed.rt")
+    lists = re.findall(r"\bpacked::(?:\{([^}]*)\}|(\w+))", code)
+    return set(re.findall(r"\w+", " ".join(a + " " + b for a, b in lists)))
 
 
 def deflate(data):
@@ -79,21 +88,27 @@ def deflate(data):
     return c.compress(data) + c.flush()
 
 
-def module(all_texts, data):
+def module(named, data):
+    names, all_texts = zip(*named)
+    if len(set(names)) < len(names):
+        sys.exit("pack.py: two texts have the same name")
     starts = [len("".join(all_texts[:i])) for i in range(len(all_texts) + 1)]
     # In 16 bits, for `text_start` in lang.rt: what comes after the language without the first 32768.
-    starts = [n - 32768 * (i > 6) for i, n in enumerate(starts)]
+    starts = [n - 32768 * (i > names.index("SPEC")) for i, n in enumerate(starts)]
     if not all(0 <= n < 65536 for n in starts):
         sys.exit(f"pack.py: the texts are too long for STARTS, 16 bits for each: {starts}")
     if len(messages()) >= 65536:
         sys.exit("pack.py: the messages are too long for `place` in text.rt")
+    taken = used()
     lit = "".join("\\x%02x" % b for b in data)
-    return f'''// Made by tools/text/pack.py from lines.txt, anim.txt, spec.txt, files.txt and the messages. Change those, not this.
+    return f'''// Made by tools/text/pack.py from spec.txt, files.txt and the messages. Change those, not this.
 
-/// Where each text starts, the lines, the motions, the messages, the language and the file patterns, and where the last one ends.
+/// Where each text starts, the first file pattern, the messages, the language and the other patterns, and where the last one ends.
 /// `text_start` in lang.rt reads it.
 pub const STARTS: [u16; {len(starts)}] = {starts};
 
+// The number of each text in STARTS, by the name in files.txt; SAID are the messages, SPEC is the language.
+{"".join(f"pub const {name}: usize = {i};{chr(10)}" for i, name in enumerate(names) if name in taken)}
 /// All, as deflate (RFC 1951) data after two bytes.
 pub const DATA: &[u8] = b"\\0\\0{lit}";
 
@@ -113,7 +128,7 @@ def up_to_date(have, want):
     try:
         data = bytes.fromhex(re.search(r'b"\\0\\0([^"]*)"', have)[1].replace("\\x", ""))
         d = zlib.decompressobj(-15)
-        same = d.decompress(data) == "".join(want).encode() and d.eof and not d.unused_data
+        same = d.decompress(data) == "".join(t for _, t in want).encode() and d.eof and not d.unused_data
     except (TypeError, ValueError, zlib.error):
         return False
     return same and have == module(want, data)
@@ -124,4 +139,4 @@ if __name__ == "__main__":
         ok = up_to_date((SRC / "packed.rt").read_text(), texts())
         print("ok" if ok else "src/packed.rt is out of date: run tools/text/pack.py")
         sys.exit(not ok)
-    (SRC / "packed.rt").write_text(module(texts(), deflate("".join(texts()).encode())))
+    (SRC / "packed.rt").write_text(module(texts(), deflate("".join(t for _, t in texts()).encode())))

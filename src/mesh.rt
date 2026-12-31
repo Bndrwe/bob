@@ -525,7 +525,7 @@ pub fn corners(vs: &Vec<V3>) -> [V3; 2] {
 
 /// Adds the points `more`.
 #[inline(never)]
-fn join(ps: &mut Vec<V3>, more: &Vec<V3>) {
+pub fn join(ps: &mut Vec<V3>, more: &Vec<V3>) {
     for p in more {
         ps.put(*p);
     }

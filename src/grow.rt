@@ -1,0 +1,471 @@
+// What rope(), leaves() and tree() make: how a rope hangs, where leaves and branches grow, and the picture of a leaf.
+
+use crate::anim::Path;
+use crate::at::cold::{At, AtMut};
+use crate::conv::{Strict, ToF64, ToU32};
+use crate::lang::rand;
+use crate::math::*;
+use crate::mend::noise;
+use crate::mesh::*;
+
+/// How many links a rope through the points `ps` has if each is `link` long, or 0 to have as many as suit the radius `r`, how long
+/// these are, and the points between them. A rope with two ends is `long`, if that is longer than the way, and hangs down as a catenary.
+/// None if the points or sizes are none.
+#[inline(never)]
+pub fn hung(ps: &Vec<V3>, long: Real, r: Real, link: Real) -> Option<(Real, Vec<V3>)> {
+    if ps.len() < 2 || !(r > rl(0.0) && r < rl(1e100) && link >= rl(0.0)) { return None; }
+    let way = Path::new(ps)?;
+    let l = if ps.len() == 2 { fmax_far(long, way.len) } else { way.len };
+    if !(l < rl(1e100)) { return None; }
+    let n = clamp_far(if link > rl(0.0) { l / link + 0.5 } else { fmin_far(l / r / 6.0 + 8.0, rl(40.0)) }, rl(1.0), rl(120.0)).to_usize();
+    let slack = l > way.len;
+    let (p, q) = (ps.at(0), ps.at(ps.len().minus(1)));
+    let mut d = q.sub_far(p);
+    let v = d.z;
+    d.z = rl(0.0);
+    let w = fmax_far(d.to(V3::zero()), l / 1e4);
+    let [a, s] = if slack { sag(l, v, w) } else { [w; 2] };
+    let mut out = room(n.up());
+    for i in 0..n.up() {
+        calm();
+        let on = all(i) / all(n);
+        out.put(if ask(slack) {
+            let x = l / all(n) * all(i) - s;
+            let mut at = p.lerp(*q, a / w * (asinh(x / a) + asinh(s / a)));
+            at.z = p.z + (a * a + x * x).sqrt() - (a * a + s * s).sqrt();
+            at
+        } else { way.point(way.len * on) });
+    }
+    Some((l / all(n), out))
+}
+
+/// How flat the catenary is that is `l` long, `w` wide and `v` higher at its end, and how far along it is lowest.
+#[inline(never)]
+fn sag(l: Real, v: Real, w: Real) -> [Real; 2] {
+    // sinh(x) / x = k, by Newton's method from above.
+    let k = fmax_far(fmax_far(l * l - v * v, rl(0.0)).sqrt() / w, rl(1.0 + 1e-6));
+    let mut x = fmin_far((k * 6.0 - 6.0).sqrt(), (k * 2.0).ln() * 2.0);
+    for _ in 0..count(16) {
+        let (e, f) = (x.exp(), (-x).exp());
+        x = x - (e - f - k * 2.0 * x) / (e + f - k * 2.0);
+    }
+    [w / 2.0 / x, (l - v * (2.0 / ((x * 2.0).exp() - 1.0) + 1.0)) / 2.0]
+}
+
+#[inline(never)]
+fn asinh(t: Real) -> Real {
+    (t + (t * t + 1.0).sqrt()).ln()
+}
+
+/// Leaves, in the order of `leaf::KINDS`; most in thousandths of their length. How wide the leaf is, and how many leaflets it has. Where on its stalk
+/// the first is, the degrees they are apart from the stalk or, in a fan, in all; how long and how wide one is, two powers for how round it is at the
+/// foot and the tip, how many lobes it has and how deep these are. The colour, in fifteenths. How far on the last leaflet is, 0 in a fan; how long
+/// the outer ones are and how much longer the middle ones, how sharp the lobes, where the stalk ends, and how much of the length is random, and not.
+const LEAVES: [[i16; 20]; 12] = [
+    [550, 1, 120, 0, 880, 300, 600, 900, 0, 0, 7, 9, 4, 0, 1000, 0, 2, 150, 0, 1000],
+    [850, 7, 120, 52, 420, 300, 600, 800, 0, 0, 7, 9, 4, 535, 750, 250, 2, 950, 200, 880],
+    [950, 5, 100, 50, 500, 300, 1200, 450, 4000, 550, 6, 8, 4, 495, 750, 250, 2, 950, 200, 880],
+    [1000, 5, 300, 150, 680, 240, 900, 800, 2500, 450, 8, 9, 4, 0, 450, 550, 2, 330, 0, 1000],
+    [1000, 5, 340, 190, 600, 340, 500, 900, 0, 0, 5, 7, 4, 0, 450, 550, 2, 370, 0, 1000],
+    [600, 11, 50, 30, 420, 90, 700, 900, 0, 0, 9, 9, 6, 605, 750, 250, 2, 950, 200, 880],
+    [700, 13, 50, 50, 220, 340, 600, 600, 0, 0, 5, 7, 4, 755, 750, 250, 2, 950, 200, 880],
+    [450, 36, 120, 68, 230, 110, 300, 800, 0, 0, 7, 9, 4, 850, 750, 250, 2, 950, 200, 880],
+    [750, 44, 150, 48, 480, 35, 400, 900, 0, 0, 7, 9, 5, 820, 750, 250, 2, 950, 200, 880],
+    [500, 70, 20, 48, 200, 35, 200, 300, 0, 0, 4, 5, 4, 950, 750, 250, 2, 950, 200, 880],
+    [740, 1, 440, 0, 560, 640, 340, 550, 5000, 750, 5, 7, 4, 0, 1000, 0, 18, 470, 0, 1000],
+    [80, 1, 0, 0, 1000, 35, 120, 700, 0, 0, 8, 9, 5, 0, 1000, 0, 2, 30, 0, 1000],
+];
+
+/// A branch: its points, how thick it is at the foot, the way it goes around and up, in radians, and its length.
+#[derive(Drop)]
+struct Limb {
+    ps: Vec<V3>,
+    r: Real,
+    around: Real,
+    up: Real,
+    long: Real,
+}
+
+fn all(i: usize) -> Real {
+    rl(i.f64())
+}
+
+/// The number of one thing out of many that is random: `seed` tells which.
+#[inline(never)]
+fn any(i: usize, seed: Real) -> Real {
+    rand(all(i), seed)
+}
+
+/// `x`, to the other side for even numbers.
+#[inline(never)]
+fn side(i: usize, x: Real) -> Real {
+    if i % 2 == 1 { x } else { -x }
+}
+
+/// The way that goes around and up by these radians.
+#[inline(never)]
+fn toward(around: Real, up: Real) -> V3 {
+    let c = up.cos();
+    v3(around.cos() * c, around.sin() * c, up.sin())
+}
+
+/// Adds a number as `leaf::draw` reads it.
+#[inline(never)]
+fn tell(out: &mut String, x: Real) {
+    let sep = if crate::text::ends(out, "[") { "" } else { ", " };
+    put!(*out, sep, (x * 1000.0 + 1e5).to_i64());
+}
+
+/// Leaves of one kind: the numbers that `LEAVES` has.
+#[derive(Clone, Copy)]
+pub struct Leaf {
+    v: [Real; 24],
+}
+
+impl Leaf {
+    pub fn new(kind: usize) -> Leaf {
+        Leaf { v: numbers(LEAVES.at(kind), 1000.0) }
+    }
+
+    /// The colour, as numbers of a picture.
+    pub fn colour(&self) -> V3 {
+        v3(self.v[10], self.v[11], self.v[12]).mul_far(rl(1000.0 / 15.0))
+    }
+
+    /// How wide one is, in hundredths of its length.
+    pub fn wide(&self) -> Real {
+        (self.v[0] * 100.0).round()
+    }
+
+    /// The name of the picture that `leaf::draw` makes, "leaf:" and a list of whole numbers, 100000 and the thousandths of what is drawn in
+    /// a picture of n times n leaves, whose colours vary by `hue`: how many pixels a leaf is wide, how many numbers there
+    /// are for each, how wide it is to its length; of all leaflets, how wide they are, two powers for how round the foot and the tip are, how
+    /// many lobes they have, how deep and how sharp; how the veins show and where the stalk ends. Then for each leaf its colour, and its leaflets.
+    #[inline(never)]
+    pub fn picture(&self, veins: Real, hue: Real, n: usize) -> String {
+        let mut out = w!("leaf:[").text();
+        let v = &self.v;
+        let (a, b, many) = (v[6], v[7], v[1] * 1000.0);
+        for x in [384.0 / all(n), many * 5.0 + 3.0, v[0], v[5] / ((a / (a + b)).powf(a) * (b / (a + b)).powf(b)), a, b, v[8], v[9], v[16] * 1000.0, veins, v[17]] {
+            tell(&mut out, x);
+        }
+        for c in 0..n.times(n) {
+            shade(&mut out, c, hue);
+            for i in 0..many.to_usize() {
+                self.leaflet(&mut out, i, c);
+            }
+        }
+        out.push(']');
+        out
+    }
+
+    /// Tells of leaflet `i` of leaf `c` where on the stalk it starts, the sine and cosine of its turn, how long it is and how bright.
+    #[inline(never)]
+    fn leaflet(&self, out: &mut String, i: usize, c: usize) {
+        let v = &self.v;
+        let last = v[1] * 1000.0 - 1.0;
+        let f = all(i) / fmax_far(last, rl(1.0));
+        let g = 1.0 - (f * 2.0 - 1.0).abs();
+        let r = |k: f64| any(i, rl(k) + all(c));
+        let deg_ = v[3] * 1000.0;
+        // In a fan, along a stalk, or the one at its end.
+        let mut turn = (f - 0.5) * deg_;
+        if v[18] > rl(0.0) { turn = side(i, r(40.0) * 9.0 + deg_); }
+        if v[13] > rl(0.0) && all(i) == last { turn = rl(0.0); }
+        let mut long = g * v[15] + v[14];
+        if last > rl(19.0) { long = fmin_far(1.05 - f, rl(0.6)) * fmin_far(f * 5.0 + 1.0, rl(2.0)); }
+        let to = toward(rl(0.0), deg(turn));
+        tell(out, v[2] + v[13] * f);
+        tell(out, to.z);
+        tell(out, to.x);
+        tell(out, v[4] * (long * (r(20.0) * v[18] + v[19])));
+        tell(out, r(60.0) * 0.3 + 0.82);
+    }
+
+    /// The leaves at the places `at`, each with the way it points and what it faces: a mesh of all, with UVs on a picture of four.
+    /// `look` has how long they are, how they droop, how much they differ, by what random numbers, and with sway how far they turn, at what time.
+    /// None without places.
+    #[inline(never)]
+    pub fn grown(&self, at: &Vec<[V3; 3]>, look: &[Real; 6]) -> Option<BoxMesh> {
+        at.first()?;
+        // Few are finer.
+        let rows = if at.len() > 800 { 1 } else if at.len() > 100 { 3 } else { 10 };
+        let mut m = Mesh::new();
+        let (mut uv, mut vt) = (Vec::new(), Vec::new());
+        for c in 0..at.len().min(4) {
+            let one = self.one(rows, c, look, &mut vt);
+            let mut i = c;
+            while i < at.len() {
+                hang(&mut m, &mut uv, &one, &vt, at.at(i), i, look);
+                i = i.plus(4);
+            }
+            let_go(one);
+        }
+        free!(vt);
+        m.mat.set(None, uv);
+        Some(m)
+    }
+
+    /// Leaf number `c` of the picture, which lies along x with its face up, and the UVs of its points.
+    #[inline(never)]
+    fn one(&self, rows: usize, c: usize, look: &[Real; 6], vt: &mut Vec<V3>) -> BoxMesh {
+        let mut m = Mesh::new();
+        empty(vt);
+        let cols = if rows < 4 { 2 } else { 6 };
+        for i in 0..rows.up().times(cols.up()) {
+            let (q, i) = (i, i.modulo(cols.up()));
+            let j = q / cols.up().max(1);
+            let (u, v) = (all(i) / all(cols), all(j) / all(rows));
+            m.verts.put(self.bent(u * 2.0 - 1.0, v, look, c, cols > 2));
+            vt.put(v3((all(c % 2) + u) / 2.0, (all(c / 2) + v) / 2.0, rl(1.0)));
+            if i < cols && j < rows {
+                let q = q.u32();
+                let up = q.plus(cols.u32());
+                m.faces.put(vec![q, up.plus(1), up.plus(2), q.plus(1)]);
+            }
+        }
+        m
+    }
+
+    /// The point of that at u, from -1 to 1 across, and v, from 0 to 1 along it: it droops, large ones fold, and fine ones are wavy.
+    #[inline(never)]
+    fn bent(&self, u: Real, v: Real, look: &[Real; 6], c: usize, fine: bool) -> V3 {
+        let (l, d) = (look[0], look[1] * (all(c) * 0.3 + 0.6));
+        let w = l * self.v[0];
+        let fold = if self.v[2] > rl(0.4) { fmax_far(v - 0.4, rl(0.0)) * 0.7 } else { rl(0.0) };
+        let wave = if fine { (v * 17.0 + all(c.times(2))).sin() * 0.05 * u } else { rl(0.0) };
+        v3(l * (v - d * d * v * v * v / 6.0 - fold * 0.3), w * u / 2.0, w * (u.abs() * 0.3 - u * 0.17 * u + wave) - l * (d * v * v / 2.0 + fold))
+    }
+}
+
+/// Tells the colour of leaf `c`.
+#[inline(never)]
+fn shade(out: &mut String, c: usize, hue: Real) {
+    let g = any(c, rl(80.0)) * 0.3 + 0.5;
+    tell(out, g * (hue * (any(c, rl(81.0)) - 0.4) + 1.0));
+    tell(out, g);
+    tell(out, g * (hue * (any(c, rl(82.0)) - 0.5) + 1.0));
+}
+
+/// Adds the copy of `one` for place number `i` of `Leaf::grown` to `m`, and its UVs to `uv`.
+#[inline(never)]
+fn hang(m: &mut BoxMesh, uv: &mut Vec<V3>, one: &Mesh, vt: &Vec<V3>, p: &[V3; 3], i: usize, look: &[Real; 6]) {
+    let r = |x: f64| any(i, look[3] + x) - 0.5;
+    let mut turn = v3(r(11.0) * 90.0, r(12.0) * 50.0, r(13.0) * 80.0).mul_far(look[2]).add_far(&facing(p));
+    turn.x = turn.x + look[4] * (look[5] * 9.0 + all(i / 4)).sin();
+    let mut x = copy(one, p[0], turn, rl(0.3).powf(look[2] * 1.4 * (r(14.0) + 0.5)) * 1.2);
+    for f in &x.faces {
+        crate::uv::face(&x, f, f, vt, uv);
+    }
+    if m.verts.is_empty() {
+        m.mat.turn(&Mat::euler_deg(turn));
+    }
+    m.take(&mut x);
+    let_go(x);
+}
+
+/// The turn, in degrees, of what lies along x, with its face up, to where `p` has it point and face.
+#[inline(never)]
+fn facing(p: &[V3; 3]) -> V3 {
+    let [_, w, n] = p;
+    let (z, e) = (w.y.atan2(w.x), w.z.atan2((w.x * w.x + w.y * w.y).sqrt()));
+    let (sz, cz) = (z.sin(), z.cos());
+    v3((n.x * sz - n.y * cz).atan2(n.z * e.cos() - (n.x * cz + n.y * sz) * e.sin()), -e, z).mul_far(180.0 / PI)
+}
+
+/// A copy of `m`, `size` as large, turned by `turn` and put at `at`.
+#[inline(never)]
+pub fn copy(m: &Mesh, at: V3, turn: V3, size: Real) -> BoxMesh {
+    let r = Mat::euler_deg(turn);
+    let mut x = m.transformed(&Mat::translate(at).mul(&r).mul(&Mat::scale(V3::splat(size))));
+    x.mat.turn(&r);
+    x
+}
+
+/// `p` with the length 1.
+#[inline(never)]
+fn way(p: V3) -> V3 {
+    let d = fmax(p.len(), rl(1e-9));
+    v3(p.x / d, p.y / d, p.z / d)
+}
+
+/// Where leaves `l` long go on a part whose box is `b`: of the points `ps`, with the normals `ns`, those that `cover` keeps, each with the
+/// way the leaf points and the normal. They hang from the middle out, or along `lie`; `lift` is how far they stand off the part, below 0 more on top.
+#[inline(never)]
+pub fn places(ps: &Vec<V3>, ns: &Vec<V3>, b: &(V3, V3), l: Real, [cover, lift, seed]: [Real; 3], lie: Option<V3>) -> Vec<[V3; 3]> {
+    let mut out = Vec::new();
+    let mid = b.0.lerp(b.1, rl(0.5));
+    for i in 0..ps.len() {
+        let (p, n) = (ps.at(i), ns.at(i));
+        if ask(cover < rl(1.0)) && !covered(&p.sub_far(&b.0), p, (b.1.z - b.0.z) * cover, l, seed, any(i, seed + 31.0)) { continue; }
+        let h = lie.unwrap_or(way(p.sub_far(&mid)).mul_far(rl(0.6)).sub_far(&AXES[2]));
+        let off = if ask(lift >= rl(0.0)) { lift } else { (any(i, seed + 32.0) * 0.4 + 0.35) * fmax_far(n.z, rl(0.0)) + 0.25 };
+        out.put(lying(p, n, &h, off, b.0.z + l * 1.2));
+    }
+    out
+}
+
+/// Whether a leaf grows at `p`, that is `up` from the lowest corner: dense at the foot, in patches, and only a few, by the random `far`, far up.
+#[inline(never)]
+fn covered(up: &V3, p: &V3, high: Real, l: Real, seed: Real, far: Real) -> bool {
+    up.z < high * (noise(v3(p.x * 0.35 / l, p.y * 0.35 / l, p.z * 0.05 / l), seed, 4) * 2.3 - 0.2) * (1.0 - far * far)
+}
+
+/// The place `p` with the way `h` along the part, and `lift` off it. A leaf that hangs is no lower than `least`, or it goes through what the part stands on.
+#[inline(never)]
+fn lying(p: &V3, n: &V3, h: &V3, lift: Real, least: Real) -> [V3; 3] {
+    let w = way(h.sub_far(&n.mul_far(h.dot_far(n)))).lerp(*n, lift);
+    [v3(p.x, p.y, if w.z > rl(0.0) { p.z } else { fmax_far(p.z, least) }), w, *n]
+}
+
+/// A branch from `p` with `n` points, bent by `bend` of its length, and crooked by the random numbers from `s` on.
+#[inline(never)]
+fn limb(p: V3, around: Real, up: Real, long: Real, r: Real, bend: Real, s: Real, n: usize) -> Limb {
+    let mut ps = room(n);
+    let d = toward(around, up);
+    for i in 0..n {
+        let v = all(i) / all(n.minus(1));
+        let c = |j: f64| v * 0.13 * (rand(s + all(i), rl(j)) - 0.5);
+        ps.put(p.add_far(&v3(c(1.0), c(2.0), v * bend * v).add_far(&d.mul_far(v)).mul_far(long)));
+    }
+    Limb { ps, r, around, up, long }
+}
+
+impl Limb {
+    /// The point a part `u` of the way along.
+    #[inline(never)]
+    fn at(&self, u: Real) -> V3 {
+        let n = self.ps.len().minus(1);
+        let x = u * all(n);
+        let i = x.to_usize().min(n.minus(1));
+        self.ps.at(i).lerp(*self.ps.at(i.up()), x - all(i))
+    }
+}
+
+/// How branches grow on what is below them. First whole numbers: how many on each, a spare one, and which random numbers they take, by
+/// the seed, the number of the one below and their own. The rest is in 1 / 10000. Branch i is at x = (i + the first) / how many, and that by a
+/// power is where it is on the way from the start to the tip of the one below. How far around: by i, or for one with a 1 as the one below, to one
+/// side and the other, and what is random. How far up: of the one below, at x = 0, at x = 1 more, and random. How long: at 0, at 1 more, at
+/// random from, and more. How thick, how much less at the tip, and how bent.
+const ROWS: [[i16; 23]; 7] = [
+    // Of a spruce, a tree and a bush.
+    [40, 5, 311, 171, 3, 5000, 10000, 0, 24000, 0, 0, 8000, 0, -2000, 3000, 3000, 2800, -2400, 10000, 0, 4000, 6500, -500],
+    [15, 5, 311, 171, 3, 5000, 8000, 0, 24000, 0, 0, 8000, 0, 0, 8500, 3000, 2000, 1700, 8000, 4000, 6000, 6500, 1500],
+    [7, 5, 311, 171, 3, 5000, 8000, 0, 24000, 0, 0, 8000, 0, 0, 8500, 3000, 1400, 1190, 8000, 4000, 6000, 6500, 1500],
+    // Twigs of a spruce, which are flat, and of others.
+    [7, 4, 37, 1887, 7, 7000, 10000, 2000, 0, 10000, 5500, 6000, 7000, -1000, 0, 2500, 5150, -2400, 7500, 5000, 6000, 6000, 500],
+    [7, 4, 37, 1887, 7, 7000, 10000, 2000, 0, 10000, 5500, 6000, 7000, -4000, 0, 10000, 6386, -2976, 7500, 5000, 6000, 6000, 1200],
+    // And on these.
+    [3, 4, 37, 1221, 7, 7000, 10000, 1500, 0, 10000, 5500, 6000, 7000, -1000, 0, 2500, 5830, -2805, 7500, 5000, 6000, 6000, 500],
+    [4, 4, 37, 1221, 7, 7000, 10000, 1500, 0, 10000, 5500, 6000, 7000, -4000, 0, 10000, 7950, -3825, 7500, 5000, 6000, 6000, 1200],
+];
+
+/// The branches on each of `of`, as row `row` has it: of a tree `h` high that is bare for the part `bare`, if they are the first.
+#[inline(never)]
+fn branches(of: &Vec<Limb>, row: usize, h: Real, bare: Real, seed: Real) -> Vec<Limb> {
+    let mut out = Vec::new();
+    let v = numbers(ROWS.at(row), 1e4);
+    for (k, l) in of.iter().enumerate() {
+        for i in 0..(v[0] * 1e4).round().to_usize() {
+            out.put(branch(l, &v, k, i, h, bare, seed));
+        }
+    }
+    out
+}
+
+/// Branch `i` on `l`, which is number `k` of those below.
+#[inline(never)]
+fn branch(l: &Limb, v: &[Real; 24], k: usize, i: usize, h: Real, bare: Real, seed: Real) -> Limb {
+    let twig = v[9] > rl(0.0);
+    let mut j = ((seed * v[2] + all(k) * v[3] + all(i) * v[4]) * 1e4).round();
+    let (mut from, mut high) = (bare, h);
+    if twig {
+        j = j - (j / 1000003.0).floor() * 1000003.0;
+        (from, high) = (v[7], l.long);
+    }
+    let r = |k: f64| rand(j, rl(k));
+    let x = (all(i) + v[5]) / (v[0] * 1e4);
+    let u = (1.0 - from) * x.powf(v[6]) + from;
+    // The crown of a tree is widest above its middle.
+    let wide = if v[6] < rl(1.0) { (PI * (x * 0.75 + 0.15)).sin() } else { x };
+    let mut aside = r(0.0) * v[11] + v[10];
+    if twig { aside = side(i, aside); }
+    limb(
+        l.at(u), l.around * v[9] + all(i) * v[8] + aside, l.up * v[12] + v[13] + x * v[14] + r(3.0) * v[15],
+        high * (wide * v[17] + v[16]) * (r(4.0) * v[19] + v[18]), l.r * (1.0 - u * v[21]) * v[20], v[22], j, if twig { 4 } else { 5 },
+    )
+}
+
+/// Stem `i` of `stems` of a tree of the kind `v`.
+#[inline(never)]
+fn stem(v: &[Real; 3], h: Real, seed: Real, stems: usize, i: usize) -> Limb {
+    let r = |k: f64| any(i, seed + k);
+    let turn = all(i) * 2.4;
+    let (mut up, mut much) = (rl(1.54), v[2]);
+    if stems > 1 {
+        up = 1.37 - r(5.0) * 0.5;
+        if much < rl(0.9) { much = much + r(9.0) * 0.2; }
+    }
+    let mut foot = toward(turn, rl(0.0)).mul_far(h * 0.02 * all(stems.minus(1)).sqrt());
+    foot.z = h * -0.01;
+    limb(foot, turn + r(0.0), up, h * much, h * v[1], rl(0.0), seed + all(i.times(9)), 8)
+}
+
+/// Adds the wood of `l` to `m`; false if it has no length.
+#[inline(never)]
+fn round(m: &mut Mesh, l: &Limb, segs: usize) -> bool {
+    let n = l.ps.len();
+    let mut rs = room(n);
+    for i in 0..n {
+        calm();
+        rs.put(l.r * (1.0 - all(i) * 0.65 / all(n.minus(1))));
+    }
+    let mut t = sweep(&l.ps, &circle(rl(1.0), segs), &rs, rl(0.0), false, false, V3::zero(), 0);
+    m.take(&mut t);
+    free!(rs);
+    let some = !t.faces.is_empty();
+    let_go(t);
+    some
+}
+
+/// The place of leaf `i` on the twig `l`.
+#[inline(never)]
+fn on_twig(l: &Limb, i: usize, seed: Real) -> [V3; 3] {
+    let r = |k: f64| any(i, seed + k);
+    [l.at(r(20.0) * 0.9 + 0.1), toward(l.around + side(i, r(21.0) * 0.8 + 0.4), l.up * 0.5 + r(22.0) * 0.7 - 0.2), AXES[2]]
+}
+
+/// The wood of a tree of the height `h` with `stems`, bare for the part `trunk` or, if that is 0, as its kind has it; and the places of its
+/// leaves: `leaves`, or as many as suit it for 0. None if one of its branches has no length.
+#[inline(never)]
+pub fn tree(spruce: bool, h: Real, seed: Real, stems: usize, trunk: Real, leaves: Real) -> Option<(BoxMesh, Vec<[V3; 3]>)> {
+    let one = stems < 2;
+    let kind = if spruce { 0 } else if one { 1 } else { 2usize };
+    // How bare, how thick and how long.
+    let mut v = *[[rl(0.07), rl(0.02), rl(0.97)], [rl(0.3), rl(0.026), rl(0.8)], [rl(0.1), rl(0.016), rl(0.77)]].at(kind);
+    if trunk != rl(0.0) { v[0] = trunk; }
+    let mut on = Vec::new();
+    for i in 0..stems {
+        on.put(stem(&v, h, seed, stems, i));
+    }
+    let mut m = Mesh::new();
+    let mut whole = true;
+    let last = if one { 3 } else { 2 };
+    for k in 0..count(4) {
+        for l in &on {
+            whole = round(&mut m, l, *[12, 7, 6, 6].at(k)) && whole;
+        }
+        if k == last { break; }
+        let next = branches(&on, if k == 0 { kind } else { k.times(2).plus(1).plus(usize::from(!spruce)) }, h, v[0], seed);
+        renew(&mut on, next);
+    }
+    let n = if leaves != rl(0.0) { leaves.to_usize() } else if one { 6000 } else { stems.times(250) };
+    let mut at = Vec::new();
+    let many = on.len().max(1);
+    for i in 0..n {
+        // As many on each.
+        at.put(on_twig(on.at(i.times(many).plus(many).minus(1) / n.max(1)), i, seed));
+    }
+    discard(on);
+    if whole { Some((m, at)) } else { None }
+}

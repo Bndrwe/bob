@@ -8,35 +8,10 @@ use crate::export::{mean_color, part_pivot, put_channel, put_hex, shade, solid, 
 use crate::lang::text_start;
 use crate::math::*;
 use crate::mesh::*;
-use crate::packed::{DATA, STARTS};
+// The patterns of files.txt, by the names they have there. Those from PLY to USDA are in the order of `cli::WRITES`.
+use crate::packed::{ABOUT, ARC, DATA, DRAWING, EDGE, END, FACE, HOLLOW, LOOP, MEASURE, MF3, OVAL, PART, PART_END, PLANE, PLY, POINT, SHELL, SIDE, SOLID, STARTS, STEP, STYLED, VERTEX, VIEW, VOIDS, WAY, WHOLE, WITHIN};
 use crate::text::{is, Fail, Piece, Quoted, Sep};
 use crate::uv::inflate;
-
-// The patterns, by their numbers for `unpacked`: of STEP the parts around the solids,
-// then its entities; 3MF; then PLY and those that follow it in `cli::WRITES`.
-const STEP: usize = 7;
-const VERTEX: usize = 12;
-const EDGE: usize = 13;
-const SIDE: usize = 14;
-const LOOP: usize = 15;
-const PLANE: usize = 16;
-const FACE: usize = 17;
-const SHELL: usize = 18;
-const HOLLOW: usize = 19;
-const SOLID: usize = 20;
-const VOIDS: usize = 21;
-const STYLED: usize = 22;
-const MF3: usize = 3;
-const PLY: usize = 23;
-// The head of a drawing, then a view and a measure of it.
-const DRAWING: usize = 30;
-// The end of a STEP file; then a point, a direction, what is round about the two directions and the point
-// before it, and the edge along it.
-const END: usize = 33;
-const POINT: usize = 34;
-const WAY: usize = 35;
-const ABOUT: usize = 36;
-const ARC: usize = 38;
 
 // The lists in `Fill::known`. For each side of the triangles, 3 to one: the side that runs back along it, or
 // `usize::MAX`; the group in one plane that it is in, `ns` has their normals; and the number of the edge
@@ -144,7 +119,7 @@ impl Piece for Dot {
 impl<'a> Fill<'a> {
     #[inline(never)]
     fn new(parts: &'a Vec<(&'a str, &'a Mesh)>, to: usize) -> Box<Fill<'a>> {
-        // The texts are unpacked from the first on, and 3MF is an early one.
+        // The texts are unpacked from the first on, and that of 3MF is the first.
         let end = if to == 3 { MF3.plus(1) } else { STARTS.len().minus(1) };
         Box::new(Fill { texts: inflate(DATA, text_start(end)), out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: Shaded::none(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9), tol: rl(0.0), walls: Vec::new() })
     }
@@ -874,7 +849,7 @@ impl<'a> Fill<'a> {
         self.fine = rl(1e9);
         self.at = v3(a, b, rl(0.0));
         self.word = word;
-        self.put(if b == rl(0.0) { ABOUT } else { ABOUT + 1 }, 0)
+        self.put(if b == rl(0.0) { ABOUT } else { OVAL }, 0)
     }
 }
 
@@ -1145,13 +1120,13 @@ impl<'a> Fill<'a> {
         self.base = 20;
         let one = self.parts.len() < 2;
         if !one {
-            self.add(STEP + 3);
+            self.add(WHOLE);
         }
         for i in 0..self.parts.len() {
             self.part = i;
             let (name, m) = *self.parts.at(i);
             self.load(name, m);
-            self.add(STEP + 1);
+            self.add(PART);
             self.base = self.base.plus(7);
             for p in &mut self.sh.pos {
                 calm();
@@ -1160,9 +1135,9 @@ impl<'a> Fill<'a> {
             self.flats();
             self.curve(m);
             self.solids();
-            self.add(STEP + 2);
+            self.add(PART_END);
             if !one {
-                self.add(STEP + 4);
+                self.add(WITHIN);
             }
             self.base = self.base.plus(13);
             calm();
@@ -1253,7 +1228,7 @@ impl<'a> Fill<'a> {
         put!(self.lists[1], paper(x * k / 2.0));
         self.label.clear();
         put!(self.label, Dot(x, rl(1000.0), false), ' ', unit);
-        self.add(DRAWING + 2);
+        self.add(MEASURE);
     }
 
     /// A drawing on paper as SVG, 120 mm for the longest side: the parts from the front, which is -y, from
@@ -1308,7 +1283,7 @@ impl<'a> Fill<'a> {
                 }
             }
             self.at = v3(if i == 1 { x } else { rl(25.0) }, if i == 2 { s.y + 10.0 } else { y - 10.0 }, rl(0.0));
-            self.add(DRAWING + 1);
+            self.add(VIEW);
         }
         self.measure(size.x, k, unit, v3(rl(25.0), y, rl(0.0)));
         self.measure(size.y, k, unit, v3(x, y, rl(0.0)));
