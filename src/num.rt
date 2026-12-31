@@ -134,8 +134,9 @@ fn shortest(x: f64) -> (u64, i32) {
             d = d.wrapping_mul(10).wrapping_add(((r >> s) & 0xffff_ffff_ffff_ffff) as u64);
             r = r & one.wrapping_sub(1);
             let hi = t << 1;
-            let (lo, up) = (if below == 1 { t } else { hi }, r.wrapping_add(hi));
-            let (low, high) = (r < lo || even && r == lo, up > one || even && up == one);
+            // Sums and a shift, for a test of what stays the same would double the loop.
+            let (lo, up) = (hi >> (2 - below), r.wrapping_add(hi));
+            let (low, high) = (r < lo.wrapping_add(even as u128), up.wrapping_add(even as u128) > one);
             if low || high {
                 let near = r.wrapping_add(r) >= one;
                 return (if high && (near || !low) { d.wrapping_add(1) } else { d }, p);
@@ -164,7 +165,7 @@ fn shortest(x: f64) -> (u64, i32) {
         }
         rest.take(&r);
         let h = sign(&hi, &rest, false);
-        let (low, high) = (l < 0 || even && l == 0, h > 0 || even && h == 0);
+        let (low, high) = (l < even as i64, h.wrapping_add(even as i64) > 0);
         if low || high {
             let near = sign(&r, &one, true) >= 0;
             return (if high && (near || !low) { d.wrapping_add(1) } else { d }, p);
@@ -243,40 +244,20 @@ pub fn put_f64(x: f64, out: &mut String) {
     put_digits(d.modulo(cut), n.min(19), out);
 }
 
-/// `x` with `prec` digits after the point, up to 19, as `{:.prec}` writes it (ties to even).
+/// `x` with `prec` digits after the point, up to 19, as `{:.prec}` writes it (ties to even). One from 2^53 on is written as
+/// `put_f64` does. With 64 more there is no 0 before the point.
 pub fn put_fixed(x: f64, prec: usize, out: &mut String) {
-    if !x.is_finite() {
+    let (prec, least) = (prec & 63, (prec < 64) as usize);
+    let (m, e) = parts(x.abs());
+    if e > 0 {
+        // Infinite, or a whole number of more than 53 bits.
         return put_f64(x, out);
     }
     if x.is_sign_negative() {
         put!(*out, '-');
     }
-    let (m, e) = parts(x.abs());
-    if e > 0 {
-        // A whole number of more than 53 bits: its digits, from the last.
-        let mut n = Big::new(m, 2, e);
-        let mut digits = Vec::new();
-        while !n.0.is_empty() {
-            crate::math::calm();
-            let mut left = 0u64;
-            for x in n.0.iter_mut().rev() {
-                crate::math::calm();
-                let v = left << 32 | *x as u64;
-                *x = ((v / 10) & 0xffff_ffff) as u32;
-                left = v % 10;
-            }
-            while n.0.last() == Some(&0) {
-                n.0.pop();
-            }
-            digits.put(b'0' + (left & 15) as u8);
-        }
-        for c in digits.iter().rev() {
-            put!(*out, *c as char);
-        }
-        free!(digits);
-    }
     let (mut whole, mut part) = (0u64, 0u64);
-    if e <= 0 && e > -128 {
+    if e > -128 {
         let s = e.unsigned_abs();
         let one = 1u128 << s;
         whole = (((m as u128) >> s) & 0xffff_ffff_ffff_ffff) as u64;
@@ -300,9 +281,7 @@ pub fn put_fixed(x: f64, prec: usize, out: &mut String) {
             }
         }
     }
-    if e <= 0 {
-        put_digits(whole, 1, out);
-    }
+    put_digits(whole, least, out);
     if prec > 0 {
         put!(*out, '.');
         put_digits(part, prec, out);

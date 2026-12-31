@@ -115,7 +115,7 @@ _arm = cyl(0.03, 0.2, z0=0, segs=16) | remesh(0.012) | mat("coat", color=(0.8,0.
                     path = Path(d) / ("a." + kind)
                     r = evaluate(BALL + op + "\n", "--out", path)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                    self.assertEqual((r.stdout + r.stderr).count("without its strands"), 1 if op else 0)
+                    self.assertEqual((r.stdout + r.stderr).count("shows in renders only"), 1 if op else 0)
                     files.append(path.read_bytes())
                 self.assertEqual(files[0], files[1], kind)
         self.assertNotIn("strands", evaluate(BALL + " | fur()\n").stdout)
@@ -123,7 +123,7 @@ _arm = cyl(0.03, 0.2, z0=0, segs=16) | remesh(0.012) | mat("coat", color=(0.8,0.
     def test_strands_go_into_files(self):
         bare, g = Glb(BALL + "\n"), Glb(BALL + " | fur(length=0.03, tip=(1,1,1), export=400)\n")
         self.assertEqual(g.errors, [])
-        self.assertNotIn("without its strands", g.out.stdout + g.out.stderr)
+        self.assertNotIn("shows in renders only", g.out.stdout + g.out.stderr)
         skin, *coat = g.doc["meshes"][0]["primitives"]
         self.assertEqual(len(g.doc["meshes"]), 1)
         self.assertTrue(1 < len(coat) < 9)

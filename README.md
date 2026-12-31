@@ -33,8 +33,8 @@ line](#how-to-use-it). If you want to support future work on Bob,
 - **Moving characters:** skeletons, walk cycles, hair and straps that swing, and GLB files with
   named clips for game engines.
 - **Made for agents:** the core language fits on one screen (`bob spec`, about 1,200 tokens), the
-  rest comes a name at a time (`bob spec gear`), and every part comes back with compact checks an agent can read (closed solid, holes, volume, size,
-  parts that almost touch), so it can see and fix its own mistakes. Errors give the line, the
+  rest comes a name or a topic at a time (`bob spec gear rig`), and every part comes back with compact checks an agent can read (closed solid, holes, volume, size,
+  parts that almost touch), so it can see and fix its own mistakes. All errors of a script come in one run, each with the line, the
   column and the fix, and `--preview` checks a scene without a full render. Through MCP a
   script is sent once and after that only its changes. Batch runs build many models or variants in one call: 20 variants
   of one part cost less than half the tokens per model of 20 calls with the whole script ([bench/tokens.py](bench/tokens.py)). Works from the shell or as an
@@ -74,14 +74,16 @@ That last one catches mistakes a person would only notice in the picture:
 
 ```
 warning: parts "mug" and "handle" almost touch (gap 0.0055); join them with add() or move one
-- mug: F=98 WT=ok vol=0.167 bbox=[-0.4,-0.4,0]..[0.4,0.4,1]
-- handle: F=290 WT=ok vol=0.005 bbox=[0.41,-0.05,0.2]..[0.64,0.05,0.8]
+OK 2 parts F=137 WT=ok
+mug +-.4 +-.4 0:1 vol=.111
+handle .4055:.635 +-.035 .215:.835 vol=.00345
 ```
 
 The agent reads that, attaches the handle, and runs it again:
 
 ```
-- mug: F=400 WT=ok g=1 vol=0.172 bbox=[-0.4,-0.4,0]..[0.62,0.4,1]
+OK 1 parts F=158 WT=ok
+mug -.4:.635 +-.4 0:1 g=1 vol=.115
 ```
 
 One solid part with one hole through it (`g=1`, the handle loop). Then Bob renders the scene.
@@ -180,7 +182,7 @@ render(size=(1280,720), spp=64)
 
 ```sh
 bob eval --json --out plate.glb --render plate.png plate.pipe
-bob spec        # the language; bob spec gear for one name, bob spec all for every topic
+bob spec        # the language; bob spec gear text3d for some names, bob spec all for every topic
 ```
 
 `panel = box(1) | inset(top, 0.1, depth=-0.2)` recesses the top face with a 0.1-wide border.

@@ -319,7 +319,7 @@ mesh; each level turns every face into one quad per corner (4 per face on a quad
 `icosphere(r, subdiv)` does the same for a sphere.
 
 `bob eval --json` reports `faces` (polygon count) for every part. `--full` adds `verts`, `tris`
-and `surface_area`. The text report prints `V=` (vertices) and `F=` (faces).
+and `surface_area`. The text report has the faces of all parts, `F=`, and `bob inspect` those of each, with `V=` (vertices).
 
 `bob inspect` checks the mesh as `load()` would use it, without changing the file. If joining
 nearby vertices (welding) removes faces, the text also gives the face count before welding.
@@ -411,11 +411,15 @@ three.js has them as `userData`. Copies keep them, a key given again replaces it
 Every `bob eval` already checks each part. The text line looks like:
 
 ```
-- plate: F=196 WT=ok g=1 vol=2.886 bbox=[-2,-1,-0.2]..[2,1,0.2]
+OK 1 parts F=196 WT=ok
+plate +-2 +-1 +-.2 g=1 vol=2.89
 ```
 
-- `WT=ok` means watertight (closed). `WT=NO` means a leak.
-- `WT=layer` means that it is open because it was made so: `plane()`, `sheet()` or `loft()` with `t=0`, or leaves.
+- After `OK` come the number of parts, their faces and `WT=ok` if all are watertight (closed), else `WT=NO`.
+- A part has its box in x, y and z, each as `from:to`, or `+-half` if its middle is 0, then `vol`, its volume. Digits that
+  do not matter for its size are left out; `--json` has them. Numbered parts with the same checks share a line (`leaf_0..93`).
+- `WT=NO` in the line of a part means a leak.
+- `layer` means that it is open because it was made so: `plane()`, `sheet()` or `loft()` with `t=0`, or leaves.
   It has its area instead of a volume. An edge that three faces share still gives `WT=NO`.
 - A leaky part adds `NM` (non-manifold edges), `B` (boundary, open edges) and `open_at`, a point on the
   first of them.
@@ -423,7 +427,6 @@ Every `bob eval` already checks each part. The text line looks like:
   handle is 1).
 - Three or more numbered parts with the same checks are one line: `leaf_0..93`. It ends in
   `sizes vary` when they are not mere copies: turned, or other parts.
-- `vol` and `bbox` are volume and size.
 
 `--json` always includes `watertight`, `volume` and the bounding box. A leaky part also gets
 `boundary_edges`, `non_manifold_edges` and `open_at` (a point on the first bad edge), and a part made as one layer

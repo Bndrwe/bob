@@ -140,8 +140,8 @@ class Read(unittest.TestCase):
             self.assertAlmostEqual(before["tolerance"], 1e-6 * diagonal, delta=1e-14)
         path = self.dir / "two.glb"
         lines = self.bob("inspect", path).stdout.splitlines()
-        self.assertIn("(F=12 before weld)", lines[0])
-        self.assertNotIn("before weld", lines[1])
+        self.assertIn("(F=12 before weld)", lines[1])
+        self.assertNotIn("before weld", lines[2])
         self.assertEqual(path.read_bytes(), original)
 
     def test_glb_strips_fans_and_plain_corners(self):
@@ -294,7 +294,7 @@ class Read(unittest.TestCase):
         for to, size in (("3mf", 1000), ("ply", 1), ("off", 1), ("stl", 1), ("obj", 1), ("glb", 1)):
             run = self.bob("convert", self.dir / "a.glb", self.dir / f"b.{to}")
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertIn("parts=2", run.stdout)
+            self.assertIn("OK 2 parts ", run.stdout)
             parts = json.loads(self.bob("inspect", "--json", self.dir / f"b.{to}").stdout)["parts"]
             self.assertEqual(len(parts), 2 if to in ("3mf", "glb") else 1)
             self.assertAlmostEqual(sum(p["volume"] for p in parts.values()) / size ** 3, 12, places=4)

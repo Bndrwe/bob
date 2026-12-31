@@ -214,7 +214,7 @@ pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<()
     // Borders that overlap with their sides in line, as in a neck narrower than two of them, do not
     // cross: the side lies over itself there.
     let bad = if !ok || depth == rl(0.0) && m.area() > area * rl(1.0 + 1e-6) {
-        m!("inset: a flat side has no room for a border this wide; use a smaller amount")
+        m!("inset: a flat side has no room for this border; use a smaller amount")
     } else if m.verts.len() == count {
         m!("inset: no faces match the selector")
     } else if depth != rl(0.0) && pierced(m) {

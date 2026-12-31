@@ -56,7 +56,7 @@
      }
      if sc.render.spp > 1 << 16 {
 @@ -742,7 +761,7 @@
-         return Err(m!("nothing to render: the script makes no part, or only empty ones (names that start with _ are not parts)").fail());
+         return Err(m!("nothing to render: the script makes no part, or empty ones (names that start with _ are not parts)").fail());
      }
      let start = std::time::Instant::now();
 -    let img = render::render(sc, &all, clock(), start, sum, moment, last, held, &mut Vec::new());
@@ -73,7 +73,7 @@
          free!(one);
          let mut looks = coat::looks(&hair);
          let (mut n, mut k) = (0usize, 0);
-@@ -1821,17 +1840,22 @@
+@@ -1821,24 +1840,29 @@
              }
              cmd_run(given)
          }
@@ -83,14 +83,21 @@
 +            Ok(())
 +        }
          /* spec */ 2 => {
-             let t = if args.len() > 2 { args[2].as_str() } else { "" };
-             let out = spec_text(t);
-             if out.is_empty() {
-                 return Err(words!(t!("no spec topic '"), t, m!("' (see `bob spec`)")));
+             let mut i = 2;
+             loop {
+                 let t = args.get(i).map_or("", |t| t.as_str());
+                 let mut out = spec_text(t);
+                 if out.is_empty() {
+                     return Err(words!(t!("no spec topic '"), t, m!("' (see `bob spec`)")));
+                 }
+-                say(&out);
++                say(&out.replace("bob ", &format!("{} ", render::program())));
+                 free!(out);
+                 i = i.up();
+                 if i >= args.len() {
+                     return Ok(());
+                 }
              }
--            say_line(&out);
-+            say_line(&out.replace("bob ", &format!("{} ", render::program())));
-             Ok(())
          }
          /* version --version -V */ 3 | 4 | 5 => {
 -            say_s(words!(t!("bob "), VERSION, '\n', PROJECT_URL, '\n'));
