@@ -377,6 +377,13 @@ fn from(a: &Atom, s: &Step, p: &Place, r: usize, by: i64) -> Option<Atom> {
     Some(x)
 }
 
+/// The same instruction with `r`, if that is shorter.
+fn shorter(a: &Atom, r: usize, by: i64) -> Option<Atom> {
+    let s = a.step()?;
+    let p = place(a, &s)?;
+    from(a, &s, &p, r, by).filter(|x| x.n < a.n)
+}
+
 /// Takes the address `by` bytes from register `base` into `r`.
 fn lea(r: usize, base: usize, by: i64) -> Option<Atom> {
     let short = (-128..128).contains(&by);
@@ -402,12 +409,14 @@ impl Body {
     /// Shortens the addresses. Tells how many bytes that takes away.
     pub fn near(&mut self, me: usize, of: &Needs) -> usize {
         let count = self.atoms.len();
-        let each = self.all_uses();
-        let needed = self.needed(&each, of.backs.get(me).copied(), of);
+        let mut each = self.all_uses();
+        // The registers that are needed before each instruction, and those that have an address by now.
+        let mut needed = self.needed(&each, of.backs.get(me).copied(), of);
         let led = self.led();
+        let from = self.sources();
         // What goes before each instruction.
         let mut more: Vec<Option<Atom>> = vec![None; count + 1];
-        // Where a register points, from another one: that is so up to here.
+        // Where a register points, from another one, since the program's own `lea`: that is so up to here.
         let mut known: [Option<(usize, i64)>; 16] = [None; 16];
         let mut saved = 0;
         let mut any = false;
@@ -417,63 +426,49 @@ impl Body {
             }
             let a = self.atoms[i];
             let step = a.step();
-            let plain = |a: &Atom| a.kind == Kind::Plain;
-            if let (true, false, Some(s)) = (plain(&a), a.often, step) {
+            if let (Kind::Plain, false, Some(s)) = (a.kind, a.often, step) {
                 if let Some(p) = place(&a, &s) {
-                    if !(0..16).any(|r| known[r].is_some_and(|x| x.0 == p.base && fits(p.by - x.1))) {
-                        // The best register, and the best address for it.
-                        let mut best = (0, 0, 0);
-                        for r in MAY {
-                            if needed[i] >> r & 1 != 0 || r == p.base {
-                                continue;
-                            }
-                            let list = self.ahead(i, r, p.base, &each, &led);
-                            for x in &list {
-                                for start in [x.1, x.1 + 128, x.1 - 127] {
-                                    if !fits(p.by - start) || i32::try_from(start).is_err() {
-                                        continue;
-                                    }
-                                    let mut gain = -(lea(r, p.base, start).map_or(99, |x| x.n as i64));
-                                    for (k, by) in &list {
-                                        if fits(by - start) {
-                                            let a = &self.atoms[*k];
-                                            if let Some(x) = a.step().and_then(|s| from(a, &s, &place(a, &s)?, r, by - start)) {
-                                                gain += a.n as i64 - x.n as i64;
-                                            }
-                                        }
-                                    }
-                                    if gain > best.0 {
-                                        best = (gain, r, start);
-                                    }
-                                }
-                            }
-                        }
-                        if best.0 > 0 {
-                            more[i] = lea(best.1, p.base, best.2);
-                            any = true;
-                            for x in known.iter_mut() {
-                                if x.is_some_and(|x| x.0 == best.1) {
-                                    *x = None;
-                                }
-                            }
-                            known[best.1] = Some((p.base, best.2));
-                            saved -= more[i].map_or(0, |x| x.n as i64);
-                        }
-                    }
                     let mut now = a;
-                    for r in 0..16 {
-                        if let (Some((base, start)), true) = (known[r], r != 4 && r != 5 && r != 12 && r != 13) {
+                    for r in MAY {
+                        if let Some((base, start)) = known[r] {
                             if base == p.base && fits(p.by - start) {
-                                if let Some(x) = from(&a, &s, &p, r, p.by - start) {
+                                if let Some(x) = self::from(&a, &s, &p, r, p.by - start) {
                                     if x.n < now.n {
                                         now = x;
+                                        // It is needed up to here, in what comes later too.
+                                        each[i].reads |= 1 << r;
                                     }
                                 }
                             }
                         }
                     }
-                    saved += a.n as i64 - now.n as i64;
-                    self.atoms[i] = now;
+                    if now.n < a.n {
+                        saved += a.n as i64 - now.n as i64;
+                        self.atoms[i] = now;
+                    } else if let Some((gain, r, start, list)) = self.best(i, &p, &each, &needed, &from) {
+                        more[i] = lea(r, p.base, start);
+                        any = true;
+                        saved += gain;
+                        let mut last = i;
+                        for (k, by) in list {
+                            let a = self.atoms[k];
+                            if let Some(x) = shorter(&a, r, by - start) {
+                                self.atoms[k] = x;
+                                last = k;
+                            }
+                        }
+                        for x in &mut needed[i..=last] {
+                            *x |= 1 << r;
+                        }
+                        for x in &mut each[i..=last] {
+                            x.reads |= 1 << r;
+                        }
+                        for (k, x) in known.iter_mut().enumerate() {
+                            if k == r || x.is_some_and(|x| x.0 == r) {
+                                *x = None;
+                            }
+                        }
+                    }
                 }
             }
             // What it writes points elsewhere from here on.
@@ -498,12 +493,67 @@ impl Body {
         saved.max(0) as usize
     }
 
-    /// The instructions from `i` on that name a place far from `base`, as long as `r` is free and `base` stays.
-    fn ahead(&self, i: usize, r: usize, base: usize, each: &[Use], led: &[bool]) -> Vec<(usize, i64)> {
+    /// The first and the last instruction that jump to each one. What a table leads to has the first one before all.
+    fn sources(&self) -> Vec<(usize, usize)> {
+        let mut out = vec![(usize::MAX, 0); self.atoms.len() + 1];
+        for (i, a) in self.atoms.iter().enumerate() {
+            if let To::Inside(t) = a.to {
+                out[t] = (out[t].0.min(i), out[t].1.max(i));
+            }
+        }
+        for t in self.tables.iter().flatten() {
+            out[*t] = (0, usize::MAX);
+        }
+        out
+    }
+
+    /// The best register to take an address before the instruction `i`, which names the place `p`: how many bytes
+    /// that saves, the register, how far the address is from the one that it counts from, and what may use it.
+    fn best(&self, i: usize, p: &Place, each: &[Use], needed: &[Set], from: &[(usize, usize)]) -> Option<(i64, usize, i64, Vec<(usize, i64)>)> {
+        let mut best = None;
+        let mut most = 0;
+        for r in MAY {
+            if needed[i] >> r & 1 != 0 || r == p.base {
+                continue;
+            }
+            let list = self.ahead(i, r, p.base, each, needed, from);
+            for x in list.iter().take(64) {
+                for start in [x.1, x.1 + 128, x.1 - 127] {
+                    if !fits(p.by - start) || i32::try_from(start).is_err() {
+                        continue;
+                    }
+                    let mut gain = -(lea(r, p.base, start)?.n as i64);
+                    for (k, by) in &list {
+                        if fits(by - start) {
+                            let a = &self.atoms[*k];
+                            gain += shorter(a, r, by - start).map_or(0, |x| a.n as i64 - x.n as i64);
+                        }
+                    }
+                    if gain > most {
+                        most = gain;
+                        best = Some((gain, r, start, list.iter().copied().filter(|x| fits(x.1 - start)).collect()));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// The instructions from `i` on that name a place far from `base`, as long as `r` is free, `base` stays, and
+    /// there is no way in but by `i`.
+    fn ahead(&self, i: usize, r: usize, base: usize, each: &[Use], needed: &[Set], from: &[(usize, usize)]) -> Vec<(usize, i64)> {
         let mut out = Vec::new();
+        // Where it is jumped to from further on.
+        let mut loops: Vec<usize> = Vec::new();
+        let mut end = self.atoms.len();
         for k in i..self.atoms.len() {
             let a = &self.atoms[k];
-            if k > i && led[k] || !matches!(a.kind, Kind::Plain | Kind::Branch) {
+            end = k;
+            if k > i && from[k].0 != usize::MAX && from[k].1 >= k {
+                loops.push(k);
+            }
+            let enters = k > i && from[k].0 < i;
+            if enters || needed[k] >> r & 1 != 0 || matches!(a.kind, Kind::Call | Kind::Fixed) {
                 break;
             }
             // It may name a place and then write the register.
@@ -516,6 +566,13 @@ impl Body {
                 break;
             }
         }
+        // A jump back from behind the end is a way in.
+        while let Some(k) = loops.pop() {
+            if from[k].1 >= end {
+                end = k;
+            }
+        }
+        out.retain(|x| x.0 < end);
         out
     }
 

@@ -592,7 +592,7 @@ class Strip(unittest.TestCase):
         """Follows both programs. Returns the places here whose instructions are not known."""
         start, old, there, new, steps, sizes = self.start, self.old, self.there, self.new, self.steps, self.sizes
         i32 = lambda part, at: struct.unpack_from("<i", part, at)[0]
-        seen, missing, todo = {}, set(), [(a, b, ()) for a, b in roots]
+        seen, missing, todo = {}, set(), [(a, b, (), {}) for a, b in roots]
         self.calls, self.named, self.count = {}, [], 0
         self.used, self.extra, self.stops, self.over, self.rows, self.taken = {}, {}, set(), set(), {}, {x for x, _ in roots}
         entries, late, inner = {}, [], set()
@@ -608,11 +608,10 @@ class Strip(unittest.TestCase):
                         self.assertTrue(missing, hex(target))
                         continue
                     entries[target] = fit[-1]
-                todo.append((a, b, back))
-            a, b, back = todo.pop()
+                todo.append((a, b, back, {}))
+            a, b, back, known = todo.pop()
             first = self.first(a)
             end = first + sizes[first]
-            known = {}
             while a < end:
                 self.assertTrue(a in steps, hex(a))
                 extra = []
@@ -691,7 +690,7 @@ class Strip(unittest.TestCase):
                     if not first < target < end:
                         if start <= target < start + len(old) and target in sizes:
                             self.taken.add(target)
-                            todo.append((target, goes, ()))
+                            todo.append((target, goes, (), {}))
                         elif target in self.tables and goes != target:
                             # The table of relocations, which is behind the headers now: its start and its end.
                             self.named.append(goes)
@@ -704,7 +703,7 @@ class Strip(unittest.TestCase):
                             by = i32(old, target - start + 4 * row)
                             if not first <= target + by < target or target + by not in steps:
                                 break
-                            todo.append((target + by, goes + i32(new, goes - there + 4 * row), back))
+                            todo.append((target + by, goes + i32(new, goes - there + 4 * row), back, known))
                             self.rows.setdefault(first, set()).add(target + by)
                             row += 1
                         self.assertTrue(row)
@@ -723,7 +722,7 @@ class Strip(unittest.TestCase):
                     target = int(text.split()[-1 if "<" not in text else -2], 16)
                     if op == "jmp" and now.split()[0] != "jmp":
                         # The jump is gone: what it led to is right here.
-                        todo.append((target, b, back))
+                        todo.append((target, b, back, known if first <= target < end else {}))
                         break
                     goes = int(now.split()[-1], 16) if re.search(r" (0x)?[0-9a-f]+$", now) else None
                     last = op == "call" and back and (now.split()[0] != "call" or entries.get(target) == b)
@@ -735,15 +734,15 @@ class Strip(unittest.TestCase):
                         # Behind the function: a trap.
                         self.assertEqual((old[target - start], new[goes - there]), (0xcc, 0xcc))
                     elif first <= target < end and op != "call":
-                        todo.append((target, goes, back))
+                        todo.append((target, goes, back, known))
                     elif op == "call" or not back:
                         # It starts at this function. A jump there leaves this one for good.
                         self.assertEqual(entries.setdefault(target, goes), goes, hex(a))
-                        todo.append((target, goes, ()))
+                        todo.append((target, goes, (), {}))
                     else:
                         # Out of a fragment that was called: only to what never comes back.
                         self.assertEqual(self.certain(target), "int3", hex(a))
-                        todo.append((target, goes, ()))
+                        todo.append((target, goes, (), {}))
                     if op == "jmp":
                         break
                     if last:
