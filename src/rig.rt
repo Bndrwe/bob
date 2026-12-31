@@ -566,8 +566,8 @@ mod heat {
         // the next vertex around it: on a closed mesh, each vertex's neighbours, once each.
         // The row of bones that rope() makes along x: each has as many vertices, for a tube with smooth curves of the second degree, so that
         // it bends without a kink.
-        let rope = crate::text::starts(&rig.names, "rope.0 ");
-        if rope || crate::text::starts(&rig.names, "link.0 ") {
+        let rope = crate::text::starts(&rig.names, " rope.0 ");
+        if rope || crate::text::starts(&rig.names, " link.0 ") {
             let last = rig.bones.len().minus(1);
             let each = (v.len() / rig.bones.len().max(1)).max(1);
             let soft = rl(if rope { 0.5 } else { 0.0 });
