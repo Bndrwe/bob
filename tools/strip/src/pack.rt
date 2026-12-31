@@ -736,6 +736,9 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
             break;
         }
     }
+    for (i, x) in bodies.iter_mut().enumerate().filter_map(|(i, x)| Some((i, x.as_mut()?))) {
+        x.finish(i, all.len());
+    }
     let count = bodies.len();
     stays.resize(count, false);
     let mut laid: Vec<Option<Laid>> = Vec::new();

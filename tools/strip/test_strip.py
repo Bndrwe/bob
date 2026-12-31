@@ -258,6 +258,7 @@ class Strip(unittest.TestCase):
         start, old = code(whole)
         there, new = code(self.data)
         steps, sizes = listing(WHOLE), functions(whole)
+        self.targets = {int(x[1].split()[1], 16) for x in steps.values() if re.match(r"j\w+ +[0-9a-f]+$", x[1])}
         limits = sorted(sizes)
         i32 = lambda part, at: struct.unpack_from("<i", part, at)[0]
         # What the data lead to, there and here.
@@ -409,6 +410,17 @@ class Strip(unittest.TestCase):
         self.assertFalse([hex(a) for a in self.used if a not in known])
         print("borrowed: %d more, %d addresses, %d instructions" % (sum(map(len, self.extra.values())), len(self.used), len(known)), file=sys.stderr)
 
+    def loads_back(self, a, b, back, seen):
+        """Whether the instruction at `a` loads a register from where the one before it stored it, or takes it
+        from the one that it was just copied to, nothing jumps there, and it is not here."""
+        text = re.fullmatch(r"mov +(.+),(%r\w+)", self.steps[a][1])
+        if not text or self.wide(text[2]) != text[2] or text[2][-1] in "wb" or a in self.targets:
+            return False
+        before = next((self.steps[x][1] for x in range(a - 1, a - 12, -1) if x in self.steps and x + self.steps[x][0] == a and x in seen), "")
+        if re.sub(" +", " ", before) != "mov %s,%s" % (text[2], text[1]):
+            return False
+        return b in self.here and not self.same(a, b, 8 * len(back)) and self.here[b][1].split()[0] not in ("call", "jmp", "ret")
+
     def certain(self, a, depth=0):
         """How the code at `a` ends if it does nothing but trap, and look whether the stack has room for that."""
         for _ in range(8):
@@ -440,6 +452,13 @@ class Strip(unittest.TestCase):
             op = text.split()[0]
             if op in ("call", "ret", "ud2") or re.match(r"(add|sub|and|or|xor|cmp|test|neg|imul|mul|div|idiv)[bwlq]?$|v?u?comis[sd]$|v?ptest$", op):
                 return True
+            if op == "jmp" and "*" not in text and int(text.split()[1], 16) in self.sizes:
+                # Another function.
+                return True
+            if op in ("shlx", "shrx", "sarx", "rorx", "mulx"):
+                # These leave the flags alone.
+                a += n
+                continue
             if op[0] == "j" or re.match(r"cmov|set|adc|sbb|adcx|adox|rc[lr]|ro[lr]|sh[lr]d?|sar|pushf|lahf|cmc|loop", op):
                 if re.match(r"(sh[lr]|sar)[bwlq]? *\$0x", text):
                     return True
@@ -480,6 +499,9 @@ class Strip(unittest.TestCase):
             lower = old
         if new == lower:
             return n, m
+        got = self.number(a, b, lower, new, n, m)
+        if got:
+            return got
         number = re.match(r"mov([lq]?) +\$(0x[0-9a-f]+),(.*)$", lower)
         if number:
             size, value, place = number[1], int(number[2], 16), number[3]
@@ -498,6 +520,53 @@ class Strip(unittest.TestCase):
                 self.calls[self.first(a)] = a
                 if re.sub(" +", " ", named(then) or "") in ("pop " + big, "popq " + big, "pop %s" % big):
                     return n, m + k
+        return None
+
+    def number(self, a, b, old, new, n, m):
+        """`alike` for sums and comparisons with some numbers, some numbers of 64 bits, and an address that is
+        a register's."""
+        old, new = (re.sub(" +", " ", x) for x in (old, new))
+        wide = lambda text: re.sub(r"%\w+", lambda r: self.wide(r[0]), text)
+        got = re.fullmatch(r"cmp \$0x0,(%\w+)", old)
+        if got and new == "test %s,%s" % (got[1], got[1]):
+            return n, m
+        got = re.fullmatch(r"lea (?:0x0)?\((%\w+)\),(%\w+)", old)
+        if got and new == "mov %s,%s" % got.groups():
+            return n, m
+        if not self.flags_are_free(a + n):
+            return None
+        got = re.fullmatch(r"(add|sub)([lq]?) \$0x(1|80),(.*)", old)
+        if got and got[3] == "1" and new == {"add": "inc", "sub": "dec"}[got[1]] + got[2] + " " + got[4]:
+            return n, m
+        if got and got[3] == "80" and re.fullmatch(r"%s%s \$0xf{6,14}80,%s" % ({"add": "sub", "sub": "add"}[got[1]], got[2], re.escape(got[4])), new):
+            wide64 = got[2] == "q" or self.wide(got[4]) == got[4] and got[4][0] == "%"
+            return (n, m) if len(new.split("$0x")[1].split(",")[0]) == (16 if wide64 else 8) else None
+        got = re.fullmatch(r"mov \$0xffffffff,(%\w+)", old)
+        if got and new == "or $0xffffffff," + got[1] and got[1] != self.wide(got[1]):
+            return n, m
+        got = re.fullmatch(r"movabs \$0x([0-9a-f]+),(%\w+)", old)
+        if got:
+            # What the instructions here leave in the register.
+            value, at, end = None, b, b + 12
+            while at < end and at in self.here and value != int(got[1], 16):
+                k, text = self.here[at]
+                text = re.sub(" +", " ", text)
+                x = re.fullmatch(r"(push|mov|shl|shr) (?:\$(?:0x)?([0-9a-f]+)(?:,(%\w+))?|(%\w+))", text)
+                if x and x[1] == "push" and x[2] and value is None:
+                    k2, then = self.here.get(at + k, (0, ""))
+                    if re.sub(" +", " ", then) != "pop " + got[2]:
+                        return None
+                    value, k = int(x[2], 16), k + k2
+                    self.calls[self.first(a)] = a
+                elif x and x[1] == "mov" and x[2] and value is None and self.wide(x[3]) == got[2] and x[3] != got[2]:
+                    value = int(x[2], 16)
+                elif x and x[1] in ("shl", "shr") and value is not None and (x[3] or x[4]) == got[2]:
+                    by = int(x[2] or "1", 16)
+                    value = value << by & 2 ** 64 - 1 if x[1] == "shl" else value >> by
+                else:
+                    return None
+                at += k
+            return (n, at - b) if value == int(got[1], 16) else None
         return None
 
     @staticmethod
@@ -615,6 +684,10 @@ class Strip(unittest.TestCase):
             while a < end:
                 self.assertTrue(a in steps, hex(a))
                 extra = []
+                if self.loads_back(a, b, back, seen):
+                    self.over.add(a)
+                    a += n
+                    continue
                 n, text = steps[a]
                 op = [x for x in text.split() if x not in ("bnd", "notrack", "lock", "rep", "repz", "repnz", "data16", "cs")][0]
                 direct = "*" not in text

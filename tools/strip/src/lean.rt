@@ -303,15 +303,19 @@ impl Body {
     }
 
     /// Whether what the flags hold behind the instruction `i` is written before it is read.
-    fn flags_are_free(&self, i: usize) -> bool {
+    /// They are where a function returns or calls another, but not where a fragment does that: those from `first`
+    /// on are. `whole`: this is a function.
+    fn flags_are_free(&self, i: usize, whole: bool, first: usize) -> bool {
         for a in self.atoms.iter().skip(i + 1).take(40) {
             let Some(s) = a.step() else {
                 return false;
             };
             let more = s.operands.map_or(0, |at| a.code[at] as usize >> 3 & 7);
             match s.op {
-                0xe8 | 0xc3 | 0x10b => return true,
-                0xe9 => return a.kind == Kind::End,
+                0x10b => return true,
+                0xc3 => return whole,
+                0xe8 => return !matches!(a.to, To::Entry(k) if k >= first),
+                0xe9 => return a.kind == Kind::End && !matches!(a.to, To::Entry(k) if k >= first),
                 0x10..=0x1f | 0x70..=0x7f | 0x9c | 0x9f | 0x140..=0x14f | 0x180..=0x19f | 0x2f6 | 0xd0..=0xd3 | 0xe0..=0xe3 | 0xf5 => return false,
                 0x00..=0x3f | 0x84 | 0x85 | 0xa8 | 0xa9 | 0x69 | 0x6b | 0x1af | 0x12e | 0x12f | 0x112e | 0x112f => return true,
                 0x80 | 0x81 | 0x83 => return more != 2 && more != 3,
@@ -543,11 +547,45 @@ impl Body {
                 continue;
             }
             if let Some(s) = a.step() {
-                if let Some(mut x) = shorter(&a, &s, !a.often && !self.below, !a.often, self.flags_are_free(i)) {
+                if let Some(mut x) = shorter(&a, &s, !a.often && !self.below, !a.often, self.flags_are_free(i, true, usize::MAX)) {
                     if x.n < a.n {
                         x.often = a.often;
                         self.atoms[i] = x;
                     }
+                }
+            }
+        }
+    }
+
+    /// What is left to shorten after `share`: before it, places that are the same would not be so any more.
+    /// `first` is the number of the first fragment, `me` that of this function. Leaves out what loads a register
+    /// from where it was just stored, and takes the stack pointer itself where its address was taken.
+    pub fn finish(&mut self, me: usize, first: usize) {
+        let led = self.led();
+        let mut gone = vec![false; self.atoms.len()];
+        for i in 1..self.atoms.len() {
+            let (a, b) = (&self.atoms[i - 1], &self.atoms[i]);
+            // The same places, by which one is written.
+            let turns = matches!((a.step().map(|s| (s.op, s.wide & 8)), b.step().map(|s| (s.op, s.wide & 8))), (Some((0x89, 8)), Some((0x8b, 8))));
+            let same = turns && a.n == b.n && a.stack == b.stack && a.code.iter().zip(&b.code).filter(|x| x.0 != x.1).count() == 1;
+            gone[i] = same && !gone[i - 1] && !led[i] && !b.often && a.to == To::Nothing && b.to == To::Nothing && b.kind == Kind::Plain && a.kind == Kind::Plain;
+        }
+        self.without(&gone);
+        let push = me < first && !self.below;
+        for i in 0..self.atoms.len() {
+            let a = self.atoms[i];
+            if a.often || a.kind != Kind::Plain || a.to != To::Nothing {
+                continue;
+            }
+            // lea register, [rsp]
+            let new = if a.n == 4 && a.code[0] & 0xfb == 0x48 && a.code[1] == 0x8d && a.code[2] & 0xc7 == 4 && a.code[3] == 0x24 {
+                atom(&[0x48 | a.code[0] >> 2 & 1, 0x89, 0xe0 | a.code[2] >> 3 & 7])
+            } else {
+                a.step().filter(|s| s.n == a.n).and_then(|s| number(&a, &s, push, self.flags_are_free(i, me < first, first)))
+            };
+            if let Some(x) = new {
+                if x.n < a.n {
+                    self.atoms[i] = x;
                 }
             }
         }
@@ -620,6 +658,89 @@ impl Body {
 /// Whether it makes room on the stack for a call.
 fn is_room(a: &Atom) -> bool {
     a.is(&[0x48, 0x8d, 0x64, 0x24, 0xf8]) || a.is(&[0x48, 0x83, 0xec, 8])
+}
+
+/// `shorter` for a sum or a comparison with some numbers, for some of 64 bits, and for an address that is a
+/// register's.
+fn number(a: &Atom, s: &Step, push: bool, free: bool) -> Option<Atom> {
+    let c = &a.code;
+    let (low, high) = ((s.wide & 1) as u8, (s.wide & 8) as u8);
+    if (0xb8..0xc0).contains(&s.op) && c[0] != 0x66 {
+        let r = (s.op & 7) as u8;
+        // or register, -1
+        if high == 0 {
+            let ones = free && c[a.n - 4..a.n] == [0xff; 4];
+            return if !ones { None } else if low == 1 { atom(&[0x41, 0x83, 0xc8 + r, 0xff]) } else { atom(&[0x83, 0xc8 + r, 0xff]) };
+        }
+        let v = word(c, a.n - 8, 8)?;
+        if a.n != 10 || !free || v == 0 {
+            return None;
+        }
+        // The number that is left without its last zeros, or all ones, then moved to its place.
+        let zeros = v.trailing_zeros();
+        let (rest, by, left) = if v & (v + 1) == 0 { (-1, v.leading_zeros(), false) } else { ((v as i64) >> zeros, zeros, true) };
+        let mut out = Vec::new();
+        if push && (-128..128).contains(&rest) {
+            out.extend_from_slice(&[0x6a, (rest & 0xff) as u8]);
+            if low == 1 {
+                out.push(0x41);
+            }
+            out.push(0x58 + r);
+        } else if (0..1i64 << 32).contains(&rest) {
+            if low == 1 {
+                out.push(0x41);
+            }
+            out.push(0xb8 + r);
+            out.extend_from_slice(&(rest as u32).to_le_bytes());
+        } else {
+            return None;
+        }
+        if by != 0 {
+            out.extend_from_slice(&[0x48 + low, if by == 1 { 0xd1 } else { 0xc1 }, if left { 0xe0 } else { 0xe8 } + r]);
+            if by != 1 {
+                out.push(by as u8);
+            }
+        }
+        return atom(&out);
+    }
+    let at = s.operands?;
+    let (modrm, kind) = (c[at], c[at] >> 6);
+    let (more, rm) = (modrm >> 3 & 7, modrm & 7);
+    if c[0] == 0x66 {
+        return None;
+    }
+    let last = c[a.n - 1];
+    let mut out = c[..at - 1].to_vec();
+    match s.op {
+        // cmp register, 0: test register, register
+        0x80 | 0x83 if more == 7 && kind == 3 && last == 0 => {
+            if low == 1 {
+                *out.last_mut()? |= 4;
+            }
+            out.extend_from_slice(&[if s.op == 0x80 { 0x84 } else { 0x85 }, 0xc0 + 9 * rm]);
+        }
+        // add and sub of 1: inc and dec
+        0x83 if free && (more == 0 || more == 5) && last == 1 => {
+            out.extend_from_slice(&[0xff, modrm & 0xc7 | if more == 0 { 0 } else { 8 }]);
+            out.extend_from_slice(&c[at + 1..a.n - 1]);
+        }
+        // of 128: the other one of -128
+        0x81 if free && (more == 0 || more == 5) && c[a.n - 4..a.n] == [0x80, 0, 0, 0] => {
+            out.extend_from_slice(&[0x83, modrm ^ 5 << 3]);
+            out.extend_from_slice(&c[at + 1..a.n - 4]);
+            out.push(0x80);
+        }
+        // lea register, [other + 0]
+        0x8d if high != 0 && (kind == 1 && rm != 4 && c[at + 1] == 0) => {
+            // The two change places, and so do their bits.
+            *out.last_mut()? = 0x48 | (s.wide >> 2 & 1) as u8 | low << 2;
+            out.extend_from_slice(&[0x89, 0xc0 | rm << 3 | more]);
+        }
+        _ => return None,
+    }
+    let mut x = atom(&out)?;
+    x.stack = if a.stack != 0 { at } else { 0 };
+    Some(x)
 }
 
 /// A shorter form of the instruction `a`. `push`: it may write below the stack pointer. `free`:
