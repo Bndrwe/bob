@@ -92,6 +92,12 @@ pub struct Laid {
     pub jumps: Option<usize>,
 }
 
+/// The number from -128 to 127 in a byte. By a comparison: a build without `o3` loses the sign that
+/// `as i8` gives.
+fn signed(x: u8) -> i64 {
+    if x < 128 { x as i64 } else { x as i64 - 256 }
+}
+
 fn atom(bytes: &[u8]) -> Option<Atom> {
     let mut code = [0; 16];
     code.get_mut(..bytes.len())?.copy_from_slice(bytes);
@@ -341,7 +347,7 @@ impl Body {
             let Some(s) = a.step() else {
                 return false;
             };
-            let short = |at: usize| (a.code[at] as i8) as i64;
+            let short = |at: usize| signed(a.code[at]);
             let long = |at: usize| i32::from_le_bytes([a.code[at], a.code[at + 1], a.code[at + 2], a.code[at + 3]]) as i64;
             let mut after = depth;
             if a.kind == Kind::Stack && a.to == To::Nothing {
@@ -409,7 +415,7 @@ impl Body {
             let place = at + if modrm & 7 == 4 { 2 } else { 1 };
             let by = match kind {
                 0 => 0,
-                1 => (a.code[place] as i8) as i64,
+                1 => signed(a.code[place]),
                 _ => i32::from_le_bytes([a.code[place], a.code[place + 1], a.code[place + 2], a.code[place + 3]]) as i64,
             };
             let moves = a.kind == Kind::Stack;
@@ -434,8 +440,8 @@ impl Body {
         }
     }
 
-    /// Leaves out calls of what only returns. Writes a trap in place of the call of what has nothing else, with the room that is made for
-    /// the call and the look whether the stack has it.
+    /// Leaves out calls of what only returns. Writes a trap in place of the call of what does nothing
+    /// else, of the room that is made for the call, and of the look whether the stack has that.
     pub fn trap(&mut self, of: &dyn Fn(usize) -> Option<u8>) {
         let led = self.led();
         let mut gone = vec![false; self.atoms.len()];
@@ -690,7 +696,7 @@ fn lower(a: &Atom) -> Option<Atom> {
     let (at, modrm) = (a.stack, a.code[a.stack]);
     let by = match modrm >> 6 {
         0 => 0,
-        1 => (a.code[at + 2] as i8) as i32,
+        1 => signed(a.code[at + 2]) as i32,
         _ => i32::from_le_bytes([a.code[at + 2], a.code[at + 3], a.code[at + 4], a.code[at + 5]]),
     } + 8;
     let rest = at + 2 + match modrm >> 6 {

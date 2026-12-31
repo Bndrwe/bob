@@ -9,6 +9,7 @@ exports_files(["often.txt"])
 rattle_binary(
     name = "strip",
     srcs = glob(["src/**/*.rt"]),
+    o3 = True,
     proved = False,
     visibility = ["//visibility:public"],
     deps = ["@rattle//library/std"],
