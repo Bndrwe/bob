@@ -19,13 +19,20 @@ pub struct Act {
     pub short: Real,
 }
 
-/// Of a gait, in thousandths: the part of a cycle a foot is down, the ground covered, degrees the toes are up as the heel lands and the
+impl Act {
+    pub fn none() -> Act {
+        let zero = rl(0.0);
+        Act { turn: zero, feet: [[zero; 4]; 4], many: 0, short: zero }
+    }
+}
+
+/// Of a gait: the part of a cycle a foot is down, the ground covered, degrees the toes are up as the heel lands and the
 /// heel is up as they leave, the lift; how low the hips are and go up, down and aside; twist, arms, elbow, lean; where in its cycle a
 /// front leg is when the hind leg of its side lands.
-const GAITS: [[i32; 13]; 3] = [
-    [600, 1250, 20000, 48000, 45, 50, 20, 27, 1000, 27000, 24000, 1000, 750],
-    [360, 2400, 6000, 52000, 260, 60, -40, 10, 1500, 38000, 88000, 4000, 500],
-    [1000, 0, 0, 0, 0, 16, 8, 50, 500, 4000, 12000, 0, 0],
+const GAITS: [[f64; 13]; 3] = [
+    [0.6, 1.25, 20.0, 48.0, 0.045, 0.05, 0.02, 0.027, 1.0, 27.0, 24.0, 1.0, 0.75],
+    [0.36, 2.4, 6.0, 52.0, 0.26, 0.06, -0.04, 0.01, 1.5, 38.0, 88.0, 4.0, 0.5],
+    [1.0, 0.0, 0.0, 0.0, 0.0, 0.016, 0.008, 0.05, 0.5, 4.0, 12.0, 0.0, 0.0],
 ];
 
 /// Bones, by their numbers in this list. Without `ONE` or `RIGHT` a turn is of both sides, where y and z are the other way on the right.
@@ -107,8 +114,8 @@ const X: &[Key] = &[[12, -55, 0], [28, -85, 0], [36, -86, 0], [44, -50, IN], [54
 const Y: &[Key] = &[[12, -35, 0], [28, 0, 0], [36, 6, 0], [44, -85, IN], [54, -72, 1], [66, -62, OUT], [84, -62, 0]];
 const Z: &[Key] = &[[12, -10, 0], [28, 40, 0], [36, 45, 0], [44, 15, IN], [54, -38, 1], [66, -50, OUT], [84, -60, 0]];
 /// What moves in the clips that run once: numbers 2 to 6 of their bends.
-const WHAT: [&[&[Key]]; 4] = [&[CROUCH, ARMS, RISE, FEET_UP, HEELS], &[LOOK, ROUND], &[HELLO], &[SWING, LUNGE]];
-const BENDS: [&[Bend]; 5] = [FLAP, JUMP, TURN, WAVE, BLOW];
+const WHAT: &[&[&[Key]]; 4] = &[&[CROUCH, ARMS, RISE, FEET_UP, HEELS], &[LOOK, ROUND], &[HELLO], &[SWING, LUNGE]];
+const BENDS: &[&[Bend]; 5] = &[FLAP, JUMP, TURN, WAVE, BLOW];
 /// How the blade is held.
 const TILT: &[Key] = &[[10, 0, 0], [30, 5000, 0], [36, 4000, 0], [52, 10000, IN], [66, 11500, OUT], [100, 0, 0]];
 const ROLL: &[Key] = &[[0, 0, 0], [10, -5000, 0], [40, -5500, 0], [52, -2500, 0], [80, -2500, 0], [100, 0, 0]];
@@ -170,7 +177,7 @@ fn bend(r: &mut Rig, all: &[Bend], i: usize, v: &[Real; 13], right: bool) {
         i = i.up();
         let x = *v.at(usize::from(*of)) * (f64::from(*much) / 10.0);
         let p = p.at_mut(usize::from(*axis));
-        *p = *p + if right && (*axis == 1 || *axis == 2 || *of == 1) { -x } else { x };
+        *p = *p + if ask(right) && (*axis == 1 || *axis == 2 || *of == 1) { -x } else { x };
     }
     let b = r.get_mut(k);
     b.q = b.q.mul(if p[3] != rl(0.0) { Quat::about(b.hinge(), p[3]) } else { Quat::euler(v3(p[0], p[1], p[2])) });
@@ -184,21 +191,17 @@ fn joint(r: &Rig, name: &str) -> V3 {
 
 /// Walks as `GAITS` has it: the place of a foot at `n`.
 #[inline(never)]
-fn foot(g: &[Real; 13], n: Real) -> [Real; 4] {
-    let (down, zero) = (g[0], rl(0.0));
+fn foot(g: &[f64; 13], n: Real) -> [Real; 4] {
+    let (down, zero) = (rl(g[0]), rl(0.0));
     let u = n - n.floor();
     let q = fmax_far(u - down, zero) / fmax_far(1.0 - down, rl(1e-9));
-    let tip = keyed(&[[zero, -g[2], zero], [rl(0.1), zero, zero], [down * 0.55, zero, zero], [down, g[3], zero], [down * 0.05 + 0.95, -g[2], zero]], u);
+    let tip = keyed(&[[zero, rl(-g[2]), zero], [rl(0.1), zero, zero], [down * 0.55, zero, zero], [down, rl(g[3]), zero], [down * 0.05 + 0.95, rl(-g[2]), zero]], u);
     [g[4] * deg(q * 180.0).sin(), tip, zero, g[1] * (down / 2.0 - u + eased(0, q))]
 }
 
 #[inline(never)]
 fn gait(r: &mut Rig, kind: usize, n: Real, s: Real, size: Real, act: &mut Act) {
-    let mut g = [rl(0.0); 13];
-    for (x, k) in g.iter_mut().zip(GAITS.at(kind).iter()) {
-        calm();
-        *x = rl(f64::from(*k)) / 1000.0;
-    }
+    let g = GAITS.at(kind);
     let half = deg(rl(180.0));
     let w = half * 2.0 * n;
     let (v, k) = (w - half * g[0], s * g[8]);
@@ -206,20 +209,19 @@ fn gait(r: &mut Rig, kind: usize, n: Real, s: Real, size: Real, act: &mut Act) {
     let d = joint(r, "forearm_l").sub_far(&joint(r, "arm_l"));
     let four = joint(r, "hand_l").z < size;
     let zero = rl(0.0);
-    let v = [rl(1.0), w.cos() * (s * g[9]), g[11], m, c, b, d.x.atan2(-d.z) * 180.0 / PI - 13.0, g[10], zero, zero, zero, zero, zero];
+    let v = [rl(1.0), w.cos() * (s * g[9]), rl(g[11]), m, c, b, d.x.atan2(-d.z) * 180.0 / PI - 13.0, rl(g[10]), zero, zero, zero, zero, zero];
     turn(r, if four { FOUR } else { TWO }, &v, v3(m * g[7] * size, zero, (b * g[6] - g[5]) * size));
     act.many = if four { 4 } else { 2 };
     for i in 0..count(4) {
-        *act.feet.at_mut(i) = foot(&g, rl((i % 2).f64()) * 0.5 + n - rl((i / 2).f64()) * g[12]);
+        *act.feet.at_mut(i) = foot(g, rl((i % 2).f64()) * 0.5 + n - rl((i / 2).f64()) * g[12]);
     }
 }
 
 /// Puts the skeleton `r` in the pose that motion `kind` of `anim::NAMES` has after `n` cycles: `s` is how large it is, `size` the length
 /// of the legs or the wingspan.
 #[inline(never)]
-pub fn act(r: &mut Rig, kind: usize, n: Real, s: Real, size: Real) -> Act {
+pub fn act(r: &mut Rig, kind: usize, n: Real, s: Real, size: Real, act: &mut Act) {
     let zero = rl(0.0);
-    let mut act = Act { turn: zero, feet: [[zero; 4]; 4], many: 0, short: zero };
     let mut v = [zero; 13];
     v[0] = rl(1.0);
     let (mut by, mut long) = (V3::zero(), zero);
@@ -235,8 +237,8 @@ pub fn act(r: &mut Rig, kind: usize, n: Real, s: Real, size: Real) -> Act {
         let first = kind < 3;
         let elbow = joint(r, "forearm_r");
         long = elbow.sub_far(&joint(r, "arm_r")).len() + elbow.sub_far(&joint(r, "hand_r")).len();
-        gait(r, kind.min(2), if first { n } else { zero }, if first { s } else { rl(1.0) }, size, &mut act);
-        if first { return act; }
+        gait(r, kind.min(2), if first { n } else { zero }, if first { s } else { rl(1.0) }, size, act);
+        if first { return; }
         act.many = 2;
         for (i, ks) in WHAT.at(kind.minus(5)).iter().enumerate() {
             calm();
@@ -264,7 +266,6 @@ pub fn act(r: &mut Rig, kind: usize, n: Real, s: Real, size: Real) -> Act {
     }
     turn(r, BENDS.at(kind.saturating_sub(4)), &v, by);
     if kind == 8 { act.short = blow(r, n, s, long); }
-    act
 }
 
 /// The hand goes its own way in a blow. Gives how far from it the hand stays, infinite if there is none. `long` is how long the arm was.

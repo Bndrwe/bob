@@ -3948,7 +3948,7 @@ impl Interp {
     fn cycle(&mut self, r: &mut Rig, a: &mut Args) -> Result<(), Fail> {
         let kind = anim::kind_of(&a.word(1, w!("kind"), ""));
         let k = kind.unwrap_or(0);
-        let (name, (life, far)) = (nth(anim::NAMES, k), *anim::MOVES.at(k));
+        let (life, far) = *anim::MOVES.at(k);
         let bird = k == 3 || k == 4;
         let size = match r.find(if bird { "wingtip_l" } else { "foot_l" }, false) {
             Some(i) if kind.is_some() && (k < anim::ONCE || r.find("hips", false).is_some()) => if bird { r.get(i).tail.x * 2.0 } else { r.limb(i) },
@@ -3972,15 +3972,16 @@ impl Interp {
         if !(style.abs() < rl(1e100) && n.is_finite()) {
             return Err(bad_arg("cycle", "style", m!("a number"), ""));
         }
-        let act = clips::act(r, k, n, style, size);
+        let mut act = clips::Act::none();
+        clips::act(r, k, n, style, size, &mut act);
         // Standing on the spot, the ground moves.
         let here = stride * n;
         let there = if path.len > rl(0.0) || a.boolean(99, w!("travel"), false) { here } else { rl(0.0) };
         let mut f = path.place(there, bank, !bird);
         f.0 = f.0.mul(rig::Quat::euler(v3(rl(0.0), rl(0.0), act.turn)));
         anim::moved(r, f);
-        for (k, [up, tip, yaw, on]) in act.feet.iter().take(act.many).enumerate() {
-            calm();
+        for k in 0..count(act.many) {
+            let [up, tip, yaw, on] = crate::at::cold::At::at(&act.feet, k);
             // The gaits step as far as the stride has it.
             let on = *on * if own > rl(0.0) { stride / far } else { size };
             anim::stand(r, k, act.many == 4, [*up, *tip, *yaw], size, path.place(there + on, bank, true));

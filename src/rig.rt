@@ -395,7 +395,8 @@ pub fn alike(a: &Value, b: &Value) -> bool {
 /// Lays the bones of `m`, each the child of the one before, from each of the points `ps` to the next, and bends `m` so.
 #[inline(never)]
 pub fn lay(m: &mut Mesh, ps: &Vec<V3>) {
-    let Some(b) = m.mat.bind().cloned() else { return };
+    // Two ropes joined to one part have the bones of the first, which are not for all of its points.
+    let Some(b) = m.mat.bind().filter(|b| b.rest.len() == m.verts.len()).cloned() else { return };
     let mut r = b.rig.clone();
     if let Value::Rig(r) = &mut r {
         // With the turn of the one before, so that nothing twists.
