@@ -687,6 +687,7 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
         } else if let Some(x) = body {
             x.trap(&|k| traps[k]);
             x.look(&|k| traps[k]);
+            x.hop(&|k| traps[k]);
             x.shorten();
         }
     }

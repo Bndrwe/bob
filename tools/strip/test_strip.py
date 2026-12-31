@@ -274,6 +274,15 @@ class Strip(unittest.TestCase):
             a += n
         return None
 
+    def hops(self, op, b):
+        """If at `b` is the opposite of the jump `op`, over a trap: which one, and the bytes of both."""
+        m, now = self.here[b]
+        k, trap = self.here.get(b + m, (0, ""))
+        other = [x for x in ("jo jno", "jb jae", "je jne", "jbe ja", "js jns", "jp jnp", "jl jge", "jle jg") if op in x.split()]
+        if other and trap in ("ud2", "int3") and now.split()[0] in other[0].split() and now.split()[0] != op and now.split()[1:] == ["%x" % (b + m + k)]:
+            return trap, m + k
+        return None
+
     def flags_are_free(self, a):
         """Whether what the flags hold before `a` is written before it is read."""
         for _ in range(60):
@@ -367,9 +376,9 @@ class Strip(unittest.TestCase):
             if op == "call" or now in ("ud2", "int3"):
                 return True
             if "#" in text or op[0] == "j":
-                if word != op:
+                if word != op and not self.hops(op, b):
                     return False
-                step = n, m
+                step = n, m if word == op else self.hops(op, b)[1]
             else:
                 step = self.same(a, b, 8 * len(back))
             if not step:
@@ -489,6 +498,11 @@ class Strip(unittest.TestCase):
                         n16 = end - target - 16
                         self.assertGreater(n16, 0)
                         self.assertEqual(old[target + 16 - start:end - start], new[goes + 16 - there:goes + 16 - there + n16], hex(a))
+                elif op[0] == "j" and direct and self.hops(op, b):
+                    # Not to a trap elsewhere, but over one that is right here.
+                    trap, m = self.hops(op, b)
+                    target = int(text.split()[1], 16)
+                    self.assertEqual("int3" if target == end and target not in sizes else self.certain(target), trap, hex(a))
                 elif (op[0] == "j" or op in ("call", "loop")) and direct:
                     target = int(text.split()[-1 if "<" not in text else -2], 16)
                     if op == "jmp" and now.split()[0] != "jmp":

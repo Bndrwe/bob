@@ -486,6 +486,49 @@ impl Body {
         }
     }
 
+    /// Where it seldom runs, a jump to a trap becomes the opposite one over a trap of its own: that is
+    /// shorter, and the same wherever it is. Then leaves out what nothing leads to any more.
+    pub fn hop(&mut self, of: &dyn Fn(usize) -> Option<u8>) {
+        for i in 0..self.atoms.len() {
+            let a = self.atoms[i];
+            if a.often || a.n != 6 || a.code[0] != 0x0f || a.code[1] & 0xf0 != 0x80 {
+                continue;
+            }
+            let over = a.code[1] ^ 0xf1;
+            let trap = match a.to {
+                To::Entry(k) => of(k),
+                To::Inside(t) => self.atoms.get(t).and_then(|x| if x.is(&[FILL]) { Some(FILL) } else if x.is(&[0x0f, 0x0b]) { Some(0x0f) } else { None }),
+                _ => None,
+            };
+            let new = match trap {
+                Some(FILL) => atom(&[over, 1, FILL]),
+                Some(0x0f) => atom(&[over, 2, 0x0f, 0x0b]),
+                _ => None,
+            };
+            if let Some(x) = new {
+                self.atoms[i] = x;
+            }
+        }
+        let mut found = vec![false; self.atoms.len()];
+        let mut todo: Vec<usize> = self.tables.iter().flatten().copied().collect();
+        todo.push(0);
+        while let Some(i) = todo.pop() {
+            if found.get(i) != Some(&false) {
+                continue;
+            }
+            found[i] = true;
+            let a = &self.atoms[i];
+            if let To::Inside(t) = a.to {
+                todo.push(t);
+            }
+            if a.kind != Kind::End && a.kind != Kind::Jump {
+                todo.push(i + 1);
+            }
+        }
+        let gone: Vec<bool> = self.atoms.iter().zip(&found).map(|(a, x)| !x && (a.is(&[0x0f, 0x0b]) || a.is(&[FILL]))).collect();
+        self.without(&gone);
+    }
+
     /// Writes some instructions in fewer bytes. Most of these are slower, and only for what seldom runs.
     pub fn shorten(&mut self) {
         for i in 0..self.atoms.len() {
