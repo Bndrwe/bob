@@ -50,7 +50,7 @@ two = (box(2,2,.2) - box(.3,.3,1) - box(.3,.3,1,at=(.6,.6,0))) | inset(top, .05,
                   "(box(2,2,.2) - cyl(.3,1,at=(-.35,0,0)) - cyl(.3,1,at=(.35,0,0))) | inset(top, .06)", "box(1) | inset(top, .6)"):
             d = run("p = " + s + "\n")
             self.assertFalse(d["ok"], s)
-            self.assertIn("no room for a border this wide", d["error"])
+            self.assertIn("no room for this border", d["error"])
 
     def test_bevel_after_insets(self):
         # The borders of recesses that slope are hollow where they meet, on lines that run out at the
@@ -85,7 +85,7 @@ p = a | cut(b) | cut(c) | add(d) | bevel(all, 0.02)
                 for amt in (.4, .5):
                     d = run(f"p = box(6,6,.1) | cut([box(1,1,{h},at=(-1,{y},0)), box(1,1,{h},at=(1,{-y},0))]) | inset(top, {amt})\n")
                     if amt == .5 and not d["ok"]:
-                        self.assertIn("no room for a border this wide", d["error"])
+                        self.assertIn("no room for this border", d["error"])
                         continue
                     p = d["parts"]["p"]
                     self.assertTrue(p["watertight"])
@@ -98,7 +98,7 @@ p = a | cut(b) | cut(c) | add(d) | bevel(all, 0.02)
         self.assertTrue(d["parts"]["p"]["watertight"])
         self.assertAlmostEqual(d["parts"]["p"]["surface_area"], 59.8, places=9)
         for amt in (.6, .9):
-            self.assertIn("no room for a border this wide", run(plate % amt).get("error", ""))
+            self.assertIn("no room for this border", run(plate % amt).get("error", ""))
 
 
 if __name__ == "__main__":

@@ -115,6 +115,11 @@ def convert(name: str, source: str) -> str:
         source = re.sub(r"simd_swizzle!\((\w+), \[", r"swizzle(\1, [", source)
         source = re.sub(r"simd_swizzle!\((\w+), (\w+), ", r"swizzle_two(\1, \2, ", source)
         source = source.replace("MaybeNan::<f32>::new(", "f32::from(")
+    elif name == "fluid":
+        edit("use std::simd::cmp::SimdPartialOrd;", "")
+        edit("use std::simd::{Select, StdFloat};", "use crate::render::lanes::Mutex;")
+        edit("use std::sync::Mutex;", "")
+        source = source.replace("derive(Default, Drop)", "derive(Default)")
     elif name == "real":
         # Rust f64 already admits NaNs and float-to-integer casts saturate.
         edit("use std::num::MaybeNan;", "")

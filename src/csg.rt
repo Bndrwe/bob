@@ -595,7 +595,7 @@ type Cells = ((usize, usize, usize), (usize, usize, usize));
 /// The items of each of `nn` cells of a grid `n` by `m` cells wide, as one list: those of cell c are
 /// idx[start[c]..start[c + 1]], in order. `r` holds the cells each item covers.
 #[inline(never)]
-fn buckets((n, m): (usize, usize), nn: usize, r: &Vec<Cells>) -> (Vec<usize>, Vec<u32>) {
+pub fn buckets((n, m): (usize, usize), nn: usize, r: &Vec<Cells>) -> (Vec<usize>, Vec<u32>) {
     let mut start: Vec<usize> = filled(nn.plus(1), 0);
     let mut idx: Vec<u32> = Vec::new();
     // Two passes: count each cell's items, then place them from the cell's end down, the last first. That
@@ -679,7 +679,7 @@ impl Grid {
         // part gets no layers of cells across its thickness.
         let mut n = (1, 1, 1);
         let mut c = size;
-        while n.0.times(n.1).times(n.2) < count.min(65536) {
+        while n.0.times(n.1).times(n.2) < count.min(1 << 20) {
             if c.x >= c.y && c.x >= c.z {
                 n.0 = n.0.times(2);
                 c.x = c.x * 0.5;
@@ -746,17 +746,19 @@ pub fn enters(a: &(V3, V3, V3), b: &(V3, V3, V3), eps: Real) -> bool {
     pierces(a.0, a.1, b, eps) || pierces(a.1, a.2, b, eps) || pierces(a.2, a.0, b, eps)
 }
 
-/// The triangles that pass through one another.
+/// The triangles that pass through one another, but for two of those that `old` has.
 #[inline(never)]
-pub fn crossings(ts: &Vec<(V3, V3, V3)>, eps: Real) -> Vec<usize> {
+pub fn crossings(ts: &Vec<(V3, V3, V3)>, old: &Vec<bool>, eps: Real) -> Vec<usize> {
     let mut g = Grid::of(ts);
     let (mut near, mut out) = (Vec::new(), Vec::new());
+    let known = |i: usize| old.get(i) == Some(&true);
     for (i, t) in ts.iter().enumerate() {
+        if known(i) { continue; }
         let (lo, hi) = *g.boxes.at(i);
         g.candidates(lo, hi, rl(0.0), &mut near);
         for j in &near {
             let j = *j as usize;
-            if j > i && (enters(t, ts.at(j), eps) || enters(ts.at(j), t, eps)) {
+            if (j > i || known(j)) && (enters(t, ts.at(j), eps) || enters(ts.at(j), t, eps)) {
                 out.put(i);
                 out.put(j);
             }
@@ -781,13 +783,13 @@ pub fn tris_in(m: &Mesh, lo: V3, hi: V3, pad: Real) -> Vec<(V3, V3, V3)> {
 }
 
 /// Those of a tri_mesh's triangles whose boxes are within `pad` of the box lo..hi.
-#[inline(never)]
 pub fn tris_near((vs, ts): &(Vec<V3>, Vec<[u32; 3]>), lo: V3, hi: V3, pad: Real) -> Vec<(V3, V3, V3)> {
     let all = pad >= rl(1e300);
     let mut out = Vec::new();
     for t in ts {
         let [a, b, c] = t.map(|i| *vs.at(i as usize));
-        if all || boxes_overlap(a.min(b).min(c), a.max(b).max(c), lo, hi, pad) {
+        let (l, h) = tri_box(a, b, c);
+        if all || boxes_overlap(l, h, lo, hi, pad) {
             out.push((a, b, c));
         }
     }
@@ -803,6 +805,7 @@ pub fn pierced(m: &Mesh) -> bool {
     let mut near = Vec::new();
     let mut hit = false;
     for (a, b, c) in &tris {
+        calm();
         if hit { break; }
         let ends = [*a, *b, *c, *a];
         let mut e = 0;
@@ -1267,6 +1270,7 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
     // none but the last.
     let mut grown: Vec<(V3, V3)> = Vec::new();
     for t in tools {
+        calm();
         let (l, h) = t.bbox();
         grown.put((l.sub(V3::splat(pad)), h.add(V3::splat(pad))));
     }
@@ -1274,6 +1278,7 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
     for p in &a.verts {
         let mut c = u64::MAX;
         for (l, h) in &grown {
+            calm();
             c = c << 8 | (p.x < l.x) as u64 | ((p.y < l.y) as u64) << 1 | ((p.y > h.y) as u64) << 2 | ((p.z < l.z) as u64) << 3 | ((p.z > h.z) as u64) << 4 | ((p.x > h.x) as u64) << 5;
         }
         code.put(c);
@@ -1287,14 +1292,14 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
         let f = &a.faces[fi];
         let mut c = u64::MAX;
         for v in f {
-            c &= *code.at(*v as usize);
+            c &= *code.far(*v as usize);
         }
         // Whether one of the bytes is 0 in all but the last bit.
         let m = c & 0x1f1f1f1f1f1f1f1f;
         if m.wrapping_sub(0x0101010101010101) & !m & 0x8080808080808080 != 0 {
             let mut i = 2;
             while i < f.len() {
-                t.put(((*a.verts.at((*f.at(0)) as usize)), (*a.verts.at((*f.at(i.minus(1))) as usize)), (*a.verts.at((*f.at(i)) as usize))));
+                t.put(((*a.verts.far((*f.far(0)) as usize)), (*a.verts.far((*f.far(i.minus(1))) as usize)), (*a.verts.far((*f.far(i)) as usize))));
                 i = i.up();
             }
             let mut near = false;
@@ -1303,10 +1308,10 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
                 c = c >> 8;
             }
             if near {
-                (*close.at_mut(fi)) = true;
+                (*close.far_mut(fi)) = true;
                 cnt = cnt.up();
                 for v in f {
-                    (*seen.at_mut(*v as usize)) = true;
+                    (*seen.far_mut(*v as usize)) = true;
                 }
             }
         }
@@ -1319,14 +1324,14 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
     let mut w = 0;
     for fi in 0..nf {
         calm();
-        let f = a.faces.at(fi);
-        let mut stay = !(*close.at(fi));
+        let f = a.faces.far(fi);
+        let mut stay = !(*close.far(fi));
         for v in f {
-            stay = stay && (same || !(*seen.at(*v as usize)));
+            stay = stay && (same || !(*seen.far(*v as usize)));
         }
         if stay {
             for v in f {
-                (*outer.at_mut(*v as usize)) = true;
+                (*outer.far_mut(*v as usize)) = true;
             }
             a.faces.swap(fi, w);
             w = w.up();
@@ -1742,6 +1747,7 @@ fn merge_fragments(ps: Vec<Poly>, originals: &mut Vec<(Poly, usize)>, general: b
         }
         pour(std::mem::take(g), &mut out);
     }
+    free!(groups);
     out
 }
 
@@ -1762,7 +1768,7 @@ fn merge_group(g: &Vec<Poly>, general: bool) -> Option<Vec<Vec<V3>>> {
     fix_tjunctions(&mut m, eps);
     let loops = boundary_loops(&m)?;
     let_go(m);
-    let n0 = (*g.at(0)).n;
+    let n0 = (*g.far(0)).n;
     let (d, convex) = if loops.len() == 1 { lone_loop(&loops[0], n0) } else { (rl(1.0), false) };
     if !(d < rl(0.5)) {
         // BSP clipping needs convex polygons (collinear points allowed).
@@ -2024,6 +2030,7 @@ fn pt_in_loop(p: (Real, Real), l: &Vec<(Real, Real)>) -> bool {
     let mut c = false;
     let mut i = 0;
     while i < k {
+        calm();
         let a = l[i];
         let b = l[(i + 1) % k];
         if (a.1 > p.1) != (b.1 > p.1) {
@@ -2248,6 +2255,7 @@ pub fn triangulate_loops(mut loops: Vec<Vec<V3>>, n: V3, _eps: Real) -> Option<V
         let flat = flat(l, n);
         let mut bx = (V3::splat(rl(1e300)), V3::splat(rl(-1e300)));
         for q in &flat {
+            calm();
             let r = v3(q.0, q.1, rl(0.0));
             bx = (bx.0.min(r), bx.1.max(r));
         }
@@ -3355,6 +3363,7 @@ impl RayGrid {
         let end = (*self.start.at(cell.plus(1)));
         let one = crate::math::count(1);
         while k < end {
+            calm();
             let ti = (*self.idx.at(k)) as usize;
             k = k.wrapping_add(one);
             let (a, b, c) = (*self.tris.at(ti));
@@ -3718,6 +3727,21 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
 }
 
 impl Grid {
+    /// Puts in `out` the boxes of the cells that meet lo..hi, some twice.
+    #[inline(never)]
+    pub fn rows(&self, lo: V3, hi: V3, out: &mut Vec<u32>) {
+        let ((x0, y0, z0), (x1, y1, z1)) = (self.coord(lo), self.coord(hi));
+        for z in z0..z1.wrapping_add(1) {
+            for y in y0..y1.wrapping_add(1) {
+                // The cells of a row follow one another in the list.
+                let c = z.wrapping_mul(self.n.1).wrapping_add(y).wrapping_mul(self.n.0);
+                for i in self.idx.span(*self.start.at(c.wrapping_add(x0)), *self.start.at(c.wrapping_add(x1).wrapping_add(1))) {
+                    out.put(*i);
+                }
+            }
+        }
+    }
+
     /// Puts in `out`, in order, the boxes that meet lo..hi grown by `pad`.
     #[inline(never)]
     pub fn query(&mut self, lo: V3, hi: V3, pad: Real, out: &mut Vec<u32>) {

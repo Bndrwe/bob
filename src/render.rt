@@ -46,12 +46,26 @@ pub struct Section {
 
 pub type Hair = Vec<Section>;
 
+/// A direction or a colour as it is kept, in half the room.
+type Small = [f32; 3];
+
+#[inline(never)]
+fn small(v: V3) -> Small {
+    [v.x.to_f32(), v.y.to_f32(), v.z.to_f32()]
+}
+
+#[inline(always)]
+fn large(v: &Small) -> V3 {
+    let [x, y, z] = v.map(|x| rl(f64::from(x)));
+    v3(x, y, z)
+}
+
 /// Shading attributes, kept apart from Tri so traversal touches less memory.
 #[derive(Clone, Copy)]
 struct TriAttr {
-    n0: V3,
-    n1: V3,
-    n2: V3,
+    n0: Small,
+    n1: Small,
+    n2: Small,
     mat: u32,
     edge: u32, // rounded-edge record (Ctx::edges), u32::MAX = none
 }
@@ -279,18 +293,17 @@ fn part(tris: &[Tri], k: usize, c: usize, mid: V3) -> Real {
     (if c < 3 { t.p0.sub(mid) } else if c < 6 { t.e1 } else { t.e2 }).axis(c % 3)
 }
 
-/// Each leaf's pieces of strands by eight, after one that has none, and the first eight of each node.
-fn locks(nodes: &Vec<Node>, tris: &[Tri]) -> (Vec<Lock>, Vec<u32>) {
-    // The first has none.
-    let mut out = vec![Lock { p: [f32x8::splat(0.0); 8], base: 0 }];
+/// Adds each leaf's pieces of strands, which are those of `tris` after `from` others, to `out` by eight, after one that has
+/// none. Gives the first eight of each node. `mid` is where the first of all is.
+fn locks(nodes: &Vec<Node>, tris: &[Tri], from: usize, mid: V3, out: &mut Vec<Lock>) -> Vec<u32> {
     let mut first = room(nodes.len());
-    let mid = tris.first().map_or(V3::zero(), |t| t.p0);
+    out.push(Lock { p: [f32x8::splat(0.0); 8], base: 0 });
     for nd in nodes {
         first.put(out.len().u32());
         let mut k = nd.start as usize;
         let end = k.plus(nd.count as usize);
         while k < end {
-            let mut l = Lock { p: [f32x8::splat(0.0); 8], base: k.u32() };
+            let mut l = Lock { p: [f32x8::splat(0.0); 8], base: from.plus(k).u32() };
             let mut c = 0;
             while c < 8 {
                 let mut a = [0.0f32; 8];
@@ -306,7 +319,7 @@ fn locks(nodes: &Vec<Node>, tris: &[Tri]) -> (Vec<Lock>, Vec<u32>) {
             k = k.plus(8);
         }
     }
-    (out, first)
+    first
 }
 
 /// Adds each leaf's triangles, which are those of `tris` after `from` others, to `qs` in quads, after one that has none.
@@ -570,8 +583,12 @@ impl Bvh {
         }
         let Bvh { wides, quads: qs, locks: ls, tris, attrs, .. } = self;
         let from = from.min(tris.len()).min(attrs.len());
+        let mut mid = tris.first().map_or(V3::zero(), |t| t.p0);
         let (tris, attrs) = (tris.split_at_mut(from).1, attrs.split_at_mut(from).1);
         let n = tris.len();
+        if n > 10000 {
+            crate::math::give_back();
+        }
         let mut boxes: Vec<Bin> = Vec::with_capacity(n);
         let (mut all, mut mids) = (none(), none());
         for (i, t) in tris.iter().enumerate() {
@@ -606,7 +623,9 @@ impl Bvh {
         }
         let first;
         if hair {
-            (*ls, first) = locks(&nodes, tris);
+            // The first of all is the one that the tree has put there.
+            if from == 0 { mid = tris.first().map_or(mid, |t| t.p0); }
+            first = locks(&nodes, tris, from, mid, ls);
         } else {
             first = quads(&nodes, tris, from, &idx, qs);
         }
@@ -614,10 +633,10 @@ impl Bvh {
         widen(&nodes, &first, wides);
     }
 
-    /// Closest hit; with `opaque`, an any-hit query that returns a hit on an
-    /// opaque triangle as soon as one is found and otherwise multiplies the
+    /// Closest hit, but with `c` for one where the picture on a surface has a hole; with `shadow`, an any-hit
+    /// query that returns a hit on an opaque triangle as soon as one is found and otherwise multiplies the
     /// transmittance of every see-through triangle into `tr` (order-free).
-    fn traverse(&self, o: &V3, d: &V3, tmax: Real, shadow: Option<&Ctx>, tr: &mut V3, stack: &mut Stack) -> Option<Hit> {
+    fn traverse(&self, o: &V3, d: &V3, tmax: Real, c: Option<&Ctx>, shadow: bool, tr: &mut V3, stack: &mut Stack) -> Option<Hit> {
         let mut ray = Ray::new(o, d, tmax);
         stack[0] = (0, -1.0);
         let mut at = [f64x4::splat(0.0); 4];
@@ -626,13 +645,13 @@ impl Bvh {
         let mut tbest = tmax;
         let mut nearest = (u64::MAX, u32::MAX);
         loop {
-            let c = self.leaf(&mut ray, stack);
-            if c == 0 {
+            let at_leaf = self.leaf(&mut ray, stack);
+            if at_leaf == 0 {
                 return best;
             }
             {
                 // Four triangles at a time, as lanes; then the hits in order.
-                let (mut g, mut left) = ((c >> 5) as usize, (c & 31) as usize);
+                let (mut g, mut left) = ((at_leaf >> 5) as usize, (at_leaf & 31) as usize);
                 while left > 0 {
                     let qd = &(*self.quads.at(g));
                     let mut bits = meet(qd, o, d, tbest, &mut at);
@@ -644,8 +663,19 @@ impl Bvh {
                             let (u, v, tt) = (rl(ua[j % 4]), rl(va[j % 4]), rl(ta[j % 4]));
                             if tt < tbest {
                                 let k = (qd.base as usize).plus(j);
-                                match shadow {
-                                    None => {
+                                match c {
+                                    Some(c) if shadow => {
+                                        let mi = (*self.attrs.at(k)).mat as usize;
+                                        if (*c.opaque.at(mi)) {
+                                            return Some(Hit { t: tt, u, v, tri: k });
+                                        }
+                                        let t = &(*self.tris.at(k));
+                                        *tr = tr.hadamard(pass_through(&(*c.mats.at(mi)), c.there(mi, (k, u, v)), across(t.e1, t.e2), *d, tt));
+                                        if tr.max_comp() < rl(1e-3) {
+                                            return Some(Hit { t: tt, u, v, tri: k });
+                                        }
+                                    }
+                                    _ => {
                                         // Where two surfaces lie in one plane, as those of a glass and
                                         // the table under it, a ray enters the one, and does not leave
                                         // the other into a gap that is not there. Of two alike, it meets
@@ -655,21 +685,16 @@ impl Bvh {
                                         // Without the last 19 bits, equal is what differs by a ten billionth.
                                         let cell = far.get().to_bits() >> 19;
                                         if cell < nearest.0 || cell == nearest.0 && best.as_ref().is_some_and(|b| self.above(k, b.tri, was < nearest.1)) {
+                                            if let Some(c) = c {
+                                                let mi = self.attrs.at(k).mat as usize;
+                                                if !*c.opaque.at(mi) && c.there(mi, (k, u, v)) <= rl(0.0) {
+                                                    continue;
+                                                }
+                                            }
                                             nearest = (cell, was);
                                             tbest = fmin(tmax, far * (1.0 + 2e-9));
                                             ray.best = bound(tbest);
                                             best = Some(Hit { t: tt, u, v, tri: k });
-                                        }
-                                    }
-                                    Some(c) => {
-                                        let mi = (*self.attrs.at(k)).mat as usize;
-                                        if (*c.opaque.at(mi)) {
-                                            return Some(Hit { t: tt, u, v, tri: k });
-                                        }
-                                        let t = &(*self.tris.at(k));
-                                        *tr = tr.hadamard(pass_through(&(*c.mats.at(mi)), c.there(mi, (k, u, v)), across(t.e1, t.e2), *d, tt));
-                                        if tr.max_comp() < rl(1e-3) {
-                                            return Some(Hit { t: tt, u, v, tri: k });
                                         }
                                     }
                                 }
@@ -2432,8 +2457,9 @@ impl<'a> Ctx<'a> {
         let m = self.mats.at(mat);
         let mut a = clamp(m.alpha, rl(0.0), rl(1.0));
         if m.cut > rl(0.0) && on.0 < STRAND {
-            let [p, e1, e2] = self.rest(m, on);
-            a = a * tri(&(self.imgs, p, across(e1, e2), m.tscale, &self.uv(mat, on, rl(0.0))), (m.ti[0] as usize).plus(self.imgs.len() / 2), &V3::zero()).x;
+            let uv = self.uv(mat, on, rl(0.0));
+            let [p, e1, e2] = if uv[0].z > rl(0.0) { uv } else { self.rest(m, on) };
+            a = a * tri(&(self.imgs, p, across(e1, e2), m.tscale, &uv), (m.ti[0] as usize).plus(self.imgs.len() / 2), &V3::zero()).x;
             if m.cut <= rl(1.0) {
                 a = rl(if a < m.cut { 0.0 } else { 1.0 });
             }
@@ -2475,7 +2501,7 @@ impl<'a> Ctx<'a> {
         if strand {
             // The way of the strand is the normal ng, and n faces the ray.
             let (t, at) = (c.hair.tris.at(h.tri), c.hair.attrs.at(h.tri));
-            let ng = at.n0.lerp(at.n1, h.u).norm();
+            let ng = large(&at.n0).lerp(large(&at.n1), h.u).norm();
             return Surf { p: t.p0.add(t.e1.mul(h.u)), n: ng.mul(ng.dot(*d)).sub(*d).norm_in(), ng, front: false, mat: at.mat as usize, on: (h.tri.plus(STRAND), h.u, h.v) };
         }
         let t = &(*c.bvh.tris.at(h.tri));
@@ -2485,7 +2511,7 @@ impl<'a> Ctx<'a> {
         let side = t.e1.cross(t.e2);
         let a2 = side.len();
         let ng = if a2 > rl(1e-300) { side.mul(1.0 / a2) } else { vf(0.0, 0.0, 1.0) };
-        let mut n = at.n0.mul(w).add(at.n1.mul(h.u)).add(at.n2.mul(h.v)).norm_in();
+        let mut n = large(&at.n0).mul(w).add(large(&at.n1).mul(h.u)).add(large(&at.n2).mul(h.v)).norm_in();
         if at.edge != u32::MAX {
             // Rounded edges: within `round` of a hard edge the normal turns toward the
             // neighbouring face's, reaching the mean of the two on the edge itself.
@@ -2539,10 +2565,10 @@ impl<'a> Ctx<'a> {
     #[inline(never)]
     fn hair(&self, s: &Surf) -> Mat {
         let flying = s.on.0 == AIR;
-        let at = if flying { &TriAttr { n0: V3::zero(), n1: V3::zero(), n2: V3::zero(), mat: 0, edge: 0 } } else { self.hair.attrs.at(s.on.0.minus(STRAND)) };
+        let at = if flying { &TriAttr { n0: [0.0; 3], n1: [0.0; 3], n2: [0.0; 3], mat: 0, edge: 0 } } else { self.hair.attrs.at(s.on.0.minus(STRAND)) };
         Mat {
             // Lamps and the sun glint on a flake's many faces.
-            base: if flying { V3::splat(rl(if self.env.img.is_none() { 2.5 } else { 1.0 })) } else { bright(at.n2.lerp(unpack(at.edge), s.on.1)) },
+            base: if flying { V3::splat(rl(if self.env.img.is_none() { 2.5 } else { 1.0 })) } else { bright(large(&at.n2).lerp(unpack(at.edge), s.on.1)) },
             metallic: rl(0.0),
             rough: if flying { s.on.1 } else { self.mats.at(s.mat).roughness },
             transmission: rl(0.0),
@@ -2595,7 +2621,9 @@ fn intersect_scene(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack) -> Optio
     if let Some(h) = &hit {
         best_t = h.t;
     }
-    if let Some(h) = c.bvh.traverse(o, d, best_t, None, &mut dummy, st) {
+    // Only pictures have holes.
+    let holes = if c.imgs.is_empty() { None } else { Some(c) };
+    if let Some(h) = c.bvh.traverse(o, d, best_t, holes, false, &mut dummy, st) {
         best_t = h.t;
         (hit, fur) = (Some(h), false);
     }
@@ -2649,7 +2677,7 @@ fn shadow(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack) -> V3 {
         }
     }
     let mut tr = V3::splat(rl(1.0));
-    if c.bvh.traverse(o, d, tmax, Some(c), &mut tr, st).is_some() || !c.hair.tris.is_empty() && c.hair.strands(o, d, tmax, true, &mut tr, st).is_some() {
+    if c.bvh.traverse(o, d, tmax, Some(c), true, &mut tr, st).is_some() || !c.hair.tris.is_empty() && c.hair.strands(o, d, tmax, true, &mut tr, st).is_some() {
         return V3::zero();
     }
     tr
@@ -3523,7 +3551,7 @@ fn flake(c: &Ctx, cam: &Cam, i: usize, st: &mut Stack, seed: u64, spp: usize, op
     let gleam = 1.0 + 0.5 * round(pace * a.t * 1.3 + own.y * 40.0).1;
     // Hidden, unless something of it may look out past what hides it.
     let small = far < rl(3.0);
-    if small && c.bvh.traverse(&o, &d, far_off, None, &mut V3::zero(), st).is_some() {
+    if small && c.bvh.traverse(&o, &d, far_off, None, false, &mut V3::zero(), st).is_some() {
         return None;
     }
     let spp = if small { 1 } else { spp };
@@ -3836,7 +3864,7 @@ fn photograph(cam: &mut Cam, sc: &Scene, bvh: &Bvh, aspect: Real, unit: Real) {
         let mut dummy = V3::zero();
         for i in 0..289 {
             let (o, d) = cam.ray((i.modulo(17).f64_in() * rl(1.0) - 8.0) / 14.0, (i.over(17).f64_in() * rl(1.0) - 8.0) / 14.0, aspect);
-            if let Some(h) = bvh.traverse(&o, &d, rl(1e30), None, &mut dummy, &mut st) {
+            if let Some(h) = bvh.traverse(&o, &d, rl(1e30), None, false, &mut dummy, &mut st) {
                 let p = o.add(d.mul(h.t));
                 let far = p.sub(aim).len();
                 if far < near {
@@ -3969,7 +3997,7 @@ fn add_tris(sh: &Shaded, mi: u32, eb: u32, tris: &mut Vec<Tri>, attrs: &mut Vec<
         *lo = lo.min(p0).min(p1).min(p2);
         *hi = hi.max(p0).max(p1).max(p2);
         tris.put(Tri { p0, e1: p1.sub(p0), e2: p2.sub(p0) });
-        attrs.put(TriAttr { n0: (*sh.nrm.at(a)), n1: (*sh.nrm.at(b)), n2: (*sh.nrm.at(cc)), mat: mi, edge: if eb == u32::MAX { eb } else { eb.plus((k / 3).u32_in()) } });
+        attrs.put(TriAttr { n0: small(*sh.nrm.at(a)), n1: small(*sh.nrm.at(b)), n2: small(*sh.nrm.at(cc)), mat: mi, edge: if eb == u32::MAX { eb } else { eb.plus((k / 3).u32_in()) } });
         k = k.plus(3);
     }
 }
@@ -4380,15 +4408,21 @@ fn dark(c: V3, k: Real) -> f64x4 {
 /// Makes the strands of all coats as `cam` needs them: those far off are fewer and wider, so that none is
 /// much thinner than a pixel. Each comes from the number of its triangle and its own, and from its
 /// place on the part at rest, so it is the same in every frame.
-/// With `much`, about as many to a unit of area go to `out`, for a file.
+/// With `much`, about as many to a unit of area go to `out`, for a file. Else it only adds those of the triangles that `pass`
+/// has: 1 those with a material that is `bent`, 0 the others.
 #[inline(never)]
-fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair) {
+fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass: usize, bent: &Vec<bool>) {
     let file = much > rl(0.0);
-    let (mut tris, mut attrs) = (Vec::new(), Vec::new());
+    let mut hair = std::mem::replace(&mut c.hair, Bvh::none());
+    let Bvh { tris, attrs, .. } = &mut *hair;
+    let from = tris.len();
     let air = c.air.wind != V3::zero();
     let mut count = 0u32;
     for i in order(c, FUR) {
         let at = c.bvh.attrs.at(i);
+        if !file && usize::from(*bent.at(at.mat as usize)) != pass {
+            continue;
+        }
         let mt = c.mats.at(at.mat as usize);
         if let Some(f) = mt.fur() {
             let [length, density, thick, lift, clump, curl, jitter, _] = f.num;
@@ -4411,7 +4445,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair) {
                 let last = dice(&mut s);
                 let root = on(&now, u, v);
                 let far = if cam.ortho { cam.ortho_h / cam.tan_half } else { root.sub(cam.pos).len() };
-                let up = on(&[at.n0, at.n1, at.n2], u, v).norm();
+                let up = on(&[&at.n0, &at.n1, &at.n2].map(large), u, v).norm();
                 // Fewer do on the far side, which only shadows and mirrors show.
                 let pixel = c.pix * far * clamp(5.0 * up.dot(root.sub(cam.pos)) / far, rl(1.0), rl(4.0));
                 let some = fmin(if file { much / density } else { thick / (0.5 * pixel) }, rl(1.0));
@@ -4487,7 +4521,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair) {
                         out.put(Section { p: p0.add(e), low: up.mul_far(r * -0.5), side: thin(end).cross_far(&up).mul_far(r), dark: thin(mad(base, tip, (x + y) * 0.5)), near, strand: count, root: j == 0 });
                     } else {
                         tris.put(Tri { p0, e1: e, e2: v3(at_x(x), at_x(y) - at_x(x), rl(0.0)) });
-                        attrs.put(TriAttr { n0: thin(way), n1: thin(end), n2: thin(mad(base, tip, x)), mat: at.mat, edge: pack(mad(base, tip, y)) });
+                        attrs.put(TriAttr { n0: small(thin(way)), n1: small(thin(end)), n2: small(thin(mad(base, tip, x))), mat: at.mat, edge: pack(mad(base, tip, y)) });
                     }
                     j = j.plus(1);
                     (p0, way, x) = (p0.add(e), end, y);
@@ -4495,8 +4529,9 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair) {
             }
         }
     }
-    replace_by(&mut *c.hair, Bvh::new(tris, attrs));
-    c.hair.build(0, true, threads);
+    // Without any, what was there before is not in the tree any more.
+    if !hair.tris.is_empty() { hair.build(from, true, threads); }
+    replace_by(&mut c.hair, hair);
 }
 
 /// How many triangles the parts have.
@@ -4669,19 +4704,33 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     // Light crosses a glass of water through six surfaces or more before it reaches a lamp.
     let bounces = if rs.deep && mats.iter().any(|m| m.transmission > rl(0.5)) { 12 } else { rs.bounces };
     let mut ctx = Ctx { bvh, mats: &mats, lights: &rlights, world: &world, ground, bounces, clamp: rs.clamp, opaque: &opaque, tex: &made.tex, emit_tri: Vec::new(), emit_cdf: Vec::new(), emit_near: Vec::new(), exp: rl(1.0), emit_total: rl(0.0), pix: cam.tan_half * 2.0 / h.f64_in(), env: &env, edges: &made.edges, imgs: &sc.images, clear: rs.transparent, film, part: false, hair: was, air: Air { unit, ..sc.air }, fall: Vec::new(), spots: Vec::new(), known: 0 };
-    // The strands of a film stay too, if it is seen from the same place and none of them moves.
-    let mut sight = 0;
-    if film && sc.air.wind == V3::zero() && !parts.iter().zip(made.keys.iter()).any(|(m, k)| k & 1 == 1 && m.mat.fur().is_some()) {
-        sight = 1;
+    let mut seen = (0, [0; 3]);
+    if sc.furry() || !ctx.hair.tris.is_empty() {
+        // The strands of a film stay too, if they are seen from the same place and none of them moves. Those on what bind()
+        // or morph() bends do not count: they are a tree of their own in each frame, so that none depends on the others.
+        let (mut sight, mut grown, mut bent) = (1, made.grown, Vec::new());
         tally(&mut sight, cam.pos, &[cam.fwd, cam.right, cam.up, v3(ctx.pix, cam.tan_half, cam.ortho_h)]);
-        for k in &made.like {
-            sight = stir(sight, *k);
+        for (i, (k, part)) in made.like.iter().zip(&made.own).enumerate() {
+            let key = *made.keys.at(*part as usize) & !1;
+            bent.put(key == 0);
+            if key != 0 && mats.at(i).fur().is_some() { sight = stir(stir(stir(sight, *k), key), i as u64); }
         }
-    }
-    if (sight == 0 || made.sight != sight) && sc.furry() {
-        // The others make room first.
-        replace_by(&mut ctx.hair, Bvh::none());
-        grow(&mut ctx, &cam, if rs.fast { 0 } else { threads }, held.strands, hair);
+        if !film || sc.air.wind != V3::zero() { sight = 0; }
+        let same = sight != 0 && made.sight == sight;
+        if !same { grown = [0; 3]; }
+        let [w, l, t] = grown;
+        let h = &mut *ctx.hair;
+        h.wides.truncate(w);
+        h.locks.truncate(l);
+        h.tris.truncate(t);
+        h.attrs.truncate(t);
+        for pass in same as usize..if held.strands > rl(0.0) { 1 } else { 2 } {
+            grow(&mut ctx, &cam, if rs.fast { 0 } else { threads }, held.strands, hair, pass, &bent);
+            let h = &ctx.hair;
+            if pass == 0 { grown = [h.wides.len(), h.locks.len(), h.tris.len()]; }
+        }
+        free!(bent);
+        seen = (sight, grown);
     }
     for k in order(&ctx, GLOW) {
         calm();
@@ -4742,7 +4791,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     }
     if film {
         made.hair = std::mem::replace(&mut ctx.hair, Bvh::none());
-        made.sight = sight;
+        (made.sight, made.grown) = seen;
         sum.1 = Some(made);
     } else {
         let_go(made);
@@ -4924,7 +4973,7 @@ pub fn visibility(sc: &Scene) -> Visibility {
         for x in 0..w {
             let px = (rl(x.f64()) + 0.5) / w.f64() * 2.0 - 1.0;
             let (o, d) = cam.ray(px, py, rl(w.f64()) / h.f64());
-            if let Some(hit) = bvh.traverse(&o, &d, rl(1e30), None, &mut dummy, &mut st) {
+            if let Some(hit) = bvh.traverse(&o, &d, rl(1e30), None, false, &mut dummy, &mut st) {
                 let mut seen = true;
                 if let Some(gz) = ground_z {
                     if d.z.abs() > rl(1e-12) {
@@ -5087,12 +5136,14 @@ pub struct Made {
     /// The strands, and a number for where they are seen from, 0 if they are of this picture only.
     hair: Box<Bvh>,
     sight: u64,
+    /// How much of its nodes, eights and pieces is of the parts that nothing bends.
+    grown: [usize; 3],
 }
 
 impl Made {
     #[inline(never)]
     fn new() -> Made {
-        Made { keys: Vec::new(), still: [0; 5], bvh: Bvh::new(Vec::new(), Vec::new()), mats: Vec::new(), tex: Vec::new(), edges: Vec::new(), like: Vec::new(), own: Vec::new(), hair: Bvh::none(), sight: 0 }
+        Made { keys: Vec::new(), still: [0; 5], bvh: Bvh::new(Vec::new(), Vec::new()), mats: Vec::new(), tex: Vec::new(), edges: Vec::new(), like: Vec::new(), own: Vec::new(), hair: Bvh::none(), sight: 0, grown: [0; 3] }
     }
 
     /// Finds which `parts` are as they were, if they are of a film, and takes out the rest. Gives what is to be made: 0 for all,
@@ -5360,6 +5411,34 @@ fn denoise_prep(t: &Rows, w: usize, h: usize, y: usize) -> Vec<f32> {
     out
 }
 
+/// How many rows `smooth` sees above and below one.
+const SEEN: usize = 48;
+
+/// `smooth` in bands of some 500 rows, each with those that it sees, so that all the lists between are never of a whole large picture.
+#[inline(never)]
+fn denoise(mut t: Rows, w: usize, h: usize, spp: usize, threads: usize) -> Rows {
+    let n = (h / (h / 512).max(1)).plus(1);
+    let mut out = Vec::new();
+    while out.len() < h {
+        let (y, end) = (out.len(), out.len().plus(n).min(h));
+        let from = y.max(SEEN).minus(SEEN);
+        let to = end.plus(SEEN).min(h);
+        let mut part = Vec::new();
+        for k in from..to {
+            calm();
+            let r = t.at_mut(k);
+            part.put(if k.plus(SEEN) < end || end == h { std::mem::take(r) } else { copied(r) });
+        }
+        part = smooth(part, w, to.minus(from), spp, threads);
+        for k in y..end {
+            calm();
+            out.put(std::mem::take(part.at_mut(k.minus(from))));
+        }
+        free!(part);
+    }
+    out
+}
+
 /// Denoises a render by averaging each pixel with those around that differ from it by no more
 /// than their noise explains (non-local means: Buades 2005, with the noise terms of Rousselle
 /// et al. 2012), judged on 3x3 patches of colour and on the pixel's albedo and normal. Those are
@@ -5367,7 +5446,7 @@ fn denoise_prep(t: &Rows, w: usize, h: usize, y: usize) -> Vec<f32> {
 /// they carry variances too. Light and albedo are filtered apart: colour is divided by the
 /// filtered albedo, so faint textures survive noise, plus 0.2, so dark paint doesn't raise it.
 #[inline(never)]
-fn denoise(mut t: Rows, w: usize, h: usize, spp: usize, threads: usize) -> Rows {
+fn smooth(mut t: Rows, w: usize, h: usize, spp: usize, threads: usize) -> Rows {
     // Half of what the samples differ by in fur is the hairs, which should stay, and not noise.
     let hair = fmin(0.5 + 1.0 / rl(spp.max(1).f64()), rl(1.0));
     for r in t.iter_mut() {
@@ -5793,6 +5872,8 @@ type Half<'a> = Mutex<(&'a mut [Bin], usize, (Bin, Bin), Vec<Node>)>;
 enum Share<'a, 'b> {
     Rows(&'a Work<'a>, usize, usize, &'a Mutex<Rows>),
     Split(&'a [Half<'b>; 2], usize, usize, usize),
+    /// Drops of a fluid: see `Fluid::pass`.
+    Flow(&'a crate::fluid::Fluid, &'a crate::fall::Tumble, usize, crate::fall::Small, &'a [crate::fluid::Job<'b>]),
 }
 
 #[inline(never)]
@@ -5807,7 +5888,7 @@ fn among_all(threads: usize, all: &Share) {
                 let rows = work.rows(y);
                 let mut out = out.lock();
                 for r in rows {
-                    *out.at_mut(y) = r;
+                    *out.far_mut(y) = r;
                     y = y.up();
                 }
             }
@@ -5817,9 +5898,18 @@ fn among_all(threads: usize, all: &Share) {
                 let (from, at) = (job.1, job.2);
                 job.3 = split(&mut *job.0, from, deep, at, most, fork);
             }
+            Share::Flow(f, w, pass, h, jobs) => {
+                let Some(job) = jobs.get(i) else { return false };
+                f.work(w, pass, h, &mut job.lock());
+            }
         }
         true
     });
+}
+
+/// Lets the threads do part `pass` of a step of `h` for all drops of `f`.
+pub fn flow(threads: usize, f: &crate::fluid::Fluid, w: &crate::fall::Tumble, pass: usize, h: crate::fall::Small, jobs: &[crate::fluid::Job]) {
+    among_all(threads, &Share::Flow(f, w, pass, h, jobs));
 }
 
 /// Runs f on some threads, and waits for all: each takes the next number until f has nothing to do for it. The stacks have

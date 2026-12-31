@@ -9,7 +9,7 @@ use crate::mesh::*;
 use crate::morph::Shapes;
 use crate::num::parse_f64;
 use crate::uv::{self, byte, decode_png, shrink};
-use crate::text::{fail, Fail, Words, find, has, is, among, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
+use crate::text::{fail, Fail, Words, find, has, is, among, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which, pick, any_of};
 use crate::{coat, export, files, merge, read, render};
 use crate::conv::{Strict, ToF64, ToUsize};
 use crate::at::cold::{At, AtMut, Span, StrSpan};
@@ -141,7 +141,7 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
     while i < args.len() {
         calm();
         let a = args[i].as_str();
-        let k = which(a, "--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge");
+        let k = pick(a, w!("--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge"));
         // From --out on they have a value.
         let mut v = String::new();
         if (10..25).contains(&k) {
@@ -166,7 +166,7 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
             }
             /* --render */ 13 => {
                 // A PNG by one of these names would not open. Others, as f.png.tmp, are fine.
-                if among(after(&v, b'.'), "jpg jpeg webp exr hdr tif tiff bmp avif mp4 mov webm mkv avi JPG MP4") {
+                if any_of(after(&v, b'.'), w!("jpg jpeg webp exr hdr tif tiff bmp avif mp4 mov webm mkv avi JPG MP4")) {
                     return Err(words!(m!("--render writes .png, .gif or .y4m (for a video: ffmpeg -i f.y4m f.mp4), not "), v));
                 }
                 once(&mut o.renders, v);
@@ -262,30 +262,46 @@ impl Piece for G {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
         let x = self.0;
-        let a = x.abs();
-        if self.1 || !(a < rl(1e15)) {
+        if self.1 || !(x.abs() < rl(1e15)) {
             return Jn(x).put_to(out);
         }
-        if a < rl(1e-9) {
+        Digits(x, 3, 0).put_to(out);
+    }
+}
+
+/// A number with `.1` digits after the first as briefly as they read back, whole numbers with all, and nearly zero as 0. With 64 as `.2` there is
+/// no 0 before the point (see `put_fixed`).
+#[derive(Clone, Copy)]
+struct Digits(Real, usize, usize);
+
+impl Piece for Digits {
+    #[inline(never)]
+    fn put_to(self, out: &mut String) {
+        let Digits(x, mut d, bare) = self;
+        let mut y = x.abs();
+        if y < rl(1e-9) {
             return put!(*out, '0');
         }
-        let (mut y, mut d) = (a, 3usize);
         while y >= rl(10.0) && d > 0 {
+            calm();
             y = y / 10.0;
             d -= 1;
         }
         while y < rl(1.0) && d < 15 {
+            calm();
             y = y * 10.0;
             d += 1;
         }
+        put!(*out, Fixed(x, d | bare));
         // Without the zeros at its end.
-        let mut s = cat!(Fixed(x, d));
-        let mut n = s.len();
-        while d > 0 && n > 0 && *s.as_bytes().at(n.minus(1)) == b'0' {
-            n = n.minus(1);
+        while d > 0 {
+            match out.as_bytes().last() {
+                Some(b'0') => {}
+                Some(b'.') => d = 0,
+                _ => return,
+            }
+            out.pop();
         }
-        put!(*out, s.as_str().span(0, if n > 0 && *s.as_bytes().at(n.minus(1)) == b'.' { n.minus(1) } else { n }));
-        free!(s);
     }
 }
 
@@ -300,12 +316,11 @@ fn layer(m: &Mesh, r: &Report) -> bool {
     m.mat.thin > 1 && !r.watertight && r.nonmanifold_edges == 0
 }
 
-/// A part's checks as JSON and as a text line. Compact JSON leaves out what is plain
+/// A part's checks as JSON. Compact JSON leaves out what is plain
 /// (vertex and triangle counts, area, the default material, one component, genus 0, zero leak
 /// counts); `full` keeps every field, exact.
-fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, was: Option<&V3>) -> (String, String) {
-    // A script warns of an empty part itself.
-    let tight = r.watertight && !(was.is_some() && m.faces.is_empty());
+fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, was: Option<&V3>) -> String {
+    let tight = r.watertight;
     let (lo, hi) = m.bbox();
     let mut json = cat!(Quoted(name, true), t!(":{\"faces\":"), r.faces, t!(",\"watertight\":"), tight);
     if full || r.shells != 1 {
@@ -335,26 +350,38 @@ fn part_json(name: &str, m: &Mesh, r: &Report, full: bool, was: Option<&V3>) -> 
         put!(json, t!(",\"open_at\":"), jv(r.open_at, full));
     }
     put!(json, '}');
-    let text = cat!(w!("- "), name, w!(": V="), r.verts, w!(" F="), r.faces, w!(" WT="), if tight { t!("ok") } else { t!("NO") }, w!(" NM="), r.nonmanifold_edges, w!(" B="), r.boundary_edges, w!(" g="), r.genus, w!(" vol="), G(r.volume, false), w!(" bbox=["), Fixed(lo.x, 2), ',', Fixed(lo.y, 2), ',', Fixed(lo.z, 2), w!("]..["), Fixed(hi.x, 2), ',', Fixed(hi.y, 2), ',', Fixed(hi.z, 2), ']');
-    (json, text)
+    json
 }
 
 /// A part in the text report.
 #[derive(Drop)]
 struct Line {
     name: String,
-    /// The length of the name's stem and its number, for a name like leaf_12.
-    num: Option<(usize, usize)>,
-    checks: String,
+    /// The number in a name like leaf_12, else a large one.
+    num: usize,
+    /// The name without that, then from `at` what is not as it is for most parts. And the volume, or the area of a layer.
+    key: String,
+    at: usize,
+    thin: bool,
+    much: Real,
+    faces: usize,
     lo: V3,
     hi: V3,
 }
 
 #[inline(never)]
-fn line_of(name: &str, m: &Mesh, r: &Report) -> Line {
+fn line_of(ls: &mut Vec<Line>, name: &str, m: &Mesh, r: &Report) {
     let (lo, hi) = m.bbox();
     let thin = layer(m, r);
-    let mut checks = cat!(w!(": F="), r.faces, w!(" WT="), if thin { t!("layer") } else if r.watertight { t!("ok") } else { t!("NO") });
+    let n = after(name, b'_');
+    let (num, k) = match parse_usize(n) {
+        Some(num) if n.len() < name.len() => (num, name.len().minus(n.len())),
+        _ => (1 << 40, name.len()),
+    };
+    let mut checks = cat!(name.span(0, k));
+    if thin {
+        put!(checks, t!(" layer"));
+    }
     if r.shells != 1 {
         put!(checks, w!(" pieces="), r.shells);
     }
@@ -362,52 +389,76 @@ fn line_of(name: &str, m: &Mesh, r: &Report) -> Line {
         put!(checks, w!(" g="), r.genus);
     }
     if !r.watertight && !thin {
-        put!(checks, w!(" NM="), r.nonmanifold_edges, w!(" B="), r.boundary_edges, t!(" open_at="), jv(r.open_at, false));
+        put!(checks, t!(" WT=NO NM="), r.nonmanifold_edges, w!(" B="), r.boundary_edges, t!(" open_at="), jv(r.open_at, false));
     }
-    put!(checks, if thin { w!(" area=") } else { w!(" vol=") }, G(if thin { r.area } else { r.volume }, false), w!(" bbox="));
-    let mut k = name.len();
-    while k > 0 && (*name.as_bytes().at(k - 1)).is_ascii_digit() {
-        k -= 1;
-    }
-    let mut num = None;
-    if k > 1 && k < name.len() && (*name.as_bytes().at(k - 1)) == b'_' {
-        num = parse_usize(name.span(k, name.len())).map(|n| (k, n));
-    }
-    Line { name: st(name), num, checks, lo, hi }
+    let much = if thin { r.area } else { r.volume };
+    ls.put(Line { name: st(name), num, key: checks, at: k, thin, much, faces: m.faces.len(), lo, hi });
 }
 
-/// The parts, a line each; a run of 3 or more numbered ones with the same checks is one line,
-/// leaf_0..93, with the box of all. Copies differ only in place; the line says when the size
-/// does too (they are turned, or other parts).
+/// Adds how far a part goes on an axis.
+#[inline(never)]
+fn reach(l: &mut String, x: Real, y: Real) {
+    if (x + y).abs() < y * 1e-4 {
+        put!(*l, w!(" +-"));
+    } else {
+        put!(*l, ' ', Digits(x, 3, 64), ':');
+    }
+    Digits(y, 3, 64).put_to(l);
+}
+
+/// How many parts and faces there are, then the parts, a line each: the name, the box as x, y and z, each from:to or +-half, then the checks. A run of numbered ones
+/// with the same checks is one line, leaf_0..93, with the box of all. Copies differ only in place; the line of 3 or more says
+/// when the size does too (they are turned, or other parts). After 40 lines only what leaks is shown.
 #[inline(never)]
 #[unconfined]
 fn say_parts(ls: &Vec<Line>) {
-    let mut i = 0;
+    let (mut faces, mut tight) = (0usize, t!("ok"));
+    for l in ls {
+        calm();
+        faces = faces.plus(l.faces);
+        if has(&l.key, "=NO ") {
+            tight = t!("NO");
+        }
+    }
+    say_s(words!(w!("OK "), ls.len(), w!(" parts F="), faces, w!(" WT="), tight, '\n'));
+    let (mut i, mut shown, mut more) = (0, 0usize, 0usize);
     while i < ls.len() {
         let a = ls.at(i);
-        let (mut lo, mut hi, mut n) = (a.lo, a.hi, 1usize);
-        let mut vary = "";
-        if let Some((k, first)) = a.num {
-            while i.plus(n) < ls.len() {
-                let b = ls.at(i.plus(n));
-                if b.num != Some((k, first.plus(n))) || !is(b.name.as_str().span(0, k), a.name.as_str().span(0, k)) || !is(&b.checks, &a.checks) {
-                    break;
-                }
-                if b.hi.sub(b.lo).sub(a.hi.sub(a.lo)).len() > 1e-6 * (b.lo.len() + b.hi.len()) {
-                    vary = " sizes vary";
-                }
-                lo = lo.min(b.lo);
-                hi = hi.max(b.hi);
-                n = n.plus(1);
+        let (mut lo, mut hi, mut n, mut vary) = (a.lo, a.hi, 1usize, false);
+        while let Some(b) = ls.get(i.plus(n)) {
+            if b.num != a.num.plus(n) || !is(&b.key, &a.key) {
+                break;
             }
-            if n >= 3 {
-                say_s(words!(w!("- "), &a.name, w!(".."), first.plus(n).minus(1), &a.checks, jv(lo, false), w!(".."), jv(hi, false), vary, '\n'));
-                i = i.plus(n);
-                continue;
-            }
+            vary |= (b.much - a.much).abs() > a.much.abs() * 1e-3 || b.hi.sub(b.lo).sub(a.hi.sub(a.lo)).len() > 1e-6 * (b.lo.len() + b.hi.len());
+            (lo, hi, n) = (lo.min(b.lo), hi.max(b.hi), n.up());
         }
-        say_s(words!(w!("- "), &a.name, &a.checks, jv(a.lo, false), w!(".."), jv(a.hi, false), '\n'));
-        i = i.plus(1);
+        if n < 3 && vary {
+            (lo, hi, n, vary) = (a.lo, a.hi, 1, false);
+        }
+        i = i.plus(n);
+        if shown > 39 && !has(&a.key, "=NO ") {
+            more = more.plus(n);
+            continue;
+        }
+        shown = shown.up();
+        let mut l = cat!(&a.name);
+        if n > 1 {
+            put!(l, w!(".."), a.num.plus(n).minus(1));
+        }
+        reach(&mut l, lo.x, hi.x);
+        reach(&mut l, lo.y, hi.y);
+        reach(&mut l, lo.z, hi.z);
+        put!(l, a.key.as_str().span(a.at, a.key.len()));
+        if vary {
+            put!(l, " sizes vary\n");
+        } else {
+            put!(l, if a.thin { " area=" } else { " vol=" }, Digits(a.much, 2, 64), '\n');
+        }
+        say(&l);
+        free!(l);
+    }
+    if more > 0 {
+        say_s(words!(more, m!(" more parts, none leaks (--json has them)\n")));
     }
 }
 
@@ -472,21 +523,34 @@ fn eval_at(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) 
 
 /// Applies `--set name=value` (or several, `a=1;b=2`): each value replaces the expression of the
 /// script's first top-level assignment to that name.
-#[inline(never)]
 pub fn set_var(prog: &mut Vec<Stmt>, s: &str) -> Result<(), Fail> {
-    let v = parse(s).map_err(|e| words!(w!("--set "), s, w!(": "), e))?;
+    let mut v = parse(s);
+    let mut why = "";
     for st in &v {
-        let Stmt::Assign(name, e, _) = st else { return Err(words!(w!("--set "), s, m!(": give name=value"))) };
-        let mut i = 0;
-        while i < prog.len() && !matches!(prog.at(i), Stmt::Assign(n, _, _) if is(n, name)) {
-            i += 1;
+        why = "give name=value";
+        if let Stmt::Assign(name, e, _) = st {
+            why = wrong(e);
+            if why.is_empty() {
+                why = "the script has no top-level value of that name";
+                for x in prog.iter_mut() {
+                    match x {
+                        Stmt::Assign(n, old, _) if is(n, name) => {
+                            replace_by(old, e.clone());
+                            why = "";
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
-        match prog.get_mut(i) {
-            Some(Stmt::Assign(_, old, _)) => replace_by(old, e.clone()),
-            _ => return Err(words!(w!("--set "), name, m!(": the script has no top-level `"), name, w!(" = ...`"))),
+        if !why.is_empty() {
+            break;
         }
     }
-    Ok(())
+    let r = if why.is_empty() { Ok(()) } else { Err(words!(w!("--set "), s, w!(": "), why)) };
+    free!(v);
+    r
 }
 
 /// `out.png` as `out_0007.png` for frame 7.
@@ -811,7 +875,7 @@ fn render_image(sc: &Scene, o: &Opts, sum: &mut render::Past, moment: usize, las
     }
     let empty = held.hi.x < held.lo.x && all.iter().all(|m| m.faces.is_empty());
     if empty && last {
-        return Err(m!("nothing to render: the script makes no part, or only empty ones (names that start with _ are not parts)").fail());
+        return Err(m!("nothing to render: the script makes no part, or empty ones (names that start with _ are not parts)").fail());
     }
     let start = std::time::Instant::now();
     let img = render::render(sc, &all, clock(), start, sum, moment, last, held, &mut Vec::new());
@@ -1130,7 +1194,7 @@ fn film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize, fps
         }
     }
     if !still.is_empty() && k > 1 {
-        once(&mut it.scene.warn, cat!(m!("the GLB has these as stills, for their shape changes over the frames:"), still));
+        once(&mut it.scene.warn, cat!(m!("the GLB has these as stills, as their shape changes:"), still));
     }
     free!(still);
     bad.map(|_| (takes, spans))
@@ -1353,14 +1417,10 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let t_eval = t0.elapsed().as_secs_f64() * 1000.0;
     if let Err(e) = res {
         if o.json {
-            let mut j = words!('{', tag, t!("\"ok\":false,\"error\":"), Quoted(&e, true));
-            if o.full {
-                put!(j, t!(",\"elapsed_ms\":"), Jn(rl(t_eval)));
-            }
-            put!(j, w!("}\n"));
-            say_s(j);
+            say_error(tag, &e);
         } else {
             complain(&e);
+            warn_of(&it.scene.warn);
         }
         return Err(fail(String::new()));
     }
@@ -1437,7 +1497,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         warns.put(cat!(m!("GLB export omits clearcoat_tex")));
     }
     if !o.outs.is_empty() && picked(sc, &chosen, false).iter().any(|p| p.1.mat.fur().map_or(false, |f| f.num[7] <= rl(0.0))) {
-        warns.put(cat!(m!("fur() shows in renders only: the file has the part without its strands. fur(export=true) puts them in")));
+        warns.put(cat!(m!("fur() shows in renders only: fur(export=true) puts it in the file")));
     }
     if lost {
         warns.put(cat!(m!("only a GLB has the leaves")));
@@ -1466,9 +1526,9 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         };
         let r = reports.at(i);
         if o.json {
-            put!(pj, Sep, part_json(n, m, r, o.full, None).0);
+            put!(pj, Sep, part_json(n, m, r, o.full, None));
         } else {
-            lines.put(line_of(n, m, r));
+            line_of(&mut lines, n, m, r);
         }
     }
     let t1 = std::time::Instant::now();
@@ -1511,14 +1571,23 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     r
 }
 
+/// Writes the warnings to standard error.
+#[unconfined]
+#[inline(never)]
+fn warn_of(warns: &Vec<String>) {
+    for w in warns {
+        complain_as("warning: ", w);
+    }
+}
+
 /// The report of a script that ran, on standard output, and its warnings: the parts as JSON `pj` or as `lines`.
 #[unconfined]
 #[inline(never)]
 fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log, written]: [&Vec<String>; 3], pj: &str, lines: &Vec<Line>, mut stats: String) {
+    if o.quiet || !o.json {
+        warn_of(warns);
+    }
     if o.quiet {
-        for w in warns {
-            complain_as("warning: ", w);
-        }
         return;
     }
     if o.json {
@@ -1567,10 +1636,6 @@ fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log,
         put!(j, w!("}\n"));
         say_s(j);
     } else {
-        for w in warns {
-            complain_as("warning: ", w);
-        }
-        say_s(words!(w!("OK ["), Fixed(total, 2), t!("ms] parts="), sc.parts.len(), '\n'));
         say_parts(lines);
         for l in log {
             say_line(l);
@@ -1796,7 +1861,7 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
             let end = find(text, "\n", i).unwrap_or(text.len());
             let line = text.span(i, end);
             i = end.plus(1);
-            let w = which(nth(line, 0), "v f vt vertex endloop");
+            let w = pick(nth(line, 0), w!("v f vt vertex endloop"));
             if stl != (w > 2) || w > 4 {
                 continue;
             }
@@ -1853,6 +1918,7 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
         fetch(&wanted, &mut it.assets, it.held.threads, true)?;
         rounds = rounds.plus(1);
         res = eval_at(it, src, o, f, n, fps);
+        let_go(wanted);
     }
     res
 }
@@ -1872,10 +1938,10 @@ fn cmd_run(mut o: Box<Opts>) -> Result<(), Fail> {
 fn run_all(o: &mut Opts) -> Result<(), Fail> {
     let batch = o.scripts.len() > 1 || !(o.out_dir.is_empty() && o.exts.is_empty() && o.variants.is_empty());
     if batch && !(o.outs.is_empty() && o.renders.is_empty()) {
-        return Err(m!("a batch writes with --out-dir DIR and --ext, not --out").fail());
+        return Err(m!("a batch takes --out-dir DIR and --ext, not --out").fail());
     }
     if batch && !o.format.is_empty() {
-        return Err(m!("a batch writes with --ext, not --format").fail());
+        return Err(m!("a batch takes --ext, not --format").fail());
     }
     if o.exts.is_empty() && !o.out_dir.is_empty() {
         o.exts.put(w!("glb").text());
@@ -1942,20 +2008,28 @@ fn run_all(o: &mut Opts) -> Result<(), Fail> {
 fn inspect(path: &str, json: bool) -> Result<(), Fail> {
     let f = load_file(st(path))?;
     let one = f.parts.len() == 1 && kind(path, READS) < 4;
-    let (mut out, mut sep) = (String::new(), if json { t!("{\"ok\":true,\"parts\":{").text() } else { String::new() });
+    let mut out = String::new();
+    let mut lines = Vec::new();
     for ((name, m), was) in f.parts.iter().zip(f.was.iter()) {
-        let (mut j, mut t) = part_json(if ask(one) { path } else { name }, m, &report(m), json, Some(was));
-        if was.y > rl(m.faces.len().f64()) {
-            put!(t, t!(" (F="), was.y, t!(" before weld)"));
+        calm();
+        let name = if ask(one) { path } else { name };
+        let mut r = report(m);
+        r.watertight &= !m.faces.is_empty();
+        put!(out, Sep, part_json(name, m, &r, true, Some(was)));
+        line_of(&mut lines, name, m, &r);
+        if let Some(l) = lines.last_mut() {
+            put!(l.key, w!(" V="), r.verts, w!(" F="), r.faces);
+            if was.y > rl(r.faces.f64()) {
+                put!(l.key, t!(" (F="), was.y, t!(" before weld)"));
+            }
         }
-        put!(out, sep, if ask(json) { &j } else { &t });
-        sep.clear();
-        put!(sep, if ask(json) { ',' } else { '\n' });
-        free!(j, t);
     }
-    put!(out, if json { t!("}}\n") } else { t!("\n") });
-    say(&out);
-    free!(sep, out);
+    if json {
+        say_s(words!(t!("{\"ok\":true,\"parts\":{"), out, t!("}}\n")));
+    } else {
+        say_parts(&lines);
+    }
+    free!(out);
     Ok(())
 }
 
@@ -1965,9 +2039,9 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
         say_line(&usage());
         return Ok(());
     }
-    match which(args[1].as_str(), "eval render spec version --version -V inspect help --help -h convert") {
+    match pick(args[1].as_str(), w!("eval render spec version --version -V inspect help --help -h convert")) {
         /* eval render convert */ 0 | 1 | 10 => {
-            if args.iter().skip(2).any(|a| among(a, "--help -h")) {
+            if args.iter().skip(2).any(|a| any_of(a, w!("--help -h"))) {
                 say_line(&usage());
                 return Ok(());
             }
@@ -1990,13 +2064,20 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
             cmd_run(given)
         }
         /* spec */ 2 => {
-            let t = if args.len() > 2 { args[2].as_str() } else { "" };
-            let out = spec_text(t);
-            if out.is_empty() {
-                return Err(words!(t!("no spec topic '"), t, m!("' (see `bob spec`)")));
+            let mut i = 2;
+            loop {
+                let t = args.get(i).map_or("", |t| t.as_str());
+                let mut out = spec_text(t);
+                if out.is_empty() {
+                    return Err(words!(t!("no spec topic '"), t, m!("' (see `bob spec`)")));
+                }
+                say(&out);
+                free!(out);
+                i = i.up();
+                if i >= args.len() {
+                    return Ok(());
+                }
             }
-            say_line(&out);
-            Ok(())
         }
         /* version --version -V */ 3 | 4 | 5 => {
             say_s(words!(t!("bob "), VERSION, '\n', PROJECT_URL, '\n'));
@@ -2027,7 +2108,7 @@ pub fn run() {
     match real_main(&args) {
         Ok(()) => {}
         Err(e) => {
-            if args.iter().any(|a| among(a, "--json --full")) {
+            if args.iter().any(|a| any_of(a, w!("--json --full"))) {
                 say_error("", &e);
             } else if !e.is_empty() {
                 complain(&e);

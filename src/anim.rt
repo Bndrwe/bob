@@ -5,14 +5,14 @@ use crate::conv::{Strict, ToF64};
 use crate::math::*;
 use crate::mesh::spline;
 use crate::rig::{Quat, Rig, ROOT};
-use crate::text::{nth, starts, which};
+use crate::text::{nth, starts, pick};
 
 /// How far a change has come after the part `x` (0..1) of its time, by the name of its easing.
 #[inline(never)]
 pub fn shape(name: &str, x: Real) -> Option<Real> {
     let x = clamp(x, rl(0.0), rl(1.0));
     let y = 1.0 - x;
-    Some(match which(name, "smooth linear hold in out spring bounce") {
+    Some(match pick(name, w!("smooth linear hold in out spring bounce")) {
         0 => x * x * (rl(3.0) - x * 2.0),
         1 => x,
         2 => x.floor(),

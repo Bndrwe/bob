@@ -21,6 +21,9 @@ pub const MOST: usize = 600_000;
 /// No point.
 const NONE: u32 = u32::MAX;
 
+/// So many parts of the path have a box together.
+const PART: usize = 8;
+
 #[derive(Drop)]
 pub struct Clay {
     /// The points and the triangles.
@@ -32,10 +35,16 @@ pub struct Clay {
     /// The corners of the box around the path.
     lo: V3,
     hi: V3,
-    /// The unit normal at each corner, or none if the surface is not even there, and the way to the middle of those
-    /// around it.
+    /// The triangles that `feel` looks at. For each corner of these the unit normal, or none if the surface is not even
+    /// there, and the way to the middle of those around it; and room for a sum.
+    some: Vec<[u32; 3]>,
     ns: Vec<V3>,
     ms: Vec<V3>,
+    sum: Vec<Real>,
+    /// Where the corners were when `crossed` looked.
+    old: Vec<V3>,
+    /// The boxes around each eight parts of the path, and the largest radius there.
+    rims: Vec<(V3, V3, Real)>,
     /// For each corner that is in the middle of an edge the end with the larger number and the next in the middle of one
     /// from the other end; and for each the first such from it.
     mids: Vec<[u32; 3]>,
@@ -43,13 +52,16 @@ pub struct Clay {
 
 impl Clay {
     pub fn new(m: (Vec<V3>, Vec<[u32; 3]>)) -> Clay {
-        Clay { m, s: Vec::new(), n: 0, lo: V3::zero(), hi: V3::zero(), ns: Vec::new(), ms: Vec::new(), mids: Vec::new() }
+        Clay { m, s: Vec::new(), n: 0, lo: V3::zero(), hi: V3::zero(), some: Vec::new(), ns: Vec::new(), ms: Vec::new(), sum: Vec::new(), old: Vec::new(), rims: Vec::new(), mids: Vec::new() }
     }
 
     /// Drops it, in less code than `let_go`.
     pub fn gone(mut self) {
         for v in [&mut self.m.0, &mut self.s, &mut self.ns, &mut self.ms] { empty(v); }
-        for v in [&mut self.m.1, &mut self.mids] { empty(v); }
+        for v in [&mut self.m.1, &mut self.mids, &mut self.some] { empty(v); }
+        empty(&mut self.sum);
+        empty(&mut self.old);
+        empty(&mut self.rims);
         std::mem::forget(self);
     }
 
@@ -76,8 +88,23 @@ impl Clay {
     fn reach(&self, p: V3) -> V3 {
         let mut out = v3(rl(1e300), rl(0.0), rl(0.0));
         let (mut a, mut r) = (V3::splat(rl(1e100)), rl(1.0));
+        // It is not farther than any of its points.
+        let mut most = rl(1e300);
+        for i in 0..self.rims.len() {
+            let (b, r) = self.spot(i.times(PART));
+            most = fmin(most, p.to(b) / r);
+        }
         let mut k = 0;
         while k < self.n {
+            if k % PART == 0 {
+                let (lo, hi, r1) = *self.rims.at(k / PART);
+                // Nothing there is nearer than what it has, but for the rounding.
+                if p.to(p.max(lo).min(hi)) > fmin(out.x, most) * r1 * 1.000001 {
+                    k = k.plus(PART);
+                    if k < self.n { (a, r) = self.spot(k.minus(1)); }
+                    continue;
+                }
+            }
             let (b, s) = (*at::At::at(&self.s, k.plus(3)), at::At::at(&self.s, k.plus(self.n).plus(3)).x);
             let d = b.sub(a);
             // Where it starts anew, as at the other eye, nothing is between.
@@ -111,83 +138,172 @@ impl Clay {
         k == 0 || k >= self.n || self.at(1, k).y == rl(0.0)
     }
 
-    /// Takes the path to the surface, by the ways to the nearest points, evened out along it: on a rough surface those
-    /// go to any side. Gives how far the nearest of them was from it.
+    /// The box around points `from` to `to` of the path.
     #[inline(never)]
-    fn stick(&mut self, times: usize) -> Real {
-        let mut on = filled(self.n, V3::zero());
-        let mut s = Vec::new();
-        for t in &self.m.1 { three_more(&mut s, tri_points(&self.m.0, t)); }
-        let mut g = Grid::new(Vec::new());
-        let mut near = Near { s: &s, step: 3, g: &mut g, eps: rl(0.0) };
-        let mut least = rl(1e100);
-        for k in 0..self.n {
-            let p = *self.at(0, k);
-            let [a, b, c] = three(&s, near.at(p));
-            let d = on.at_mut(k);
-            *d = on_tri(p, a, b, c).sub_far(&p);
-            least = fmin_far(least, d.dot_far(d).sqrt());
-        }
-        for i in 0..self.n.times(times) {
-            let k = i % self.n.max(1);
-            if !self.starts(k) && !self.starts(k.up()) {
-                let mut d = on.at(k.minus(1)).add_far(on.at(k.up()));
-                d.go(on.at(k), rl(-2.0));
-                on.at_mut(k).go(&d, rl(0.25));
+    fn around(&self, from: usize, to: usize) -> (V3, V3) {
+        let mut path = copied(self.s.span(from.plus(3), to.plus(3)));
+        let out = extent(&path);
+        free!(path);
+        out
+    }
+
+    /// Puts the box around the path in `lo` and `hi`.
+    #[inline(never)]
+    fn frame(&mut self) {
+        (self.lo, self.hi) = self.around(0, self.n);
+        self.rims.clear();
+        for i in 0..self.n.plus(PART - 1) / PART {
+            let i = i.times(PART);
+            let (from, to) = (i.minus((i > 0) as usize), i.plus(PART).min(self.n));
+            let (lo, hi) = self.around(from, to);
+            let mut r = rl(0.0);
+            for k in from..to {
+                calm();
+                r = fmax(r, self.spot(k).1);
             }
+            self.rims.put((lo, hi, r));
         }
-        for k in 0..self.n { self.at(0, k).go(on.at(k), rl(1.0)); }
+    }
+
+    /// Point k of the path and the radius there.
+    #[inline(always)]
+    fn spot(&self, k: usize) -> (V3, Real) {
+        (*at::At::at(&self.s, k.plus(3)), at::At::at(&self.s, k.plus(self.n).plus(3)).x)
+    }
+
+    /// The corners of the triangles in what is up to `pad` from the box around the path.
+    #[inline(never)]
+    fn soup(&self, pad: Real) -> Vec<V3> {
+        let mut s = Vec::new();
+        let mut ts = tris_near(&self.m, self.lo, self.hi, pad);
+        for (a, b, c) in &ts { three_more(&mut s, [*a, *b, *c]); }
+        free!(ts);
+        s
+    }
+
+    /// Takes the path to the surface, by the ways to the nearest points, evened out along it: on a rough surface those
+    /// go to any side; first 30 times, then less. Gives how far the nearest of them was from it.
+    #[inline(never)]
+    fn stick(&mut self) -> Real {
+        self.frame();
+        let mut least = rl(1e100);
+        let mut pad = self.s.at(self.n.plus(3)).y * 4.0;
+        let (mut s, mut on) = (self.soup(pad), Vec::new());
+        let mut g = Grid::new(Vec::new());
+        let mut eps = rl(0.0);
+        for (turn, times) in [30, 8, 0].into_iter().enumerate() {
+            on.clear();
+            let mut k = 0;
+            // What is nearer than the end of what was looked through is the nearest; else all of it is, which happens once.
+            for _ in 0..self.n.times(2).plus(1) {
+                if k >= self.n { break; }
+                let p = *self.s.at(k.plus(3));
+                let mut near = Near { s: &s, step: 3, g: &mut g, eps };
+                let i = near.at(p);
+                eps = near.eps;
+                let mut d = V3::splat(rl(1e150));
+                if !s.is_empty() {
+                    let [a, b, c] = three(&s, i);
+                    d = on_tri(p, a, b, c).sub_far(&p);
+                }
+                let q = p.sub(self.lo).min(self.hi.sub(p));
+                if pad < rl(1e150) && !(d.dot_far(&d).sqrt() < fmin(q.x, fmin(q.y, q.z)) + pad) {
+                    pad = rl(1e150);
+                    renew(&mut s, self.soup(pad));
+                    eps = rl(0.0);
+                    continue;
+                }
+                on.put(d);
+                k = k.up();
+            }
+            if turn == 0 {
+                for d in &on { least = fmin_far(least, d.dot_far(d).sqrt()); }
+            }
+            for i in 0..self.n.times(times) {
+                let k = i % self.n.max(1);
+                if !self.starts(k) && !self.starts(k.up()) {
+                    let mut d = on.at(k.minus(1)).add_far(on.at(k.up()));
+                    d.go(on.at(k), rl(-2.0));
+                    on.at_mut(k).go(&d, rl(0.25));
+                }
+            }
+            for k in 0..self.n { self.at(0, k).go(on.at(k), rl(1.0)); }
+        }
         let_go(g);
-        free!(on, s);
+        free!(s, on);
         least
     }
 
-    /// Puts in `ns` and `ms` what they say for the corners of the triangles with a corner where `w` is above 0. The
-    /// surface has to be at least `even`, up to 1.
+    /// Has `feel` look at the triangles with a corner where `w` is above 0.
     #[inline(never)]
-    fn feel(&mut self, w: &Vec<Real>, even: Real) {
-        let n = w.len();
-        renew(&mut self.ns, filled(n, V3::zero()));
-        renew(&mut self.ms, filled(n, V3::zero()));
-        let mut sum = filled(n, rl(1e-300));
+    fn pick(&mut self, w: &Vec<Real>) {
+        self.some.clear();
         for t in &self.m.1 {
-            calm();
-            if *at::At::at(w, t[0] as usize) + *at::At::at(w, t[1] as usize) + *at::At::at(w, t[2] as usize) > rl(0.0) {
-                let [a, b, c] = tri_points(&self.m.0, t);
-                let n = tri_normal(a, b, c);
-                let l = n.len();
-                let m = a.add(b).add(c);
-                for v in t {
-                    calm();
-                    self.ns.at_mut(*v as usize).go(&n, rl(1.0));
-                    self.ms.at_mut(*v as usize).go(&m, l / 3.0);
-                    let s = sum.at_mut(*v as usize);
-                    *s = *s + l;
+            if at::At::at(w, t[0] as usize).max(*at::At::at(w, t[1] as usize)).max(*at::At::at(w, t[2] as usize)) > rl(0.0) { self.some.put(*t); }
+        }
+        while self.sum.len() < w.len() { self.sum.put(rl(0.0)); }
+        while self.ns.len() < w.len() { self.ns.put(V3::zero()); }
+        while self.ms.len() < w.len() { self.ms.put(V3::zero()); }
+    }
+
+    /// Puts in `ns` and `ms` what they say for the corners of the triangles that `pick` took. The surface has to be at
+    /// least `even`, up to 1.
+    #[inline(never)]
+    fn feel(&mut self, even: Real) {
+        // The sums are 0 but in here.
+        for t in &self.some {
+            let [a, b, c] = tri_points(&self.m.0, t);
+            let n = tri_normal(a, b, c);
+            let l = n.len();
+            let m = a.add(b).add(c);
+            for v in t {
+                calm();
+                let v = *v as usize;
+                let s = self.sum.at_mut(v);
+                if *s == rl(0.0) {
+                    *s = rl(1e-300);
+                    *self.ns.at_mut(v) = V3::zero();
+                    *self.ms.at_mut(v) = V3::zero();
+                }
+                *s = *s + l;
+                self.ns.at_mut(v).go(&n, rl(1.0));
+                self.ms.at_mut(v).go(&m, l / 3.0);
+            }
+        }
+        for t in &self.some {
+            for v in t {
+                calm();
+                let v = *v as usize;
+                let s = std::mem::replace(self.sum.at_mut(v), rl(0.0));
+                if s > rl(0.0) {
+                    let (n, m) = (self.ns.at_mut(v), self.ms.at_mut(v));
+                    let l = n.dot_far(n).sqrt();
+                    *n = n.mul_far(if l > even * s { 1.0 / l } else { rl(0.0) });
+                    *m = m.mul_far(1.0 / s).sub_far(self.m.0.at(v));
                 }
             }
         }
-        for i in 0..n {
-            let (s, n, m) = (*sum.at(i), self.ns.at_mut(i), self.ms.at_mut(i));
-            let l = n.dot_far(n).sqrt();
-            *n = n.mul_far(if l > even * s { 1.0 / l } else { rl(0.0) });
-            *m = m.mul_far(1.0 / s).sub_far(self.m.0.at(i));
-        }
-        free!(sum);
     }
 
     /// Moves each corner toward the middle of those around it, as far as its weight says, `n` times; with `flat` 1
-    /// only along the surface.
+    /// only along the surface. `pick` has to know of them.
     #[inline(never)]
     fn ease(&mut self, w: &Vec<Real>, n: usize, flat: Real) {
+        let mut all = Vec::new();
+        for (i, w) in w.iter().enumerate() {
+            calm();
+            if *w > rl(0.0) { all.put(i); }
+        }
         for _ in 0..n {
-            self.feel(w, rl(0.0));
-            for i in 0..w.len() {
-                let (n, d) = (self.ns.at(i), self.ms.at(i));
-                let p = self.m.0.at_mut(i);
-                p.go(d, *w.at(i));
-                p.go(n, -flat * *w.at(i) * n.dot_far(d));
+            self.feel(rl(0.0));
+            for i in &all {
+                let (n, d, w) = (self.ns.at(*i), self.ms.at(*i), *w.at(*i));
+                let p = self.m.0.at_mut(*i);
+                p.go(d, w);
+                p.go(n, -flat * w * n.dot_far(d));
             }
         }
+        free!(all);
     }
 
     /// The point in the middle of edge a b if that is too long. The farther from the path the longer it may be. It goes on
@@ -234,17 +350,34 @@ impl Clay {
         if self.halve(a, b) == NONE { rl(0.0) } else { self.p(a).to(self.p(b)) }
     }
 
+    /// Whether an edge of the triangle may be near enough for `halve`.
+    #[inline(never)]
+    fn close(&self, t: &[u32; 3]) -> bool {
+        let [a, b, c] = tri_points(&self.m.0, t);
+        let l = fmax(fmax(a.sub(b).len2(), b.sub(c).len2()), c.sub(a).len2()).sqrt();
+        self.away(a) <= l * 3.01 + self.s.at(self.n.plus(3)).y * 1.01
+    }
+
     /// Halves edges near the path until none is too long.
     #[inline(never)]
     fn refine(&mut self) {
-        let mut all = filled(self.m.0.len(), rl(1.0));
-        self.feel(&all, rl(0.9));
-        renew(&mut self.mids, filled(all.len(), [NONE; 3]));
-        free!(all);
-        let mut i = 0;
-        // Each round is done with a triangle or adds one or more, and these have numbers of 32 bits: it never takes as
+        let (mut w, mut todo) = (filled(self.m.0.len(), rl(0.0)), Vec::new());
+        for (i, t) in self.m.1.iter().enumerate() {
+            if self.close(t) {
+                todo.put(i);
+                for v in t { *w.at_mut(*v as usize) = rl(1.0); }
+            }
+        }
+        let from = self.m.1.len();
+        self.pick(&w);
+        self.feel(rl(0.9));
+        renew(&mut self.mids, filled(w.len(), [NONE; 3]));
+        free!(w);
+        let mut k = 0;
+        // Those that are near first, then the new ones. Each round is done with a triangle or adds one or more, and these have numbers of 32 bits: it never takes as
         // many as this.
         for _ in 0..1usize << 34 {
+            let i = if k < todo.len() { *todo.at(k) } else { k.minus(todo.len()).plus(from) };
             if i >= self.m.1.len() { break; }
             let mut t = *self.m.1.at(i);
             // Its longest edge with a point goes first.
@@ -256,7 +389,7 @@ impl Clay {
                 if d > l { (s, l) = (t, d); }
             }
             if l == rl(0.0) {
-                i = i.up();
+                k = k.up();
                 continue;
             }
             // The halves a m c and m b c, each in two if another edge has a point.
@@ -268,6 +401,7 @@ impl Clay {
                 if t[0] != NONE && t[1] != NONE { self.m.1.put(t); }
             }
         }
+        free!(todo);
     }
 
     /// Makes a stroke. Gives how far off the surface it was, below 0 if nothing moved.
@@ -281,9 +415,7 @@ impl Clay {
         // corner, whether only along the surface, and the longest edge.
         let [V3 { x: up, y: own, z: pinch }, V3 { x: flat, y: hard, z: sharp }, V3 { x: soft, y: slide, z: fine }] = [*self.s.at(0), *self.s.at(1), *self.s.at(2)];
         let V3 { y: big, z: steps, .. } = *self.at(1, 0);
-        let mut off = -self.stick(30);
-        self.stick(8);
-        self.stick(0);
+        let mut off = -self.stick();
         // Through the middle of a body no way is the nearest.
         for k in 0..self.n {
             if !self.starts(k) {
@@ -293,9 +425,7 @@ impl Clay {
         }
         let last = steps.to_usize();
         for step in 0..last.up() {
-            let mut path = copied(self.s.span(3, self.n.plus(3)));
-            (self.lo, self.hi) = extent(&path);
-            free!(path);
+            self.frame();
             // At the end once more after more than one step.
             if fine > rl(0.0) && self.m.1.len() < MOST && (step < last || last > 1) { self.refine(); }
             if step == last { break; }
@@ -312,7 +442,8 @@ impl Clay {
                     }
                 }
             }
-            self.feel(&on, rl(0.0));
+            self.pick(&on);
+            self.feel(rl(0.0));
             // The mean normal around each point of the path.
             for k in 0..self.n {
                 let (p, r) = (*self.at(0, k), self.at(1, k).x);
@@ -363,14 +494,30 @@ impl Clay {
     pub fn crossed(&mut self, heal: bool) -> Option<V3> {
         let (lo, hi) = extent(&self.m.0);
         let mut ts = tris_near(&self.m, lo, hi, rl(1e300));
-        let mut bad = crossings(&ts, lo.to(hi) * 1e-9);
+        // What did not move since the last time does not cross now.
+        let mut old = Vec::new();
+        for t in &self.m.1 {
+            let mut same = true;
+            for v in t {
+                same = same && self.old.get(*v as usize) == Some(&self.p(*v));
+            }
+            old.put(same);
+        }
+        let mut bad = crossings(&ts, &old, lo.to(hi) * 1e-9);
+        renew(&mut self.old, copied(&self.m.0));
         let mut on = filled(self.m.0.len(), rl(0.0));
         for i in &bad {
-            for v in self.m.1.at(*i) { *on.at_mut(*v as usize) = rl(0.7); }
+            for v in self.m.1.at(*i) {
+                *on.at_mut(*v as usize) = rl(0.7);
+                *self.old.at_mut(*v as usize) = V3::splat(rl(1e300));
+            }
         }
-        let first = bad.first().map(|i| ts.at(*i).0);
-        if heal { self.ease(&on, 8, rl(0.0)); }
-        free!(ts, bad, on);
+        let first = bad.iter().min().map(|i| ts.at(*i).0);
+        if heal {
+            self.pick(&on);
+            self.ease(&on, 8, rl(0.0));
+        }
+        free!(ts, old, bad, on);
         first
     }
 }

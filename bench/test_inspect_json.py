@@ -53,12 +53,12 @@ class InspectJson(unittest.TestCase):
         self.assertEqual(info["before_weld"], dict(verts=3, faces=1, tolerance=1e-6))
         self.assertEqual((info["verts"], info["faces"]), (2, 0))
 
-    def test_default_text_is_unchanged(self):
+    def test_text(self):
         proc = bob("inspect", self.stl)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(proc.stderr, "")
-        self.assertEqual(proc.stdout, f"- {self.stl}: V=8 F=12 WT=ok NM=0 B=0 g=0 vol=6 "
-                                      "bbox=[8.50,19.00,29.50]..[11.50,21.00,30.50]\n")
+        self.assertEqual(proc.stdout, "OK 1 parts F=12 WT=ok\n"
+                                      f"{self.stl} 8.5:11.5 19:21 29.5:30.5 V=8 F=12 vol=6\n")
 
     def test_json_errors_keep_one_reply_and_exit_nonzero(self):
         cases = [((Path(__file__),), "unsupported mesh format"), ((self.stl.with_suffix(".missing.stl"),), "reading"),

@@ -67,7 +67,7 @@ def prepare(work):
         f.write((HERE / "fbx_cli.rt").read_text(encoding="utf-8"))
     help_text = (HERE / "spec.txt").read_text(encoding="utf-8")
     edit(src / "spec.txt", r"^@cli$", help_text.replace("\\", r"\\") + "@cli")
-    edit(src / "spec.txt", r"\|sculta\|cli\|all$", "|sculta|fbx|cli|all")
+    edit(src / "spec.txt", r" sculta cli all$", " sculta fbx cli all")
     subprocess.run([sys.executable, "tools/text/pack.py"], cwd=work, check=True)
 
 

@@ -177,7 +177,7 @@ def test_protocol(c):
 
 def test_tools(c, d):
     r = c.call("spec", {})
-    check("Bob-Pipe" in body(r) and not r["result"]["isError"], "spec returns the language reference")
+    check("Bob scripts" in body(r) and not r["result"]["isError"], "spec returns the language reference")
     r = c.call("spec", {"topic": "materials"})
     check("subsurface" in body(r) and "Bob-Pipe" not in body(r), "spec: one topic")
     if FBX:
@@ -192,7 +192,7 @@ def test_tools(c, d):
     r = c.call("eval", {"script": NEAR_MISS, "cwd": d})
     check(not r["result"]["isError"] and 'almost touch' in body(r), "eval: near-miss warning reaches the agent")
     r = c.call("eval", {"script": JOINED, "cwd": d})
-    check("almost touch" not in body(r) and re.search(r"^- cup: F=\d+ WT=ok g=1 vol=", body(r), re.M), "eval: joined handle, no warning, genus 1")
+    check("almost touch" not in body(r) and re.search(r"^OK 1 parts F=\d+ WT=ok\ncup( [\d.:+-]+){3} g=1 vol=", body(r), re.M), "eval: joined handle, no warning, genus 1")
 
     if FBX:
         eye = "blink=0\neye=box(1,1,1-0.8*blink)"
@@ -286,11 +286,11 @@ def test_edits(c, d):
     file = os.path.join(d, "kept", "cup.pipe")
     text = "r = 0.5\ncup = cyl(r, 1)\n"
     r = c.call("eval", {"path": "kept/cup.pipe", "script": text, "cwd": d})
-    check("vol=0.7804" in body(r) and open(file).read() == text, "edits: path keeps the script")
+    check("vol=.78" in body(r) and open(file).read() == text, "edits: path keeps the script")
     again = c.call("eval", {"path": "kept/cup.pipe", "cwd": d})
     check(body(again) == body(r), "edits: path alone runs it again")
     r = c.call("eval", {"path": "kept/cup.pipe", "edits": [["r = 0.5", "r = 1"], ["1)", "2)"]], "cwd": d})
-    check("vol=6.243" in body(r) and open(file).read() == "r = 1\ncup = cyl(r, 2)\n", "edits: done in turn, and kept")
+    check("vol=6.24" in body(r) and open(file).read() == "r = 1\ncup = cyl(r, 2)\n", "edits: done in turn, and kept")
     r = c.call("render", {"path": file, "edits": ["r, 2", "r, 3"], "out": "cup.png", "size": "16x16", "spp": 1, "cwd": d})
     check(len(images(r)) == 1 and "cyl(r, 3)" in open(file).read(), "edits: render takes them too, and one without a list round it")
     r = c.call("eval", {"path": file, "sets": [{"r": 0.5}, {"r": 2}], "cwd": d})
@@ -304,7 +304,7 @@ def test_edits(c, d):
         r = c.call("eval", dict(args, cwd=d))
         check(r["result"]["isError"] and why in body(r), "edits: " + body(r))
     r = c.call("eval", {"script": text, "edits": [["r = 0.5", "r = 1"]], "cwd": d})
-    check("vol=3.121" in body(r), "edits: of a script sent along")
+    check("vol=3.12" in body(r), "edits: of a script sent along")
     r = c.call("spec", {"topic": "gear, text3d"})
     check("gear(teeth" in body(r) and "text3d(" in body(r) and "sheet(" not in body(r), "spec: some names, just their lines")
 
@@ -319,28 +319,29 @@ leaf_1 = box(0.1, at=(1,5,0))
 leaf_2 = box(0.1, at=(2,5,0))
 """
     said = lambda **args: body(c.call("eval", dict(args, path="changes.pipe", cwd=d))).split("\n")
-    parts = lambda lines: [l.split(":")[0] for l in lines]
+    parts = lambda lines: [l.split(" ")[0] for l in lines if l[:3] != "OK "]
+    kept = lambda lines: re.search(r", (\d+) as before$", lines[0])[1]
     all_of_it = said(script=text)
-    check(parts(all_of_it) == ["- plate", "- knob", "- leaf_0..2"], "changes: a script sent whole, all its parts")
+    check(parts(all_of_it) == ["plate", "knob", "leaf_0..2"], "changes: a script sent whole, all its parts")
     plain = body(c.call("eval", {"script": text, "cwd": d})).split("\n")
     check(all_of_it == plain, "changes: a kept script's report is as Bob's own")
     r = said(edits=[["cyl(0.2, 0.5", "cyl(0.2, 0.6"]])
-    check(parts(r) == ["- knob", "same checks as before"] and r[-1].endswith(": 4 parts"), "changes: only the part that changed")
+    check(parts(r) == ["knob"] and kept(r) == "4", "changes: only the part that changed")
     r = said(edits=[["hole = 0.5", "hole = 0.9"]])
-    check(r[0] == all_of_it[0] and len(r) == 2, "changes: a hole that moves, though the numbers shown are the same")
+    check(r[1] == all_of_it[1] and len(r) == 2, "changes: a hole that moves, though the numbers shown are the same")
     check(said(edits=[["cyl(0.2, 0.6", "cyl(0.2, 0.6) | bogus("]])[0].startswith("error: line 3"), "changes: an error")
     r = said(edits=[["cyl(0.2, 0.6) | bogus(", "cyl(0.2, 0.6"]])
-    check(r == ["same checks as before: 5 parts"], "changes: put right, against the last eval that ran")
+    check(kept(r) == "5" and len(r) == 1, "changes: put right, against the last eval that ran")
     r = said(edits=[["knob =", "grip ="], ["leaf_1 = box(0.1", "leaf_1 = box(0.2"]])
-    check(parts(r) == ["- grip", "- leaf_1", "gone", "same checks as before"] and r[2] == "gone: knob", "changes: new and gone parts, one of a run")
+    check(parts(r) == ["grip", "leaf_1", "gone:"] and r[3] == "gone: knob", "changes: new and gone parts, one of a run")
     r = said(edits=[["leaf_0 = box(0.1, at=(0,5,0))\nleaf_1 = box(0.2, at=(1,5,0))\nleaf_2 = box(0.1, at=(2,5,0))\n", ""]])
-    check(r == ["gone: leaf_0, leaf_1, leaf_2", "same checks as before: 2 parts"], "changes: gone, one by one if not alike")
-    check(parts(said()) == ["- plate", "- grip"], "changes: path alone, all the parts")
+    check(r[1:] == ["gone: leaf_0..2"] and kept(r) == "2", "changes: gone, as one")
+    check(parts(said()) == ["plate", "grip"], "changes: path alone, all the parts")
     with open(os.path.join(d, "changes.pipe"), "a") as f:
         f.write("byhand = box(1, at=(0,0,9))\n")
-    check(parts(said(edits=[["hole = 0.9", "hole = 0.8"]])) == ["- plate", "- byhand", "same checks as before"], "changes: those made by hand too")
+    check(parts(said(edits=[["hole = 0.9", "hole = 0.8"]])) == ["plate", "byhand"], "changes: those made by hand too")
     r = c.call("render", {"path": "changes.pipe", "edits": [["box(1, at", "box(2, at"]], "out": "changes.png", "size": "16x16", "spp": 1, "cwd": d})
-    check(not r["result"]["isError"] and parts(said(edits=[["hole = 0.8", "hole = 0.7"]])) == ["- plate", "- byhand", "same checks as before"],
+    check(not r["result"]["isError"] and parts(said(edits=[["hole = 0.8", "hole = 0.7"]])) == ["plate", "byhand"],
           "changes: those of a render, which does not tell of them")
 
 
@@ -348,18 +349,16 @@ def test_told_changes():
     m = load_server()
     part = lambda **kw: dict({"faces": 6, "watertight": True, "components": 1, "genus": 0, "volume": 1 / 3, "bbox_min": [0, 0, -1234.56], "bbox_max": [1, 2, 1e-12],
                               "verts": 8, "tris": 12, "surface_area": 6.5, "material": "default", "boundary_edges": 0, "non_manifold_edges": 0}, **kw)
-    check(m.compact(part()) == {"faces": 6, "watertight": True, "volume": 0.3333, "bbox_min": [0, 0, -1235], "bbox_max": [1, 2, 0]},
-          "changes: --full in short")
-    check([m.in_short(v) for v in (12345.678, 0.00012345678, 9.99996, -0.05, 2.0, None, 7)] == [12346, 0.0001235, 10, -0.05, 2, None, 7], "changes: 4 digits")
+    check([m.brief(v) for v in (0.12345678, -0.25, 0.0004, -1e-12, 7, 12345.678, 60.125)] == [".1235", "-.25", ".0004", "0", "7", "12346", "60.12"], "told: numbers")
     rep = lambda **parts: {"ok": True, "parts": parts, "warnings": ["w"], "log": []}
     leak = part(watertight=False, boundary_edges=4, open_at=[0, 0, 1])
-    line = "- b: F=6 WT=NO vol=0.3333 B=4 NM=0 open_at=[0,0,1] bbox=[0,0,-1235]..[1,2,0]"
-    check(m.told_changes(rep(a=part(), b=leak), "f", True)[0::2] == ["warning: w", line], "changes: edits of a file not seen yet, all the parts")
-    check(m.told_changes(rep(a=part(), b=leak), "f", True) == ["warning: w", line, "same checks as before: 1 part"], "changes: warnings and leaks each time")
-    check(len(m.told_changes(rep(a=part(), b=leak), "g", True)) == 3, "changes: another file has its own")
+    line = "b 0:1 0:2 -1235:0 WT=NO NM=0 B=4 open_at=[0,0,1] vol=.333"
+    check(m.told_changes(rep(a=part(), b=leak), "f", True)[0::3] == ["warning: w", line], "changes: edits of a file not seen yet, all the parts")
+    check(m.told_changes(rep(a=part(), b=leak), "f", True) == ["warning: w", "OK 2 parts F=12 WT=NO, 1 as before", line], "changes: warnings and leaks each time")
+    check(len(m.told_changes(rep(a=part(), b=leak), "g", True)) == 4, "changes: another file has its own")
     run = {"x_%d" % i: part() for i in range(3)}
     m.told_changes(rep(a=part(), **run), "h", False)
-    check(m.told_changes(rep(a=part()), "h", True) == ["warning: w", "gone: x_0..2", "same checks as before: 1 part"], "changes: a run that is gone")
+    check(m.told_changes(rep(a=part()), "h", True) == ["warning: w", "OK 1 parts F=6 WT=ok, 1 as before", "gone: x_0..2"], "changes: a run that is gone")
 
 
 def test_batch(c, d):
@@ -367,10 +366,8 @@ def test_batch(c, d):
     r = c.call("eval", {"script": sized, "sets": [{"w": 1}, {"w": 3, "h": 2}, "w=0"], "out_dir": "var", "cwd": d})
     lines = body(r).splitlines()
     check(lines[0].startswith("2/3 ok") and r["result"]["isError"], "batch: one failing variant does not stop the others")
-    check([x.split(":")[0] for x in lines[1:]] == ["model_0 plate", "model_1 plate", "model_2"] and lines[3].startswith("model_2: error: "),
+    check([x.split(":")[0] for x in lines[1:]] == ["model_0 plate +-.5 +-.5 +-.1 vol=.2", "model_1 plate +-1.5 +-1 +-.1 vol=1.2", "model_2"] and lines[3].startswith("model_2: error: "),
           "batch: one line per part, in order, or the error")
-    check(lines[1:3] == ["model_0 plate: F=6 WT=ok vol=0.2 bbox=[-0.5,-0.5,-0.1]..[0.5,0.5,0.1]",
-                         "model_1 plate: F=6 WT=ok vol=1.2 bbox=[-1.5,-1,-0.1]..[1.5,1,0.1]"], "batch: sets replace the variables")
     one = c.call("eval", {"script": sized.replace("w = 2\nh = 1", "w = 3\nh = 2"), "out": ["one.glb"], "cwd": d})
     same = open(os.path.join(d, "var", "model_1.glb"), "rb").read() == open(os.path.join(d, "one.glb"), "rb").read()
     check(not one["result"]["isError"] and same, "batch: a variant's GLB is byte-identical to the single run")
@@ -387,7 +384,7 @@ def test_batch(c, d):
         check(r["result"]["isError"] and "frame" in body(r) and not os.listdir(out),
               "batch: refuse colliding names before running either script")
     else:
-        rows = [line.split(":")[0] for line in body(r).splitlines()[1:]]
+        rows = [" ".join(line.split(" ")[:2]) for line in body(r).splitlines()[1:]]
         check(not r["result"]["isError"] and rows == ["Frame red", "frame blue"]
               and sorted(os.listdir(out)) == ["Frame.glb", "frame.glb"], "batch: distinct names keep both scripts")
     r = c.call("eval", {"scripts": {"Frame": "red = box(1)", "frame": "blue = box(3)"}, "cwd": d})
@@ -395,7 +392,7 @@ def test_batch(c, d):
         check(r["result"]["isError"] and "same file as another script" in body(r),
               "batch: refuse colliding temporary scripts without out_dir")
     else:
-        rows = [line.split(":")[0] for line in body(r).splitlines()[1:]]
+        rows = [" ".join(line.split(" ")[:2]) for line in body(r).splitlines()[1:]]
         check(not r["result"]["isError"] and rows == ["Frame red", "frame blue"],
               "batch: distinct temporary scripts without out_dir keep both scripts")
     check(not [f for f in os.listdir(d) if f.startswith(".bob-batch-")], "batch: leaves no temporary scripts")
@@ -674,18 +671,16 @@ def test_fold_copies():
     m = load_server()
     part = lambda lo, hi: {"faces": 6, "watertight": True, "volume": 6, "bbox_min": lo, "bbox_max": hi}
     same = {"a_%d" % i: part([i, 0, 0], [i + 1.0, 2, 3]) for i in range(4)}
-    check(m.fold_copies(same) == {"a_0..3": dict(part([0, 0, 0], [4, 2, 3]), copies=4)}, "copies: one entry")
+    fold = lambda parts: [(name, len(each), copies) for name, each, copies in m.fold_copies(parts)]
+    check(fold(same) == [("a_0..3", 4, True)], "copies: one entry")
     for name in ("a_tip", "a_00"):
-        mixed = {name: same["a_0"], **same}
-        check(m.fold_copies(mixed) == {name: mixed[name], **m.fold_copies(same)},
-              "copies: a numbered run after " + name)
-    named = {"a_0..3": part([9, 9, 9], [10, 11, 12]), **same}
-    check(m.fold_copies(named) == named, "copies: a part that has the name of the entry stays")
+        check(fold({name: same["a_0"], **same}) == [(name, 1, True)] + fold(same), "copies: a numbered run after " + name)
     far = {"a_%d" % i: part([x, 0, 0], [y, 2, 3]) for i, (x, y) in enumerate([(0, 1.234), (1000, 1001), (99.88, 101.1)])}
-    check(list(m.fold_copies(far)["a_0..2"])[0] == "copies", "copies: the size is known to 4 digits of the place")
+    check(fold(far) == [("a_0..2", 3, True)], "copies: the size is known to 4 digits of the place")
     boxes = {"x_1": part([-.5, -1, -1.5], [.5, 1, 1.5]), "x_2": part([-1.5, -1, -.5], [1.5, 1, .5]), "x_3": part([-1, -.5, -1.5], [1, .5, 1.5])}
-    r = m.fold_copies(boxes)["x_1..3"]
-    check("copies" not in r and r["parts"] == 3 and r["sizes"] == "vary", "copies: different boxes are not called copies")
+    check(fold(boxes) == [("x_1..3", 3, False)], "copies: different boxes are not called copies")
+    del boxes["x_3"]
+    check(fold(boxes) == [("x_1", 1, True), ("x_2", 1, True)], "copies: two that differ are told one by one")
 
 
 def test_told():
@@ -696,16 +691,17 @@ def test_told():
     whole = {"faces": 6, "watertight": True, "components": 2, "genus": 1, "volume": 1, "material": "steel"}
     rep = {"ok": True, "elapsed_ms": 3, "parts": {"a": dict(leak, **box), "b": dict(whole, **box)}, "lights": 1,
            "warnings": ["w1"], "log": ["x = 1"], "written": ["f.png"], "visibility": {"width": 8}}
-    a = "a: F=5 WT=NO vol=1 B=4 NM=0 open_at=[0,1,0.5] bbox=[0,0,0]..[1,2,0.5]"
-    b = "b: F=6 WT=ok pieces=2 g=1 vol=1 bbox=[0,0,0]..[1,2,0.5]"
-    check(m.told(rep) == ["warning: w1", "- " + a, "- " + b, "x = 1", 'visibility: {"width":8}'], "told: a report in lines")
+    a = "a 0:1 0:2 0:.5 WT=NO NM=0 B=4 open_at=[0,1,0.5] vol=1"
+    b = "b 0:1 0:2 0:.5 pieces=2 g=1 vol=1"
+    check(m.told(rep) == ["warning: w1", "OK 2 parts F=11 WT=NO", a, b, "x = 1", 'visibility: {"width":8}'], "told: a report in lines")
     check(m.told(rep, "m_0", True) == ["m_0: warning: w1", "m_0 " + a, "m_0: x = 1", 'm_0: visibility: {"width":8}'],
           "told: one of several, only what leaks")
     check(m.told({"ok": False, "error": "line 1"}, "m_1") == ["m_1: error: line 1"], "told: an error")
     three = {"x_%d" % i: dict(whole, bbox_min=[i, 0, 0], bbox_max=[i + 1 + i % 2, 1, 1]) for i in range(3)}
-    check(m.told({"parts": three}) == ["- x_0..2: F=6 WT=ok pieces=2 g=1 vol=1 bbox=[0,0,0]..[3,1,1] sizes vary"], "told: alike parts in one line")
-    tiny = {"faces": 6, "watertight": True, "volume": 0.00002422, "bbox_min": [0, 0, -0.00001], "bbox_max": [1, 0.5, 1]}
-    check(m.told({"parts": {"a": tiny}}) == ["- a: F=6 WT=ok vol=0.00002422 bbox=[0,0,-0.00001]..[1,0.5,1]"], "told: small numbers as Bob writes them")
+    check(m.told({"parts": three}) == ["OK 3 parts F=18 WT=ok", "x_0..2 0:3 0:1 0:1 pieces=2 g=1 sizes vary"], "told: alike parts in one line")
+    many = {"p%d" % i: dict(whole, **box) for i in range(43)}
+    many["p41"] = dict(leak, **box)
+    check(m.told({"parts": many})[41:] == ["p41" + a[1:], "2 more parts, none leaks"], "told: after 40 parts only what leaks")
 
 
 def test_live_waits_for_its_own_script(d):

@@ -1,6 +1,6 @@
 //! Translate the evaluated Bob scene to the packed buffers in shaders/Shared.metal.
 //! No intermediate files or second interpretation of the .pipe language.
-use super::{Cam, Ctx, Image, Material, Place, RLight, Real, RenderSettings, V3};
+use super::{Cam, Ctx, Image, Material, Place, RLight, Real, RenderSettings, V3, large};
 use std::ffi::{c_char, c_void};
 use std::mem::size_of_val;
 use std::slice;
@@ -218,7 +218,7 @@ pub(super) fn render(
     let attrs: Vec<_> = bvh
         .attrs
         .iter()
-        .map(|a| [xyz(a.n0, f32::from_bits(a.mat)), xyz(a.n1, f32::from_bits(a.edge)), xyz(a.n2, 0.0)])
+        .map(|a| [xyz(large(&a.n0), f32::from_bits(a.mat)), xyz(large(&a.n1), f32::from_bits(a.edge)), xyz(large(&a.n2), 0.0)])
         .collect();
     let edges: Vec<_> = ctx.edges.iter().map(|&v| xyz(v, 0.0)).collect();
     let materials: Vec<_> = ctx.mats.iter().zip(ctx.tex).map(|(m, &t)| material(m, t)).collect();
@@ -283,8 +283,8 @@ pub(super) fn render(
         f(x) | f(y) << 12
     };
     for (t, a) in ctx.hair.tris.iter().zip(&ctx.hair.attrs) {
-        let dark = xyz(a.n2, 0.0).map(|x| (x * 1023.0 + 0.5) as u32);
-        let looks = [way(a.n0) | a.mat << 24, way(a.n1) | (a.mat >> 8) << 24, dark[0] | dark[1] << 10 | dark[2] << 20 | (a.mat >> 16) << 30, a.edge];
+        let dark = xyz(large(&a.n2), 0.0).map(|x| (x * 1023.0 + 0.5) as u32);
+        let looks = [way(large(&a.n0)) | a.mat << 24, way(large(&a.n1)) | (a.mat >> 8) << 24, dark[0] | dark[1] << 10 | dark[2] << 20 | (a.mat >> 16) << 30, a.edge];
         hair.push([xyz(t.p0, t.e2.x.to_f32()), xyz(t.e1, t.e2.y.to_f32()), looks.map(f32::from_bits)]);
     }
     if !hair.is_empty() && materials.len() > 1 << 18 {

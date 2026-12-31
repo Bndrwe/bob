@@ -22,21 +22,9 @@ impl<'a> Piece for &'a str {
     }
 }
 
-/// A text of up to 16 ASCII characters as a number: its first is the lowest byte. See `w!`.
+/// A text made by `p!` or `w!`: its place in `POOL`, and above that how long it is.
 #[derive(Clone, Copy)]
-pub struct Word(pub u128);
-
-pub const fn pack(s: &str) -> u128 {
-    let b = s.as_bytes();
-    assert!(b.len() <= 16);
-    let (mut v, mut i) = (0u128, 0);
-    while i < b.len() && i < 16 {
-        assert!(b[i] != 0 && b[i] < 128);
-        v |= (b[i] as u128) << (i * 8);
-        i += 1;
-    }
-    v
-}
+pub struct Word(pub u32);
 
 impl Word {
     #[inline(never)]
@@ -44,43 +32,29 @@ impl Word {
         cat!(self)
     }
 
-    /// The text, held by `b`: nothing is allocated.
     #[inline(never)]
-    pub fn on(self, b: &mut [u8; 16]) -> &str {
-        *b = self.0.to_le_bytes();
-        b.get(..self.len()).and_then(|b| kernel::text(b)).unwrap_or("")
+    pub fn on(self) -> &'static str {
+        let from = (self.0 & 0xffff) as usize;
+        POOL.get(from..from.plus((self.0 >> 16) as usize)).unwrap_or("")
     }
 
     /// Whether `s` is this text.
     #[inline(never)]
     pub fn is(self, s: &str) -> bool {
-        self.len() == s.len() && self.at(s, 0)
+        is(self.on(), s)
     }
 
     /// Whether this text occurs in `s`.
-    pub fn within(self, s: &str) -> bool {
-        (0..s.len()).any(|i| self.at(s, i))
-    }
-
-    /// Whether this text stands in `s` at byte `i`.
     #[inline(never)]
-    fn at(self, s: &str, i: usize) -> bool {
-        (0..self.len()).all(|k| s.as_bytes().get(i.plus(k)) == Some(&self.byte(k)))
-    }
-
-    fn len(self) -> usize {
-        16 - (self.0.leading_zeros() >> 3) as usize
-    }
-
-    fn byte(self, i: usize) -> u8 {
-        (self.0 >> ((i & 15) * 8) as u32 & 255) as u8
+    pub fn within(self, s: &str) -> bool {
+        has(s, self.on())
     }
 }
 
 impl Piece for Word {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        self.on(&mut [0; 16]).put_to(out);
+        self.on().put_to(out);
     }
 }
 
@@ -210,18 +184,6 @@ fn letter(b: u8, to: &mut [u8; 256], n: usize) -> usize {
     letter(PAIRS[k * 2 + 1], to, n)
 }
 
-/// A text made by `p!`: its place in `POOL`.
-#[derive(Clone, Copy)]
-pub struct Plain(pub u32);
-
-impl Piece for Plain {
-    #[inline(never)]
-    fn put_to(self, out: &mut String) {
-        let from = (self.0 & 0xffff) as usize;
-        POOL.get(from..from.plus((self.0 >> 16) as usize)).unwrap_or("").put_to(out);
-    }
-}
-
 impl Piece for Tight {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
@@ -257,7 +219,6 @@ pub fn put_u64(n: u64, out: &mut String) {
 }
 
 /// `n` in decimal, with a minus when it is negative.
-#[inline(never)]
 pub fn put_i64(n: i64, out: &mut String) {
     if n < 0 {
         put!(*out, '-');
@@ -311,7 +272,7 @@ fn put_io_error(e: &std::io::Error, out: &mut String) {
 fn message_text(k: std::io::ErrorKind) -> Packed {
     match k {
         std::io::ErrorKind::InvalidData => m!("stream did not contain valid UTF-8"),
-        std::io::ErrorKind::InvalidInput => m!("file name contained an unexpected NUL byte"),
+        std::io::ErrorKind::InvalidInput => m!("a NUL in the file name"),
         std::io::ErrorKind::WriteZero => m!("failed to write whole buffer"),
         _ => m!("input or output failed"),
     }
@@ -479,6 +440,17 @@ pub fn same(a: &str, b: &str) -> bool {
 #[inline(never)]
 pub fn has(hay: &str, pat: &str) -> bool {
     find(hay, pat, 0).is_some()
+}
+
+/// The same for words in the list of all texts.
+#[inline(never)]
+pub fn any_of(w: &str, list: Word) -> bool {
+    pick(w, list) != usize::MAX
+}
+
+#[inline(never)]
+pub fn pick(w: &str, list: Word) -> usize {
+    which(w, list.on())
 }
 
 /// Whether `w` is one of the words of `list`.

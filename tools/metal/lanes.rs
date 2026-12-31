@@ -24,6 +24,10 @@ impl<const N: usize> Lanes<N> {
     pub(crate) fn floor(self) -> Self { Self(self.0.map(f64::floor)) }
 }
 
+impl<const N: usize, T: Copy + Default> Default for Lanes<N, T> {
+    fn default() -> Self { Self([T::default(); N]) }
+}
+
 impl<const N: usize> Lanes<N, f32> {
     pub(crate) fn abs(self) -> Self { Self(self.0.map(f32::abs)) }
     pub(crate) fn sqrt(self) -> Self { Self(self.0.map(f32::sqrt)) }

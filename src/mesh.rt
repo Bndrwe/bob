@@ -8,7 +8,7 @@ use crate::math::*;
 use crate::morph::Shapes;
 use crate::render::value_noise;
 use crate::rig::Bind;
-use crate::text::{is, st, which};
+use crate::text::{is, st, pick};
 use std::sync::Arc;
 
 /// A picture read from a file, top row first.
@@ -38,7 +38,7 @@ impl Img {
     }
 
     /// The same for one that is there.
-    #[inline(always)]
+    #[inline(never)]
     pub fn at_in(&self, i: usize) -> V3 {
         let px = |i: usize| self.px.at(i).map(|x| rl(f64::from(x)));
         let Some(c) = self.raw.get(i) else {
@@ -265,7 +265,7 @@ pub fn shader_kind(s: &str) -> u8 {
         return 0;
     }
     // In the order of the constants.
-    (which(s, "checker noise marble wood gradient brick voronoi wave stripes alpine windows ripple").min(12) + 1) as u8
+    (pick(s, w!("checker noise marble wood gradient brick voronoi wave stripes alpine windows ripple")).min(12) + 1) as u8
 }
 
 impl Material {
@@ -311,7 +311,6 @@ impl Material {
         self.more.as_ref().map_or("", |m| &m.tags)
     }
 
-    #[inline(never)]
     pub fn set_tags(&mut self, t: String) {
         if let Some(m) = self.own() {
             renew(&mut m.tags, t);
@@ -510,7 +509,7 @@ pub fn extent(vs: &Vec<V3>) -> (V3, V3) {
 
 /// A list is given in memory, where six numbers would each take a register and a move out of it.
 #[inline(never)]
-fn corners(vs: &Vec<V3>) -> [V3; 2] {
+pub fn corners(vs: &Vec<V3>) -> [V3; 2] {
     let mut lo = V3::splat(rl(1e300));
     let mut hi = V3::splat(rl(-1e300));
     for p in vs {
@@ -580,7 +579,9 @@ impl Mesh {
         let o = self.verts.first().map_or(V3::zero(), |p| *p);
         let mut v = rl(0.0);
         for f in &self.faces {
+            crate::math::calm();
             for i in 2..f.len() {
+                crate::math::calm();
                 let [a, b, c] = [*f.at(0), *f.at(i.minus(1)), *f.at(i)].map(|j| *self.verts.at(j as usize));
                 v += a.sub(o).dot(b.sub(a).cross(c.sub(a)));
             }
@@ -1486,7 +1487,7 @@ pub fn clip_ears(ps: &Vec<V3>, n: V3, least: Real, tol: Real, out: &mut Vec<[u32
             // Without an angle under 1e-6, rounding cannot put a point more than `pad`
             // outside the triangle's box inside the triangle: only points in the box matter.
             let wide = area > 1e-6 * n.len() * fmax(a.sub(b).len2(), fmax(b.sub(c).len2(), c.sub(a).len2()));
-            let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+            let (lo, hi) = crate::csg::tri_box(a, b, c);
             let (lo, hi) = (lo.sub(V3::splat(pad)), hi.add(V3::splat(pad)));
             let holds = |i: usize| {
                 let p = *ps.at(i);
@@ -2687,7 +2688,7 @@ impl PGrid {
         self.insert_at(self.key(p), id);
     }
     /// `insert` for a point whose key is k.
-    #[inline(always)]
+    #[inline(never)]
     fn insert_at(&mut self, k: (i64, i64, i64), id: u32) {
         let at = self.hash(k);
         let e = self.pts.len().u32_in();

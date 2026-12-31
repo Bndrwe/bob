@@ -10,7 +10,7 @@ use crate::lang::is_digit;
 /// How wide and high they are.
 const SIZE: usize = 384;
 
-pub const KINDS: &str = "leaf beech oak maple ivy willow box fern palm spruce monstera grass";
+pub const KINDS: crate::text::Word = w!("leaf beech oak maple ivy willow box fern palm spruce monstera grass");
 
 /// Draws the picture that `leaf()` in anim.txt has put in the path `name`: "leaf:", and a list of whole numbers, 100000 and
 /// the thousandths of these: how many pixels a leaf is wide, how many numbers there are for each leaf, how wide it is to

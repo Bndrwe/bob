@@ -98,7 +98,7 @@ fn fbx_variants(sc: &Scene, chosen: &Vec<usize>, src: &str, o: &Opts, takes: &Ve
     let mut names: Vec<String> = Vec::new();
     let (args, shapes, _) = fbx_own();
     for setting in &shapes {
-        let parsed = parse(setting)?;
+        let parsed = parse(setting);
         let Some(Stmt::Assign(name, _, _)) = parsed.first() else {
             return Err(fail(st("--shape expects name=value")));
         };
