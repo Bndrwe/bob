@@ -193,6 +193,7 @@ impl Rig {
     }
 
     /// Shifts the pose by `p`.
+    #[inline(never)]
     pub fn shift(&mut self, p: V3) {
         let up = self.base();
         for b in self.bones.iter_mut() {

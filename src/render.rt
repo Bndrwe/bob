@@ -915,6 +915,7 @@ struct Surf {
     on: (usize, Real, Real),
 }
 
+#[inline(never)]
 fn hash3(x: i64, y: i64, z: i64) -> Real {
     let [x, y, z] = spread(x, y, z);
     mix(x ^ y ^ z)
@@ -2172,6 +2173,7 @@ fn sky_tr(w: &World, z: Real, k: Real) -> V3 {
     vexp(vf(0.046, 0.108, 0.265).add(V3::splat(0.023 * w.physical)).mul(k).add(vf(0.03, 0.035, 0.002)).mul(-am))
 }
 
+#[inline(never)]
 fn vexp(v: V3) -> V3 {
     v3(v.x.exp(), v.y.exp(), v.z.exp())
 }
@@ -4341,6 +4343,7 @@ fn comb(mt: &mut Material, lo: V3, hi: V3, first: u32) {
 
 /// The colour of a coat of the strands of a file that are as `dark` as it says in `grow`. It is brighter, as less light goes
 /// on from tube to tube.
+#[inline(never)]
 pub fn coat_tone(dark: V3) -> V3 {
     let (y, one) = (wide(dark), f64x4::splat(1.0));
     thin(low((one - y) * (f64x4::splat(1.3) + y) / (one + y), one))

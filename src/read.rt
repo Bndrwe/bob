@@ -432,6 +432,7 @@ pub fn place(path: &str) -> (&str, [usize; 3]) {
 }
 
 /// A copy of `b`.
+#[inline(never)]
 fn bytes(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     crate::export::add(&mut out, b);
@@ -1134,6 +1135,7 @@ const TYPES: &str = "char uchar short ushort int uint float double int8 uint8 in
 
 impl<'a> Numbers<'a> {
     /// Goes to the end of the line.
+    #[inline(never)]
     fn line(&mut self) {
         while self.i < self.b.len() && byte(self.b, self.i) != 10 {
             self.i = self.i.plus(1);

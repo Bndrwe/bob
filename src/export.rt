@@ -1705,6 +1705,7 @@ fn crc(t: &Vec<u32>, data: &[u8]) -> u32 {
     c ^ 0xFFFFFFFF
 }
 
+#[inline(never)]
 fn push_be(b: &mut Vec<u8>, v: u32) {
     add(b, &v.to_be_bytes());
 }

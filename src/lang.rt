@@ -353,6 +353,7 @@ impl Parser {
         Expr::Num(rl(0.0))
     }
     /// Goes a level deeper, if that isn't too deep.
+    #[inline(never)]
     fn enter(&mut self) -> bool {
         if self.depth > 200 {
             self.fail(words!(self.at(), m!(": recursion too deep")));

@@ -528,6 +528,7 @@ impl Wall {
     }
 
     /// How far the middle of a strip is from it.
+    #[inline(never)]
     fn sag(&self) -> Real {
         self.r * (1.0 - self.flat.abs())
     }

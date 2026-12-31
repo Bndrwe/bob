@@ -274,6 +274,7 @@ fn chain(mut es: Vec<(V3, V3, V3, V3)>, tol: Real) -> Vec<(V3, V3, V3, V3)> {
 }
 
 /// Whether a face with the normal n is a cap or a wall of a prism along ax.
+#[inline(never)]
 fn upright(n: V3, ax: V3) -> bool {
     let c = n.dot(ax).abs();
     c * (1.0 - c) < rl(1e-6)

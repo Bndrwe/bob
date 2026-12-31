@@ -769,6 +769,7 @@ pub fn crossings(ts: &Vec<(V3, V3, V3)>, old: &Vec<bool>, eps: Real) -> Vec<usiz
     out
 }
 
+#[inline(never)]
 pub fn tri_list(m: &Mesh) -> Vec<(V3, V3, V3)> {
     tris_in(m, V3::zero(), V3::zero(), rl(1e300))
 }

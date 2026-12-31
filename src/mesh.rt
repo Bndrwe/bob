@@ -554,6 +554,7 @@ impl Mesh {
 
     /// The crease angle to shade with, 0 for flat faces. A part that says nothing is smooth across
     /// edges up to 35 degrees, so round shapes look round and corners stay sharp.
+    #[inline(never)]
     pub fn crease(&self) -> Real {
         if self.smooth == rl(0.0) { rl(35.0) } else { fmax(self.smooth, rl(0.0)) }
     }
@@ -590,6 +591,7 @@ impl Mesh {
     }
 
     /// Turns every face to the other side.
+    #[inline(never)]
     pub fn invert(&mut self) {
         for f in self.faces.iter_mut() {
             back(f);
