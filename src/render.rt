@@ -2522,7 +2522,6 @@ impl<'a> Ctx<'a> {
             let mut much = rl(-1.0);
             let mut k = 0;
             while k < 3 {
-                calm();
                 let side = |k: usize| *c.edges.at((at.edge as usize).times(3).plus(k.modulo(3)));
                 let (mut nb, high) = (side(k), a2 / fmax(ls[k], rl(1e-30)));
                 let (mut dd, mut r) = (bs[k] * high, r);
@@ -2623,7 +2622,9 @@ fn intersect_scene(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack) -> Optio
     if let Some(h) = &hit {
         best_t = h.t;
     }
-    if let Some(h) = c.bvh.traverse(o, d, best_t, Some(c), false, &mut dummy, st) {
+    // Only pictures have holes.
+    let holes = if c.imgs.is_empty() { None } else { Some(c) };
+    if let Some(h) = c.bvh.traverse(o, d, best_t, holes, false, &mut dummy, st) {
         best_t = h.t;
         (hit, fur) = (Some(h), false);
     }

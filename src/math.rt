@@ -582,7 +582,6 @@ pub fn filled32(n: usize, v: u32) -> Vec<u32> {
     let mut out = room(n);
     let (mut i, one) = (0, count(1));
     while i < n && out.push_within_capacity(v).is_ok() {
-        calm();
         i = i.wrapping_add(one);
     }
     out

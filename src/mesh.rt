@@ -1773,7 +1773,7 @@ fn terrain_h(x: Real, y: Real, z: Real, oct: usize, ridged: Real) -> Real {
         let r = 1.0 - (2.0 * n - 1.0).abs();
         let r = r * r * w;
         w = clamp(r * 2.0, rl(0.0), rl(1.0));
-        g = g.add_far(&dn.mul_far(a));
+        g = g.add(dn.mul(a));
         s += a * (ridged * r + (1.0 - ridged) * (2.0 * n - 1.0) / (1.0 + g.x * g.x + g.y * g.y));
         let qx = px * 1.6 - py * 1.2 + 3.1;
         py = px * 1.2 + py * 1.6 + 7.7;
@@ -2654,7 +2654,6 @@ impl PGrid {
     fn near(&self, k: (i64, i64, i64), p: V3, eps: Real, pts: &Vec<V3>, mut found: u32) -> u32 {
         let mut c = self.first(k);
         while c != u32::MAX {
-            calm();
             let (id, more) = self.next(c);
             c = more;
             let q = (*pts.at(id as usize));

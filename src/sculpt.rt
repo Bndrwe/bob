@@ -8,7 +8,7 @@
 use crate::at::cold::{At, AtMut, Span};
 use crate::at;
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
-use crate::csg::{boxes_overlap, crossings, tris_near, Grid};
+use crate::csg::{crossings, tris_near, Grid};
 use crate::lang::on_tri;
 use crate::math::*;
 use crate::mesh::*;
@@ -138,20 +138,28 @@ impl Clay {
         k == 0 || k >= self.n || self.at(1, k).y == rl(0.0)
     }
 
+    /// The box around points `from` to `to` of the path.
+    #[inline(never)]
+    fn around(&self, from: usize, to: usize) -> (V3, V3) {
+        let mut path = copied(self.s.span(from.plus(3), to.plus(3)));
+        let out = extent(&path);
+        free!(path);
+        out
+    }
+
     /// Puts the box around the path in `lo` and `hi`.
     #[inline(never)]
     fn frame(&mut self) {
-        let mut path = copied(self.s.span(3, self.n.plus(3)));
-        (self.lo, self.hi) = extent(&path);
-        free!(path);
+        (self.lo, self.hi) = self.around(0, self.n);
         self.rims.clear();
         for i in 0..self.n.plus(PART - 1) / PART {
             let i = i.times(PART);
-            let (a, mut r) = self.spot(i.minus((i > 0) as usize));
-            let (mut lo, mut hi) = (a, a);
-            for k in i..i.plus(PART).min(self.n) {
-                let (b, s) = self.spot(k);
-                (lo, hi, r) = (lo.min(b), hi.max(b), fmax(r, s));
+            let (from, to) = (i.minus((i > 0) as usize), i.plus(PART).min(self.n));
+            let (lo, hi) = self.around(from, to);
+            let mut r = rl(0.0);
+            for k in from..to {
+                calm();
+                r = fmax(r, self.spot(k).1);
             }
             self.rims.put((lo, hi, r));
         }
@@ -167,10 +175,9 @@ impl Clay {
     #[inline(never)]
     fn soup(&self, pad: Real) -> Vec<V3> {
         let mut s = Vec::new();
-        for t in &self.m.1 {
-            let [a, b, c] = tri_points(&self.m.0, t);
-            if boxes_overlap(a.min(b).min(c), a.max(b).max(c), self.lo, self.hi, pad) { three_more(&mut s, [a, b, c]); }
-        }
+        let mut ts = tris_near(&self.m, self.lo, self.hi, pad);
+        for (a, b, c) in &ts { three_more(&mut s, [*a, *b, *c]); }
+        free!(ts);
         s
     }
 
