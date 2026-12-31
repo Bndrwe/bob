@@ -1592,6 +1592,29 @@ impl Args<'_> {
             Some(v) => self.num_of(v, name.on(), dflt),
         }
     }
+    /// Numbers from argument `i` on: `names` has the name of each and what it is if it is not given, where "." is the one before.
+    /// Those after a "-" have no place, only a name.
+    #[inline(never)]
+    fn nums(&self, i: usize, names: Word) -> [Real; 8] {
+        let names = names.on();
+        let (mut out, mut last) = ([rl(0.0); 8], rl(0.0));
+        let (mut i, mut at) = (i, 0);
+        for x in out.iter_mut() {
+            let mut name = crate::text::word(names, &mut at);
+            if is(name, "-") {
+                i = 99;
+                name = crate::text::word(names, &mut at);
+            }
+            if name.is_empty() {
+                break;
+            }
+            last = parse_num(crate::text::word(names, &mut at)).unwrap_or(last);
+            last = self.get_of(i, name).map_or(last, |v| self.num_of(v, name, last));
+            *x = last;
+            i = i.up();
+        }
+        out
+    }
     #[inline(never)]
     fn num_of(&self, v: &Value, name: &str, dflt: Real) -> Real {
         match v {
@@ -4799,7 +4822,7 @@ impl Interp {
                 m
             }
             /* unwrap */ 32 => {
-                let (angle, margin) = (a.num(1, w!("angle"), rl(45.0)), a.num(2, w!("margin"), rl(0.01)));
+                let [angle, margin, ..] = a.nums(1, w!("angle 45 margin .01"));
                 if angle >= rl(0.0) && angle <= rl(180.0) && margin >= rl(0.0) && !m.faces.is_empty() {
                     let uv = unwrap(&m, angle, margin);
                     if uv.is_empty() {
@@ -4812,7 +4835,7 @@ impl Interp {
                 m
             }
             /* smooth_add smooth_cut smooth_intersect sadd scut sintersect */ 33..=38 => {
-                                let (r, size) = (a.num(2, w!("r"), rl(0.1)), a.num(3, w!("voxel_size"), rl(0.0)));
+                                let [r, size, ..] = a.nums(2, w!("r .1 voxel_size 0"));
                 a.pos.truncate(2);
                 blend(&m, &*self.tool(a)?, (k % 3) as u8, r, size, &mut self.scene.warn)?
             }
@@ -4879,7 +4902,7 @@ impl Interp {
                         return Ok(Some(m));
                     }
                     /* noise */ 6 => {
-                        let (by, scale, seed) = (a.num(99, w!("amount"), rl(0.2)), a.num(99, w!("scale"), rl(1.0)), a.num(99, w!("seed"), rl(0.0)));
+                        let [by, scale, seed, ..] = a.nums(99, w!("amount .2 scale 1 seed 0"));
                         let (oct, n) = (whole(a, 99, w!("octaves"), 4, 1, 12), whole(a, 99, w!("subdivs"), 0, 0, 256));
                         if !(by + scale + seed).is_finite() || m.faces.is_empty() {
                             a.fail(m!("deform: needs a part and finite numbers").fail(), ());
@@ -6453,17 +6476,14 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
     let k = pick(name, w!("box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import mesh"));
     let mut m = match k {
         /* box cube */ 0 | 1 => {
-            let sx = a.num(0, w!("sx"), rl(1.0));
-            let sy = a.num(1, w!("sy"), sx);
-            let sz = a.num(2, w!("sz"), sy);
+            let [sx, sy, sz, ..] = a.nums(0, w!("sx 1 sy . sz ."));
             if sx <= rl(0.0) || sy <= rl(0.0) || sz <= rl(0.0) {
                 return Err(m!("box: sizes must be positive").fail());
             }
             make_box(sx, sy, sz)
         }
         /* cyl cylinder */ 2 | 3 => {
-            let r = a.num(0, w!("r"), rl(0.5));
-            let h = a.num(1, w!("h"), rl(1.0));
+            let [r, h, ..] = a.nums(0, w!("r .5 h 1"));
             let segs = count_of(a, 2, w!("segs"), rl(32.0), 3.0, 4096.0)?;
             if r <= rl(0.0) || h <= rl(0.0) {
                 return Err(m!("cyl: r and h must be positive").fail());
@@ -6471,9 +6491,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             make_cyl(r, h, segs)
         }
         /* cone */ 4 => {
-            let r0 = a.num(0, w!("r0"), rl(0.5));
-            let r1 = a.num(1, w!("r1"), rl(0.0));
-            let h = a.num(2, w!("h"), rl(1.0));
+            let [r0, r1, h, ..] = a.nums(0, w!("r0 .5 r1 0 h 1"));
             let segs = segs_of(a, 3, rl(32.0))?;
             make_cone(r0, r1, h, segs)
         }
@@ -6486,21 +6504,17 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             make_sphere(r, segs, rings)
         }
         /* icosphere */ 7 => {
-            let r = a.num(0, w!("r"), rl(0.5));
-            let sd = (a.num(1, w!("subdiv"), rl(1.0))).to_usize();
-            make_icosphere(r, if sd > 6 { 6 } else { sd })
+            let [r, sd, ..] = a.nums(0, w!("r .5 subdiv 1"));
+            make_icosphere(r, sd.to_usize().min(6))
         }
         /* torus */ 8 => {
-            let big = a.num(0, w!("R"), rl(1.0));
-            let r = a.num(1, w!("r"), rl(0.25));
+            let [big, r, ..] = a.nums(0, w!("R 1 r .25"));
             let segs = segs_of(a, 2, rl(32.0))?;
             let rings = count_of(a, 99, w!("rings"), default_rings(segs), 3.0, 2048.0)?;
             make_torus(big, r, segs, rings)
         }
         /* pipe tube_cyl */ 9 | 10 => {
-            let ro = a.num(0, w!("ro"), rl(0.5));
-            let ri = a.num(1, w!("ri"), rl(0.4));
-            let h = a.num(2, w!("h"), rl(1.0));
+            let [ro, ri, h, ..] = a.nums(0, w!("ro .5 ri .4 h 1"));
             if ri >= ro {
                 return Err(m!("pipe: ri must be less than ro").fail());
             }
@@ -6513,7 +6527,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             revolve(&rev_profile(&prof, strict, warn, line)?, segs, rl(0.0))
         }
         /* extrude2d prism */ 13 | 14 => {
-            let (mut z0, mut z1, h) = (a.num(1, w!("z0"), rl(0.0)), a.num(2, w!("z1"), rl(1.0)), a.num(99, w!("h"), rl(0.0)));
+            let [mut z0, mut z1, h, ..] = a.nums(1, w!("z0 0 z1 1 - h 0"));
             if h != rl(0.0) {
                 z1 = z0 + h;
             } else if a.pos.len() == 2 && a.kw(w!("z1")).is_none() {
@@ -6524,8 +6538,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
         }
         /* polygon ngon */ 15 | 16 => {
             let n = count_of(a, 0, w!("n"), rl(6.0), 3.0, 4096.0)?;
-            let r = a.num(1, w!("r"), rl(0.5));
-            let h = a.num(2, w!("h"), rl(1.0));
+            let [r, h, ..] = a.nums(1, w!("r .5 h 1"));
             let mut pts = Vec::new();
             for i in 0..n {
                 let t = 2.0 * PI * (i.f64()) / (n.f64());
@@ -6568,11 +6581,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
         /* sheet */ 20 => sheet_prim(a)?,
         /* arc_tube */ 21 => {
             let c = a.vec3(0, w!("center"), V3::zero());
-            let rx = a.num(1, w!("rx"), rl(0.5));
-            let rz = a.num(2, w!("rz"), rx);
-            let s = a.num(3, w!("start"), rl(-90.0));
-            let e = a.num(4, w!("end"), rl(90.0));
-            let r = a.num(5, w!("r"), rl(0.08));
+            let [rx, rz, s, e, r, ..] = a.nums(1, w!("rx .5 rz . start -90 end 90 r .08"));
             let n = count_of(a, 6, w!("segs"), rl(24.0), 4.0, 4096.0)?;
             let mut path = Vec::new();
             let mut i = 0;
@@ -6584,16 +6593,15 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             tube(&path, r, 12, false)
         }
         /* terrain */ 22 => {
-            let sx = a.num(0, w!("sx"), rl(10.0));
-            let sy = a.num(1, w!("sy"), sx);
+            let [sx, sy, ..] = a.nums(0, w!("sx 10 sy ."));
             let h = a.num(2, w!("height"), sx * 0.2);
-            let res = a.num(99, w!("res"), rl(128.0));
+            let [res, oct, seed, ridged, falloff, scale, ..] = a.nums(99, w!("res 128 octaves 6 seed 0 ridged 0 falloff 0 scale 0"));
             if sx <= rl(0.0) || sy <= rl(0.0) || h <= rl(0.0) || res < rl(2.0) || res > rl(2048.0) {
                 return Err(m!("terrain: sizes and height must be positive, res 2..2048").fail());
             }
-            let oct = clamp_far(a.num(99, w!("octaves"), rl(6.0)), rl(1.0), rl(12.0)).to_usize();
+            let oct = clamp_far(oct, rl(1.0), rl(12.0)).to_usize();
             let flat = a.vec3(99, w!("flat"), V3::zero());
-            make_terrain(sx, sy, h, res.to_usize(), a.num(99, w!("seed"), rl(0.0)), oct, a.num(99, w!("ridged"), rl(0.0)), a.num(99, w!("falloff"), rl(0.0)), a.num(99, w!("scale"), rl(0.0)), flat)
+            make_terrain(sx, sy, h, res.to_usize(), seed, oct, ridged, falloff, scale, flat)
         }
         /* text3d text */ 23 | 24 => {
             let mut t = a.word(0, w!("text"), "");
@@ -6608,9 +6616,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             text3d(&t, h, d, tr)
         }
         /* plane */ 25 => {
-            let sx = a.num(0, w!("sx"), rl(1.0));
-            let sy = a.num(1, w!("sy"), sx);
-            let t = a.num(99, w!("t"), rl(0.001));
+            let [sx, sy, t, ..] = a.nums(0, w!("sx 1 sy . - t .001"));
             if t == rl(0.0) && (sx * sy).is_finite() {
                 let row = |y: Real| vec![v3(sx * -0.5, y, t), v3(sx * 0.5, y, t)];
                 thicken(&vec![row(sy * -0.5), row(sy * 0.5)], t, t, false)
@@ -6688,8 +6694,7 @@ fn thread_prim(a: &Args) -> Result<BoxMesh, Fail> {
     let r0 = a.req(0, w!("r_minor"));
     let r1 = a.num(1, w!("r_major"), r0 * 1.15);
     let p = a.num(2, w!("pitch"), r0 * 0.3);
-    let n = a.num(3, w!("turns"), rl(4.0));
-    let s = a.num(4, w!("segs"), rl(28.0));
+    let [n, s, ..] = a.nums(3, w!("turns 4 segs 28"));
     if !(s >= rl(0.0)) || s != s.floor() {
         return Err(words!(m!("thread: segs must be a whole number >= 0, not "), fmt_num(s)));
     }
@@ -6771,10 +6776,7 @@ fn gear_prim(a: &Args) -> Result<BoxMesh, Fail> {
     if !(z >= rl(4.0) && z <= rl(200.0)) || z != z.floor() {
         return Err(words!(m!("gear: teeth must be a whole number from 4 to 200, not "), fmt_num(z)));
     }
-    let m = a.num(1, w!("module"), rl(1.0));
-    let h = a.num(2, w!("h"), rl(1.0));
-    let pa = a.num(3, w!("pressure_angle"), rl(20.0));
-    let bore = a.num(4, w!("bore"), rl(0.0));
+    let [m, h, pa, bore, ..] = a.nums(1, w!("module 1 h 1 pressure_angle 20 bore 0"));
     if !(m > rl(0.0)) || !m.is_finite() {
         return Err(m!("gear: module must be a positive number").fail());
     }
