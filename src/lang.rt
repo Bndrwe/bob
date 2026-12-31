@@ -2256,21 +2256,21 @@ fn stroke_of(s: &Value, sides: Option<V3>, detail: Real) -> Option<Vec<V3>> {
     let v = s.get(1)?;
     let mut p = if matches!(items(v).first(), Some(Value::Num(_))) { one(to_v3(v)?) } else { points_of(v)? };
     let mut r = nums(s.get(2), rl(0.0)).unwrap_or(Vec::new());
-    let (mut by, mut nums) = (V3::zero(), [None; 2]);
+    let (mut by, mut nums) = (V3::zero(), [rl(f64::NAN); 2]);
     let mut fine = s.len() > 2 && brush < 12 && !p.is_empty() && !r.is_empty();
     let pull = brush == 6 || brush == 7;
     match s.get(3) {
         Some(v @ Value::List(_)) if pull => match to_v3(v) { Some(x) => by = x, None => fine = false },
-        Some(Value::Num(x)) if !pull => nums[0] = Some(*x),
+        Some(Value::Num(x)) if !pull => nums[0] = *x,
         None if !pull => {}
         _ => fine = false,
     }
     match s.get(4) {
         None => {}
-        Some(Value::Num(x)) => nums[1] = Some(*x),
+        Some(Value::Num(x)) => nums[1] = *x,
         _ => fine = false,
     }
-    let out = if fine { told(brush, &p, &r, by, nums, sides, detail) } else { None };
+    let out = if fine { told(brush, &p, &r, &by, nums, sides, detail) } else { None };
     free!(p, r);
     out
 }
@@ -2958,9 +2958,7 @@ impl Interp {
         if let Some(j) = &one {
             let mut uv = Vec::new();
             for i in 0..n {
-                let mut x = j.dup();
-                x.turn(&Mat::euler_deg(v3(rl(if i % 2 == 0 { 0.0 } else { 90.0 }), rl(0.0), rl(0.0))));
-                x.transform(&Mat::translate(v3(l * (i.f64() + 0.5), rl(0.0), rl(0.0))));
+                let x = grow::copy(j, v3(l * (i.f64() + 0.5), rl(0.0), rl(0.0)), v3(rl(if i % 2 == 0 { 0.0 } else { 90.0 }), rl(0.0), rl(0.0)), rl(1.0));
                 gather(&mut mesh_val(x), &mut m, &mut uv);
             }
             if !uv.is_empty() {
@@ -2974,15 +2972,8 @@ impl Interp {
             m = sweep(&path, &circle(r, 12), &Vec::new(), rl(0.0), false, false, V3::zero(), 0);
             free!(path);
         }
-        let mut rig = Rig { names: String::new(), like: 0, bones: Vec::new() };
-        let mut last = String::new();
-        for i in 0..n {
-            let name = cat!(if one.is_some() { w!("link.") } else { w!("rope.") }, i);
-            grow_bone(&mut rig, &name, Some(&last), Some(v3(l * i.f64(), rl(0.0), rl(0.0))), Some(v3(l * i.f64() + l, rl(0.0), rl(0.0))), rl(1.0), true)?;
-            last = name;
-        }
-        rig.settle(0);
-        let v = self.tie(m, Value::Rig(Box::new(rig)), None)?;
+        let rig = row(if one.is_some() { w!("link.") } else { w!("rope.") }, n, v3(l, rl(0.0), rl(0.0)));
+        let v = self.tie(m, Value::Rig(rig), None)?;
         Ok(Some((v, ps, l, r)))
     }
 
@@ -3011,116 +3002,62 @@ impl Interp {
         if a.get(i, w!("kind")).is_some_and(|v| word(v).is_empty()) {
             a.fail(bad_arg(a.fname, "kind", m!("a word in quotes"), ""), ());
         }
-        let leaf = grow::LEAVES.at(kind);
+        let leaf = &grow::Leaf::new(kind);
         if k == 2 {
             let [veins, hue, ..] = a.nums(1, w!("veins 1 hue .5"));
             return Ok(Value::Str(Box::new(leaf.picture(veins, hue, 1))));
         }
-        let paint = |a: &Args, i: usize| a.get(i, w!("color")).filter(|v| truthy(v)).cloned();
-        let (color, m, at);
-        // How long a leaf is, how it droops, how much they differ, how the veins show, and how the colours vary; and what is random.
-        let (mut l, droop, jitter, veins, hue, seed);
-        let (mut sway, mut h, mut big) = (rl(0.0), rl(0.0), rl(1.0));
-        if k == 0 {
-            m = match a.base(w!("part")) { Ok(m) => m, Err(e) => a.fail(e, Mesh::new()) };
-            let b = m.bbox();
-            let cover;
-            [l, ..] = a.nums(2, w!("size 0"));
-            let many = a.get(3, w!("count")).is_some_and(truthy);
-            [cover, ..] = a.nums(4, w!("cover 1"));
-            let sel = a.word(5, w!("faces"), "");
-            let lift;
-            [lift, droop, jitter, ..] = a.nums(6, w!("lift -1 droop .5 jitter .5"));
-            let lie = a.get(9, w!("lie")).filter(|v| truthy(v)).map(|v| if items(v).len() < 3 { None } else { to_v3(v) });
-            if matches!(lie, Some(None)) {
-                a.fail(bad_arg(a.fname, "lie", m!("(x, y, z)"), ""), ());
-            }
-            color = paint(a, 10);
-            [veins, hue, seed, sway, ..] = a.nums(11, w!("veins 1 hue .5 seed 0 sway 0"));
-            if l == rl(0.0) {
-                l = b.1.sub(b.0).len() * 0.1;
-            }
-            let name = std::mem::replace(&mut a.fname, "leaves: scatter");
-            let n = if many { whole(a, 3, w!("count"), 1, 1, 65536) } else { 1 };
-            a.fname = name;
-            if a.failed() { return Ok(Value::None); }
-            seeds(seed, 1.0)?;
-            let every = if many { rl(0.0) } else { rl(if cover >= rl(1.0) { 0.004 } else { 0.0015 }) * l * l * leaf.wide() };
-            let (mut ps, mut ns) = scatter(&m, n, &sel, seed, every);
-            if ps.is_empty() {
-                return Err(m!("scatter: no face of the part is faces=; top bottom left right front back sides all").fail());
-            }
-            at = grow::places(&ps, &ns, b, l, cover, lift, lie.flatten(), seed);
-            free!(ps, ns);
-        } else {
-            let [high, s, stems, trunk, leaves, size, deg_, ..] = a.nums(1, w!("height 5 seed 0 stems 1 trunk 0 leaves 0 size 0 sway 0"));
-            color = paint(a, 8);
-            [hue, ..] = a.nums(9, w!("hue .5"));
-            if a.failed() { return Ok(Value::None); }
-            seeds(s, 311.0)?;
-            let stems = fmax(stems.trunc(), rl(1.0));
-            if !(stems < rl(1e5) && leaves < rl(1e8)) {
-                return Err(m!("range too long").fail());
-            }
-            (h, seed, sway, droop, jitter, veins) = (high, s, deg_, rl(0.5), rl(0.5), rl(1.0));
-            big = fmax(h.abs(), rl(1.0));
-            l = if size != rl(0.0) { size } else { h * if stems < rl(2.0) { 0.052 } else { 0.1 } };
-            let Some((mut wood, places)) = grow::tree(kind == 9, h, seed, stems.to_usize(), trunk, leaves) else {
-                return Err(m!("tube: path needs at least 2 distinct points (3 if closed)").fail());
-            };
-            wood.smooth = rl(60.0);
-            let k = &mut wood.mat;
-            k.set_shader("noise");
-            (k.name, k.color, k.color2) = (st("bark"), lin(vf(0.5, 0.45, 0.39)), lin(vf(0.3, 0.26, 0.21)));
-            (k.shader_scale, k.bump, k.roughness) = (30.0 / h, rl(0.6), rl(0.95));
-            (m, at) = (wood, places);
-        }
-        if !(l.abs() * big < rl(1e100)) {
-            return Err(m!("mesh: vertices[0] must be a finite (x,y,z)").fail());
-        }
+        let mut g = Growth { m: Mesh::new(), at: Vec::new(), look: [rl(0.0); 6], color: (lin(leaf.colour()), rl(1.0)), veins: rl(1.0), hue: rl(0.5), sway: V3::zero() };
+        if k == 0 { on_part(&mut g, leaf, a)?; } else { wood(&mut g, kind, a)?; }
+        if a.failed() { return Ok(Value::None); }
+        self.leaved(&mut g, leaf, nth(crate::leaf::KINDS.on(), kind))?;
+        Ok(mesh_val(std::mem::replace(&mut g.m, Mesh::new())))
+    }
+
+    /// Makes the leaves of `g`, of the kind `name`, and puts them on its part, which bends if it is a tree with sway.
+    #[inline(never)]
+    fn leaved(&mut self, g: &mut Growth, leaf: &grow::Leaf, name: &str) -> Result<(), Fail> {
         let [f, nf, fps] = self.time;
         let t = f / fps;
-        self.timed = self.timed || sway != rl(0.0);
-        let Some(mut kid) = leaf.grown(&at, l, droop, jitter, seed, if k == 0 { sway } else { rl(0.0) }, t) else {
+        self.timed = self.timed || g.look[4] != rl(0.0) || g.sway.x != rl(0.0);
+        g.look[5] = t;
+        if !(g.look[0].abs() * fmax(g.sway.y.abs(), rl(1.0)) < rl(1e100)) {
+            return Err(m!("mesh: vertices[0] must be a finite (x,y,z)").fail());
+        }
+        let Some(mut kid) = leaf.grown(&g.at, &g.look) else {
             return Err(m!("join: takes parts or lists of parts").fail());
         };
-        let_go(at);
         kid.smooth = rl(180.0);
         let x = &mut kid.mat;
-        let name = cat!(nth(crate::leaf::KINDS.on(), kind), w!("_leaves"));
+        let name = cat!(name, w!("_leaves"));
         preset(x, &name, PRESETS);
         renew(&mut x.name, name);
         x.set_shader("");
-        x.color = match &color {
-            None => lin(leaf.colour()),
-            Some(c) => match colour(c) { Some(x) => x, None => return Err(m!("mat: color must be (r,g,b) or \"#rrggbb\"; a word goes in the name, as in mat(\"red_paint\")").fail()) },
-        };
-        if let Some([_, _, _, Value::Num(alpha)]) = color.as_ref().map(items) {
-            x.alpha = *alpha;
-        }
-        x.ti[0] = picture(&leaf.picture(veins, hue, 2), &mut self.scene.tex);
+        (x.color, x.alpha) = g.color;
+        x.ti[0] = picture(&leaf.picture(g.veins, g.hue, 2), &mut self.scene.tex);
         (x.roughness, x.sss, x.vary) = (rl(0.5), rl(1.0), rl(1.0));
-        let mut m = m;
-        if k == 1 && sway != rl(0.0) {
-            // It bends as a row of four bones does, a whole number of times in a film.
-            let turn = sway * deg(if nf > rl(1.0) { 360.0 * t / (nf / fps) * fmax((nf / fps / 3.0).trunc(), rl(1.0)) } else { t * 2.0 * 180.0 / PI }).sin();
-            let mut rig = Rig { names: String::new(), like: 0, bones: Vec::new() };
-            for i in 0..4usize {
-                let z = |i: usize| Some(v3(rl(0.0), rl(0.0), h * i.f64() / 4.0));
-                let b = cat!(w!("sway"), i);
-                grow_bone(&mut rig, &b, Some(&if i > 0 { cat!(w!("sway"), i.minus(1)) } else { String::new() }), z(i), z(i.up()), rl(1.0), true)?;
-                rig.get_mut(i).q = rig::Quat::euler(v3(turn / 4.0, if i > 0 { turn / 3.0 } else { rl(0.0) }, rl(0.0)));
+        if g.sway.x != rl(0.0) {
+            // It bends a whole number of times in a film.
+            let film = nf / fps;
+            let turn = if nf > rl(1.0) { deg(360.0 * t / film * fmax((film / 3.0).trunc(), rl(1.0))) } else { t * 2.0 };
+            let turn = g.sway.x * turn.sin();
+            // A row of four bones.
+            let mut rig = row(w!("sway"), 4, v3(rl(0.0), rl(0.0), g.sway.y / 4.0));
+            for (i, b) in rig.bones.iter_mut().enumerate() {
+                b.q = rig::Quat::euler(v3(turn / 4.0, if ask(i > 0) { turn / 3.0 } else { rl(0.0) }, rl(0.0)));
             }
             rig.settle(0);
-            let rig = Value::Rig(Box::new(rig));
-            m = self.tie(m, rig.clone(), None)?;
-            kid = self.tie(kid, rig, None)?;
+            let rig = Value::Rig(rig);
+            for m in [&mut g.m, &mut kid] {
+                let one = self.tie(std::mem::replace(m, Mesh::new()), rig.clone(), None)?;
+                replace_by(m, one);
+            }
         }
         kid.mat.thin = 3;
         // Seen from afar a viewer has means of its alpha, which are below 0.5 in most places.
         kid.mat.cut = rl(0.25);
-        m.mat.wear(shared(kid));
-        Ok(mesh_val(m))
+        g.m.mat.wear(shared(kid));
+        Ok(())
     }
 
     /// cloth(part, to, pin=, wind=, gust=, stiffness=, friction=, every=) and soft(): notes that the part is one, and where it is held.
@@ -6516,6 +6453,114 @@ fn way(a: &Args, i: usize, name: Word, dflt: &str) -> V3 {
     let k = pick(v.map_or(dflt, word), w!("x y z -x -y -z"));
     let d = if k < 6 { AXES[k % 3].mul_far(rl(if k > 2 { -1.0 } else { 1.0 })) } else { v.and_then(to_v3).unwrap_or(V3::zero()) };
     if d.len2() > rl(0.0) { d.norm() } else { a.fail(words!(a.fname, w!(": "), name, m!(" must be x, y, z, -x, -y, -z or a vector")), AXES[2]) }
+}
+
+/// What `foliage` makes: the part, and the places of the leaves; how they are, see `Leaf::grown`, and their colour, alpha, veins and hue.
+/// With how far a tree sways, and how high it is.
+#[derive(Drop)]
+struct Growth {
+    m: BoxMesh,
+    at: Vec<[V3; 3]>,
+    look: [Real; 6],
+    color: (V3, Real),
+    veins: Real,
+    hue: Real,
+    sway: V3,
+}
+
+impl Growth {
+    /// Takes the colour, which is argument `i`.
+    #[inline(never)]
+    fn paint(&mut self, a: &Args, i: usize) -> Result<(), Fail> {
+        if let Some(v) = a.get(i, w!("color")).filter(|v| truthy(v)) {
+            self.color.0 = match colour(v) { Some(x) => x, None => return Err(m!("mat: color must be (r,g,b) or \"#rrggbb\"; a word goes in the name, as in mat(\"red_paint\")").fail()) };
+            if let [_, _, _, Value::Num(x)] = items(v) {
+                self.color.1 = *x;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The arguments of leaves(): the part, and the places on it.
+#[inline(never)]
+fn on_part(g: &mut Growth, leaf: &grow::Leaf, a: &mut Args) -> Result<(), Fail> {
+    replace_by(&mut g.m, a.base(w!("part"))?);
+    let b = g.m.bbox();
+    let [mut l, ..] = a.nums(2, w!("size 0"));
+    let many = a.get(3, w!("count")).is_some_and(truthy);
+    let cover = a.num(4, w!("cover"), rl(1.0));
+    let sel = a.word(5, w!("faces"), "");
+    let [lift, droop, jitter, ..] = a.nums(6, w!("lift -1 droop .5 jitter .5"));
+    let mut lie = None;
+    if let Some(v) = a.get(9, w!("lie")).filter(|v| truthy(v)) {
+        lie = if items(v).len() < 3 { None } else { to_v3(v) };
+        if lie.is_none() {
+            a.fail(bad_arg(a.fname, "lie", m!("(x, y, z)"), ""), ());
+        }
+    }
+    g.paint(a, 10)?;
+    let [veins, hue, seed, sway, ..] = a.nums(11, w!("veins 1 hue .5 seed 0 sway 0"));
+    if l == rl(0.0) { l = b.1.sub(b.0).len() * 0.1; }
+    let (mut n, mut every) = (1, rl(0.0));
+    if many {
+        let name = std::mem::replace(&mut a.fname, "leaves: scatter");
+        n = whole(a, 3, w!("count"), 1, 1, 65536);
+        a.fname = name;
+    } else {
+        every = rl(if cover >= rl(1.0) { 0.004 } else { 0.0015 }) * l * l * leaf.wide();
+    }
+    (g.look, g.veins, g.hue) = ([l, droop, jitter, seed, sway, rl(0.0)], veins, hue);
+    if a.failed() { return Ok(()); }
+    seeds(seed, 1.0)?;
+    let (mut ps, mut ns) = scatter(&g.m, n, &sel, seed, every);
+    if ps.is_empty() {
+        return Err(m!("scatter: no face of the part is faces=; top bottom left right front back sides all").fail());
+    }
+    g.at = grow::places(&ps, &ns, &b, l, [cover, lift, seed], lie);
+    free!(ps, ns);
+    Ok(())
+}
+
+/// The arguments of tree(), of the kind `kind`: its wood and the places on that.
+#[inline(never)]
+fn wood(g: &mut Growth, kind: usize, a: &Args) -> Result<(), Fail> {
+    let [h, seed, stems, trunk, leaves, size, sway, ..] = a.nums(1, w!("height 5 seed 0 stems 1 trunk 0 leaves 0 size 0 sway 0"));
+    g.paint(a, 8)?;
+    g.hue = a.num(9, w!("hue"), g.hue);
+    if a.failed() { return Ok(()); }
+    seeds(seed, 311.0)?;
+    if !(stems < rl(1e5) && leaves < rl(1e8)) {
+        return Err(m!("range too long").fail());
+    }
+    let one = stems < rl(2.0);
+    g.look = [if size != rl(0.0) { size } else { h * if one { 0.052 } else { 0.1 } }, rl(0.5), rl(0.5), seed, rl(0.0), rl(0.0)];
+    g.sway = v3(sway, h, rl(0.0));
+    let Some((wood, at)) = grow::tree(kind == 9, h, seed, stems.to_usize().max(1), trunk, leaves) else {
+        return Err(m!("tube: path needs at least 2 distinct points (3 if closed)").fail());
+    };
+    (g.m, g.at) = (wood, at);
+    g.m.smooth = rl(60.0);
+    let k = &mut g.m.mat;
+    k.set_shader("noise");
+    renew(&mut k.name, w!("bark").text());
+    (k.color, k.color2) = (lin(vf(0.5, 0.45, 0.39)), lin(vf(0.3, 0.26, 0.21)));
+    (k.shader_scale, k.bump, k.roughness) = (30.0 / h, rl(0.6), rl(0.95));
+    Ok(())
+}
+
+/// A row of `n` bones with this name and a number, each `step` from the one before.
+#[inline(never)]
+fn row(name: Word, n: usize, step: V3) -> Box<Rig> {
+    let mut r = Box::new(Rig { names: String::new(), like: 0, bones: Vec::new() });
+    for i in 0..count(n) {
+        put!(r.names, ' ', name, i);
+        // The end is worked out as it always was: where bones meet, the last bit says which of them has a vertex.
+        let head = step.mul_far(rl(i.f64()));
+        r.set(rig::ROOT, head, head.add_far(&step), i.wrapping_sub(1));
+    }
+    r.settle(0);
+    r
 }
 
 /// An error if `s`, or `k` times that, is no seed for `rand`.
