@@ -43,7 +43,7 @@
 +            i += 1;
 +            continue;
 +        }
-         let k = which(a, "--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge");
+         let k = pick(a, w!("--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge"));
          // From --out on they have a value.
          let mut v = String::new();
 @@ -698,7 +717,7 @@
