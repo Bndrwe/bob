@@ -8,7 +8,8 @@ seldom run: a new one, or one with a new name, may be slower until the list is m
 keeps the counts: what is there already is not counted again.
 
 Each line has a function's name, its size, and the ranges in it that run often, in hexadecimal: how
-many bytes after the end of the one before each starts, and how long it is.
+many bytes after the end of the one before each starts, and how long it is. With a `-` between the two
+a range runs only in a small job, and there not often: it may get a shorter form, but is not moved away.
 """
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parents[1] / "examples"
 # An instruction runs often if that is more than this part of all that ran, in any of the jobs.
 OFTEN = 3e-5
-# A small job is over before anything runs often: what it takes is to read the code. All that one of these runs counts.
+# A small job is over before much runs often: what it takes is to read the code. All that one of these runs is in the list.
 SMALL = "bolt vent_panel shelled_box washer"
 # Cases for what is done when the first way does not work out.
 RARE = "33_far 57_bevel 125_bevel 129_bevel 143_cut 146_coaxial 171_sharp 177_shell"
@@ -127,31 +128,40 @@ def main():
         bob.write_bytes(data.replace(call, bytes.fromhex("48c7c0eaffffff")))
         bob.chmod(0o755)
         prepare(whole, folder)
-        often = set()
+        often, little = set(), set()
         with ThreadPoolExecutor(2) as pool:
             for (name, _), counts in zip(jobs(), pool.map(lambda job: count(bob, folder, job), jobs())):
-                least = 0 if name.startswith("small_") else OFTEN * sum(counts.values())
+                least = OFTEN * sum(counts.values())
                 often.update(at for at, n in counts.items() if n > least)
-    places = sorted(often)
+                if name.startswith("small_"):
+                    little.update(counts)
+    places = sorted(often | little)
     found, lines = {}, []
     table = subprocess.run(["nm", "-S", "--defined-only", whole], capture_output=True, text=True, check=True).stdout
     for start, size, _, name in sorted(set(re.findall(r"^(\w+) (\w+) ([tT]) (.*)$", table, re.M))):
         start, size = int(start, 16), int(size, 16)
         ranges = []
         for at in places[bisect_left(places, start):bisect_left(places, start + size)]:
-            at -= start
+            sign, at = "+" if at in often else "-", at - start
             if ranges and at - ranges[-1][1] < NEAR:
-                ranges[-1][1] = at + 1
-            else:
-                ranges.append([at, at + 1])
+                if ranges[-1][2] == sign:
+                    ranges[-1][1] = at + 1
+                    continue
+                # What is between counts as the one that runs less.
+                if sign == "+":
+                    ranges[-1][1] = at
+                else:
+                    ranges.append([ranges[-1][1], at + 1, sign])
+                    continue
+            ranges.append([at, at + 1, sign])
         found[name] = size, ranges
     # What is made of one function for different types has names that differ behind a `#`. If one of them
     # is in the list, so are the others: a new one, for which nothing is known, is left as it is.
     listed = {name.split("#")[0] for name, (_, ranges) in found.items() if ranges}
     for name, (size, ranges) in found.items():
         if name.split("#")[0] in listed:
-            ends = [0] + [b for _, b in ranges]
-            lines.append(" ".join([name, "%x" % size] + ["%x+%x" % (a - end, b - a) for (a, b), end in zip(ranges, ends)]) + "\n")
+            ends = [0] + [b for _, b, _ in ranges]
+            lines.append(" ".join([name, "%x" % size] + ["%x%s%x" % (a - end, sign, b - a) for (a, b, sign), end in zip(ranges, ends)]) + "\n")
     (HERE / "often.txt").write_text("".join(sorted(lines)))
     print("%d functions, %d instructions" % (len([x for _, x in found.values() if x]), len(often)))
 

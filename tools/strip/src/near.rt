@@ -8,7 +8,7 @@
 // before anything writes it. What is not known here reads all of them.
 
 use crate::high;
-use crate::lean::{Atom, Body, Kind, To, atom, signed};
+use crate::lean::{Atom, Body, Kind, Runs, To, atom, signed};
 use crate::pack::Step;
 
 /// A bit for each register.
@@ -393,7 +393,7 @@ fn from(a: &Atom, s: &Step, p: &Place, r: usize, by: i64) -> Option<Atom> {
     out.extend_from_slice(&a.code[p.at + if sib { 6 } else { 5 }..a.n]);
     let mut x = atom(&out)?;
     x.kind = a.kind;
-    x.often = a.often;
+    x.runs = a.runs;
     Some(x)
 }
 
@@ -430,7 +430,7 @@ impl Body {
     pub fn clear(&mut self, me: usize, of: &Needs) {
         let each: Vec<Use> = self.atoms.iter().map(high::uses).collect();
         let needed = self.needed(&each, of.backs.get(me).copied(), of);
-        let gone: Vec<bool> = self.atoms.iter().zip(needed.iter().skip(1)).map(|(a, x)| high::clears(a) && !a.often && *x == 0).collect();
+        let gone: Vec<bool> = self.atoms.iter().zip(needed.iter().skip(1)).map(|(a, x)| high::clears(a) && a.runs != Runs::Often && *x == 0).collect();
         self.without(&gone);
     }
 
@@ -454,7 +454,7 @@ impl Body {
             }
             let a = self.atoms[i];
             let step = a.step();
-            if let (Kind::Plain, false, Some(s)) = (a.kind, a.often, step) {
+            if let (Kind::Plain, false, Some(s)) = (a.kind, a.runs == Runs::Often, step) {
                 if let Some(p) = place(&a, &s) {
                     let mut now = a;
                     for r in MAY {
@@ -585,7 +585,7 @@ impl Body {
                 break;
             }
             // It may name a place and then write the register.
-            if let (Some(p), false, Kind::Plain) = (a.step().and_then(|s| place(a, &s)), a.often, a.kind) {
+            if let (Some(p), false, Kind::Plain) = (a.step().and_then(|s| place(a, &s)), a.runs == Runs::Often, a.kind) {
                 if p.base == base && each[k].reads >> r & 1 == 0 {
                     out.push((k, p.by));
                 }

@@ -13,7 +13,7 @@
 // Where anything is not as expected, nothing is packed. `test_the_code_does_the_same` in
 // ../test_strip.py follows both programs through all of their code.
 
-use crate::lean::{self, Body, Laid, To};
+use crate::lean::{self, Body, Laid, Ranges, Runs, To};
 use crate::high;
 use crate::near;
 use std::collections::HashMap;
@@ -473,8 +473,8 @@ pub struct Code {
     pub first: Vec<u8>,
 }
 
-/// For each function in the list what of it runs often, and its size: see ../often.py.
-fn ranges(often: &str) -> Option<HashMap<&str, (usize, Vec<(usize, usize)>)>> {
+/// For each function in the list what of it runs more than seldom, and its size: see ../often.py.
+fn ranges(often: &str) -> Option<HashMap<&str, (usize, Ranges)>> {
     let hex = |x: &str| usize::from_str_radix(x, 16).ok();
     let mut out = HashMap::new();
     for line in often.lines() {
@@ -482,13 +482,14 @@ fn ranges(often: &str) -> Option<HashMap<&str, (usize, Vec<(usize, usize)>)>> {
         let (name, size) = (words.next()?, hex(words.next()?)?);
         let (mut list, mut end) = (Vec::new(), 0);
         for x in words {
-            let (gap, n) = x.split_once('+')?;
+            let runs = if x.contains('+') { Runs::Often } else { Runs::Little };
+            let (gap, n) = x.split_once(['+', '-'])?;
             let from = end + hex(gap)?;
             end = from + hex(n)?;
-            list.push((from, end));
+            list.push((from, end, runs));
         }
         // What follows a `#` tells apart those that are made of one for different types.
-        out.entry(name.split('#').next()?).or_insert((0, vec![(0, usize::MAX)]));
+        out.entry(name.split('#').next()?).or_insert((0, vec![(0, usize::MAX, Runs::Often)]));
         out.insert(name, (size, list));
     }
     Some(out)
@@ -533,7 +534,7 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
     let (symbols, size, words) = symbols?;
     let mut names: Vec<(usize, usize)> = Vec::new();
     // What of a function at an address runs often.
-    let mut hot: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
+    let mut hot: Vec<(usize, Ranges)> = Vec::new();
     let often = ranges(often)?;
     let mut s = symbols;
     while s < symbols + size {
@@ -545,8 +546,8 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
             match often.get(name) {
                 Some(x) if x.0 == size => hot.push((word(b, s + 8, 8)? as usize, x.1.clone())),
                 // It has changed, or is new, and so its bytes are not known.
-                Some(_) => hot.push((word(b, s + 8, 8)? as usize, vec![(0, usize::MAX)])),
-                None if name.split('#').next().is_some_and(|x| often.contains_key(x)) => hot.push((word(b, s + 8, 8)? as usize, vec![(0, usize::MAX)])),
+                Some(_) => hot.push((word(b, s + 8, 8)? as usize, vec![(0, usize::MAX, Runs::Often)])),
+                None if name.split('#').next().is_some_and(|x| often.contains_key(x)) => hot.push((word(b, s + 8, 8)? as usize, vec![(0, usize::MAX, Runs::Often)])),
                 None => (),
             }
         }
@@ -671,12 +672,12 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
     // The functions as lists of instructions, but for those that stay. What cannot be read so is as
     // it was.
     let entry = |v: usize| find(v).map_or(To::Address(v), |k| To::Entry(same[k]));
-    let mut often: Vec<Vec<(usize, usize)>> = vec![Vec::new(); all.len()];
+    let mut often: Vec<Ranges> = vec![Vec::new(); all.len()];
     for (at, mut list) in hot {
         often[same[find(at)?]].append(&mut list);
     }
     if room.is_none() {
-        often = vec![vec![(0, usize::MAX)]; all.len()];
+        often = vec![vec![(0, usize::MAX, Runs::Often)]; all.len()];
     }
     let mut bodies: Vec<Option<Body>> = all.iter().zip(&often).map(|(f, often)| lean::body(b, f, often, &entry)).collect();
     let mut traps: Vec<Option<u8>> = vec![None; all.len()];
@@ -728,7 +729,7 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
         }
     }
     // What stays is only looked at.
-    let rest: Vec<Option<Body>> = all.iter().enumerate().map(|(i, f)| if bodies[i].is_none() && lives[i] { lean::body(b, f, &[], &entry) } else { None }).collect();
+    let rest: Vec<Option<Body>> = all.iter().enumerate().map(|(i, f)| if bodies[i].is_none() && lives[i] { lean::body(b, f, &Vec::new(), &entry) } else { None }).collect();
     let both: Vec<Option<&Body>> = bodies.iter().zip(&rest).map(|(x, y)| x.as_ref().or(y.as_ref())).collect();
     let needs = near::needs(&both, &open, &high::uses, true);
     for (i, x) in bodies.iter_mut().enumerate().filter_map(|(i, x)| Some((i, x.as_mut()?))) {

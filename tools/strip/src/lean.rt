@@ -59,6 +59,20 @@ pub enum Kind {
     Fixed,
 }
 
+/// How often an instruction runs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Runs {
+    /// All may be done to it.
+    Seldom,
+    /// In a small job, but not often: it is not moved away, because reading more of the program takes the time there.
+    Little,
+    /// It keeps its form too.
+    Often,
+}
+
+/// What of a function runs more than seldom: from, to, how often.
+pub type Ranges = Vec<(usize, usize, Runs)>;
+
 /// An instruction, or a pair of them that belong together.
 #[derive(Clone, Copy)]
 pub struct Atom {
@@ -70,8 +84,7 @@ pub struct Atom {
     pub stack: usize,
     pub kind: Kind,
     pub to: To,
-    /// It runs often.
-    pub often: bool,
+    pub runs: Runs,
 }
 
 #[derive(Drop)]
@@ -101,7 +114,7 @@ pub fn signed(x: u8) -> i64 {
 pub fn atom(bytes: &[u8]) -> Option<Atom> {
     let mut code = [0; 16];
     code.get_mut(..bytes.len())?.copy_from_slice(bytes);
-    Some(Atom { code, n: bytes.len(), field: 0, stack: 0, kind: Kind::Plain, to: To::Nothing, often: false })
+    Some(Atom { code, n: bytes.len(), field: 0, stack: 0, kind: Kind::Plain, to: To::Nothing, runs: Runs::Seldom })
 }
 
 impl Atom {
@@ -173,9 +186,9 @@ fn at_stack(b: &[u8], s: &Step) -> Option<bool> {
     Some(by & 0x80 != 0)
 }
 
-/// The function `f` as a list of instructions. `often` has the ranges in it that run often, `goes`
+/// The function `f` as a list of instructions. `often` has the ranges in it that run more than seldom, `goes`
 /// tells what an address outside it is.
-pub fn body(b: &[u8], f: &Function, often: &[(usize, usize)], goes: &dyn Fn(usize) -> To) -> Option<Body> {
+pub fn body(b: &[u8], f: &Function, often: &Ranges, goes: &dyn Fn(usize) -> To) -> Option<Body> {
     let end = f.at + f.size;
     let stop = f.tables.first().map_or(f.at + f.code.min(f.size), |x| x.0);
     let mut starts = Vec::new();
@@ -252,7 +265,7 @@ pub fn body(b: &[u8], f: &Function, often: &[(usize, usize)], goes: &dyn Fn(usiz
         if a.to == To::Table(0) || matches!(a.to, To::Table(_)) {
             a.kind = Kind::Fixed;
         }
-        a.often = often.iter().any(|x| i - f.at >= x.0 && i - f.at < x.1);
+        a.runs = often.iter().filter(|x| i - f.at >= x.0 && i - f.at < x.1).map(|x| x.2).max().unwrap_or(Runs::Seldom);
         out.atoms.push(a);
     }
     if f.code > f.size {
@@ -512,7 +525,7 @@ impl Body {
     pub fn hop(&mut self, of: &dyn Fn(usize) -> Option<u8>) {
         for i in 0..self.atoms.len() {
             let a = self.atoms[i];
-            if a.often || a.n != 6 || a.code[0] != 0x0f || a.code[1] & 0xf0 != 0x80 {
+            if a.runs == Runs::Often || a.n != 6 || a.code[0] != 0x0f || a.code[1] & 0xf0 != 0x80 {
                 continue;
             }
             let over = a.code[1] ^ 0xf1;
@@ -526,7 +539,8 @@ impl Body {
                 Some(0x0f) => atom(&[over, 2, 0x0f, 0x0b]),
                 _ => None,
             };
-            if let Some(x) = new {
+            if let Some(mut x) = new {
+                x.runs = a.runs;
                 self.atoms[i] = x;
             }
         }
@@ -558,9 +572,9 @@ impl Body {
                 continue;
             }
             if let Some(s) = a.step() {
-                if let Some(mut x) = shorter(&a, &s, !a.often && !self.below, !a.often, self.flags_are_free(i, true, usize::MAX)) {
+                if let Some(mut x) = shorter(&a, &s, a.runs != Runs::Often && !self.below, a.runs != Runs::Often, self.flags_are_free(i, true, usize::MAX)) {
                     if x.n < a.n {
-                        x.often = a.often;
+                        x.runs = a.runs;
                         self.atoms[i] = x;
                     }
                 }
@@ -579,13 +593,13 @@ impl Body {
             // The same places, by which one is written.
             let turns = matches!((a.step().map(|s| (s.op, s.wide & 8)), b.step().map(|s| (s.op, s.wide & 8))), (Some((0x89, 8)), Some((0x8b, 8))));
             let same = turns && a.n == b.n && a.stack == b.stack && a.code.iter().zip(&b.code).filter(|x| x.0 != x.1).count() == 1;
-            gone[i] = same && !gone[i - 1] && !led[i] && !b.often && a.to == To::Nothing && b.to == To::Nothing && b.kind == Kind::Plain && a.kind == Kind::Plain;
+            gone[i] = same && !gone[i - 1] && !led[i] && b.runs != Runs::Often && a.to == To::Nothing && b.to == To::Nothing && b.kind == Kind::Plain && a.kind == Kind::Plain;
         }
         self.without(&gone);
         let push = me < first && !self.below;
         for i in 0..self.atoms.len() {
             let a = self.atoms[i];
-            if a.often || a.kind != Kind::Plain || a.to != To::Nothing {
+            if a.runs == Runs::Often || a.kind != Kind::Plain || a.to != To::Nothing {
                 continue;
             }
             // lea register, [rsp]
@@ -886,7 +900,7 @@ fn row(bodies: &[Option<Body>]) -> Row {
         for (i, a) in body.atoms.iter().enumerate() {
             let to = if let To::Inside(t) = a.to { To::Inside(t.wrapping_sub(i)) } else { a.to };
             let next = known.len() as u32 + 1;
-            let name = if a.kind == Kind::Fixed || a.often { 0 } else { *known.entry((a.code, to)).or_insert(next) };
+            let name = if a.kind == Kind::Fixed || a.runs != Runs::Seldom { 0 } else { *known.entry((a.code, to)).or_insert(next) };
             out.names.push(name);
             // Most jumps are short in the end.
             let far = if let To::Inside(t) = a.to { t.abs_diff(i) > 30 } else { true };

@@ -21,7 +21,8 @@ What it does:
 What it writes itself are headers, addresses, these shorter forms, that `lea`, and the calls, jumps, returns and traps that join
 the pieces. There is no hand-written machine code in the program.
 
-`often.txt` says what runs often, or runs in a small job. That code keeps its instructions. `often.py` makes the list
+`often.txt` says what runs often, which keeps its instructions, and what else runs in a small job. That is not moved into
+pieces, because reading more of the program would take longer than running it, but gets the shorter forms. `often.py` makes the list
 by running the examples and the scripts in `jobs/`. A feature that computes for long needs a script there, or it may
 get much slower: `test_jobs.py` checks that. Make the list again after larger changes and before a release.
 
