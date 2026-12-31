@@ -14,6 +14,7 @@
 // ../test_strip.py follows both programs through all of their code.
 
 use crate::lean::{self, Body, Laid, To};
+use crate::high;
 use crate::near;
 use std::collections::HashMap;
 use crate::{PAGE, SHF_ALLOC, SHF_EXECINSTR, word};
@@ -726,7 +727,14 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
             }
         }
     }
-    let needs = near::needs(&bodies, &open);
+    // What stays is only looked at.
+    let rest: Vec<Option<Body>> = all.iter().enumerate().map(|(i, f)| if bodies[i].is_none() && lives[i] { lean::body(b, f, &[], &entry) } else { None }).collect();
+    let both: Vec<Option<&Body>> = bodies.iter().zip(&rest).map(|(x, y)| x.as_ref().or(y.as_ref())).collect();
+    let needs = near::needs(&both, &open, &high::uses, true);
+    for (i, x) in bodies.iter_mut().enumerate().filter_map(|(i, x)| Some((i, x.as_mut()?))) {
+        x.clear(i, &needs);
+    }
+    let needs = near::needs(&bodies.iter().map(|x| x.as_ref()).collect::<Vec<_>>(), &open, &near::uses, false);
     for (i, x) in bodies.iter_mut().enumerate().filter_map(|(i, x)| Some((i, x.as_mut()?))) {
         x.near(i, &needs);
         x.shorten();

@@ -113,6 +113,17 @@ impl Atom {
         self.bytes() == bytes
     }
 
+    /// Whether it is a jump over a trap, and that.
+    pub fn guards(&self) -> bool {
+        let traps: &[u8] = &self.code[2..self.n.max(2)];
+        self.code[0] & 0xf0 == 0x70 && self.code[1] as usize == traps.len() && (*traps == [0xcc] || *traps == [0x0f, 0x0b])
+    }
+
+    /// Whether it calls what a register or a place in memory tells.
+    pub fn calls_by_address(&self) -> bool {
+        self.step().is_some_and(|s| s.op == 0xff && s.operands.is_some_and(|k| self.code[k] >> 3 & 7 == 2))
+    }
+
     /// How it is decoded.
     pub fn step(&self) -> Option<Step> {
         step(&self.code, 0)
@@ -275,7 +286,7 @@ impl Body {
     }
 
     /// Without the instructions that are `gone`. What leads to one of them leads to the next one.
-    fn without(&mut self, gone: &[bool]) {
+    pub fn without(&mut self, gone: &[bool]) {
         let (mut now, mut n) = (Vec::new(), 0);
         for x in gone {
             now.push(n);

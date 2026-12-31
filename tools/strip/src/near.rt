@@ -7,28 +7,32 @@
 // Which registers are free, the instructions tell: a register is needed where something may read it
 // before anything writes it. What is not known here reads all of them.
 
+use crate::high;
 use crate::lean::{Atom, Body, Kind, To, atom, signed};
 use crate::pack::Step;
 
 /// A bit for each register.
-type Set = u16;
-const ALL: Set = 0xffff;
+pub type Set = u16;
+pub const ALL: Set = 0xffff;
 /// Those that may take an address: not the stack pointer nor rbp, and not r12 and r13, which take a
 /// byte more, nor r14 and r15, which the compiler keeps for itself.
 const MAY: [usize; 10] = [0, 1, 2, 6, 7, 3, 8, 9, 10, 11];
 
 /// What an instruction does with the registers.
 #[derive(Clone, Copy)]
-struct Use {
-    reads: Set,
+pub struct Use {
+    pub reads: Set,
     /// All that it may write.
-    writes: Set,
+    pub writes: Set,
     /// Those it always writes in full.
-    fills: Set,
+    pub fills: Set,
 }
 
 /// What is said of an instruction that is not in the lists of `uses`: then nothing near it changes.
-const ANY: Use = Use { reads: ALL, writes: ALL, fills: 0 };
+pub const ANY: Use = Use { reads: ALL, writes: ALL, fills: 0 };
+
+/// Of one that names no register.
+pub const NONE: Use = Use { reads: 0, writes: 0, fills: 0 };
 
 /// What the functions read, by their numbers: before they return, and with what is behind that. And
 /// what is needed there.
@@ -37,21 +41,25 @@ pub struct Needs {
     calls: Vec<Set>,
     jumps: Vec<Set>,
     backs: Vec<Set>,
+    /// What those need that a call by an address may lead to.
+    open: Set,
+    /// And behind the end of one. No code goes on there, but data between the functions look as if they did.
+    end: Set,
 }
 
 /// What the instruction does itself, without what it leads to.
-fn uses(a: &Atom) -> Use {
+pub fn uses(a: &Atom) -> Use {
     let Some(s) = a.step() else {
         return ANY;
     };
     if s.n != a.n {
-        return ANY;
+        return if a.guards() { NONE } else { ANY };
     }
     let half = a.code[..a.n].iter().take_while(|x| matches!(**x, 0x66 | 0xf0 | 0xf2 | 0xf3 | 0x2e | 0x3e | 0x64)).any(|x| *x == 0x66);
     let one = |r: usize| 1 << r as Set;
     // A byte of the first four registers may have the number of one of the next four.
     let small = |r: usize| if (4..8).contains(&r) { 1 << r | 1 << (r - 4) } else { 1 << r as Set };
-    let mut out = Use { reads: 0, writes: 0, fills: 0 };
+    let mut out = NONE;
     let low = (s.op & 7) + 8 * (s.wide & 1);
     let Some(at) = s.operands else {
         return match s.op {
@@ -223,8 +231,7 @@ impl Body {
     fn needed(&self, each: &[Use], back: Option<Set>, of: &Needs) -> Vec<Set> {
         let count = self.atoms.len();
         let mut out: Vec<Set> = vec![0; count + 1];
-        // Behind the end there is nothing that is known.
-        out[count] = ALL;
+        out[count] = of.end;
         let jump = |to: To| match to {
             To::Entry(k) if back.is_none() => of.calls.get(k).copied().unwrap_or(ALL),
             To::Entry(k) => of.jumps.get(k).copied().unwrap_or(ALL),
@@ -239,6 +246,7 @@ impl Body {
                 let after = match (a.kind, a.to) {
                     (Kind::Call, To::Entry(k)) => next | of.calls.get(k).copied().unwrap_or(ALL),
                     (Kind::Call, _) => ALL,
+                    _ if a.calls_by_address() => next | of.open,
                     (Kind::Jump, To::Inside(t)) => out[t],
                     (_, To::Inside(t)) => next | out[t],
                     (Kind::End, To::Nothing) => match a.code[0] {
@@ -270,23 +278,29 @@ impl Body {
     }
 }
 
-/// What the functions need. `open` tells which ones something may lead to that is not in `bodies`.
-pub fn needs(bodies: &[Option<Body>], open: &[bool]) -> Needs {
-    let each: Vec<Vec<Use>> = bodies.iter().map(|x| x.as_ref().map_or(Vec::new(), |x| x.all_uses())).collect();
-    // What stays as it is may read anything.
+/// What the functions need, by what `uses` says of each instruction. `open` tells which ones something may lead to that is
+/// not in `bodies`. `whole`: nothing leads there but what is in `bodies`, by an address, and the system; else these may need
+/// everything when they return.
+pub fn needs(bodies: &[Option<&Body>], open: &[bool], uses: &dyn Fn(&Atom) -> Use, whole: bool) -> Needs {
+    let each: Vec<Vec<Use>> = bodies.iter().map(|x| x.map_or(Vec::new(), |x| x.atoms.iter().map(uses).collect())).collect();
+    let anything = if whole { 0 } else { ALL };
+    // What is not here may read anything.
     let start = || bodies.iter().map(|x| if x.is_some() { 0 } else { ALL }).collect::<Vec<Set>>();
-    let mut backs: Vec<Set> = open.iter().map(|x| if *x { ALL } else { 0 }).collect();
+    let mut open = open.to_vec();
     for x in bodies.iter().flatten() {
         for a in &x.atoms {
             // An address that is taken can lead there from anywhere.
             if let (To::Entry(k), Kind::Plain | Kind::Fixed | Kind::Branch | Kind::Jump) = (a.to, a.kind) {
-                backs[k] = ALL;
+                open[k] = true;
             }
         }
     }
-    let mut out = Needs { calls: start(), jumps: start(), backs };
+    let backs: Vec<Set> = open.iter().map(|x| if *x { anything } else { 0 }).collect();
+    let mut out = Needs { calls: start(), jumps: start(), backs, open: anything, end: anything };
     loop {
         let mut changed = false;
+        // What is needed behind the calls by an address.
+        let mut behind = 0;
         for (i, x) in bodies.iter().enumerate() {
             if let Some(x) = x {
                 let after = x.needed(&each[i], Some(out.backs[i]), &out);
@@ -298,11 +312,17 @@ pub fn needs(bodies: &[Option<Body>], open: &[bool]) -> Needs {
                         changed |= out.backs[k] | more != out.backs[k];
                         out.backs[k] |= more;
                     }
+                    behind |= if a.calls_by_address() { *next } else { 0 };
                 }
                 changed |= c != out.calls[i] || j != out.jumps[i];
                 out.calls[i] = c;
                 out.jumps[i] = j;
             }
+        }
+        for (k, _) in open.iter().enumerate().filter(|x| *x.1) {
+            let (back, any) = (out.backs[k] | behind, out.open | out.calls[k]);
+            changed |= back != out.backs[k] || any != out.open;
+            (out.backs[k], out.open) = (back, any);
         }
         if !changed {
             return out;
@@ -406,6 +426,14 @@ fn fits(by: i64) -> bool {
 }
 
 impl Body {
+    /// Leaves out each `vzeroupper` behind which nothing needs the zeros.
+    pub fn clear(&mut self, me: usize, of: &Needs) {
+        let each: Vec<Use> = self.atoms.iter().map(high::uses).collect();
+        let needed = self.needed(&each, of.backs.get(me).copied(), of);
+        let gone: Vec<bool> = self.atoms.iter().zip(needed.iter().skip(1)).map(|(a, x)| high::clears(a) && !a.often && *x == 0).collect();
+        self.without(&gone);
+    }
+
     /// Shortens the addresses. Tells how many bytes that takes away.
     pub fn near(&mut self, me: usize, of: &Needs) -> usize {
         let count = self.atoms.len();

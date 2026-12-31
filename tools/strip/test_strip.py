@@ -300,6 +300,8 @@ class Strip(unittest.TestCase):
         self.assertFalse(missing)
         self.assertGreater(self.count, 100000)
         self.borrowed()
+        self.ways()
+        print("halves: %d vzeroupper less, %d steps" % (len(self.gone), self.halves()), file=sys.stderr)
         self.assertTrue(TOOL.is_file(), "needs the tool too: bazel build //tools/strip")
         self.known(self.extra)
         named = relocations(self.data)[1]
@@ -614,6 +616,18 @@ class Strip(unittest.TestCase):
                 at += n
         return self.found[first]
 
+    def clears(self, b, back, missing):
+        """Whether the next instruction here is a `vzeroupper`, in a fragment or not. None if it is not known yet."""
+        while b in self.here:
+            word = self.here[b][1].split()
+            if word[0] in ("call", "jmp") and "*" not in word[1]:
+                b = int(word[1], 16)
+            elif word[0] == "ret" and back:
+                b, back = back[-1], back[:-1]
+            else:
+                return word[0] == "vzeroupper"
+        missing.add(b)
+
     def fits(self, a, b, missing):
         """Whether the function at `a` may be the one that is here at `b`, from its first instructions."""
         back, known = (), {}
@@ -623,6 +637,13 @@ class Strip(unittest.TestCase):
             if op == "jmp" and "*" not in text:
                 a = int(text.split()[1], 16)
                 continue
+            if op == "vzeroupper":
+                is_here = self.clears(b, back, missing)
+                if is_here is None:
+                    return False
+                if not is_here:
+                    a += n
+                    continue
             while b in self.here:
                 m, now = self.here[b]
                 word = now.split()[0]
@@ -664,6 +685,7 @@ class Strip(unittest.TestCase):
         seen, missing, todo = {}, set(), [(a, b, (), {}) for a, b in roots]
         self.calls, self.named, self.count = {}, [], 0
         self.used, self.extra, self.stops, self.over, self.rows, self.taken = {}, {}, set(), set(), {}, {x for x, _ in roots}
+        self.gone = set()
         entries, late, inner = {}, [], set()
         while todo or late:
             if not todo:
@@ -684,11 +706,21 @@ class Strip(unittest.TestCase):
             while a < end:
                 self.assertTrue(a in steps, hex(a))
                 extra = []
+                n, text = steps[a]
                 if self.loads_back(a, b, back, seen):
                     self.over.add(a)
                     a += n
                     continue
-                n, text = steps[a]
+                if text == "vzeroupper":
+                    is_here = self.clears(b, back, missing)
+                    if is_here is None:
+                        break
+                    if not is_here:
+                        # See `halves`.
+                        self.gone.add(a)
+                        self.over.add(a)
+                        a += n
+                        continue
                 op = [x for x in text.split() if x not in ("bnd", "notrack", "lock", "rep", "repz", "repnz", "data16", "cs")][0]
                 direct = "*" not in text
                 if op == "call" and direct and steps[int(text.split()[1], 16)][1] == "ret":
@@ -841,6 +873,113 @@ class Strip(unittest.TestCase):
             if re.search(r"-0x[0-9a-f]+\(%rsp", steps[a][1]) and not steps[a][1].startswith("lea "):
                 self.assertNotIn(self.first(a), self.calls, hex(a))
         return missing
+
+    @staticmethod
+    def whole(text):
+        """The numbers of the vector registers of which an instruction may read the upper half, and of those it fills."""
+        op, _, rest = text.split("#")[0].partition(" ")
+        if op[0] != "v" or op == "vzeroupper":
+            return set(), set()
+        parts = [x for x in re.findall(r"(?:[^,(]|\([^)]*\))+", rest.replace(" ", ""))]
+        numbers = lambda x, kind: {int(n) for n in re.findall(r"%" + kind + r"mm(\d+)$", x)}
+        known = any(names.fullmatch(op) for kind, names in KINDS if kind == "vector") or re.fullmatch(r"vmov[qd]|vcvttsd2si|vmovmskp[sd]|vpmovmskb|vucomis[sd]", op)
+        if not known:
+            return set(range(16)), set()
+        goes = parts[-1]
+        # Comparisons write no register.
+        fills = set() if op.startswith("vucomis") else numbers(goes, "[xy]")
+        reads = set().union(*(numbers(x, "y") for x in parts[:-1])) if len(parts) > 1 else set()
+        if op.startswith("vfma") or op.startswith("vucomis"):
+            reads |= numbers(goes, "y")
+        if op in ("vxorps", "vxorpd", "vpxor") and parts[0] == parts[1]:
+            # Zero, whatever was in it.
+            reads = set()
+        return reads, fills
+
+    def halves(self):
+        """Behind each `vzeroupper` that is gone nothing reads the upper half of a vector register before something writes
+        it, on any way on, into what is called and back out of it. Followed forward: which halves may not be zero as they were.
+        A bit for each that is so since this function was called, and 16 bits further for each that was before: these
+        do not go back out of it, but on behind each call."""
+        steps, sizes = self.steps, self.sizes
+        # What an address may lead to.
+        far = [x for x in self.taken if x in sizes]
+        state, came, todo, count = {}, {}, [], 0
+        def go(a, d, of=None):
+            more = d & ~state.get(a, 0)
+            if more:
+                state[a] = state.get(a, 0) | d
+                todo.append(a)
+                for r in range(16):
+                    if (more | more >> 16) >> r & 1:
+                        came.setdefault((a, r), of)
+        for a in self.gone:
+            go(a + steps[a][0], 0xffff)
+        while todo:
+            a = todo.pop()
+            d, first, (n, line) = state[a], self.first(a), steps[a]
+            count += 1
+            end = first + sizes[first]
+            words = line.split()
+            op = words[0]
+            reads, fills = self.whole(line)
+            for r in reads:
+                if (d | d >> 16) >> r & 1:
+                    way, x = [], a
+                    while x is not None and len(way) < 40:
+                        way.append("%x" % x)
+                        x = came.get((x, r))
+                    self.fail("%s: the upper half of register %d: %s" % (line, r, " < ".join(way)))
+            for r in fills:
+                d &= ~(0x10001 << r)
+            if op == "vzeroupper" and a not in self.gone:
+                d = 0
+            if op == "ret":
+                # To behind all that calls this function, or one that goes on in it.
+                past, up = set(), [first]
+                while up and d & 0xffff:
+                    f = up.pop()
+                    if f not in past:
+                        past.add(f)
+                        for after in self.after.get(f, ()):
+                            go(after, d & 0xffff, a)
+                        up += self.over_to.get(f, ())
+                continue
+            if op in ("ud2", "int3"):
+                continue
+            targets = []
+            if "*" in line and op in ("call", "jmp"):
+                targets = sorted(self.rows.get(first, ())) if op == "jmp" and self.rows.get(first) else far
+            elif op == "call" or op[0] == "j" or op == "loop":
+                targets = [int(words[1], 16)]
+            for x in targets:
+                # Where a function goes on in another, that returns for it.
+                if op != "call" and x in steps:
+                    go(x, d, a)
+                elif x in steps:
+                    go(x, (d | d >> 16) << 16 & 0xffff0000, a)
+            if op != "jmp" and a + n < end:
+                go(a + n, d, a)
+        return count
+
+    def ways(self):
+        """Behind which places a function returns, and which functions go on in it by a jump."""
+        self.after, self.over_to = {}, {}
+        far = [x for x in self.taken if x in self.sizes]
+        for a, (n, line) in self.steps.items():
+            words = line.split()
+            if not words or words[0] not in ("call",) and words[0][0] != "j":
+                continue
+            first = self.first(a)
+            if "*" in line:
+                targets = [] if words[0] == "jmp" and self.rows.get(first) else far
+            else:
+                targets = [x for x in [int(words[1], 16)] if x in self.sizes] if len(words) > 1 and re.fullmatch("[0-9a-f]+", words[1]) else []
+            for x in targets:
+                if words[0] == "call":
+                    self.after.setdefault(x, set()).add(a + n)
+                elif x != first:
+                    self.over_to.setdefault(x, set()).add(first)
 
     def known(self, places):
         """For every form of an instruction that the program comes to: the tool knows all that it does with
