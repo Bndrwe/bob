@@ -13,7 +13,6 @@ use crate::anim::{self, Path, Spring, Swing, Tip};
 use crate::blend::blend;
 use crate::cloth::{self, Cloth};
 use crate::fall::{self, Tumble};
-use crate::csg::RayGrid;
 use crate::fluid::Fluid;
 use crate::flat;
 use crate::gauge::*;
@@ -2959,9 +2958,21 @@ impl Interp {
             let mut w = Tumble::new(unit_mm(&sc.units) * 0.001, fps, more);
             w.clip = self.clip;
             (w.poses, w.frames) = (poses, frames);
+            // What a fluid is not in.
+            let mut solid = Mesh::new();
             for pass in 0..count(2) {
                 for (name, m) in &sc.parts {
                     let way = it.way(name);
+                    if let Some(way) = way.filter(|x| pass > 0 && sc.shown(name) && fall::flows(x)) {
+                        let Some(mut f) = Fluid::new(name, m, way, unit_mm(&sc.units) * 0.001, &solid) else {
+                            return Err(words!(m!("fluid: no room for drops, or too many: check that the part is closed and outside of all others, and say size=, how far they are apart, not so for '"), name, '\''));
+                        };
+                        (f.film, f.threads) = (film, if sc.render.threads > 0 { sc.render.threads } else { 8 });
+                        w.pools.put(f);
+                    }
+                    if pass == 0 && sc.shown(name) && !way.is_some_and(fall::flows) && it.floods() && is_watertight(m) {
+                        solid.append(m);
+                    }
                     if sc.shown(name) && if pass > 0 { it.pushes(name) } else { way.is_none_or(|w| fall::falls(w)) } {
                         // The last line that names it counts.
                         let mut links = 0;
@@ -2982,23 +2993,6 @@ impl Interp {
                 }
                 if pass == 0 {
                     w.still();
-                }
-            }
-            if it.floods() {
-                let mut solid = Vec::new();
-                for (name, m) in &sc.parts {
-                    if sc.shown(name) && !it.way(name).is_some_and(|w| fall::flows(w)) {
-                        let (lo, hi) = m.bbox();
-                        solid.put(RayGrid::new(m, lo, hi));
-                    }
-                }
-                for (name, m) in &sc.parts {
-                    let Some(way) = it.way(name).filter(|w| sc.shown(name) && fall::flows(w)) else { continue };
-                    let Some(mut f) = Fluid::new(name, m, way, unit_mm(&sc.units) * 0.001, &solid) else {
-                        return Err(words!(m!("fluid: no room for drops, or too many: check that the part is closed and outside of all others, and say size=, how far they are apart, not so for '"), name, '\''));
-                    };
-                    (f.film, f.threads) = (film, if sc.render.threads > 0 { sc.render.threads } else { 8 });
-                    w.pools.put(f);
                 }
             }
             let mut lost = None;
@@ -3030,7 +3024,7 @@ impl Interp {
             w.report(&mut joints, &mut self.scene.log);
             w.sheets = joints;
             for f in &w.pools {
-                self.scene.log.put(f.told(&w, &Mesh::new()));
+                self.scene.log.put(f.told(&w));
             }
             renew(&mut self.world, Some(w));
         }
@@ -3039,8 +3033,13 @@ impl Interp {
         for p in &w.pools {
             if let Some(i) = sc.place(&p.name) {
                 let t = if film { f / fps } else { end };
-                let m = p.skin(&sc.parts.at(i).1, w, t);
-                replace_by(&mut sc.parts.at_mut(i).1, shared(m));
+                let mut m = p.skin(w, t);
+                let old = &mut sc.parts.at_mut(i).1;
+                m.look_of(old);
+                if m.smooth == rl(0.0) {
+                    m.smooth = rl(60.0);
+                }
+                replace_by(old, shared(m));
             }
         }
         let (mut ps, mut whole) = (Vec::new(), true);

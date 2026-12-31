@@ -109,7 +109,7 @@ fn closest(p: &Lane, w: &Four) -> Lane {
 
 /// The place of the point of triangle `w` nearest to `p`, and whether that is over the inside.
 #[inline(never)]
-fn onto(p: &Lane, w: &Four, to: &mut Lane) -> bool {
+pub fn onto(p: &Lane, w: &Four, to: &mut Lane) -> bool {
     *to = closest(p, w);
     let inside = free(*to);
     crate::fall::turn(w, to);

@@ -1015,16 +1015,16 @@ impl Tumble {
         }
         self.keep();
         let mut pools = std::mem::take(&mut self.pools);
-        for p in &mut pools {
-            p.start(self);
-        }
-        // The step that `t` is in must have an end.
-        while !self.rest && self.time() < t + f64::from(bare(self.h)) && self.path.len().plus(self.work) < MOST {
-            self.step(joints);
+        loop {
             for p in &mut pools {
                 p.step(self);
                 self.rest = self.rest && p.calm;
             }
+            // The step that `t` is in must have an end.
+            if self.rest || !(self.time() < t + f64::from(bare(self.h))) || self.path.len().plus(self.work) >= MOST {
+                break;
+            }
+            self.step(joints);
         }
         self.pools = pools;
     }
