@@ -2957,7 +2957,7 @@ pub fn remesh(m: &Mesh, size: Real, warn: &mut Vec<String>) -> Result<BoxMesh, F
     }
     if !separate_cells(step, &mut votes, &dist) {
         free!(votes, dist, tris);
-        return Err(m!("remesh: ambiguous cells, try a smaller voxel_size").fail());
+        return Err(m!("remesh: try a smaller voxel_size").fail());
     }
     let mut thin = closed && !sampled(&tris, &step, &votes);
     let mut out = surface_net(dims, step, &votes, &dist, rl(0.2));
@@ -2965,7 +2965,7 @@ pub fn remesh(m: &Mesh, size: Real, warn: &mut Vec<String>) -> Result<BoxMesh, F
     if out.faces.is_empty() || !is_watertight(&out) {
         free!(votes, tris);
         let_go(out);
-        return Err(m!("remesh: no closed surface at this voxel size, try a smaller voxel_size").fail());
+        return Err(m!("remesh: no closed surface, try a smaller voxel_size").fail());
     }
     for p in out.verts.iter_mut() { *p = p.sub(shift); }
     // Averaging crossings rounds off corners. Move vertices along local normals

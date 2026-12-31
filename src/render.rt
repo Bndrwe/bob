@@ -5873,6 +5873,8 @@ type Half<'a> = Mutex<(&'a mut [Bin], usize, (Bin, Bin), Vec<Node>)>;
 enum Share<'a, 'b> {
     Rows(&'a Work<'a>, usize, usize, &'a Mutex<Rows>),
     Split(&'a [Half<'b>; 2], usize, usize, usize),
+    /// Drops of a fluid: see `Fluid::pass`.
+    Flow(&'a crate::fluid::Fluid, &'a crate::fall::Tumble, usize, crate::fall::Small, &'a [crate::fluid::Job<'b>]),
 }
 
 #[inline(never)]
@@ -5897,9 +5899,18 @@ fn among_all(threads: usize, all: &Share) {
                 let (from, at) = (job.1, job.2);
                 job.3 = split(&mut *job.0, from, deep, at, most, fork);
             }
+            Share::Flow(f, w, pass, h, jobs) => {
+                let Some(job) = jobs.get(i) else { return false };
+                f.work(w, pass, h, &mut job.lock());
+            }
         }
         true
     });
+}
+
+/// Lets the threads do part `pass` of a step of `h` for all drops of `f`.
+pub fn flow(threads: usize, f: &crate::fluid::Fluid, w: &crate::fall::Tumble, pass: usize, h: crate::fall::Small, jobs: &[crate::fluid::Job]) {
+    among_all(threads, &Share::Flow(f, w, pass, h, jobs));
 }
 
 /// Runs f on some threads, and waits for all: each takes the next number until f has nothing to do for it. The stacks have

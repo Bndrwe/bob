@@ -37,8 +37,8 @@ class Layers(unittest.TestCase):
     def test_layer_is_no_leak(self):
         r = bob("a = plane(1,1,t=0)\nb = sheet(rows=[[(0,0,0),(1,0,0)],[(0,1,0),(1,1,0)]],t=0)\nc = mesh([(0,0,0),(1,0,0),(0,1,0)],[(0,1,2)])")
         lines = r.stdout.splitlines()
-        self.assertIn("- a: F=1 WT=layer area=1 bbox", lines[1])
-        self.assertIn("WT=layer", lines[2])
+        self.assertEqual(lines[:2], ["OK 3 parts F=3 WT=NO", "a +-.5 +-.5 0:0 layer area=1"])
+        self.assertIn(" layer ", lines[2])
         self.assertIn("WT=NO", lines[3])
         self.assertIn("B=3", lines[3])
 
@@ -47,7 +47,7 @@ class Layers(unittest.TestCase):
         out = bob("a = join(plane(1,1,t=0), %s)\nb = join(%s, plane(1,1,t=0))\nc = join(plane(1,1,t=0), box(1,1,1) | move(3,0,0))" % (leak, leak)).stdout.splitlines()
         self.assertIn("WT=NO", out[1])
         self.assertIn("WT=NO", out[2])
-        self.assertIn("WT=layer", out[3])
+        self.assertIn(" layer ", out[3])
 
     def test_json(self):
         p = parts("a = plane(1,1,t=0)\nb = box(1,1,1)")
@@ -161,7 +161,7 @@ class Trees(unittest.TestCase):
         self.assertIn("can't read the picture leaf:[1]", r.stdout + r.stderr)
 
     def test_seed(self):
-        one, two, three = (bob('a = tree("maple", seed=%d)' % s).stdout.split("ms]")[1] for s in (1, 1, 2))
+        one, two, three = (bob('a = tree("maple", seed=%d)' % s).stdout for s in (1, 1, 2))
         self.assertEqual(one, two)
         self.assertNotEqual(one, three)
 

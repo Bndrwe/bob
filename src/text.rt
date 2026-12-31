@@ -272,7 +272,7 @@ fn put_io_error(e: &std::io::Error, out: &mut String) {
 fn message_text(k: std::io::ErrorKind) -> Packed {
     match k {
         std::io::ErrorKind::InvalidData => m!("stream did not contain valid UTF-8"),
-        std::io::ErrorKind::InvalidInput => m!("file name contained an unexpected NUL byte"),
+        std::io::ErrorKind::InvalidInput => m!("a NUL in the file name"),
         std::io::ErrorKind::WriteZero => m!("failed to write whole buffer"),
         _ => m!("input or output failed"),
     }

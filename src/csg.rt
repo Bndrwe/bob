@@ -595,7 +595,7 @@ type Cells = ((usize, usize, usize), (usize, usize, usize));
 /// The items of each of `nn` cells of a grid `n` by `m` cells wide, as one list: those of cell c are
 /// idx[start[c]..start[c + 1]], in order. `r` holds the cells each item covers.
 #[inline(never)]
-fn buckets((n, m): (usize, usize), nn: usize, r: &Vec<Cells>) -> (Vec<usize>, Vec<u32>) {
+pub fn buckets((n, m): (usize, usize), nn: usize, r: &Vec<Cells>) -> (Vec<usize>, Vec<u32>) {
     let mut start: Vec<usize> = filled(nn.plus(1), 0);
     let mut idx: Vec<u32> = Vec::new();
     // Two passes: count each cell's items, then place them from the cell's end down, the last first. That
@@ -3727,6 +3727,21 @@ fn local_polys(a: &Mesh, b: &Mesh, op: Op, ray_a: &RayGrid, scale: Real, relativ
 }
 
 impl Grid {
+    /// Puts in `out` the boxes of the cells that meet lo..hi, some twice.
+    #[inline(never)]
+    pub fn rows(&self, lo: V3, hi: V3, out: &mut Vec<u32>) {
+        let ((x0, y0, z0), (x1, y1, z1)) = (self.coord(lo), self.coord(hi));
+        for z in z0..z1.wrapping_add(1) {
+            for y in y0..y1.wrapping_add(1) {
+                // The cells of a row follow one another in the list.
+                let c = z.wrapping_mul(self.n.1).wrapping_add(y).wrapping_mul(self.n.0);
+                for i in self.idx.span(*self.start.at(c.wrapping_add(x0)), *self.start.at(c.wrapping_add(x1).wrapping_add(1))) {
+                    out.put(*i);
+                }
+            }
+        }
+    }
+
     /// Puts in `out`, in order, the boxes that meet lo..hi grown by `pad`.
     #[inline(never)]
     pub fn query(&mut self, lo: V3, hi: V3, pad: Real, out: &mut Vec<u32>) {
