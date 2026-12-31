@@ -900,12 +900,12 @@ impl<'a> Stage<'a> {
             Job::Band(lists, front, pass) => self.band(lists, front, pass, i / 2),
             Job::Paint(of, under) => one(self.paint(i, of, under)),
             Job::Net(of) => one(self.knots(of, i)),
-            Job::Side(sides) => self.sheet(sides.at(i / 2), (0, SIDE), 1, &self.solid, SOLID | 8, Vec::new(), &[]),
+            Job::Side(sides) => self.sheet(sides.far(i / 2), (0, SIDE), 1, &self.solid, SOLID | 8, Vec::new(), &[]),
             Job::Maps => {
-                let v = self.views.at(i / 3);
+                let v = self.views.far(i / 3);
                 let mut m = self.sheet(v, (0, v.h), 1, &self.solid, SOLID, Vec::new(), &[]);
-                *m.at_mut(1) = small(m.at(0), v.w);
-                let c = small(m.at(1), v.w / 4);
+                *m.far_mut(1) = small(m.far(0), v.w);
+                let c = small(m.far(1), v.w / 4);
                 m.put(c);
                 m
             }

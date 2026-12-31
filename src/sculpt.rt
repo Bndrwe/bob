@@ -239,7 +239,6 @@ impl Clay {
     fn pick(&mut self, w: &Vec<Real>) {
         self.some.clear();
         for t in &self.m.1 {
-            calm();
             if at::At::at(w, t[0] as usize).max(*at::At::at(w, t[1] as usize)).max(*at::At::at(w, t[2] as usize)) > rl(0.0) { self.some.put(*t); }
         }
         while self.sum.len() < w.len() { self.sum.put(rl(0.0)); }
@@ -500,7 +499,6 @@ impl Clay {
         for t in &self.m.1 {
             let mut same = true;
             for v in t {
-                calm();
                 same = same && self.old.get(*v as usize) == Some(&self.p(*v));
             }
             old.put(same);

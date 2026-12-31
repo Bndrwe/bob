@@ -1347,6 +1347,7 @@ impl Data {
             }
             last.truncate(14);
         }
+        free!(last);
         first
     }
 }

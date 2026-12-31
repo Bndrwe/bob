@@ -283,6 +283,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Fail> {
         joined.put(taken(out.at_mut(k)));
         k = next;
     }
+    free!(out);
     Ok(joined)
 }
 
@@ -1761,6 +1762,7 @@ fn gather(v: &mut Value, r: &mut BoxMesh, uv: &mut Vec<V3>) {
                 r.mix(&m);
                 r.take(&mut m);
             }
+            let_go(m);
         }
         Value::List(mut xs) => {
             for x in xs.iter_mut() {
@@ -2726,7 +2728,6 @@ impl Interp {
         (self.timed, self.inst) = (true, true);
         let v = a.get(0, w!("parts")).unwrap_or(&Value::None);
         for x in if let Value::List(xs) = v { xs.as_slice() } else { std::slice::from_ref(v) } {
-            calm();
             self.line(&self.name_of(x), way);
         }
     }
@@ -6897,7 +6898,7 @@ fn rev_profile(prof: &Vec<(Real, Real)>, strict: bool, warn: &mut Vec<String>, l
     if n < 2 {
         return Ok(p);
     }
-    let (f, e) = ((*p.at(0)), (*p.at(n - 1)));
+    let (f, e) = ((*p.far(0)), (*p.far(n - 1)));
     let mut l = copied(&p);
     if n > 3 && (f.0 - e.0).abs() + (f.1 - e.1).abs() < rl(1e-7) {
         l.pop();
@@ -6905,8 +6906,8 @@ fn rev_profile(prof: &Vec<(Real, Real)>, strict: bool, warn: &mut Vec<String>, l
         p.put(f);
     } else {
         // Points on flat ends that a solid part has no need of, and nothing nearer to the axis.
-        if n > 3 && f.0 > rl(1e-7) && (f.0 - e.0).abs() < rl(1e-7) && (f.1 - p.at(1).1).abs() < rl(1e-7)
-            && (e.1 - p.at(n - 2).1).abs() < rl(1e-7) && (1..n - 1).all(|i| p.at(i).0 > f.0) {
+        if n > 3 && f.0 > rl(1e-7) && (f.0 - e.0).abs() < rl(1e-7) && (f.1 - p.far(1).1).abs() < rl(1e-7)
+            && (e.1 - p.far(n - 2).1).abs() < rl(1e-7) && (1..n - 1).all(|i| p.far(i).0 > f.0) {
             once(warn, cat!(Line(line), w!(": "), m!("revolve filled the profile to the axis; for a ring, end on the first point")));
         }
         if e.0 > rl(1e-7) {

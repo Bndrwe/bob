@@ -579,7 +579,9 @@ impl Mesh {
         let o = self.verts.first().map_or(V3::zero(), |p| *p);
         let mut v = rl(0.0);
         for f in &self.faces {
+            crate::math::calm();
             for i in 2..f.len() {
+                crate::math::calm();
                 let [a, b, c] = [*f.at(0), *f.at(i.minus(1)), *f.at(i)].map(|j| *self.verts.at(j as usize));
                 v += a.sub(o).dot(b.sub(a).cross(c.sub(a)));
             }
@@ -1485,7 +1487,7 @@ pub fn clip_ears(ps: &Vec<V3>, n: V3, least: Real, tol: Real, out: &mut Vec<[u32
             // Without an angle under 1e-6, rounding cannot put a point more than `pad`
             // outside the triangle's box inside the triangle: only points in the box matter.
             let wide = area > 1e-6 * n.len() * fmax(a.sub(b).len2(), fmax(b.sub(c).len2(), c.sub(a).len2()));
-            let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+            let (lo, hi) = crate::csg::tri_box(a, b, c);
             let (lo, hi) = (lo.sub(V3::splat(pad)), hi.add(V3::splat(pad)));
             let holds = |i: usize| {
                 let p = *ps.at(i);

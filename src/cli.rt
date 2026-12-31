@@ -1853,6 +1853,7 @@ fn eval_loaded(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usi
         fetch(&wanted, &mut it.assets, it.held.threads, true)?;
         rounds = rounds.plus(1);
         res = eval_at(it, src, o, f, n, fps);
+        let_go(wanted);
     }
     res
 }

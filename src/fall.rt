@@ -726,7 +726,6 @@ impl Body {
     fn has(&self, f: &mut Four) {
         f[3] -= self.from;
         for c in rows(f) {
-            calm();
             turn(&self.out, c);
         }
         f[3] += self.out[3];

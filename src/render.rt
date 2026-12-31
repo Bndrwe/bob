@@ -5887,7 +5887,7 @@ fn among_all(threads: usize, all: &Share) {
                 let rows = work.rows(y);
                 let mut out = out.lock();
                 for r in rows {
-                    *out.at_mut(y) = r;
+                    *out.far_mut(y) = r;
                     y = y.up();
                 }
             }
