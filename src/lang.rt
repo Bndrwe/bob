@@ -2892,8 +2892,8 @@ impl Interp {
 
     /// Whether the part `name` is there and pushes.
     #[inline(never)]
-    fn pushes(&self, name: &str) -> bool {
-        self.scene.shown(name) && self.way(name).is_some_and(|w| fall::holds(w) || self.floods() && fall::falls(w) && !self.joints.iter().any(|j| (j.links > 0 || j.pin.is_some()) && self.drops.get(j.who[0]).is_some_and(|x| is(x, name))))
+    fn pushes(&self, name: &str, joints: &Vec<Box<fall::Joint>>) -> bool {
+        self.scene.shown(name) && self.way(name).is_some_and(|w| fall::holds(w) || self.floods() && fall::falls(w) && !joints.iter().any(|j| (j.links > 0 || j.pin.is_some()) && self.drops.get(j.who[0]).is_some_and(|x| is(x, name))))
     }
 
     /// Runs the script for each of `n` frames, or for one: puts in `poses` where the parts that push are in each. Gives what came of the
@@ -2912,7 +2912,7 @@ impl Interp {
             let one = first.as_deref().unwrap_or(&it);
             for (name, m) in &one.scene.parts {
                 calm();
-                if r.is_ok() && one.pushes(name) && !fall::pose(m, it.scene.part(name), poses) {
+                if r.is_ok() && one.pushes(name, &one.joints) && !fall::pose(m, it.scene.part(name), poses) {
                     r = Err(words!(m!("push: what pushes must keep its shape and size, but not so '"), name, '\''));
                 }
             }
@@ -2973,7 +2973,7 @@ impl Interp {
                     if pass == 0 && sc.shown(name) && !way.is_some_and(fall::flows) && it.floods() && is_watertight(m) {
                         solid.append(m);
                     }
-                    if sc.shown(name) && if pass > 0 { it.pushes(name) } else { way.is_none_or(|w| fall::falls(w)) } {
+                    if sc.shown(name) && if pass > 0 { it.pushes(name, &joints) } else { way.is_none_or(|w| fall::falls(w)) } {
                         // The last line that names it counts.
                         let mut links = 0;
                         for j in joints.iter_mut() {

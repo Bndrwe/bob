@@ -107,6 +107,25 @@ class Fluids(unittest.TestCase):
         _, told = said("render(frames=10, fps=2)\nfloor = box(0.1,0.1,0.02,z0=-0.02)\nwater = box(0.05,0.05,0.05,z0=0.1)\nfluid(water, speed=(8,0,3), size=0.01)")
         self.assertEqual(told["water"][4], 100)
 
+    def test_a_puddle_keeps_together(self):
+        parts, told = said("water = box(0.1,0.1,0.06,z0=0.005)\nfluid(water, size=0.006)")
+        n, size, volume, ground, gone, rest, _ = told["water"]
+        w = parts["water"]
+        self.assertTrue(rest and w["watertight"], told)
+        self.assertEqual(gone, 0)
+        self.assertGreater(volume, 70)
+        # One piece without a hole.
+        self.assertEqual((w.get("components", 1), w.get("genus", 0)), (1, 0))
+
+    def test_cloth_and_soft_parts_pass_through(self):
+        for part in ("plane(0.1,0.1,t=0,z0=0.15) | cloth(every=0.02)", "box(0.05,0.05,0.05,z0=0.13) | soft(every=0.02)"):
+            it = TANK + f"it = {part}\n"
+            wet, told = said(it + "water = box(0.19,0.19,0.06,z0=0.025)\nfluid(water, size=0.014)")
+            self.assertEqual(wet["it"], said(it)[0]["it"])
+            # It lies at the bottom.
+            self.assertLess(wet["it"]["bbox_min"][2], 0.03)
+            self.assertEqual(told["water"][3:5], (0, 0))
+
     def test_errors(self):
         for script in ("rock = box(1,1,1)\nwater = box(0.2,0.2,0.2,z0=0.2)\nfluid(water)", "water = box(1,1,1,z0=0)\nfluid(water, size=0.002)"):
             r = bob(script)
