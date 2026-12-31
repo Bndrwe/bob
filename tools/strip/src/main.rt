@@ -380,8 +380,16 @@ fn cut(b: &[u8], size: usize, packed: &Option<pack::Code>) -> Option<(Vec<u8>, u
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 || args.len() > 4 {
-        eprintln!("usage: strip IN OUT [OFTEN]");
+        eprintln!("usage: strip IN OUT [OFTEN], or strip --uses IN OUT for the test");
         std::process::exit(2);
+    }
+    if args[1] == "--uses" && args.len() == 4 {
+        let told = std::fs::read_to_string(&args[2]).and_then(|x| std::fs::write(&args[3], near::tell(&x)));
+        if let Err(e) = told {
+            eprintln!("strip: {}: {}", args[2], e);
+            std::process::exit(1);
+        }
+        return;
     }
     let data = match std::fs::read(&args[1]) {
         Ok(d) => d,

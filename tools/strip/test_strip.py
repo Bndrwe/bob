@@ -16,6 +16,7 @@ import unittest
 BIN = Path(__file__).resolve().parents[2] / "bazel-bin"
 BOB = Path(os.environ.get("BOB", BIN / "bob")).resolve()
 WHOLE = Path(os.environ.get("BOB_WITH_SYMBOLS", BIN / "bob_with_symbols"))
+TOOL = Path(os.environ.get("STRIP", BIN / "tools/strip/strip")).resolve()
 LOAD, DYNAMIC, PAGE = 1, 2, 4096
 RELA, RELASZ, RELAENT = 7, 8, 9
 
@@ -120,46 +121,76 @@ def named(text):
     return out
 
 
+# The instructions of which it is known here what they do with the ordinary registers, by how that is: from what
+# processor makers say of them, not from src/near.rt.
+KINDS = [(kind, re.compile(names)) for kind, names in (
+    ("none", r"ret|ud2|int3|vzeroupper|nop[wl]?|pause"),
+    ("push", r"push"),
+    ("pop", r"pop"),
+    # They read all but the last operand and write that one.
+    ("fill", r"mov(abs|z[bw][lq]|s[bw][lq]|slq|[bwlq])?|lea|rorx|andn|shlx|shrx|sarx|vmov[qd]|vcvttsd2si|vmovmskp[sd]|vpmovmskb|bls[ri]"),
+    # They write none.
+    ("read", r"(cmp|test|bt)[bwlq]?|vucomis[sd]"),
+    # They read all and write the last one.
+    ("change", r"(add|or|adc|sbb|and|sub|xor|not|neg|inc|dec|shl|shr|sar|rol|ror|rcl|rcr|bts)[bwlq]?|cmov\w+|popcnt|tzcnt|lzcnt|bswap|set\w+|cltq"),
+    ("both", r"xchg|xadd"),
+    ("exchange", r"cmpxchg"),
+    ("times", r"imul[bwlq]?"),
+    ("divide", r"(mul|div|idiv)[bwlq]?"),
+    ("half", r"cltd|cqto"),
+    ("mulx", r"mulx"),
+    # They name only vector registers, but for the address.
+    ("vector", r"vmov(up|ap|s)[sd]|vcvt(tsd2si|si2sd[lq]?|ss2sd|sd2ss)|v(sqrt|add|sub|mul|div|min|max)[sp][sd]|v(and|andn|or|xor)ps|vfmadd231sd|vround[sp]d"
+               r"|vp(unpck[lh]q?dq|unpckldq|unpckhdq|shufd|shufb|srlw|srld|slld|srlq|sllq|cmpeq[bdq]|cmpgt[dq]|add[bdq]|sadbw|maxud|mulld|broadcast[bdq]|ermq|alignr|blendvb)"
+               r"|vcmp\w+p[sd]|vinserti128|vextracti128"),
+)]
+
+
 def registers(text):
-    """Which registers an instruction may read, may write and always writes in full, but for where it leads."""
+    """Which registers an instruction may read, may write and always writes in full, but for where it leads.
+    None if it is not known."""
     words = [x for x in text.split("#")[0].split() if x not in ("bnd", "notrack", "lock", "data16", "cs")]
+    if not words or words[0] == "rex":
+        words = words[1:]
+    if not words:
+        return None
     op, rest = words[0], "".join(words[1:])
-    if op in ("ret", "ud2", "int3", "vzeroupper", "nop", "nopw", "nopl") or op[0] == "j" and "*" not in rest or op == "call" and "*" not in rest:
-        return 0, 0, 0
-    if op in ("call", "jmp"):
-        return named(rest), 0, 0
-    if op in ("cltd", "cqto"):
+    if op == "jmp" or op == "call" or op[0] == "j" and op not in ("jrcxz", "jecxz"):
+        return (named(rest) if "*" in rest else 0), 0, 0
+    kind = next((kind for kind, names in KINDS if names.fullmatch(op)), None)
+    if kind in ("none", None):
+        return None if kind is None else (0, 0, 0)
+    if kind == "half":
         return 1, 4, 4
     if op == "cltq":
         return 1, 1, 0
-    if op.startswith(("push",)):
-        return named(rest) | 16, 16, 0
-    if op.startswith("pop") and not op.startswith("popcnt"):
-        return (named(rest) if "(" in rest else 0) | 16, (0 if "(" in rest else named(rest)) | 16, 0 if "(" in rest else named(rest)
-    parts = [x for x in re.split(r",(?![^(]*\))", rest) if x]
-    if not parts or op in ("rep", "repz", "repnz", "syscall", "cpuid", "rdtsc", "xgetbv", "loop") or op.startswith(("stos", "movsb", "cmpxchg8", "cmpxchg16")):
-        return ANY, ANY, 0
+    # An operand that is a register, and one that is in memory.
+    parts = re.findall(r"(?:[^,(]|\([^)]*\))+", rest)
     last = parts[-1]
-    reads, target = named(",".join(parts[:-1])), 0 if "(" in last else named(last)
-    if "(" in last:
-        reads |= named(last)
-    if op.startswith(("cmpxchg", "xchg", "xadd")):
-        both = named(rest) | (1 if op.startswith("cmpx") else 0)
-        return both, both, 0
-    if op.startswith(("cmp", "test", "bt")) and op[2:3] not in ("s", "r", "c") or "comis" in op or "ptest" in op:
-        return named(rest), 0, 0
-    if len(parts) == 1 and re.match(r"(mul|imul|div|idiv)[bwlq]?$", op):
-        return named(rest) | 5, 5, 0
-    wide = bool(re.fullmatch(r"%(r[a-z0-9]+|e[a-z][a-z])", last)) and not re.fullmatch(r"%r\d+[wb]", last)
-    pure = (op.startswith(("mov", "lea", "vmov", "vcvt", "cvt", "vpextr", "vpmovmskb", "pmovmskb", "rorx", "andn", "bzhi", "shlx", "shrx", "sarx", "mulx", "pext", "pdep"))
-            or op.startswith("imul") and len(parts) == 3)
-    if pure and wide and op[:4] != "mulx":
-        return reads, target, target
-    if op.startswith("mulx"):
-        return named(parts[0]) | 4, named("".join(parts[1:])), named("".join(parts[1:]))
-    if op.startswith("xor") and len(parts) == 2 and parts[0] == parts[1] and wide:
-        return 0, target, target
-    return reads | target, target, 0
+    all_read, target = named(rest), 0 if "(" in last else named(last)
+    if kind == "push":
+        return all_read | 16, 16, 0
+    if kind == "pop":
+        return all_read & ~target | 16, target | 16, target
+    if kind == "read" or kind == "vector" and op != "vcvttsd2si":
+        return all_read, 0, 0
+    if kind == "exchange":
+        return all_read | 1, target | 1, 0
+    if kind == "both":
+        return all_read, sum({named(x) for x in parts if "(" not in x}), 0
+    if kind == "divide" or kind == "times" and len(parts) == 1:
+        return all_read | 5, 5, 0
+    if kind == "mulx":
+        both = named(parts[1]) | named(parts[2])
+        return named(parts[0]) | 4, both, both
+    # A write of 8 or 16 bits leaves the rest as it was.
+    whole = target if re.fullmatch(r"%(r[a-z][a-z]|e[a-z][a-z]|r\d+d?)", last) else 0
+    others = named(",".join(parts[:-1])) | (named(last) if "(" in last else 0)
+    if kind == "fill" or kind == "times" and len(parts) == 3:
+        return others | target & ~whole, target, whole
+    if op == "xor" and len(parts) == 2 and parts[0] == parts[1]:
+        return 0, target, whole
+    return all_read, target, 0
 
 
 class Strip(unittest.TestCase):
@@ -267,6 +298,8 @@ class Strip(unittest.TestCase):
         self.assertFalse(missing)
         self.assertGreater(self.count, 100000)
         self.borrowed()
+        if TOOL.is_file():
+            self.known(self.extra)
         named = relocations(self.data)[1]
         self.assertEqual(sorted(self.named), [named[RELA], named[RELA] + named[RELASZ]])
 
@@ -310,7 +343,7 @@ class Strip(unittest.TestCase):
                     wrong.add((hex(a), text, "counts from what was written over"))
                 d |= 1 << NUMBER[x[1:]] + own
                 k = {**self.forget(k, 1 << NUMBER[x[1:]]), x: (base, by)}
-            reads, writes, whole = registers(text)
+            reads, writes, whole = registers(text) or (ANY, ANY, 0)
             if both(reads) & d:
                 wrong.add((hex(a), text, hex(both(reads) & d)))
             d, f, k = d & ~both(whole), f | whole, self.forget(k, writes)
@@ -548,7 +581,7 @@ class Strip(unittest.TestCase):
                 return False
             if op in ("ret", "ud2", "jmp"):
                 return True
-            known = self.forget(known, registers(text)[1])
+            known = self.forget(known, (registers(text) or (0, ANY))[1])
             if self.takes(text) and self.takes(text)[0] != self.takes(text)[1]:
                 known[self.takes(text)[0]] = self.takes(text)[1:]
             a, b = a + step[0], b + step[1]
@@ -725,7 +758,7 @@ class Strip(unittest.TestCase):
                     if op in ("ret", "ud2") or op == "jmp":
                         self.assertFalse(back and op == "ret", hex(a))
                         break
-                known = self.forget(known, ANY if op == "call" else registers(text)[1])
+                known = self.forget(known, ANY if op == "call" else (registers(text) or (0, ANY))[1])
                 if self.takes(text) and self.takes(text)[0] != self.takes(text)[1]:
                     known[self.takes(text)[0]] = self.takes(text)[1:]
                 a, b = a + n, b + m
@@ -735,6 +768,32 @@ class Strip(unittest.TestCase):
             if re.search(r"-0x[0-9a-f]+\(%rsp", steps[a][1]) and not steps[a][1].startswith("lea "):
                 self.assertNotIn(self.first(a), self.calls, hex(a))
         return missing
+
+    def known(self, places):
+        """For every form of an instruction that the program comes to: the tool knows all that it does with
+        the ordinary registers, or says that it does not know it. What is not known here, it must not either."""
+        forms = {self.old[a - self.start:a - self.start + self.steps[a][0]]: self.steps[a][1] for a in places}
+        with tempfile.TemporaryDirectory() as folder:
+            lines, told = Path(folder, "lines"), Path(folder, "told")
+            # And some that it cannot know: nonsense, and what the processor has but the program does not.
+            strange = "0f 38 f0 00", "62 f1 7c 48 10 00", "0f c7 08", "c4 e2 f1 f5 c0", "c5 f9 d0 c1", "0f a2", "f3 a4", "0f 05", "c6 f8 00", "fe d0"
+            lines.write_text("".join(x + "\n" for x in [*(x.hex(" ") for x in forms), *strange]))
+            subprocess.run([TOOL, "--uses", lines, told], check=True)
+            told = told.read_text().split("\n")[:-1]
+        self.assertEqual(len(told), len(forms) + len(strange))
+        self.assertEqual(set(told[len(forms):]), {"?"})
+        wrong, back = [], {}
+        for (bytes_, text), got in zip(forms.items(), told):
+            mine, name = registers(text), text.split()[0]
+            if got == "?":
+                back[name] = back.get(name, 0) + 1
+                continue
+            reads, writes, whole = (int(x, 16) for x in got.split())
+            # It may take it to read or write more, never less.
+            if mine is None or mine[0] & ~reads or mine[1] & ~writes or whole & ~mine[2] or whole & ~writes:
+                wrong.append((bytes_.hex(" "), text, got, mine and " ".join("%x" % x for x in mine)))
+        self.assertFalse(wrong[:20], len(wrong))
+        print("known: %d forms, not known: %s" % (len(forms) - sum(back.values()), back), file=sys.stderr)
 
     def test_the_data_are_as_they_were(self):
         """The writable data are in the file, as the linker put them there."""

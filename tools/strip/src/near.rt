@@ -27,6 +27,7 @@ struct Use {
     fills: Set,
 }
 
+/// What is said of an instruction that is not in the lists of `uses`: then nothing near it changes.
 const ANY: Use = Use { reads: ALL, writes: ALL, fills: 0 };
 
 /// What the functions read, by their numbers: before they return, and with what is behind that. And
@@ -64,7 +65,6 @@ fn uses(a: &Atom) -> Use {
             0x58..=0x5f => Use { reads: 16, writes: one(low) | 16, fills: one(low) },
             0x1c8..=0x1cf => Use { reads: one(low), writes: one(low), fills: 0 },
             0x90 if s.wide & 1 == 0 => out,
-            0x0b..=0x0b => ANY,
             // Traps, vzeroupper, jumps, calls and returns: what these lead to is looked at elsewhere.
             0x10b | 0x1177 | 0xcc | 0x70..=0x7f | 0x180..=0x18f | 0xe8 | 0xe9 | 0xeb | 0xc3 => out,
             _ => ANY,
@@ -125,13 +125,21 @@ fn uses(a: &Atom) -> Use {
             r = small(reg) | of_small;
             rw = r;
         }
-        0x80 | 0xc0 | 0xd0 | 0xfe | 0xc6 | 0x190..=0x19f => {
+        0x80 | 0xc0 | 0xd0 | 0x190..=0x19f => {
             r = of_small;
             rw = of_small;
         }
         0x81 | 0x83 | 0xc1 | 0xd1 | 0x1ba => {
             r = of;
             rw = of;
+        }
+        0xfe if more < 2 => {
+            r = of_small;
+            rw = of_small;
+        }
+        0xc6 if more == 0 => {
+            r = of_small;
+            rw = of_small;
         }
         0xc7 if more == 0 => f = of,
         0xd2 | 0xd3 => {
@@ -170,14 +178,20 @@ fn uses(a: &Atom) -> Use {
             r = small(reg) | of_small | 1;
             rw = of_small | 1;
         }
-        // Vector instructions that name ordinary registers too, then those that do not.
-        0x12a | 0x12c | 0x12d | 0x150 | 0x16e | 0x17e | 0x1c4 | 0x1c5 | 0x1d7 | 0x112a | 0x112c | 0x112d | 0x1150 | 0x116e | 0x117e | 0x11c4 | 0x11c5 | 0x11d7 | 0x2f0..=0x2ff | 0x12f0..=0x12f7 | 0x314..=0x322 | 0x1314..=0x1322 | 0x13f0 => {
+        // Those with names of both kinds of registers, and some of the newer ones: movd, movq, cvtsi2sd,
+        // cvttsd2si, movmskps, pmovmskb, andn, blsr, mulx, shlx, rorx.
+        0x16e | 0x17e | 0x112a | 0x112c | 0x1150 | 0x116e | 0x117e | 0x11d7 | 0x12f2 | 0x12f3 | 0x12f6 | 0x12f7 | 0x13f0 => {
             r = one(reg) | of | one(s.third);
             rw = r;
             // mulx reads rdx, which it does not name.
             r |= if s.op == 0x12f6 { 4 } else { 0 };
         }
-        0x110..=0x117 | 0x128..=0x12f | 0x151..=0x17f | 0x1c2 | 0x1c6 | 0x1d0..=0x1fe | 0x200..=0x2df | 0x300..=0x313 | 0x323..=0x3df | 0x1100..=0x13ff => (),
+        // Those that name only vector registers, but for the address: moves, comparisons, square roots, `and`,
+        // `or`, sums, products and what else there is in the program.
+        0x1110 | 0x1111 | 0x1128 | 0x112e | 0x1151 | 0x1154..=0x115a | 0x115c..=0x115f => (),
+        0x1162 | 0x1166 | 0x116a | 0x116c | 0x116d | 0x1170..=0x1174 | 0x1176 | 0x11c2 | 0x11d4 | 0x11f6 | 0x11fc | 0x11fe => (),
+        0x1200 | 0x1229 | 0x1237 | 0x123f | 0x1240 | 0x1258 | 0x1259 | 0x1278 | 0x12b9 => (),
+        0x1300 | 0x1309 | 0x130b | 0x130f | 0x1338 | 0x1339 | 0x134c => (),
         _ => return ANY,
     }
     out.reads |= r | fr;
@@ -186,6 +200,20 @@ fn uses(a: &Atom) -> Use {
         out.reads |= f;
     } else {
         out.fills = f;
+    }
+    out
+}
+
+/// For each line of `lines`, the bytes of an instruction, what `uses` says of it: the registers that it
+/// reads, may write and fills, or that it is not known. `test_strip.py` compares that.
+pub fn tell(lines: &str) -> String {
+    let mut out = String::new();
+    for line in lines.lines() {
+        let bytes: Vec<u8> = line.split(' ').filter_map(|x| u8::from_str_radix(x, 16).ok()).collect();
+        match atom(&bytes).filter(|a| a.step().is_some_and(|s| s.n == a.n)).map(|a| uses(&a)) {
+            Some(x) if x.reads != ALL || x.writes != ALL => out.push_str(&format!("{:x} {:x} {:x}\n", x.reads, x.writes, x.fills)),
+            _ => out.push_str("?\n"),
+        }
     }
     out
 }
