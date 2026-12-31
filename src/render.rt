@@ -4383,9 +4383,9 @@ fn dark(c: V3, k: Real) -> f64x4 {
 /// much thinner than a pixel. Each comes from the number of its triangle and its own, and from its
 /// place on the part at rest, so it is the same in every frame.
 /// With `much`, about as many to a unit of area go to `out`, for a file. Else it only adds those of the triangles that `pass`
-/// has: 0 those before `still`, 1 the others.
+/// has: 1 those with a material that is `bent`, 0 the others.
 #[inline(never)]
-fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass: usize, still: usize) {
+fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass: usize, bent: &Vec<bool>) {
     let file = much > rl(0.0);
     let mut hair = std::mem::replace(&mut c.hair, Bvh::none());
     let Bvh { tris, attrs, .. } = &mut *hair;
@@ -4393,10 +4393,10 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass
     let air = c.air.wind != V3::zero();
     let mut count = 0u32;
     for i in order(c, FUR) {
-        if !file && usize::from(i >= still) != pass {
+        let at = c.bvh.attrs.at(i);
+        if !file && usize::from(*bent.at(at.mat as usize)) != pass {
             continue;
         }
-        let at = c.bvh.attrs.at(i);
         let mt = c.mats.at(at.mat as usize);
         if let Some(f) = mt.fur() {
             let [length, density, thick, lift, clump, curl, jitter, _] = f.num;
@@ -4678,16 +4678,18 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     // Light crosses a glass of water through six surfaces or more before it reaches a lamp.
     let bounces = if rs.deep && mats.iter().any(|m| m.transmission > rl(0.5)) { 12 } else { rs.bounces };
     let mut ctx = Ctx { bvh, mats: &mats, lights: &rlights, world: &world, ground, bounces, clamp: rs.clamp, opaque: &opaque, tex: &made.tex, emit_tri: Vec::new(), emit_cdf: Vec::new(), emit_near: Vec::new(), exp: rl(1.0), emit_total: rl(0.0), pix: cam.tan_half * 2.0 / h.f64_in(), env: &env, edges: &made.edges, imgs: &sc.images, clear: rs.transparent, film, part: false, hair: was, air: Air { unit, ..sc.air }, fall: Vec::new(), spots: Vec::new(), known: 0 };
-    // The strands of what stands still in a film stay too, if it is seen from the same place.
-    let (mut sight, mut grown) = (0, made.grown);
-    if film && sc.air.wind == V3::zero() {
-        sight = 1;
+    let mut seen = (0, [0; 3]);
+    if sc.furry() || !ctx.hair.tris.is_empty() {
+        // The strands of a film stay too, if they are seen from the same place and none of them moves. Those on what bind()
+        // or morph() bends do not count: they are a tree of their own in each frame, so that none depends on the others.
+        let (mut sight, mut grown, mut bent) = (1, made.grown, Vec::new());
         tally(&mut sight, cam.pos, &[cam.fwd, cam.right, cam.up, v3(ctx.pix, cam.tan_half, cam.ortho_h)]);
-        for k in made.like.iter().take(made.still[4]) {
-            sight = stir(sight, *k);
+        for (i, (k, part)) in made.like.iter().zip(&made.own).enumerate() {
+            let key = *made.keys.at(*part as usize) & !1;
+            bent.put(key == 0);
+            if key != 0 && mats.at(i).fur().is_some() { sight = stir(stir(stir(sight, *k), key), i as u64); }
         }
-    }
-    if sc.furry() {
+        if !film || sc.air.wind != V3::zero() { sight = 0; }
         let same = sight != 0 && made.sight == sight;
         if !same { grown = [0; 3]; }
         let [w, l, t] = grown;
@@ -4697,10 +4699,12 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
         h.tris.truncate(t);
         h.attrs.truncate(t);
         for pass in same as usize..if held.strands > rl(0.0) { 1 } else { 2 } {
-            grow(&mut ctx, &cam, if rs.fast { 0 } else { threads }, held.strands, hair, pass, made.still[2]);
+            grow(&mut ctx, &cam, if rs.fast { 0 } else { threads }, held.strands, hair, pass, &bent);
             let h = &ctx.hair;
             if pass == 0 { grown = [h.wides.len(), h.locks.len(), h.tris.len()]; }
         }
+        free!(bent);
+        seen = (sight, grown);
     }
     for k in order(&ctx, GLOW) {
         calm();
@@ -4761,7 +4765,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     }
     if film {
         made.hair = std::mem::replace(&mut ctx.hair, Bvh::none());
-        (made.sight, made.grown) = (sight, grown);
+        (made.sight, made.grown) = seen;
         sum.1 = Some(made);
     } else {
         let_go(made);
@@ -5106,7 +5110,7 @@ pub struct Made {
     /// The strands, and a number for where they are seen from, 0 if they are of this picture only.
     hair: Box<Bvh>,
     sight: u64,
-    /// How much of its nodes, eights and pieces is of the parts that stand still.
+    /// How much of its nodes, eights and pieces is of the parts that nothing bends.
     grown: [usize; 3],
 }
 

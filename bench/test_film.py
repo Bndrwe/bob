@@ -3,6 +3,8 @@
 Samples go some all over, then the others where there is noise. A fault there, such as places that get none, still
 gives a picture that looks fine."""
 import os
+import struct
+import zlib
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -75,6 +77,41 @@ class Film(unittest.TestCase):
             self.assertNotEqual(whole[4], whole[5])
             # The film that starts there has nothing from before.
             self.assertEqual(whole[5], later[0], more)
+
+    def film(self, script, name, *more):
+        r = subprocess.run([BOB, "eval", "-q", "--scene", "--render", self.dir / name, *more, "-"], input=script, text=True, capture_output=True, timeout=120, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [f.read_bytes() for f in sorted(self.dir.glob(name.replace(".", "_*.")))]
+
+    def test_strands_that_stay_beside_some_that_bend(self):
+        # The third picture of a film is the first of one that starts there.
+        script = """S = 0
+render(size=(120,80), spp=4, threads=2, studio=false, ground=false, exposure=-1, tonemap="filmic", frames=4, fps=24)
+camera(at=(4,-6,3), look=(0,0,0.4), fov=30)
+post = box(0.1,0.1,3) | mat("p") | move(-1,1,0)
+lawn = box(4,4,0.1) | mat("g", color=(0.2,0.5,0.1)) | fur(length=0.1, density=1)
+sk = skeleton([("a",(0,0,0),(0,0,0.5)),("b",(0,0,0.5),(0,0,1),"a")])
+beast = cyl(0.15,1,segs=16,z0=0) | mat("b", color=(0.6,0.3,0.1)) | bind(pose(sk,[("b",((t*24+S)*20,0,0))])) | fur(length=0.05, density=1)
+"""
+        a, b = self.film(script, "a.png"), self.film(script, "b.png", "--set", "S=2")
+        self.assertEqual(len(a), 4)
+        self.assertEqual(a[2], b[0])
+        self.assertNotEqual(a[1], a[2])
+
+    def test_what_is_kept_has_its_own_picture(self):
+        # The picture of `a` changes, so that of `b` gets another number. With `t` in it, nothing is kept.
+        for n, c in (("r", (255, 0, 0)), ("g", (0, 255, 0)), ("b", (0, 0, 255))):
+            def chunk(k, d):
+                return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+            (self.dir / (n + ".png")).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0" + bytes(c))) + chunk(b"IEND", b""))
+        script = """render(size=(96,64), spp=2, threads=2, frames=4, fps=24)
+camera(at=(0,-6,3), look=(0,0,0.4), fov=40)
+a = box(1) | mat("a", texture="r.png") | move(-1.2,0,0)
+c = box(1) | mat("c", texture="g.png" if t > 0.05 else "r.png") | move(0,2,0)
+b = box(1) | mat("b", texture="b.png") | move(1.2 + 0*T,0,0)
+d = tree("box", 2, leaves=200) | move(0 + 0*T,0,0)
+"""
+        self.assertEqual(self.film(script.replace("T", "1"), "a.png"), self.film(script.replace("T", "t"), "b.png"))
 
     def test_a_film_can_be_drawn_and_traced_in_turns(self):
         for scene in ("a = box(1)\nb = sphere(0.4) | move(t*30,-1,1)\n", "a = box(1) if t > 0.1 else box(1) - box(3)\n"):
