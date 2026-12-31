@@ -196,9 +196,9 @@ fluid(water)
   `drop()` floats or sinks. `cloth()` and `soft()` parts do not feel it, nor it them: they sink through it, dry, and no
   report tells.
 - It is made of about 8,000 drops, and `size=` says how far they are apart. A puddle gets no thinner than about one of them, a
-  stream of fewer than five across comes apart, and at rest the water may be half a one lower along a wall. 8,000 drops take about 10 seconds of one core for each second of film, 20,000 about 35.
-- `bob eval` says what came of it: `water: 2295 drops, size 0.01098, volume 104 %, on the ground 0 %, left the scene 0 %, at rest
-  after 1.50 s`. The volume is that of the skin round the drops: at rest 3 to 7 % too much, and up to a fifth too little for a puddle.
+  stream of fewer than five across comes apart, and at rest the water may be half a one lower along a wall. 8,000 drops in a tank take about 12 seconds of one core for each second of film.
+- `bob eval` says what came of it: `water: 8008 drops, size 0.007241, volume 101 %, on the ground 0 %, left the scene 0 %, at rest
+  after 1.50 s`. The volume is that of the skin round the drops: at rest within 3 %, up to a tenth too much if the drops are large for the vessel.
 - STL, OBJ, 3MF and GLB have it as a closed mesh, a still: at rest, or frame 0 of a film. For another moment render a picture.
 - Its drops hold together a little, so a puddle has an edge and a falling stream breaks into beads. There is no foam and no
   wetting, and very thick liquids that fall far come in lumps, not in a thread.
