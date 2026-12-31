@@ -13,6 +13,7 @@ use crate::anim::{self, Path, Spring, Swing, Tip};
 use crate::blend::blend;
 use crate::cloth::{self, Cloth};
 use crate::fall::{self, Tumble};
+use crate::fluid::Fluid;
 use crate::flat;
 use crate::gauge::*;
 use crate::mend::*;
@@ -2734,6 +2735,16 @@ impl Interp {
         Ok(())
     }
 
+    /// fluid(parts, speed=, viscosity=, size=, flow=, gravity=, density=)
+    #[inline(never)]
+    fn fluid(&mut self, a: &Args) {
+        let speed = a.vec3(99, w!("speed"), V3::zero());
+        let mut one = v3(rl(0.001), rl(0.0), rl(0.0));
+        let mut two = v3(rl(9.81), rl(1000.0), rl(0.0));
+        a.set("viscosity size flow gravity density", &mut [To::Num(&mut one.x), To::Num(&mut one.y), To::Num(&mut one.z), To::Num(&mut two.x), To::Num(&mut two.y)]);
+        self.loosen(a, &[speed, one, two, vf(0.0, -1.0, 0.0)]);
+    }
+
     /// Notes the `way` of the parts that the first argument of `a` gives.
     #[inline(never)]
     fn loosen(&mut self, a: &Args, way: &[V3; 4]) {
@@ -2938,10 +2949,16 @@ impl Interp {
         self.loosen(a, &PUSHES);
     }
 
+    /// Whether anything is a fluid.
+    #[inline(never)]
+    fn floods(&self) -> bool {
+        self.ways.iter().any(|w| fall::flows(w))
+    }
+
     /// Whether the part `name` is there and pushes.
     #[inline(never)]
-    fn pushes(&self, name: &str) -> bool {
-        self.scene.shown(name) && self.way(name).is_some_and(|w| fall::holds(w))
+    fn pushes(&self, name: &str, joints: &Vec<Box<fall::Joint>>) -> bool {
+        self.scene.shown(name) && self.way(name).is_some_and(|w| fall::holds(w) || self.floods() && fall::falls(w) && !joints.iter().any(|j| (j.links > 0 || j.pin.is_some()) && self.drops.get(j.who[0]).is_some_and(|x| is(x, name))))
     }
 
     /// Runs the script for each of `n` frames, or for one: puts in `poses` where the parts that push are in each. Gives what came of the
@@ -2960,7 +2977,7 @@ impl Interp {
             let one = first.as_deref().unwrap_or(&it);
             for (name, m) in &one.scene.parts {
                 calm();
-                if r.is_ok() && one.pushes(name) && !fall::pose(m, it.scene.part(name), poses) {
+                if r.is_ok() && one.pushes(name, &one.joints) && !fall::pose(m, it.scene.part(name), poses) {
                     r = Err(words!(m!("push: what pushes must keep its shape and size, but not so '"), name, '\''));
                 }
             }
@@ -2976,6 +2993,39 @@ impl Interp {
             let_go(it);
         }
         Ok(first.unwrap())
+    }
+
+    /// Makes the drops of all fluids.
+    #[inline(never)]
+    fn pour(&self, w: &mut Tumble, film: bool) -> Result<(), Fail> {
+        let sc = &self.scene;
+        // What they are not in.
+        let mut solid = Mesh::new();
+        let mut bad = None;
+        for pass in 0..count(2) {
+            for (name, m) in &sc.parts {
+                if !sc.shown(name) {
+                    continue;
+                }
+                let Some(way) = self.way(name).filter(|x| fall::flows(x)) else {
+                    if pass == 0 && is_watertight(m) {
+                        solid.append(m);
+                    }
+                    continue;
+                };
+                if pass > 0 {
+                    let mut f = Fluid::new(name, m, way, w.unit, &solid);
+                    (f.film, f.threads) = (film, if sc.render.threads > 0 { sc.render.threads } else { 8 });
+                    if f.all == 0 {
+                        bad = Some(name);
+                    }
+                    w.pools.put(f);
+                }
+            }
+        }
+        let_go(solid);
+        let Some(name) = bad else { return Ok(()) };
+        Err(words!(m!("fluid: no room for drops, or too many: check that the part is closed and outside of all others, and say size=, how far they are apart, not so for '"), name, '\''))
     }
 
     /// Lets the parts fall that drop() named: where they are at the time t, or, in a still, once they lie.
@@ -2994,7 +3044,7 @@ impl Interp {
             let frames = if film && self.shifts { n.to_usize() } else { 0 };
             let mut joints = Vec::new();
             let mut first = None;
-            if self.shifts || !self.joints.is_empty() {
+            if self.shifts || !self.joints.is_empty() || self.floods() {
                 let mut it = self.paths(prog, frames, fps, &mut poses)?;
                 std::mem::swap(&mut joints, &mut it.joints);
                 first = Some(it);
@@ -3009,7 +3059,7 @@ impl Interp {
             for pass in 0..2 {
                 for (name, m) in &sc.parts {
                     let way = it.way(name);
-                    if sc.shown(name) && if pass > 0 { it.pushes(name) } else { way.is_none_or(|w| fall::falls(w)) } {
+                    if sc.shown(name) && if pass > 0 { it.pushes(name, &joints) } else { way.is_none_or(|w| fall::falls(w)) } {
                         // The last line that names it counts.
                         let mut links = 0;
                         for j in joints.iter_mut() {
@@ -3030,6 +3080,9 @@ impl Interp {
                 if pass == 0 {
                     w.still();
                 }
+            }
+            if it.floods() {
+                it.pour(&mut w, film)?;
             }
             let mut lost = None;
             for x in &it.drops {
@@ -3056,13 +3109,28 @@ impl Interp {
             }
             w.run(&mut joints, &it.drops, end);
             let_go(first);
-            self.scene.log.put(cat!(if w.rest { m!("drop: at rest after ") } else { m!("drop: still moving after ") }, Fixed(w.time(), 2), w!(" s")));
+            if !w.who.is_empty() || w.pools.is_empty() { self.scene.log.put(cat!(if w.rest { m!("drop: at rest after ") } else { m!("drop: still moving after ") }, Fixed(w.time(), 2), w!(" s"))); }
             w.report(&mut joints, &mut self.scene.log);
             w.sheets = joints;
+            for f in &w.pools {
+                self.scene.log.put(f.told(&w));
+            }
             renew(&mut self.world, Some(w));
         }
         let Some(w) = &mut self.world else { return Ok(()) };
         let sc = &mut self.scene;
+        for p in &w.pools {
+            if let Some(i) = sc.place(&p.name) {
+                let t = if film { f / fps } else { end };
+                let mut m = p.skin(w, t);
+                let old = &mut sc.parts.at_mut(i).1;
+                m.look_of(old);
+                if m.smooth == rl(0.0) {
+                    m.smooth = rl(60.0);
+                }
+                replace_by(old, shared(m));
+            }
+        }
         let (mut ps, mut whole) = (Vec::new(), true);
         for (k, name) in w.who.iter().enumerate() {
             let t = if film { f / fps } else { end };
@@ -3406,7 +3474,7 @@ impl Interp {
                     kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
                 // A part that is only measured is still shown and written.
-                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope cloth soft") || among(name, CHECKS)) {
+                if self.scene.used.len() > mark && (among(name, "volume bbox section clearance print drop push hinge slider rope cloth soft fluid") || among(name, CHECKS)) {
                     self.unuse(mark);
                 }
                 if let (true, Some(Expr::Name(n))) = (w!("inst").is(name) || w!("instance").is(name), args.first()) {
@@ -3576,7 +3644,7 @@ impl Interp {
         if let Some(v) = self.rig_op(name, a)? {
             return Ok(v);
         }
-        let k = which(name, "drop push hinge slider rope cloth soft leaves tree leaf");
+        let k = which(name, "drop push hinge slider rope cloth soft leaves tree leaf fluid");
         if k == 4 {
             return self.rope(a);
         }
@@ -3592,9 +3660,10 @@ impl Interp {
             }
             return r.map_err(|e| words!(name, w!(": "), e));
         }
-        if k < 7 {
+        if k < 11 {
             match k {
                 0 => self.drop(a)?,
+                10 => self.fluid(a),
                 1 => self.push(a),
                 5 | 6 => self.cloth(a),
                 _ => self.joint(a, k > 2)?,

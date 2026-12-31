@@ -81,8 +81,8 @@ As a still, this is a bowl with apples lying in it. With `render(frames=75, fps=
 `--out f.glb` writes it as an animated GLB. `speed=` and `spin=` throw a part; `bounce=`, `friction=`, `density=` or
 `mass=` and `gravity=` say how it behaves (`bob spec drop`).
 
-Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. For ropes, cloth and soft bodies see below; there
-are no liquids. A hollow part that falls counts as closed. Up to 1,000 parts fall;
+Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. For ropes, cloth, soft bodies and
+liquids see below. A hollow part that falls counts as closed. Up to 1,000 parts fall;
 200 boxes take one to two seconds to work out, lumpy shapes longer. Keep lengths in metres, or set `gravity=` to match.
 
 ## Can a door swing or a motor turn?
@@ -180,6 +180,30 @@ jelly = cone(0.2,0.14,0.18,z0=0.13) | move(1,0.2*sin(3*t),0) | mat("glass", colo
 - It is a skin with struts through it, not a full solid: a very thin or branched shape gives way more than it should. It passes through
   itself, other soft parts and cloths.
 - `bob eval` gives a line for each: `soft ball: hits the ground (0.23 s), 1922 points, 0 held, squashed by 6.5 % (at most 17.1 %), lies still`.
+
+## Can it do water?
+
+Yes. `fluid()` lets a closed part run, splash and settle. This is a block of water that falls into a tank:
+
+```
+tank = box(0.24,0.24,0.3,z0=0) | cut(box(0.2,0.2,0.3,z0=0.02)) | mat("glass")
+water = box(0.1,0.19,0.16,z0=0.05) | mat("water")
+fluid(water)
+```
+
+- A picture shows it at rest, a film the splash, with motion blur. `viscosity=10, density=1400` is honey, `flow=2` lets it run
+  out of the front of the part for two seconds, along `speed=`. A jug that the script tips needs `push(jug)`. What falls with
+  `drop()` floats or sinks. `cloth()` and `soft()` parts do not feel it, nor it them: they sink through it, dry, and no
+  report tells.
+- It is made of about 8,000 drops, and `size=` says how far they are apart. A puddle gets no thinner than about one of them, a
+  stream of fewer than five across comes apart, and at rest the water may be half a one lower along a wall. 8,000 drops in a tank take about 12 seconds of one core for each second of film.
+- `bob eval` says what came of it: `water: 8008 drops, size 0.007241, volume 101 %, on the ground 0 %, left the scene 0 %, at rest
+  after 1.50 s`. The volume is that of the skin round the drops: at rest within 3 %, up to a tenth too much if the drops are large for the vessel.
+- STL, OBJ, 3MF and GLB have it as a closed mesh, a still: at rest, or frame 0 of a film. For another moment render a picture.
+- Its drops hold together a little, so a puddle has an edge and a falling stream breaks into beads. There is no foam and no
+  wetting, and very thick liquids that fall far come in lumps, not in a thread.
+
+See [pour.pipe](../examples/pour.pipe) and `bob spec fluid`.
 
 ## Does Bob have rigging and joints?
 

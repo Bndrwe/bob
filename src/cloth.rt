@@ -77,7 +77,7 @@ pub struct Cloth {
 
 /// The way that the triangle `w` faces, as long as twice its area.
 #[inline(never)]
-fn facing(w: &Four) -> Lane {
+pub fn facing(w: &Four) -> Lane {
     cross(w[1] - w[0], w[2] - w[0])
 }
 
@@ -109,7 +109,7 @@ fn closest(p: &Lane, w: &Four) -> Lane {
 
 /// The place of the point of triangle `w` nearest to `p`, and whether that is over the inside.
 #[inline(never)]
-fn onto(p: &Lane, w: &Four, to: &mut Lane) -> bool {
+pub fn onto(p: &Lane, w: &Four, to: &mut Lane) -> bool {
     *to = closest(p, w);
     let inside = free(*to);
     crate::fall::turn(w, to);
