@@ -47,13 +47,13 @@ macro_rules! free {
     }};
 }
 
-/// A text of up to 16 bytes as a `Word`, a number in the code. The text itself is not in the program,
-/// where each one takes 16 bytes or more: so this is for the short ones.
+/// A short text as a `text::Word`, 5 bytes in the code: its place in one list (`POOL` in packed.rt), as each on its own would take 16 bytes
+/// or more there. Run tools/text/pack.py after a new one.
 macro_rules! w {
     ($text:literal) => {{
         // A constant number: one of the type `Word` would be written out as data.
-        const W: u128 = crate::text::pack($text);
-        crate::text::Word(W)
+        const P: u32 = crate::text::place(crate::packed::POOL.as_bytes(), $text.as_bytes(), $text.len());
+        crate::text::Word(P)
     }};
 }
 
@@ -69,12 +69,9 @@ macro_rules! t {
     }};
 }
 
-/// A piece as `t!` is, but not packed (`POOL` in packed.rt), for what each file has: it is written at once.
+/// The same, for a piece of what each file has: it is written at once.
 macro_rules! p {
-    ($text:literal) => {{
-        const P: u32 = crate::text::place(crate::packed::POOL.as_bytes(), $text.as_bytes(), $text.len());
-        crate::text::Plain(P)
-    }};
+    ($text:literal) => { w!($text) };
 }
 
 /// A message about what is wrong. It is packed with the texts in packed.rt, so that it takes 5 bytes here:

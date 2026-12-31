@@ -27,7 +27,7 @@ use crate::export::unit_mm;
 use crate::cli::close;
 use crate::read::Loaded;
 use crate::uv::byte;
-use crate::text::{fail, Fail, Packed, Quoted, Sep, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, pack, st, Fixed, which, Word};
+use crate::text::{fail, Fail, Packed, Quoted, Sep, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, st, Fixed, which, Word};
 
 // ------------------------------------------------------------------ lexer
 
@@ -1490,7 +1490,7 @@ impl Args<'_> {
     }
     #[inline(never)]
     fn get(&self, i: usize, name: Word) -> Option<&Value> {
-        if self.kw.is_empty() { self.get_of(i, "") } else { self.get_of(i, name.on(&mut [0; 16])) }
+        if self.kw.is_empty() { self.get_of(i, "") } else { self.get_of(i, name.on()) }
     }
     /// The same for a name that the script gives. It is not read when there are no keywords.
     #[inline(never)]
@@ -1510,7 +1510,7 @@ impl Args<'_> {
     }
     #[inline(never)]
     fn kw(&self, name: Word) -> Option<&Value> {
-        if self.kw.is_empty() { None } else { self.kw_of(name.on(&mut [0; 16])) }
+        if self.kw.is_empty() { None } else { self.kw_of(name.on()) }
     }
     #[inline(never)]
     fn kw_of(&self, name: &str) -> Option<&Value> {
@@ -1588,7 +1588,7 @@ impl Args<'_> {
         match self.get(i, name) {
             None => dflt,
             Some(Value::Num(v)) => *v,
-            Some(v) => self.num_of(v, name.on(&mut [0; 16]), dflt),
+            Some(v) => self.num_of(v, name.on(), dflt),
         }
     }
     #[inline(never)]
@@ -5127,7 +5127,7 @@ fn fur(m: &mut Material, a: &Args) {
         mid: V3::zero(),
         first: 0,
     };
-    const NAMES: &[Word] = &[Word(pack("length")), Word(pack("density")), Word(pack("thick")), Word(pack("lift")), Word(pack("clump")), Word(pack("curl")), Word(pack("jitter")), Word(pack("export"))];
+    const NAMES: &[Word] = &[w!("length"), w!("density"), w!("thick"), w!("lift"), w!("clump"), w!("curl"), w!("jitter"), w!("export")];
     let mut i = 0;
     while i < 8 {
         let name = *NAMES.at(i);
