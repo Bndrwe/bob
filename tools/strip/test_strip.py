@@ -1,6 +1,7 @@
 """What tools/strip leaves of the Linux program starts, and its headers describe the file.
 
-Usage: BOB=path/to/bob [BOB_WITH_SYMBOLS=path] python3 tools/strip/test_strip.py -v
+Usage: BOB=path/to/bob [BOB_WITH_SYMBOLS=path] [STRIP=path] python3 tools/strip/test_strip.py -v
+After `bazel build //:bob //:bob_with_symbols //tools/strip`.
 """
 import bisect
 import os
@@ -298,8 +299,8 @@ class Strip(unittest.TestCase):
         self.assertFalse(missing)
         self.assertGreater(self.count, 100000)
         self.borrowed()
-        if TOOL.is_file():
-            self.known(self.extra)
+        self.assertTrue(TOOL.is_file(), "needs the tool too: bazel build //tools/strip")
+        self.known(self.extra)
         named = relocations(self.data)[1]
         self.assertEqual(sorted(self.named), [named[RELA], named[RELA] + named[RELASZ]])
 
