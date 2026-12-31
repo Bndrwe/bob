@@ -6505,7 +6505,9 @@ fn on_part(g: &mut Growth, leaf: &grow::Leaf, a: &mut Args) -> Result<(), Fail> 
     if l == rl(0.0) { l = b.1.to(b.0) * 0.1; }
     let (mut n, mut every) = (1, rl(0.0));
     if many {
+        let name = std::mem::replace(&mut a.fname, "leaves: scatter");
         n = whole(a, 3, w!("count"), 1, 1, 65536);
+        a.fname = name;
     } else {
         every = rl(if cover >= rl(1.0) { 0.004 } else { 0.0015 }) * l * l * leaf.wide();
     }
