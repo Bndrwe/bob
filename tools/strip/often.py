@@ -22,6 +22,8 @@ HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parents[1] / "examples"
 # An instruction runs often if that is more than this part of all that ran, in any of the jobs.
 OFTEN = 1e-5
+# A small job is over before anything runs often: what it takes is to read the code. All that one of these runs counts.
+SMALL = "bolt vent_panel shelled_box washer"
 # Ranges this near to each other are one.
 NEAR = 12
 JOBS = HERE / "jobs"
@@ -76,6 +78,9 @@ def jobs():
     yield "job_y4m", ["render", "-q", "--size", "64x48", "--spp", "2", "--frames", "2", "--out", "OUT.y4m", "body.pipe"]
     yield "job_inspect", ["inspect", "--json", "fine.glb"]
     yield "job_convert", ["convert", "fine.stl", "OUT.ply"]
+    yield "small_version", ["--version"]
+    for name in SMALL.split():
+        yield "small_" + name, ["eval", "-q", "--scene", "--out", "OUT.glb", HERE.parents[1] / "bench/tasks" / (name + ".pipe")]
     yield "job_tasks", ["eval", "-q", *sorted((HERE.parents[1] / "bench/tasks").glob("*.pipe"))]
 
 
@@ -121,8 +126,8 @@ def main():
         prepare(whole, folder)
         often = set()
         with ThreadPoolExecutor(2) as pool:
-            for counts in pool.map(lambda job: count(bob, folder, job), jobs()):
-                least = OFTEN * sum(counts.values())
+            for (name, _), counts in zip(jobs(), pool.map(lambda job: count(bob, folder, job), jobs())):
+                least = 0 if name.startswith("small_") else OFTEN * sum(counts.values())
                 often.update(at for at, n in counts.items() if n > least)
     places = sorted(often)
     found, lines = {}, []
