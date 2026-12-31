@@ -24,6 +24,7 @@ import time
 import types
 import urllib.request
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -307,6 +308,37 @@ def test_edits(c, d):
     check("vol=3.12" in body(r), "edits: of a script sent along")
     r = c.call("spec", {"topic": "gear, text3d"})
     check("gear(teeth" in body(r) and "text3d(" in body(r) and "sheet(" not in body(r), "spec: some names, just their lines")
+
+
+def test_parallel_edits(d):
+    """Two workers editing one saved script in turn keep both changes; another file is not held up."""
+    m = load_server()
+    path = os.path.join(d, "parallel.pipe")
+    other = os.path.join(d, "other.pipe")
+    m.get_script({"path": path, "script": "a = box(1)\nb = box(2)\n"}, d)
+    m.get_script({"path": other, "script": "c = box(5)\n"}, d)
+    editing, release = threading.Event(), threading.Event()
+    edit = m.edited
+
+    def hold_first(script, edits):
+        if edits[0] == "box(1)":
+            editing.set()
+            release.wait(5)
+        return edit(script, edits)
+
+    with patch.object(m, "edited", hold_first), ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(m.get_script, {"path": path, "edits": ["box(1)", "box(3)"]}, d)
+        check(editing.wait(5), "edits: first worker read the saved script")
+        second = pool.submit(m.get_script, {"path": "parallel.pipe", "edits": ["box(2)", "box(4)"]}, d)
+        elsewhere = pool.submit(m.get_script, {"path": "other.pipe", "edits": ["box(5)", "box(9)"]}, d)
+        other_done = threading.Event()
+        elsewhere.add_done_callback(lambda _: other_done.set())
+        ok_other = other_done.wait(1)
+        check(ok_other and elsewhere.result() == "c = box(9)\n", "edits: another file is edited meanwhile")
+        release.set()
+        first.result()
+        second.result()
+    check(m.get_script({"path": path}, d) == "a = box(3)\nb = box(4)\n", "edits: concurrent changes both survive")
 
 
 def test_changes(c, d):
@@ -924,6 +956,7 @@ def main():
         test_protocol(c)
         test_tools(c, d)
         test_edits(c, d)
+        test_parallel_edits(d)
         test_changes(c, d)
         test_batch(c, d)
         test_batch_output_case(d)

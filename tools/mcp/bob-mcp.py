@@ -719,6 +719,17 @@ def script_path(path, cwd):
     return os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
 
 
+_script_locks = {}
+_script_locks_lock = threading.Lock()
+
+
+def script_lock(full):
+    """One lock per saved script, so its read, edit and save happen in turn."""
+    key = os.path.normcase(os.path.realpath(full))
+    with _script_locks_lock:
+        return _script_locks.setdefault(key, threading.Lock())
+
+
 def get_script(args, cwd):
     """The script of a call: script, or else what path has, with the edits done. A path keeps it for the next call."""
     script, path, edits = get_str(args, "script"), get_str(args, "path"), args.get("edits")
@@ -727,23 +738,24 @@ def get_script(args, cwd):
             raise ToolError("missing argument: script, or path of a .pipe file that has it")
         return script if edits is None else edited(script, edits)
     full = script_path(path, cwd)
-    try:
-        old = None
-        if os.path.isfile(full):
-            with open(full, "r", encoding="utf-8") as f:
-                old = f.read()
-        elif script is None:
-            raise ToolError("%s: no such file; send script too, once" % full)
-        new = old if script is None else script
-        if edits is not None:
-            new = edited(new, edits)
-        if new != old:
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "w", encoding="utf-8") as f:
-                f.write(new)
-    except (OSError, UnicodeDecodeError) as e:
-        raise ToolError("%s: %s" % (full, e))
-    return new
+    with script_lock(full):
+        try:
+            old = None
+            if os.path.isfile(full):
+                with open(full, "r", encoding="utf-8") as f:
+                    old = f.read()
+            elif script is None:
+                raise ToolError("%s: no such file; send script too, once" % full)
+            new = old if script is None else script
+            if edits is not None:
+                new = edited(new, edits)
+            if new != old:
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as f:
+                    f.write(new)
+        except (OSError, UnicodeDecodeError) as e:
+            raise ToolError("%s: %s" % (full, e))
+        return new
 
 
 SHELL_LINES = (" Look once: ", " Several: ", " --fast ")
