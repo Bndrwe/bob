@@ -1,0 +1,22 @@
+# strip
+
+`strip IN OUT [OFTEN]` makes the released Linux program from what the Rattle compiler and linker made. It is written
+in Rattle and runs as the last step of the build. The program that comes out is not compressed and does not unpack or
+change itself: it holds the compiler's code, starts where the compiler's program starts, and only does what that does.
+
+What it does:
+- Leaves out the symbol table, section headers and the filling between and behind the parts of the file.
+- Puts the table of relocations behind the headers, and the data before the code in the file.
+- Moves functions together, keeps equal ones once, and leaves out those that nothing leads to.
+- Where code seldom runs: writes instructions in a shorter form that does the same (`mov $0,%esi` as `xor %esi,%esi`),
+  and keeps a run of instructions that is there several times only once. The other places call it or jump to it.
+- Raises the limit of the stack check by 64 bytes, because such a call takes 8 bytes of the stack.
+
+What it writes itself are headers, addresses, these shorter forms, and the calls, jumps, returns and traps that join
+the pieces. There is no hand-written machine code in the program.
+
+`often.txt` says what runs often, or runs in a small job. That code keeps its instructions. `often.py` makes the list
+by running the examples and the scripts in `jobs/`. A feature that computes for long needs a script there, or it may
+get much slower: `test_jobs.py` checks that. Make the list again after larger changes and before a release.
+
+`test_strip.py` follows the program before and after, instruction by instruction, from every place where it is entered.

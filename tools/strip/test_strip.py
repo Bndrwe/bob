@@ -47,36 +47,6 @@ def relocations(data):
     raise AssertionError("no segment holds the table of relocations")
 
 
-def folded(data):
-    """Whether the program starts at what `fold` in tools/strip writes."""
-    start, = struct.unpack_from("<Q", data, 24)
-    return data[start:start + 2] == b"\x31\xc9"
-
-
-def made(data):
-    """What the start of a folded program writes, by address, and where it goes on, for a program that is loaded at 0."""
-    start, = struct.unpack_from("<Q", data, 24)
-    to = lambda i: start + i + 4 + struct.unpack_from("<i", data, start + i)[0]
-    at, page, writable, go_on = to(5), to(12), to(24), to(95)
-    assert (to(36), to(43), to(77)) == (writable, 0, page)
-    found = {}
-    for address, size in ((page, PAGE), (writable, segments(data, LOAD)[-1][4])):
-        out = bytearray()
-        while True:
-            skip, n = data[at:at + 2]
-            out += bytes(skip) + data[at + 2:at + 2 + n]
-            at += 2 + n
-            if not n:
-                break
-        found[address] = out + bytes(min(size, 4 * PAGE) - len(out))
-    place = 0
-    for v, in struct.iter_unpack("<I", data[at:at + 4 * struct.unpack_from("<I", data, start + 48)[0]]):
-        place += 8 * (v >> 21)
-        struct.pack_into("<Q", found[writable], place, v & 0x1fffff)
-        place += 8
-    return found, go_on
-
-
 def code(data):
     """The address and the bytes of the code, which may be some segments."""
     parts = [(a, data[o:o + n]) for f, o, a, n, _ in segments(data, LOAD) if f & 1]
@@ -144,36 +114,12 @@ class Strip(unittest.TestCase):
             self.assertLessEqual(filesz, memsz)
             self.assertNotEqual(flags & 3, 3, "writable and executable")
         for a, b in zip(loads, loads[1:]):
-            if b[3]:
-                self.assertLessEqual(a[1] + a[3], b[1], "in the file")
             self.assertLessEqual(a[2] + a[4], b[2], "in memory")
+        for a, b in zip(sorted(x[1:4:2] for x in loads), sorted(x[1:4:2] for x in loads)[1:]):
+            self.assertLessEqual(a[0] + a[1], b[0], "in the file")
         self.assertEqual(max(offset + filesz for _, offset, _, filesz, _ in loads), len(self.data))
         entry, = struct.unpack_from("<Q", self.data, 24)
         self.assertTrue(any(flags & 1 and a <= entry < a + n for flags, _, a, n, _ in loads))
-
-    def test_the_start_writes_what_is_not_in_the_file(self):
-        if not folded(self.data) or not WHOLE.is_file():
-            self.skipTest("needs a folded program and bob_with_symbols")
-        whole = WHOLE.read_bytes()
-        found, go_on = made(self.data)
-        if not packed(self.data, whole):
-            self.assertEqual(go_on, struct.unpack_from("<Q", whole, 24)[0])
-        self.assertEqual(relocations(self.data)[1][RELASZ], 0)
-        before = memory(whole)
-        for address, out in found.items():
-            start = max(a for a in before if a <= address)
-            old = bytearray(before[start][address - start:][:PAGE])
-            old += bytes(PAGE - len(old))
-            for place, info, target in struct.iter_unpack("<QQQ", relocations(whole)[0]):
-                self.assertEqual(info, 8, "R_X86_64_RELATIVE")
-                if address <= place < address + PAGE:
-                    if packed(self.data, whole) and target >= code(whole)[0]:
-                        # `test_the_code_does_the_same` follows this one.
-                        target, = struct.unpack_from("<Q", out, place - address)
-                    struct.pack_into("<Q", old, place - address, target)
-            # The linker fills up the last page of a segment with 0xcc.
-            self.assertEqual(out[:PAGE].rstrip(b"\0"), old.rstrip(b"\xcc").rstrip(b"\0"))
-            self.assertFalse(any(out[PAGE:]))
 
     def test_table_of_relocations_is_whole(self):
         table, named = relocations(self.data)
@@ -186,8 +132,12 @@ class Strip(unittest.TestCase):
         if not WHOLE.is_file():
             self.skipTest("needs bob_with_symbols")
         whole = WHOLE.read_bytes()
-        if not folded(self.data):
-            self.assertEqual(relocations(self.data)[0], relocations(whole)[0])
+        moved, start = packed(self.data, whole), code(whole)[0]
+        # Where functions moved, `test_the_code_does_the_same` follows what leads to them.
+        table = lambda data: [(a, b, None if moved and to >= start or to < PAGE and moved else to) for a, b, to in struct.iter_unpack("<QQQ", relocations(data)[0])]
+        self.assertEqual([x[:2] for x in table(self.data)], [x[:2] for x in table(whole)])
+        for (_, _, new), (_, _, old) in zip(table(self.data), table(whole)):
+            self.assertEqual(new, old)
         before = memory(whole)
         for flags, offset, address, filesz, _ in segments(self.data, LOAD):
             if address == 0:
@@ -195,7 +145,7 @@ class Strip(unittest.TestCase):
             start = max(a for a in before if a <= address)
             old = before[start][address - start:]
             new = self.data[offset:offset + filesz]
-            if flags & 1 and packed(self.data, whole):
+            if flags & 1 and moved:
                 continue
             changed = sum(x != y for x, y in zip(old, new))
             # The two instructions that name the table have four bytes each for its address.
@@ -208,21 +158,17 @@ class Strip(unittest.TestCase):
         if not WHOLE.is_file() or not shutil.which("objdump") or not shutil.which("objcopy"):
             self.skipTest("needs bob_with_symbols, objdump and objcopy")
         whole = WHOLE.read_bytes()
-        if not packed(self.data, whole) or not folded(self.data):
+        if not packed(self.data, whole):
             self.skipTest("nothing moved")
         start, old = code(whole)
         there, new = code(self.data)
         steps, sizes = listing(WHOLE), functions(whole)
         limits = sorted(sizes)
         i32 = lambda part, at: struct.unpack_from("<i", part, at)[0]
-        made_here, go_on = made(self.data)
         # What the data lead to, there and here.
-        roots = [(struct.unpack_from("<Q", whole, 24)[0], go_on)]
-        filled = {}
-        for page, out in made_here.items():
-            filled.update((page + i, out[i:i + 8]) for i in range(0, len(out), 8))
-        for place, _, target in struct.iter_unpack("<QQQ", relocations(whole)[0]):
-            goes, = struct.unpack("<Q", filled[place])
+        roots = [tuple(struct.unpack_from("<Q", x, 24)[0] for x in (whole, self.data))]
+        for (place, _, target), (place_here, _, goes) in zip(*(struct.iter_unpack("<QQQ", relocations(x)[0]) for x in (whole, self.data))):
+            self.assertEqual(place, place_here)
             if start <= target < start + len(old):
                 roots.append((target, goes))
             else:
@@ -257,7 +203,8 @@ class Strip(unittest.TestCase):
             known = missing
         self.assertFalse(missing)
         self.assertGreater(self.count, 100000)
-        self.assertEqual(self.named, 2 * [relocations(self.data)[1][RELA]])
+        named = relocations(self.data)[1]
+        self.assertEqual(sorted(self.named), [named[RELA], named[RELA] + named[RELASZ]])
 
     def certain(self, a, depth=0):
         """How the code at `a` ends if it does nothing but trap, and look whether the stack has room for that."""
@@ -479,7 +426,7 @@ class Strip(unittest.TestCase):
                         if start <= target < start + len(old) and target in sizes:
                             todo.append((target, goes, ()))
                         elif target in self.tables and goes != target:
-                            # The table of relocations, which is empty now: from its start to its start.
+                            # The table of relocations, which is behind the headers now: its start and its end.
                             self.named.append(goes)
                         else:
                             self.assertEqual(target, goes, hex(a))
@@ -551,28 +498,15 @@ class Strip(unittest.TestCase):
                 self.assertNotIn(self.first(a), self.calls, hex(a))
         return missing
 
-    def test_data_are_written_at_the_start(self):
-        """The writable data are not in the file: a list behind the start tells what they hold."""
-        load = segments(self.data, LOAD)[-1]
-        if load[3] or folded(self.data):
-            self.skipTest("the data are in the file, or `fold` wrote the start")
-        start, = struct.unpack_from("<Q", self.data, 24)
-        far, near, count = [struct.unpack_from("<I", self.data, start + at)[0] for at in (10, 3, 15)]
-        self.assertEqual(start + 14 + far, load[2])
-        at, made = start + 7 + near, bytearray()
-        for skip, x in struct.iter_unpack("BB", self.data[at:at + 2 * count]):
-            made += bytes(skip) + bytes([x])
-        self.assertEqual(at + 2 * count, segments(self.data, LOAD)[0][3])
+    def test_the_data_are_as_they_were(self):
+        """The writable data are in the file, as the linker put them there."""
         if not WHOLE.is_file():
             self.skipTest("needs bob_with_symbols")
         whole = WHOLE.read_bytes()
-        data = memory(whole)[load[2]]
-        self.assertEqual(bytes(made), data[:len(made)])
-        # The linker fills up the last page with 0xcc.
-        self.assertFalse(any(data[len(made):].rstrip(b"\xcc")))
-        # It goes on where the whole program starts.
-        back, = struct.unpack_from("<I", self.data, start + 30)
-        self.assertEqual(start + 34 + back, struct.unpack_from("<Q", whole, 24)[0])
+        (_, at, address, n, _), (_, old, there, size, _) = (segments(x, LOAD)[-1] for x in (self.data, whole))
+        self.assertEqual(address, there)
+        self.assertEqual(self.data[at:at + n], whole[old:old + n])
+        self.assertFalse(any(whole[old + n:old + size].rstrip(b"\xcc")))
 
     def test_it_starts(self):
         for args, text in ((["--version"], None), (["eval", "--json"], "box(10,20,30)\n")):
