@@ -1,4 +1,4 @@
-// strip IN OUT: copies the 64-bit little-endian ELF executable IN to OUT, keeping only the bytes
+// strip IN OUT [OFTEN]: copies the 64-bit little-endian ELF executable IN to OUT, keeping only the bytes
 // that its loadable segments need. What goes:
 // - The section headers and the sections that no segment maps (the symbol table and its names).
 // - What follows the last section that the last segment holds, and zeros at the end of that, when
@@ -9,9 +9,12 @@
 // - The table of relocations but for a number each, and the last page of the constants, when all of
 //   that fits there: see `fold`.
 // - The gaps between functions, and those of them that are there twice: see `pack`.
+// - Code that is there more than once, and longer than it need be, where it seldom runs: see `lean`.
+//   OFTEN is the list of what runs often.
 
 #![targets("x86_64-linux")]
 
+mod lean;
 mod pack;
 
 const PT_LOAD: u32 = 1;
@@ -56,16 +59,16 @@ fn set(b: &mut Vec<u8>, at: usize, n: usize, v: u64) {
 }
 
 /// The stripped copy, or why there is none.
-fn strip(b: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+fn strip(b: Vec<u8>, often: &str) -> Result<Vec<u8>, &'static str> {
     if b.len() < 64 || b.get(0..6) != Some(&[0x7f, b'E', b'L', b'F', 2, 1][..]) {
         return Err("not a 64-bit little-endian ELF file");
     }
-    let Some((packed, code)) = pack::pack(&b, PAGE) else {
+    let Some((packed, code)) = pack::pack(&b, PAGE, often) else {
         return Ok(trim(b, None)?.0);
     };
     let (out, used) = trim(packed, Some(code))?;
     // Again, with the room that is left in the first page, now that this is known.
-    if let Some((packed, code)) = pack::pack(&b, used) {
+    if let Some((packed, code)) = pack::pack(&b, used, often) {
         let (less, again) = trim(packed, Some(code))?;
         if again == used && less.len() < out.len() {
             return Ok(less);
@@ -632,8 +635,8 @@ fn fold(b: &[u8], size: usize, packed: &Option<pack::Code>) -> Option<(Vec<u8>, 
 #[unconfined]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 {
-        eprintln!("usage: strip IN OUT");
+    if args.len() < 3 || args.len() > 4 {
+        eprintln!("usage: strip IN OUT [OFTEN]");
         std::process::exit(2);
     }
     let data = match std::fs::read(&args[1]) {
@@ -643,7 +646,15 @@ fn main() {
             std::process::exit(1);
         }
     };
-    match strip(data) {
+    let often = match args.get(3).map(std::fs::read_to_string) {
+        Some(Ok(x)) => x,
+        Some(Err(e)) => {
+            eprintln!("strip: reading {}: {}", args[3], e);
+            std::process::exit(1);
+        }
+        None => String::new(),
+    };
+    match strip(data, &often) {
         Ok(out) => {
             if let Err(e) = std::fs::write(&args[2], &out) {
                 eprintln!("strip: writing {}: {}", args[2], e);
