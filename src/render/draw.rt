@@ -919,7 +919,11 @@ impl<'a> Stage<'a> {
             let old = if pass == 0 { Vec::new() } else { same(front.at(b.wrapping_mul(2))) };
             self.sheet(&self.v, (b.wrapping_mul(BAND), b.wrapping_mul(BAND).wrapping_add(BAND).min(self.v.h)), PER, lists.at(b), if pass == 0 { SOLID | GLOWS | 8 } else { CLEAR }, old, limit)
         };
-        let g = draw(&[]);
+        let mut g = draw(&[]);
+        if !self.kind.iter().any(|k| *k == CLEAR) {
+            // Nothing is behind anything: the depths are done with.
+            *g.at_mut(0) = Vec::new();
+        }
         // The farther of two layers is what is behind the nearer.
         if pass == 1 { draw(g.at(0)) } else { g }
     }

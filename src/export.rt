@@ -1761,8 +1761,10 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
     w.put(1, 1); // final block
     w.put(1, 2); // fixed Huffman
     const HB: usize = 15;
+    const NEAR: usize = 32768;
     let mut head = filled(1 << HB, usize::MAX);
-    let mut prev = filled(data.len(), usize::MAX);
+    // Of the last 32768 places, as no match is farther off.
+    let mut prev = filled(data.len().min(NEAR), usize::MAX);
     let n = data.len();
     let mut i = 0;
     while i < n {
@@ -1772,7 +1774,7 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
             let h = (((data[i] as usize) << 10) ^ ((data[i + 1] as usize) << 5) ^ (data[i + 2] as usize)) & ((1 << HB) - 1);
             let mut cand = (*head.at(h));
             let mut chain = 0;
-            while cand != usize::MAX && chain < 32 && i.minus(cand) <= 32768 {
+            while cand != usize::MAX && chain < 32 && i.minus(cand) <= NEAR {
                 let mut l = 0;
                 let maxl = if n - i < 258 { n - i } else { 258 };
                 while l < maxl && (*data.at(cand.plus(l))) == (*data.at(i.plus(l))) {
@@ -1785,10 +1787,10 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
                         break;
                     }
                 }
-                cand = (*prev.at(cand));
+                cand = (*prev.at(cand & (NEAR - 1)));
                 chain += 1;
             }
-            (*prev.at_mut(i)) = (*head.at(h));
+            (*prev.at_mut(i & (NEAR - 1))) = (*head.at(h));
             (*head.at_mut(h)) = i;
         }
         if best_len >= 3 {
@@ -1815,7 +1817,7 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
             while k < i.plus(best_len) {
                 if k.plus(3) <= n {
                     let h = ((((*data.at(k)) as usize) << 10) ^ (((*data.at(k.plus(1))) as usize) << 5) ^ ((*data.at(k.plus(2))) as usize)) & ((1 << HB) - 1);
-                    (*prev.at_mut(k)) = (*head.at(h));
+                    (*prev.at_mut(k & (NEAR - 1))) = (*head.at(h));
                     (*head.at_mut(h)) = k;
                 }
                 k = k.plus(1);

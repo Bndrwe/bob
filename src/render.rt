@@ -5385,6 +5385,34 @@ fn denoise_prep(t: &Rows, w: usize, h: usize, y: usize) -> Vec<f32> {
     out
 }
 
+/// How many rows `smooth` sees above and below one.
+const SEEN: usize = 48;
+
+/// `smooth` in bands of some 500 rows, each with those that it sees, so that all the lists between are never of a whole large picture.
+#[inline(never)]
+fn denoise(mut t: Rows, w: usize, h: usize, spp: usize, threads: usize) -> Rows {
+    let n = (h / (h / 512).max(1)).plus(1);
+    let mut out = Vec::new();
+    while out.len() < h {
+        let (y, end) = (out.len(), out.len().plus(n).min(h));
+        let from = y.max(SEEN).minus(SEEN);
+        let to = end.plus(SEEN).min(h);
+        let mut part = Vec::new();
+        for k in from..to {
+            calm();
+            let r = t.at_mut(k);
+            part.put(if k.plus(SEEN) < end || end == h { std::mem::take(r) } else { copied(r) });
+        }
+        part = smooth(part, w, to.minus(from), spp, threads);
+        for k in y..end {
+            calm();
+            out.put(std::mem::take(part.at_mut(k.minus(from))));
+        }
+        free!(part);
+    }
+    out
+}
+
 /// Denoises a render by averaging each pixel with those around that differ from it by no more
 /// than their noise explains (non-local means: Buades 2005, with the noise terms of Rousselle
 /// et al. 2012), judged on 3x3 patches of colour and on the pixel's albedo and normal. Those are
@@ -5392,7 +5420,7 @@ fn denoise_prep(t: &Rows, w: usize, h: usize, y: usize) -> Vec<f32> {
 /// they carry variances too. Light and albedo are filtered apart: colour is divided by the
 /// filtered albedo, so faint textures survive noise, plus 0.2, so dark paint doesn't raise it.
 #[inline(never)]
-fn denoise(mut t: Rows, w: usize, h: usize, spp: usize, threads: usize) -> Rows {
+fn smooth(mut t: Rows, w: usize, h: usize, spp: usize, threads: usize) -> Rows {
     // Half of what the samples differ by in fur is the hairs, which should stay, and not noise.
     let hair = fmin(0.5 + 1.0 / rl(spp.max(1).f64()), rl(1.0));
     for r in t.iter_mut() {
