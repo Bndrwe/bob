@@ -1,0 +1,9 @@
+wall = box(2, 0.1, 2, z0=0)
+ivy = wall | leaves("ivy", size=0.06, cover=0.7, sway=4)
+hill = sphere(1, segs=32, at=(3, 0, 0)) | leaves("leaf", count=20000, size=0.05, lie=(0, 0, 1), faces="top")
+oak = tree("oak", height=4, seed=2, sway=2) | move(-4, 0, 0)
+fir = tree("spruce", height=5, seed=3) | move(-8, 0, 0)
+bush = tree("box", height=1, stems=7, size=0.06) | move(0, -3, 0)
+kinds = ["beech", "maple", "willow", "fern", "palm", "monstera", "grass"]
+sprigs = [box(1, 1, 0.1, at=(2 * i, 5, 0)) | leaves(kinds[i], count=60, size=0.2) for i in range(7)] | join()
+card = plane(0.3, 0.3) | move(0, 7, 0) | mat("ivy_leaves", texture=leaf("fern", veins=1.2, hue=0.3))

@@ -19,5 +19,5 @@ world(top=(0.735, 0.798, 0.906), horizon=(0.931, 0.931, 0.931), bottom=(0.584, 0
 light("area", at=(-3.0, -3.5, 4.5), look=(0, 0, 0), size=2.5, power=260, color=(1, 0.982, 0.955))
 light("area", at=(4.0, 1.0, 2.5), look=(0, 0, 0.4), size=2.0, power=70, color=(0.906, 0.945, 1))
 camera((0, -4.6, 3.6), (0, -0.05, 0.25), fov=40)
-render(size=(640, 480), spp=128, bounces=6)
+render(size=(640, 480), spp=64, bounces=6)
 # colours: sRGB (tools/srgb_convert.py)

@@ -211,6 +211,11 @@ class Hollow(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("nothing can hold on to a rope", r.stdout + r.stderr)
 
+    def test_ropes_joined_to_one_part_are_written(self):
+        data, out = glb("a = [rope([(i/10,0,2),(i/10,1,1.5)], r=0.01) for i in range(2)] | join()\n")
+        self.assertEqual(data[:4], b"glTF")
+        self.assertIn("the GLB has it as a still", out["warnings"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -495,7 +495,7 @@ fn eval_at(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) 
     // Parts are kept if the script is going to run again: a clip has its frames or names in it.
     it.keep = (n > 1 || has(src, "frames") || has(src, "clips") || has(src, "shutter")) && !(o.outs.is_empty() && o.renders.is_empty()) && !o.sets.iter().any(|s| has(s, "\n"));
     it.set = u32::from(!o.sets.is_empty());
-    let mut prog = it.parsed(src, usize::MAX, &o.sets)?;
+    let mut prog = it.parsed(src, &o.sets)?;
     it.run(&prog)?;
     it.forget();
     let r = &mut it.scene.render;
