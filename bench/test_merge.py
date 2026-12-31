@@ -360,6 +360,20 @@ plain = box(1,1,1) | move(3,0,0) | mat("steel")
             self.assertEqual(atlas.getpixel((pad + 3, pad - 1)), im.getpixel((3, 0)))
             self.assertEqual(atlas.getpixel((pad + 3, pad + 24)), im.getpixel((3, 23)))
 
+    def test_atlas_keeps_a_larger_picture_when_a_strip_cannot_fit(self):
+        for size in ((49, 4), (4, 49)):
+            with self.subTest(size=size):
+                Image.new('RGB', size, 'blue').save(self.dir / 'strip.png')
+                script = ('a = box(1) | unwrap() | mat("a", texture="sign.png")\n'
+                          'b = box(1, at=(2,0,0)) | unwrap() | mat("b", texture="strip.png")\n')
+                self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+                doc, binary = read_glb(self.dir / 'a.glb')
+                # With 8 pixels on each side the sign needs 64 x 40. The strip needs 65 on one axis.
+                binary, n, atlas, apart = glb_atlas.join(doc, binary, most=96)
+                self.assertEqual((n, atlas, apart), (1, (64, 64), [('b', 'no room')]))
+                write_glb(self.dir / 'b.glb', doc, binary)
+                self.same_look(self.dir / 'a.glb', self.dir / 'b.glb')
+
     def test_atlas_without_room(self):
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=PLAIN + PICTURED)
         doc, binary = read_glb(self.dir / 'a.glb')
