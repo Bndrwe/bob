@@ -9,6 +9,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -97,6 +98,68 @@ def listing_at(part, address, places):
         out = subprocess.run(["objcopy", "--change-section-address", ".text=%#x" % address, whole], capture_output=True, text=True)
         assert not out.returncode, out.stderr
         return listing(whole)
+
+
+NUMBER = {}
+for number, x in enumerate("ax cx dx bx sp bp si di".split()):
+    NUMBER.update({"r" + x: number, "e" + x: number, x: number, x[0] + "l" if x[1] == "x" else x + "l": number})
+    if x[1] == "x":
+        NUMBER[x[0] + "h"] = number
+for number in range(8, 16):
+    NUMBER.update({"r%d%s" % (number, x): number for x in ("", "d", "w", "b")})
+ANY = 0xffff
+BASED = re.compile(r"(-?0x[0-9a-f]+)?\((%r[a-z0-9]+)([,)])")
+
+
+def named(text):
+    """A bit for each ordinary register in it."""
+    out = 0
+    for x in re.findall(r"%([a-z0-9]+)", text):
+        if x in NUMBER:
+            out |= 1 << NUMBER[x]
+    return out
+
+
+def registers(text):
+    """Which registers an instruction may read, may write and always writes in full, but for where it leads."""
+    words = [x for x in text.split("#")[0].split() if x not in ("bnd", "notrack", "lock", "data16", "cs")]
+    op, rest = words[0], "".join(words[1:])
+    if op in ("ret", "ud2", "int3", "vzeroupper", "nop", "nopw", "nopl") or op[0] == "j" and "*" not in rest or op == "call" and "*" not in rest:
+        return 0, 0, 0
+    if op in ("call", "jmp"):
+        return named(rest), 0, 0
+    if op in ("cltd", "cqto"):
+        return 1, 4, 4
+    if op == "cltq":
+        return 1, 1, 0
+    if op.startswith(("push",)):
+        return named(rest) | 16, 16, 0
+    if op.startswith("pop") and not op.startswith("popcnt"):
+        return (named(rest) if "(" in rest else 0) | 16, (0 if "(" in rest else named(rest)) | 16, 0 if "(" in rest else named(rest)
+    parts = [x for x in re.split(r",(?![^(]*\))", rest) if x]
+    if not parts or op in ("rep", "repz", "repnz", "syscall", "cpuid", "rdtsc", "xgetbv", "loop") or op.startswith(("stos", "movsb", "cmpxchg8", "cmpxchg16")):
+        return ANY, ANY, 0
+    last = parts[-1]
+    reads, target = named(",".join(parts[:-1])), 0 if "(" in last else named(last)
+    if "(" in last:
+        reads |= named(last)
+    if op.startswith(("cmpxchg", "xchg", "xadd")):
+        both = named(rest) | (1 if op.startswith("cmpx") else 0)
+        return both, both, 0
+    if op.startswith(("cmp", "test", "bt")) and op[2:3] not in ("s", "r", "c") or "comis" in op or "ptest" in op:
+        return named(rest), 0, 0
+    if len(parts) == 1 and re.match(r"(mul|imul|div|idiv)[bwlq]?$", op):
+        return named(rest) | 5, 5, 0
+    wide = bool(re.fullmatch(r"%(r[a-z0-9]+|e[a-z][a-z])", last)) and not re.fullmatch(r"%r\d+[wb]", last)
+    pure = (op.startswith(("mov", "lea", "vmov", "vcvt", "cvt", "vpextr", "vpmovmskb", "pmovmskb", "rorx", "andn", "bzhi", "shlx", "shrx", "sarx", "mulx", "pext", "pdep"))
+            or op.startswith("imul") and len(parts) == 3)
+    if pure and wide and op[:4] != "mulx":
+        return reads, target, target
+    if op.startswith("mulx"):
+        return named(parts[0]) | 4, named("".join(parts[1:])), named("".join(parts[1:]))
+    if op.startswith("xor") and len(parts) == 2 and parts[0] == parts[1] and wide:
+        return 0, target, target
+    return reads | target, target, 0
 
 
 class Strip(unittest.TestCase):
@@ -203,8 +266,114 @@ class Strip(unittest.TestCase):
             known = missing
         self.assertFalse(missing)
         self.assertGreater(self.count, 100000)
+        self.borrowed()
         named = relocations(self.data)[1]
         self.assertEqual(sorted(self.named), [named[RELA], named[RELA] + named[RELASZ]])
+
+    def borrowed(self):
+        """Along every way through the whole program: no register is read that has another value here,
+        because an instruction more took an address into it, before it is written again. And where an address
+        counts from such a register, it points there on each way."""
+        first, steps, sizes = self.first, self.steps, self.sizes
+        todo, other, known, fills = [], {}, {}, {}
+        # A bit for each register that had another value when the function was called, and 16 bits further
+        # one for each that has since then.
+        own, both = 16, lambda x: x | x << 16
+        # Of functions: what has another value of theirs where they return, what they always write, who waits
+        # for that.
+        back, full, waits = {}, {}, {}
+        def go(a, d, k, f):
+            if a not in other:
+                other[a], known[a], fills[a] = d, k, f
+                todo.append(a)
+                return
+            now = other[a] | d, {x: y for x, y in known[a].items() if k.get(x) == y}, fills[a] & f
+            if now != (other[a], known[a], fills[a]):
+                other[a], known[a], fills[a] = now
+                todo.append(a)
+        def returns(at, d, f):
+            now = back.get(at, 0) | d >> own, full.get(at, ANY) & f
+            if at not in back or now != (back[at], full[at]):
+                back[at], full[at] = now
+                todo.extend(waits.get(at, ()))
+        for a in self.taken:
+            go(a, 0, {}, 0)
+        wrong = set()
+        while todo:
+            a = todo.pop()
+            d, k, f = other[a], known[a], fills[a]
+            if a in self.stops:
+                continue
+            n, text = steps[a]
+            for x, base, by in self.extra.get(a, ()):
+                if (d | d >> own) >> NUMBER[base[1:]] & 1:
+                    wrong.add((hex(a), text, "counts from what was written over"))
+                d |= 1 << NUMBER[x[1:]] + own
+                k = {**self.forget(k, 1 << NUMBER[x[1:]]), x: (base, by)}
+            reads, writes, whole = registers(text)
+            if both(reads) & d:
+                wrong.add((hex(a), text, hex(both(reads) & d)))
+            d, f, k = d & ~both(whole), f | whole, self.forget(k, writes)
+            took, op, me = self.takes(text), text.split()[0], first(a)
+            op = text.split()[1] if op in ("bnd", "notrack") else op
+            if took and took[0] != took[1]:
+                k[took[0]] = took[1:]
+            direct = "*" not in text
+            if op in ("ud2", "int3"):
+                continue
+            if op == "ret":
+                returns(me, d, f)
+                continue
+            if a in self.over:
+                go(a + n, d, k, f)
+                continue
+            if (op[0] == "j" or op == "call") and not direct:
+                if op == "jmp" and me in self.rows:
+                    for x in self.rows[me]:
+                        go(x, d, k, f)
+                else:
+                    # Anything may be read there.
+                    if d:
+                        wrong.add((hex(a), text, hex(d)))
+                    if op == "call":
+                        go(a + n, d, {}, f)
+                    else:
+                        returns(me, 0, 0)
+                continue
+            if op[0] == "j" or op == "call":
+                target = int(text.split()[1], 16)
+                inside = me <= target < me + sizes[me] and op != "call"
+                if inside:
+                    go(target, d, k, f)
+                elif target in sizes:
+                    go(target, (d | d >> own) & ANY, {}, 0)
+                    waits.setdefault(target, set()).add(a)
+                    if target in back:
+                        now = d & ~both(full[target]) | back[target] << own
+                        if op == "call":
+                            go(a + n, now, {}, f | full[target])
+                        else:
+                            returns(me, now, f | full[target])
+                if op in ("call", "jmp"):
+                    continue
+            if a + n < me + sizes[me]:
+                go(a + n, d, k, f)
+        for a in self.taken:
+            if back.get(first(a)):
+                wrong.add((hex(a), "returns", hex(back[first(a)])))
+        # At the end what is known only gets less.
+        for a, list in self.used.items():
+            k = dict(known.get(a, {}))
+            for x, base, by in self.extra.get(a, ()):
+                k = {**self.forget(k, 1 << NUMBER[x[1:]]), x: (base, by)}
+            for x, base, by in list:
+                if a in known and k.get(x) != (base, by):
+                    wrong.add((hex(a), steps[a][1], "%s is not %s and %d there" % (x, base, by)))
+        self.assertFalse(sorted(wrong)[:20], len(wrong))
+        self.assertGreater(len(known), 100000)
+        # Each address that counts from another register was looked at.
+        self.assertFalse([hex(a) for a in self.used if a not in known])
+        print("borrowed: %d more, %d addresses, %d instructions" % (sum(map(len, self.extra.values())), len(self.used), len(known)), file=sys.stderr)
 
     def certain(self, a, depth=0):
         """How the code at `a` ends if it does nothing but trap, and look whether the stack has room for that."""
@@ -244,11 +413,30 @@ class Strip(unittest.TestCase):
             a += n
         return False
 
-    def same(self, a, b, depth):
+    def same(self, a, b, depth, known=()):
+        """`alike`, where an address may count from a register that is `known` to be this far from another."""
+        got = self.alike(a, b, depth)
+        if got or not known:
+            return got
+        for x in known:
+            got = self.alike(a, b, 0, (x, *known[x]))
+            if got:
+                self.used.setdefault(a, set()).add((x, *known[x]))
+                return got
+        return None
+
+    def alike(self, a, b, depth, known=None):
         """The bytes of the instruction there and of what does the same here, where the stack pointer
-        is `depth` lower, or None."""
+        is `depth` lower, or None. With `known`, the address here counts from that register."""
         n, old = self.steps[a]
         m, new = self.here[b]
+        if known:
+            named = lambda text: self.counted(text, known)
+            new = new if new.startswith("push ") else named(re.sub(r"^rex (?=mov +%[sd]il,)", "", new))
+            if new is None:
+                return None
+        else:
+            named = lambda text: text
         if depth:
             by = lambda x: "%s(%%rsp" % (hex(int(x[1] or "0", 16) + depth) if int(x[1] or "0", 16) + depth else "")
             if re.search(r"%[re]?sp", re.sub(r"\(%rsp[,)]", "", old).replace("cmp    %r15,%rsp", "")):
@@ -274,9 +462,33 @@ class Strip(unittest.TestCase):
             if new.split()[0] == "push" and int(new.split("$")[1], 16) == value & 2 ** 64 - 1 and (whole64 or 0 <= value < 128 and not size):
                 k, then = self.here.get(b + m, (0, ""))
                 self.calls[self.first(a)] = a
-                if re.sub(" +", " ", then) in ("pop " + big, "popq " + big, "pop %s" % big):
+                if re.sub(" +", " ", named(then) or "") in ("pop " + big, "popq " + big, "pop %s" % big):
                     return n, m + k
         return None
+
+    @staticmethod
+    def counted(text, known):
+        """The instruction with its address counted from the other register, as objdump would write it."""
+        name, base, by = known
+        got = BASED.search(text)
+        if not got or got[2] != name:
+            return None
+        at = int(got[1] or "0", 16) + by
+        # The register may be named only there.
+        return text[:got.start()] + (hex(at) if at or base in ("%rbp", "%r13") else "") + "(" + base + got[3] + text[got.end():]
+
+    def takes(self, text, depth=0):
+        """If it takes an address into a register: that one, the one it counts from, and how far from it."""
+        got = re.fullmatch(r"lea +(-?0x[0-9a-f]+)?\((%r[a-z0-9]+)\),(%r[a-z0-9]+)", text)
+        if not got or got[3][-1] in "dwb" and got[3][2:3].isdigit() or got[3] == "%rsp":
+            return None
+        return got[3], got[2], int(got[1] or "0", 16) - (depth if got[2] == "%rsp" else 0)
+
+    @staticmethod
+    def forget(known, writes, stack=False):
+        """What is still known after these registers were written."""
+        gone = lambda x: writes >> NUMBER[x[1:]] & 1
+        return {x: y for x, y in known.items() if not gone(x) and not gone(y[0])}
 
     @staticmethod
     def wide(name):
@@ -301,7 +513,7 @@ class Strip(unittest.TestCase):
 
     def fits(self, a, b, missing):
         """Whether the function at `a` may be the one that is here at `b`, from its first instructions."""
-        back = ()
+        back, known = (), {}
         for _ in range(200):
             n, text = self.steps[a]
             op = text.split()[0]
@@ -315,6 +527,10 @@ class Strip(unittest.TestCase):
                     b, back = back[-1], back[:-1]
                 elif word in ("call", "jmp") and "*" not in now and (op != "call" or word == "jmp"):
                     b, back = int(now.split()[1], 16), back + (b + m,) * (word == "call")
+                elif word == "lea" and self.takes(now) and BASED.search(text) and op[0] != "j" and op != "call" and not now.endswith(",%r15") and not self.same(a, b, 8 * len(back), known):
+                    x, *place = self.takes(now, 8 * len(back))
+                    known = {**self.forget(known, 1 << NUMBER[x[1:]]), x: tuple(place)}
+                    b += m
                 else:
                     break
             if b not in self.here:
@@ -327,11 +543,14 @@ class Strip(unittest.TestCase):
                     return False
                 step = n, m if word == op else self.hops(op, b)[1]
             else:
-                step = self.same(a, b, 8 * len(back))
+                step = self.same(a, b, 8 * len(back), known)
             if not step:
                 return False
             if op in ("ret", "ud2", "jmp"):
                 return True
+            known = self.forget(known, registers(text)[1])
+            if self.takes(text) and self.takes(text)[0] != self.takes(text)[1]:
+                known[self.takes(text)[0]] = self.takes(text)[1:]
             a, b = a + step[0], b + step[1]
         return True
 
@@ -341,6 +560,7 @@ class Strip(unittest.TestCase):
         i32 = lambda part, at: struct.unpack_from("<i", part, at)[0]
         seen, missing, todo = {}, set(), [(a, b, ()) for a, b in roots]
         self.calls, self.named, self.count = {}, [], 0
+        self.used, self.extra, self.stops, self.over, self.rows, self.taken = {}, {}, set(), set(), {}, {x for x, _ in roots}
         entries, late, inner = {}, [], set()
         while todo or late:
             if not todo:
@@ -358,13 +578,16 @@ class Strip(unittest.TestCase):
             a, b, back = todo.pop()
             first = self.first(a)
             end = first + sizes[first]
+            known = {}
             while a < end:
                 self.assertTrue(a in steps, hex(a))
+                extra = []
                 n, text = steps[a]
                 op = [x for x in text.split() if x not in ("bnd", "notrack", "lock", "rep", "repz", "repnz", "data16", "cs")][0]
                 direct = "*" not in text
                 if op == "call" and direct and steps[int(text.split()[1], 16)][1] == "ret":
                     # What only returns is not called.
+                    self.over.add(a)
                     a += n
                     continue
                 waits = False
@@ -397,6 +620,12 @@ class Strip(unittest.TestCase):
                             back += (b + m,)
                         inner.add(to)
                         b = to
+                    elif word == "lea" and self.takes(now) and BASED.search(text) and op[0] != "j" and op != "call" and not now.endswith(",%r15") and not self.same(a, b, 8 * len(back), known):
+                        # One more: it takes an address into a register that nothing needs.
+                        x, base, by = self.takes(now, 8 * len(back))
+                        extra.append((x, base, by))
+                        known = {**self.forget(known, 1 << NUMBER[x[1:]]), x: (base, by)}
+                        b += m
                     else:
                         break
                     self.assertLess(len(back), 8)
@@ -405,14 +634,17 @@ class Strip(unittest.TestCase):
                 if b not in self.here:
                     missing.add(b)
                     break
+                self.assertEqual(self.extra.get(a, extra), extra, hex(a))
                 if a in seen:
                     self.assertEqual(seen[a], (b, back), hex(a))
                     break
                 seen[a] = b, back
+                self.extra[a] = extra
                 self.count += 1
                 m, now = self.here[b]
                 if now in ("ud2", "int3") and op != now and not gone:
                     self.assertEqual(self.certain(a), now, hex(a))
+                    self.stops.add(a)
                     break
                 here, there_too = old[a - start:a - start + n], new[b - there:b - there + m]
                 far = re.search(r"# (?:0x)?([0-9a-f]+)", text)
@@ -424,6 +656,7 @@ class Strip(unittest.TestCase):
                     target, goes = int(far[1], 16), b + m + i32(there_too, n - k)
                     if not first < target < end:
                         if start <= target < start + len(old) and target in sizes:
+                            self.taken.add(target)
                             todo.append((target, goes, ()))
                         elif target in self.tables and goes != target:
                             # The table of relocations, which is behind the headers now: its start and its end.
@@ -438,6 +671,7 @@ class Strip(unittest.TestCase):
                             if not first <= target + by < target or target + by not in steps:
                                 break
                             todo.append((target + by, goes + i32(new, goes - there + 4 * row), back))
+                            self.rows.setdefault(first, set()).add(target + by)
                             row += 1
                         self.assertTrue(row)
                     else:
@@ -448,6 +682,7 @@ class Strip(unittest.TestCase):
                 elif op[0] == "j" and direct and self.hops(op, b):
                     # Not to a trap elsewhere, but over one that is right here.
                     trap, m = self.hops(op, b)
+                    self.over.add(a)
                     target = int(text.split()[1], 16)
                     self.assertEqual("int3" if target == end and target not in sizes else self.certain(target), trap, hex(a))
                 elif (op[0] == "j" or op in ("call", "loop")) and direct:
@@ -478,18 +713,21 @@ class Strip(unittest.TestCase):
                     if op == "jmp":
                         break
                     if last:
-                        a, b, back = a + n, back[-1], back[:-1]
+                        a, b, back, known = a + n, back[-1], back[:-1], {}
                         continue
                 elif text == "lea    0x1010(%rbx),%r15" and now == "lea    0x1050(%rbx),%r15":
                     # Fragments need some bytes more below the stack's limit.
                     self.assertEqual(n, m)
                 else:
-                    step = self.same(a, b, 8 * len(back))
+                    step = self.same(a, b, 8 * len(back), known)
                     self.assertTrue(step, "%x: %s, %x: %s" % (a, text, b, now))
                     n, m = step
                     if op in ("ret", "ud2") or op == "jmp":
                         self.assertFalse(back and op == "ret", hex(a))
                         break
+                known = self.forget(known, ANY if op == "call" else registers(text)[1])
+                if self.takes(text) and self.takes(text)[0] != self.takes(text)[1]:
+                    known[self.takes(text)[0]] = self.takes(text)[1:]
                 a, b = a + n, b + m
         # A call or a `push` changes what is below the stack pointer. No function with one that was not
         # there before has anything there.

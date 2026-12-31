@@ -43,7 +43,7 @@ pub enum To {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub enum Kind {
     Plain,
     /// It may jump within the function, or go on.
     Branch,
@@ -62,23 +62,23 @@ enum Kind {
 /// An instruction, or a pair of them that belong together.
 #[derive(Clone, Copy)]
 pub struct Atom {
-    code: [u8; 16],
-    n: usize,
+    pub code: [u8; 16],
+    pub n: usize,
     /// Where its distance is, if `to` is something.
     field: usize,
     /// Where the byte is that tells its operands, if it reads or writes at the stack pointer.
-    stack: usize,
-    kind: Kind,
-    to: To,
+    pub stack: usize,
+    pub kind: Kind,
+    pub to: To,
     /// It runs often.
-    often: bool,
+    pub often: bool,
 }
 
 #[derive(Drop)]
 pub struct Body {
-    atoms: Vec<Atom>,
+    pub atoms: Vec<Atom>,
     /// The instructions that the rows of each table lead to.
-    tables: Vec<Vec<usize>>,
+    pub tables: Vec<Vec<usize>>,
     /// It writes below the stack pointer.
     below: bool,
 }
@@ -94,11 +94,11 @@ pub struct Laid {
 
 /// The number from -128 to 127 in a byte. By a comparison: a build without `o3` loses the sign that
 /// `as i8` gives.
-fn signed(x: u8) -> i64 {
+pub fn signed(x: u8) -> i64 {
     if x < 128 { x as i64 } else { x as i64 - 256 }
 }
 
-fn atom(bytes: &[u8]) -> Option<Atom> {
+pub fn atom(bytes: &[u8]) -> Option<Atom> {
     let mut code = [0; 16];
     code.get_mut(..bytes.len())?.copy_from_slice(bytes);
     Some(Atom { code, n: bytes.len(), field: 0, stack: 0, kind: Kind::Plain, to: To::Nothing, often: false })
@@ -114,7 +114,7 @@ impl Atom {
     }
 
     /// How it is decoded.
-    fn step(&self) -> Option<Step> {
+    pub fn step(&self) -> Option<Step> {
         step(&self.code, 0)
     }
 }
@@ -261,7 +261,7 @@ pub fn body(b: &[u8], f: &Function, often: &[(usize, usize)], goes: &dyn Fn(usiz
 
 impl Body {
     /// Which instructions something jumps to.
-    fn led(&self) -> Vec<bool> {
+    pub fn led(&self) -> Vec<bool> {
         let mut led = vec![false; self.atoms.len() + 1];
         for a in &self.atoms {
             if let To::Inside(t) = a.to {

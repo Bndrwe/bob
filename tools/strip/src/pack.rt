@@ -14,6 +14,7 @@
 // ../test_strip.py follows both programs through all of their code.
 
 use crate::lean::{self, Body, Laid, To};
+use crate::near;
 use std::collections::HashMap;
 use crate::{PAGE, SHF_ALLOC, SHF_EXECINSTR, word};
 
@@ -688,7 +689,6 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
             x.trap(&|k| traps[k]);
             x.look(&|k| traps[k]);
             x.hop(&|k| traps[k]);
-            x.shorten();
         }
     }
     // What is still led to.
@@ -712,6 +712,25 @@ pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
         }
     }
     let mut apart = lean::apart(&bodies);
+    // What starts from outside, or from what stays, may need anything when it comes back.
+    let mut open = stays.clone();
+    for at in &outer {
+        open[same[find(word(b, *at, 8)? as usize)?]] = true;
+    }
+    for (i, f) in all.iter().enumerate() {
+        if bodies[i].is_none() && lives[i] {
+            for far in &f.fars {
+                if let Some(k) = find(far.to) {
+                    open[same[k]] = true;
+                }
+            }
+        }
+    }
+    let needs = near::needs(&bodies, &open);
+    for (i, x) in bodies.iter_mut().enumerate().filter_map(|(i, x)| Some((i, x.as_mut()?))) {
+        x.near(i, &needs);
+        x.shorten();
+    }
     for _ in 0..ROUNDS {
         if !lean::share(&mut bodies, &mut apart)? {
             break;

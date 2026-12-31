@@ -10,9 +10,13 @@ What it does:
 - Moves functions together, keeps equal ones once, and leaves out those that nothing leads to.
 - Where code seldom runs: writes instructions in a shorter form that does the same (`mov $0,%esi` as `xor %esi,%esi`),
   and keeps a run of instructions that is there several times only once. The other places call it or jump to it.
+- Where code seldom runs: an address that is more than 127 bytes from where a register points takes four bytes in each
+  instruction. Where several are near each other and a register has nothing in it that is still needed, one more
+  instruction (`lea`) takes an address near them into it, and they count from that with one byte. What is read and
+  written, and where, stays the same. See `src/near.rt`.
 - Raises the limit of the stack check by 64 bytes, because such a call takes 8 bytes of the stack.
 
-What it writes itself are headers, addresses, these shorter forms, and the calls, jumps, returns and traps that join
+What it writes itself are headers, addresses, these shorter forms, that `lea`, and the calls, jumps, returns and traps that join
 the pieces. There is no hand-written machine code in the program.
 
 `often.txt` says what runs often, or runs in a small job. That code keeps its instructions. `often.py` makes the list
