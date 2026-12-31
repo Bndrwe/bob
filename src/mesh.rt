@@ -431,11 +431,23 @@ pub struct Mesh {
     pub verts: Vec<V3>,
     pub faces: Vec<Vec<u32>>,
     pub mat: Box<Material>,
+    pub colors: Option<Box<VertexColors>>,
     /// Smooth-shading crease angle in degrees: 0 = not said (see `crease`), below 0 = flat.
     pub smooth: Real,
     /// Where its GLB node has the origin, if the part says so. It is apart, since a mesh is moved
     /// often and this is seldom set.
     pub pivot: Option<Box<Pivot>>,
+}
+
+/// A GLB's original vertex numbers per triangle corner. The mesh reader joins
+/// coincident points, but two corners there may still have different colours.
+#[derive(Drop, Clone, Debug)]
+pub struct VertexColors {
+    pub corners: Vec<u32>,
+    pub rgb: Vec<V3>,
+    pub alpha: Vec<Real>,
+    pub base: V3,
+    pub mean: V3,
 }
 
 /// A node origin.
@@ -474,11 +486,18 @@ impl Mesh {
     /// A copy of the mesh, out of line.
     #[inline(never)]
     pub fn dup(&self) -> BoxMesh {
-        Box::new(Mesh { verts: copied(&self.verts), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth, pivot: self.pivot.clone() })
+        Box::new(Mesh { verts: copied(&self.verts), faces: self.faces.clone(), mat: self.mat.clone(), colors: self.colors.clone(), smooth: self.smooth, pivot: self.pivot.clone() })
     }
     #[inline(never)]
     pub fn new() -> BoxMesh {
-        Box::new(Mesh { verts: Vec::new(), faces: Vec::new(), mat: Box::new(Material::default_mat()), smooth: rl(0.0), pivot: None })
+        Box::new(Mesh { verts: Vec::new(), faces: Vec::new(), mat: Box::new(Material::default_mat()), colors: None, smooth: rl(0.0), pivot: None })
+    }
+
+    /// Only while the imported triangles and their material still apply.
+    pub fn vertex_colors(&self) -> Option<&VertexColors> {
+        self.colors.as_deref().filter(|c| c.corners.len() == self.faces.len().times(3)
+            && self.mat.color.sub(c.mean).len2() == rl(0.0) && self.mat.shader.is_empty()
+            && self.faces.iter().all(|f| f.len() == 3))
     }
 
     /// The crease angle to shade with, 0 for flat faces. A part that says nothing is smooth across
@@ -514,6 +533,13 @@ impl Mesh {
     pub fn invert(&mut self) {
         for f in self.faces.iter_mut() {
             back(f);
+        }
+        if let Some(c) = &mut self.colors {
+            let mut i = 0;
+            while i.plus(2) < c.corners.len() {
+                c.corners.swap(i, i.plus(2));
+                i = i.plus(3);
+            }
         }
     }
 

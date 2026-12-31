@@ -506,6 +506,12 @@ impl<'a> Gltf<'a> {
     /// The numbers of accessor `a`, `n` to an item, or 1; none if they are not all there.
     #[inline(never)]
     fn values(&self, a: usize, n: usize) -> Vec<V3> {
+        self.read_values(a, n, &mut Vec::new())
+    }
+
+    /// With n = 4 read a colour, keeping its fourth component when present.
+    #[inline(never)]
+    fn read_values(&self, a: usize, n: usize, alpha: &mut Vec<Real>) -> Vec<V3> {
         let j = self.j;
         let mut out = Vec::new();
         let a = self.item(0, a);
@@ -519,9 +525,10 @@ impl<'a> Gltf<'a> {
         let t = j.int(a, k!("componentType")).wrapping_sub(5120);
         let size = *SIZES.at(t & 7) as usize;
         let (count, mut step) = (whole(a, k!("count")), whole(v, k!("byteStride")));
+        let four = w!("VEC4").is(j.text(j.get(a, k!("type"))));
+        let n = if four { n } else { n.min(3) };
         if step == 0 {
-            // A colour may have an alpha, which is stepped over.
-            step = size.wrapping_mul(if w!("VEC4").is(j.text(j.get(a, k!("type")))) { 4 } else { n });
+            step = size.wrapping_mul(if four { 4 } else { n });
         }
         let mut i = whole(v, k!("byteOffset")).wrapping_add(whole(a, k!("byteOffset")));
         // The highest number of the type may stand for 1.
@@ -538,6 +545,9 @@ impl<'a> Gltf<'a> {
                 k = k.up();
             }
             // Of a signed type the lowest number stands for -1 too, as the one above it.
+            if n == 4 {
+                alpha.put(number(b, i.wrapping_add(size.wrapping_mul(3)), t, false) / top);
+            }
             let p = v3(x[0], x[1], x[2]).max(V3::splat(if top > 1.0 { rl(-1.0) } else { rl(-1e300) }));
             // Two are a UV, as `More::uv` has them: here v runs down.
             out.put(if n == 2 { v3(p.x, 1.0 - p.y, rl(1.0)) } else { p });
@@ -742,18 +752,26 @@ impl<'a> Gltf<'a> {
                 m.mat.bare();
                 got.lost = true;
             }
-            let mut colors = self.values(j.int(j.get(*p, k!("attributes")), k!("COLOR_0")), 3);
+            let mut alpha = Vec::new();
+            let colors = self.read_values(j.int(j.get(*p, k!("attributes")), k!("COLOR_0")), 4, &mut alpha);
             let from = got.shades.len();
             if !got.bad && !m.faces.is_empty() && colors.len() == m.verts.len() {
                 // They are times the colour of the material, and without one they are on white.
                 if k == NO {
                     m.mat.color = V3::splat(rl(1.0));
                 }
-                let mean = shading(&colors, &m, got.parts.len(), &mut got.shades);
-                m.mat.color = m.mat.color.hadamard(mean);
+                let base = m.mat.color;
+                let mean = base.hadamard(shading(&colors, &m, got.parts.len(), &mut got.shades));
+                m.mat.color = mean;
                 got.go(colors.len().times(got.shades.len().minus(from)));
+                let mut corners = room(m.faces.len().times(3));
+                for f in &m.faces {
+                    for v in f {
+                        corners.put(*v);
+                    }
+                }
+                m.colors = Some(Box::new(VertexColors { corners, rgb: colors, alpha, base, mean }));
             }
-            free!(colors);
             got.add(&name, m);
         }
         free!(name);
