@@ -301,13 +301,15 @@ def add_shapes(doc, binary, versions, least=1e-6):
         ways = {} if spots[0][k] else {(IDENTITY,) * len(versions): []}
         for i, _, m in spots[0][k]:
             ways.setdefault(tuple(seen_from(m, mates[v][i][1][2]) for v in range(len(versions))), []).append(i)
-        left = len(ways)
+        left, raw = len(ways), {}
         for way, nodes in ways.items():
             moved = []
             for (shape, *_), m, v in zip(versions, way, range(len(versions))):
                 other, data = versions[v][1], versions[v][2]
                 at = mates[v][nodes[0]][0] if nodes else same[v][name][0]
-                p, n, _ = corners(other, data, one_part(other['meshes'][at], name))
+                if (v, at) not in raw:
+                    raw[v, at] = corners(other, data, one_part(other['meshes'][at], name))
+                p, n, _ = raw[v, at]
                 if m != IDENTITY:
                     p, n = placed(m, p, n)
                     turn = math.copysign(1, sum(map(mul, m[:3], (m[5] * m[10] - m[6] * m[9], m[6] * m[8] - m[4] * m[10], m[4] * m[9] - m[5] * m[8]))))

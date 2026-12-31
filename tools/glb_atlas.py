@@ -141,16 +141,13 @@ def tile(im, size, pad, sampler=None):
 
     def around(im, x0, y0):
         (w, h), out = im.size, Image.new('RGB', (im.width + 2 * x0, im.height + 2 * y0))
-        if wrap_s == wrap_t == 10497:
-            for x in range(x0 % w - w, out.width, w):
-                for y in range(y0 % h - h, out.height, h):
-                    out.paste(im, (x, y))
-            return out
-        src, dst = im.load(), out.load()
-        for y in range(out.height):
-            sy = coord(y - y0, h, wrap_t)
-            for x in range(out.width):
-                dst[x, y] = src[coord(x - x0, w, wrap_s), sy]
+        out.paste(im, (x0, y0))
+        for x in (*range(x0), *range(x0 + w, out.width)):
+            c = x0 + coord(x - x0, w, wrap_s)
+            out.paste(out.crop((c, y0, c + 1, y0 + h)), (x, y0))
+        for y in (*range(y0), *range(y0 + h, out.height)):
+            r = y0 + coord(y - y0, h, wrap_t)
+            out.paste(out.crop((0, r, out.width, r + 1)), (0, y))
         return out
 
     if im.size != size:
