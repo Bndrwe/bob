@@ -813,6 +813,12 @@ pub fn count(n: usize) -> usize {
     n
 }
 
+/// `v`, by a call: a loop over a short list is not written out for each thing in it.
+#[inline(never)]
+pub fn few<T>(v: &[T]) -> &[T] {
+    v
+}
+
 /// `b`, by a call: a loop that asks for what stays the same in it is not made twice, once for each
 /// answer.
 #[inline(never)]
