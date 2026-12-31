@@ -14,6 +14,8 @@ What it does:
   instruction. Where several are near each other and a register has nothing in it that is still needed, one more
   instruction (`lea`) takes an address near them into it, and they count from that with one byte. What is read and
   written, and where, stays the same. See `src/near.rt`.
+- Where code seldom runs: leaves out a `vzeroupper` if nothing reads the upper half of a vector register behind it
+  before something writes it. See `src/high.rt`.
 - Raises the limit of the stack check by 64 bytes, because such a call takes 8 bytes of the stack.
 
 What it writes itself are headers, addresses, these shorter forms, that `lea`, and the calls, jumps, returns and traps that join
