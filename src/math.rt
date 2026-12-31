@@ -808,3 +808,9 @@ pub fn count(n: usize) -> usize {
 pub fn ask(b: bool) -> bool {
     b
 }
+
+/// The heap gives back what freed lists still hold when it is refused memory, and so much it always is.
+#[inline(never)]
+pub fn give_back() {
+    let _ = Vec::<u8>::new().try_reserve_exact(1 << 47);
+}

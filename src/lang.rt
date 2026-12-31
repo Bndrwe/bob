@@ -4181,6 +4181,8 @@ impl Interp {
         if m.smooth == rl(0.0) { m.smooth = rl(60.0); }
         empty(&mut m.round);
         c.gone();
+        // What the strokes held would else be there beside what comes next.
+        crate::math::give_back();
         Ok(())
     }
 

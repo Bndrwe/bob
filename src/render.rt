@@ -587,8 +587,7 @@ impl Bvh {
         let (tris, attrs) = (tris.split_at_mut(from).1, attrs.split_at_mut(from).1);
         let n = tris.len();
         if n > 10000 {
-            // The heap gives back what freed lists still hold when it is refused memory, and so much it always is.
-            let _ = Vec::<u8>::new().try_reserve_exact(1 << 47);
+            crate::math::give_back();
         }
         let mut boxes: Vec<Bin> = Vec::with_capacity(n);
         let (mut all, mut mids) = (none(), none());
