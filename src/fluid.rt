@@ -177,7 +177,7 @@ impl Fluid {
         let (mut seeds, mut keys) = (Vec::new(), Vec::new());
         for i in 0..if fits { x.wrapping_mul(y).wrapping_mul(z) } else { 0 } {
             // A little off their places: in rows they would stand still.
-            let r = hash32(i as u32) as usize;
+            let r = hash32(i.u32()) as usize;
             let j = lane(num(r & 1023), num(r >> 10 & 1023), num(r >> 20 & 1023), O) * all(I * 1e-4) + all(I * 0.45);
             let p = mad(lo, lane(num(i % x), num(i / x % y), num(i / x / y), O) + j, s);
             if within(&own, &p) {
@@ -274,7 +274,7 @@ impl Fluid {
             near.clear();
             w.movers.at(k).rows(thin(q - r), thin(q + r), &mut near);
             if k == 0 {
-                near.put(w.walls.len().wrapping_sub(1) as u32);
+                near.put(w.walls.len().wrapping_sub(1).u32());
             }
             for i in &near {
                 let i = y.touch.wrapping_add(*i as usize);
@@ -544,7 +544,7 @@ impl Fluid {
         let vol = tri_volume(&vs, &ts).abs();
         free!(vs, ts);
         let (s, all, left) = (real(self.s), self.count.f64(), self.drops.len().f64());
-        let parts = [vol / (s * s * s * fmax(rl(left), rl(1.0))), rl(wet.f64() / all), rl(1.0 - left / all)].map(|x| Fixed(x * 100.0, 0));
+        let parts = [vol / (s * s * s * fmax(rl(left), rl(1.0))), rl(wet.f64()) / rl(all), rl(1.0) - rl(left) / rl(all)].map(|x| Fixed(x * 100.0, 0));
         cat!(&self.name, w!(": "), self.count, t!(" drops, size "), G(s, false), t!(", volume "), parts[0], t!(" %, on the ground "), parts[1], t!(" %, left the scene "), parts[2], if self.calm { t!(" %, at rest after ") } else { t!(" %, still moving after ") }, Fixed(w.time(), 2), w!(" s"))
     }
 
@@ -621,7 +621,7 @@ impl Fluid {
         for i in 0..count(1728) {
             let (a, b, c) = (i % 12, i / 12 % 12, i / 144);
             ball.put(wide(&grid_point(a, b, c)));
-            on.put(a.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2])) as u32);
+            on.put(a.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2])).u32());
         }
         // Of each the way to the middle of the drops near it and how dense they are, then which one is the nearest and how far that is.
         let mut mids = filled(total, all(O));
@@ -654,7 +654,7 @@ impl Fluid {
                         *m += with(way * all(I * 0.5), I) * all(t * t * t * t * (I - t * 0.8) * 2.0889);
                         if r2 < most && real(r2) < *dist.at(i) {
                             *dist.at_mut(i) = real(r2);
-                            *whose.at_mut(i) = k as u32;
+                            *whose.at_mut(i) = k.u32();
                         }
                     }
                 }
