@@ -1065,9 +1065,9 @@ pub fn fbm(p: V3, oct: usize) -> Real {
     fbm_d(p, oct, rl(0.0), false).0
 }
 
-/// `pattern` of wood at four points.
+/// `pattern` of wood at four points, or at `one`, the first.
 #[inline(never)]
-fn wood(p: &[V3; 4], scale: Real, fp: Real) -> [Real; 4] {
+fn wood(p: &[V3; 4], one: bool, scale: Real, fp: Real) -> [Real; 4] {
     let all = |x: f64| f64x4::splat(x);
     let over = |x: f64x4, least: f64x4| x.simd_gt(least).select(x, least);
     let step = |x: f64x4, a: f64, b: f64| {
@@ -1082,9 +1082,11 @@ fn wood(p: &[V3; 4], scale: Real, fp: Real) -> [Real; 4] {
     const FINE: [[f64; 3]; 4] = [[0.35, 0.7, 0.7], [0.8, 24.0, 24.0], [2.0, 80.0, 80.0], [7.0, 130.0, 130.0]];
     let far = fp > rl(0.08);
     let mut q = [x; 3];
-    let mut v = [all(0.5); 6];
+    let mut v = [all(0.5); 8];
     let mut f = fp * 0.7;
-    for k in 0..crate::math::count(if far { 3 } else { 6 }) {
+    let mut some = [[0.0; 4]; 3];
+    let last = crate::math::count(if far { 2 } else { 5 });
+    for k in 0..=last {
         calm();
         if k == 0 || k > 2 {
             let [a, b, c] = FINE[if k == 0 { 0 } else { k.minus(2) % 4 }];
@@ -1092,15 +1094,36 @@ fn wood(p: &[V3; 4], scale: Real, fp: Real) -> [Real; 4] {
         } else {
             q = [q[0] * all(2.03) + all(1.7), q[1] * all(2.03) + all(9.2), q[2] * all(2.03) + all(3.1)];
         }
-        if k > 2 || f <= rl(2.0) {
-            v[k % 6] = noises(&q, false)[0];
+        if one {
+            // Four of these at once.
+            for (a, q) in some.iter_mut().zip(q) {
+                a[k % 4] = q.to_array()[0];
+            }
+            if k % 4 == 3 || k == last {
+                let of = noises(&some.map(f64x4::from_array), false)[0].to_array();
+                for j in 0..4 {
+                    *v.at_mut((k / 4).times(4).plus(j)) = all(of[j]);
+                }
+            }
+        } else if k > 2 || f <= rl(2.0) {
+            v[k % 8] = noises(&q, false)[0];
         }
         f *= 2.03;
+    }
+    if one {
+        // What is too fine to be seen counts as its mean.
+        let mut f = fp * 0.7;
+        for v in v.iter_mut().take(3) {
+            if f > rl(2.0) {
+                *v = all(0.5);
+            }
+            f *= 2.03;
+        }
     }
     // Rings around an axis along x, offset from the part: boards show long flat-sawn grain
     // instead of a target pattern. The rings wander slowly, which draws the pointed arches.
     let s = (all(0.5) * v[0] + all(0.25) * v[1] + all(0.125) * v[2]) * all(1.0 / 0.875);
-    let [_, _, _, thick, thin, pore] = v;
+    let [_, _, _, thick, thin, pore, _, _] = v;
     let (u, v) = (y + all(3.7), z * all(1.6) + all(2.3));
     let f = ((u * u + v * v).sqrt() + all(0.8) * s) * all(8.0);
     let (k, ring) = (f.floor().to_array(), f - f.floor());
@@ -1185,7 +1208,7 @@ fn pattern(kind: u8, p: V3, scale: Real, fp: Real) -> Real {
             let t = q.x * 0.6 + q.z * 0.4 + 6.0 * fbm(q.mul(rl(0.8)), 6, rl(0.8));
             (1.0 - t.sin().abs()).powi(6) * 0.85 + 0.15 * fbm(q.mul(rl(3.0)), 3, rl(3.0))
         }
-        SH_WOOD => wood(&[p; 4], scale, fp)[0],
+        SH_WOOD => wood(&[p; 4], true, scale, fp)[0],
         SH_BRICK => {
             if mortar(q) {
                 rl(1.0)
@@ -1310,7 +1333,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
             if k == SH_WOOD && m.bump > rl(0.0) && fp * m.shader_scale < rl(0.2) {
                 // With those that tell its slope below.
                 let e = 0.5 / fmax(m.shader_scale, rl(1e-3)) * 0.05;
-                near = wood(&[p, v3(p.x + e, p.y, p.z), v3(p.x, p.y + e, p.z), v3(p.x, p.y, p.z + e)], m.shader_scale, fp * m.shader_scale);
+                near = wood(&[p, v3(p.x + e, p.y, p.z), v3(p.x, p.y + e, p.z), v3(p.x, p.y, p.z + e)], false, m.shader_scale, fp * m.shader_scale);
                 (near[0], V3::zero())
             } else {
                 (pattern(k, p, m.shader_scale, fp), V3::zero())

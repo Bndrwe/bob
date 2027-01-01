@@ -313,8 +313,8 @@ pub struct Rng {
     /// Per pair of dimensions, the pixel's scrambles (which don't depend on the sample): the
     /// index shuffle, then the seeds of the first and second point. In lanes, for two rounds.
     seeds: [[u32x8; 3]; 2],
-    /// The points of this round, first and second, from 0 to 1.
-    now: [[f64; 8]; 2],
+    /// The points of this round, first and second, with their bytes swapped.
+    now: [[u32; 8]; 2],
 }
 
 const LD: u32 = 24;
@@ -359,7 +359,7 @@ fn hashes(mut x: u32x8) -> u32x8 {
 impl Rng {
     #[inline(never)]
     pub fn new(seed: u64, stream: u64) -> Rng {
-        let mut r = Rng { state: 0, inc: (stream << 1) | 1, key: ((seed ^ (seed >> 32)) & 0xffff_ffff) as u32, idx: 0, dim: LD, seeds: [[u32x8::splat(0); 3]; 2], now: [[0.0; 8]; 2] };
+        let mut r = Rng { state: 0, inc: (stream << 1) | 1, key: ((seed ^ (seed >> 32)) & 0xffff_ffff) as u32, idx: 0, dim: LD, seeds: [[u32x8::splat(0); 3]; 2], now: [[0; 8]; 2] };
         let mut d = u32x8::from_array([0, 2, 4, 6, 8, 10, 12, 14]);
         for q in &mut r.seeds {
             let ps = hashes(u32x8::splat(r.key) ^ hashes(d));
@@ -398,19 +398,21 @@ impl Rng {
         // Second Sobol dimension (Pascal matrix): bit k of the reversed result is the
         // XOR of index bits j with k a subset of j, a superset transform over 5 bits.
         let y = up(up(up(up(up(z, 1, 0x5555_5555), 2, 0x3333_3333), 4, 0x0f0f_0f0f), 8, 0x00ff_00ff), 16, !0);
-        self.now = [lk(z, s1), lk(y, s2)].map(|v| v.to_array().map(|u| u.swap_bytes() as f64 * 2.3283064365386963e-10)); // 2^-32
+        self.now = [lk(z, s1).to_array(), lk(y, s2).to_array()];
     }
     #[inline(never)]
     pub fn f(&mut self) -> Real {
         let d = self.dim as usize;
-        if d >= LD as usize {
-            return Real(self.next_u32() as f64) * 2.3283064365386963e-10;
-        }
-        if d % 16 == 0 {
-            self.round(d / 16);
-        }
-        self.dim = self.dim.wrapping_add(1);
-        Real(self.now[d % 2][d / 2 % 8])
+        let u = if d < LD as usize {
+            if d % 16 == 0 {
+                self.round(d / 16);
+            }
+            self.dim = self.dim.wrapping_add(1);
+            self.now[d % 2][d / 2 % 8].swap_bytes()
+        } else {
+            self.next_u32()
+        };
+        Real(u as f64) * 2.3283064365386963e-10 // 2^-32
     }
 }
 
