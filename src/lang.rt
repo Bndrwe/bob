@@ -1563,7 +1563,7 @@ impl Args<'_> {
         if i < 64 && i >= self.npos.get() {
             self.npos.set(i.plus(1));
         }
-        match self.kw_of(name) {
+        match if self.kw.is_empty() { None } else { self.kw_of(name) } {
             Some(v) => {
                 if i < self.pos.len() {
                     self.twice.set(st(name));
@@ -2603,13 +2603,13 @@ impl Interp {
     /// what it was given has been noted.
     #[inline(never)]
     fn note_timed(&mut self, n: &str) {
-        if which(n, &self.moved) != usize::MAX {
+        if !self.timed && !self.moved.is_empty() && which(n, &self.moved) != usize::MAX {
             let mut some = 0usize;
             for v in &self.vars {
                 calm();
                 some = some.plus(is(&v.0, n) as usize);
             }
-            self.timed = self.timed || some < 2;
+            self.timed = some < 2;
         }
     }
 
