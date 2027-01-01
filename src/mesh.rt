@@ -6,11 +6,11 @@ use crate::at::cold::Far;
 use crate::at::{At, AtMut};
 use crate::math::*;
 use crate::morph::Shapes;
-use crate::render::value_noise;
+use crate::render::noises;
 use crate::rig::Bind;
 use crate::text::{is, st, pick};
 use std::simd::cmp::SimdPartialOrd;
-use std::simd::{f64x4, simd_swizzle};
+use std::simd::{f64x4, simd_swizzle, Select};
 use std::sync::Arc;
 
 /// A picture read from a file, top row first.
@@ -1806,20 +1806,25 @@ pub fn make_sphere(r: Real, segs: usize, rings: usize) -> BoxMesh {
 
 /// Heightfield value at (x, y) in noise units: eroded fbm (slopes damp the
 /// finer octaves, as in Quilez's terrain) or a ridged multifractal.
-fn terrain_h(x: Real, y: Real, z: Real, oct: usize, ridged: Real) -> Real {
-    let (mut s, mut a, mut w, mut g) = (rl(0.0), rl(0.5), rl(1.0), V3::zero());
-    let (mut px, mut py) = (x, y);
-    for i in 0..oct {
-        let (n, dn) = value_noise(v3(px, py, z));
-        let r = 1.0 - (2.0 * n - 1.0).abs();
+fn terrain_h(x: f64x4, y: f64x4, z: Real, oct: usize, ridged: Real) -> f64x4 {
+    let all = |x: f64| f64x4::splat(x);
+    let (o, one, two) = (all(0.0), all(1.0), all(2.0));
+    let (mut s, mut a, mut w, mut gx, mut gy) = (o, all(0.5), one, o, o);
+    let (mut px, mut py, z, ridged) = (x, y, all(z.0), all(ridged.0));
+    for _ in 0..oct {
+        let [n, dx, dy, _] = noises(&[px, py, z], true);
+        let m = two * n - one;
+        let r = one - m.simd_gt(o).select(m, -m);
         let r = r * r * w;
-        w = clamp(r * 2.0, rl(0.0), rl(1.0));
-        g = g.add(dn.mul(a));
-        s += a * (ridged * r + (1.0 - ridged) * (2.0 * n - 1.0) / (1.0 + g.x * g.x + g.y * g.y));
-        let qx = px * 1.6 - py * 1.2 + 3.1;
-        py = px * 1.2 + py * 1.6 + 7.7;
+        w = r * two;
+        w = w.simd_gt(one).select(one, w);
+        gx += dx * a;
+        gy += dy * a;
+        s += a * (ridged * r + (one - ridged) * m / (one + gx * gx + gy * gy));
+        let qx = px * all(1.6) - py * all(1.2) + all(3.1);
+        py = px * all(1.2) + py * all(1.6) + all(7.7);
         px = qx;
-        a *= 0.5;
+        a *= all(0.5);
     }
     s
 }
@@ -1845,13 +1850,20 @@ pub fn make_terrain(sx: Real, sy: Real, height: Real, res: usize, seed: Real, oc
     let w = nx.plus(3);
     let mut m = Mesh::new();
     let (mut lo, mut hi) = (rl(1e300), rl(-1e300));
+    let mut four = [0.0; 4];
     let mut k = 0;
     while k < w.times(ny.plus(1)) {
         let i = k.modulo(w);
         let ix = if i > nx { nx.plus(2).minus(i).times(nx) } else { i };
-        let x = sx * (rl(ix.f64()) / nx.f64() - 0.5);
+        let along = |i: usize| sx * (rl(i.f64()) / nx.f64() - 0.5);
+        let x = along(ix);
         let y = sy * (rl(k.over(w).f64()) / ny.f64() - 0.5);
-        let h = if i > nx { zb } else { terrain_h(x / f + 0.37, y / f + 0.61, seed * 3.71 + 0.5, oct, ridged) };
+        if i <= nx && i % 4 == 0 {
+            // This and the next three.
+            let xs = [i, i.plus(1), i.plus(2), i.plus(3)].map(|i| (along(i) / f + 0.37).0);
+            four = terrain_h(f64x4::from_array(xs), f64x4::splat((y / f + 0.61).0), seed * 3.71 + 0.5, oct, ridged).to_array();
+        }
+        let h = if i > nx { zb } else { rl(four[i % 4]) };
         if i <= nx {
             lo = fmin(lo, h);
             hi = fmax(hi, h);

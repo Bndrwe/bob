@@ -950,7 +950,7 @@ fn smooth_t(t: Real) -> Real {
 
 /// Value noise at four points, `p` their x, y and z, and, with `slope`, its gradient.
 #[inline(never)]
-fn noises(p: &[f64x4; 3], slope: bool) -> [f64x4; 4] {
+pub fn noises(p: &[f64x4; 3], slope: bool) -> [f64x4; 4] {
     let all = |x: f64| f64x4::splat(x);
     let whole = |x: u64| u64x4::splat(x);
     let bits = |x: f64x4| u64x4::from_array(x.to_array().map(f64::to_bits));
