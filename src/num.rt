@@ -3,7 +3,7 @@
 
 use crate::at::cold::{At, AtMut};
 use crate::conv::{Strict, ToF64};
-use crate::math::Put;
+use crate::math::{calm, Put};
 use crate::real::rl;
 use crate::text::{is, lower, Piece};
 
@@ -188,6 +188,7 @@ pub fn put_digits(n: u64, width: usize, out: &mut String) {
     let mut buf = [b'0'; 20];
     let (mut v, mut i) = (n, 20usize);
     while v > 0 || 20usize.minus(i) < width && i > 0 {
+        calm();
         i = i.minus(1);
         if let Some(b) = buf.get_mut(i) {
             *b = b'0' + (v % 10) as u8;
@@ -228,6 +229,7 @@ pub fn put_f64(x: f64, out: &mut String) {
     } else if n.0 < 1e15 && (n / 1e9).0 == x.abs() {
         let (mut d, mut p) = (n.to_usize() as u64, -9i32);
         while p < 0 && d % 10 == 0 {
+            calm();
             d /= 10;
             p += 1;
         }
@@ -241,6 +243,7 @@ pub fn put_f64(x: f64, out: &mut String) {
     let (mut v, mut i, mut k) = (d, 24usize, 0usize);
     let mut set = |i: usize, c: u8| if let Some(b) = buf.get_mut(i) { *b = c };
     while (v > 0 || k <= n && k < 20) && i > 2 {
+        calm();
         if k == n && n > 0 {
             i = i.minus(1);
             set(i, b'.');

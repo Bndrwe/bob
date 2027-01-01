@@ -75,6 +75,8 @@ struct Fill<'a> {
     /// How far off a point may be, and the round sides that the part may have.
     tol: Real,
     walls: Vec<Wall>,
+    /// The square of how large the part is.
+    span: Real,
 }
 
 /// A text in quotes for STEP: letters outside ASCII are written by their numbers.
@@ -123,7 +125,7 @@ impl<'a> Fill<'a> {
         let end = if to == 3 { MF3.plus(1) } else { STARTS.len().minus(1) };
         let mut texts = String::new();
         put!(texts, kernel::text(&inflate(DATA, text_start(end))).unwrap_or(""));
-        Box::new(Fill { texts, out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: Shaded::none(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9), tol: rl(0.0), walls: Vec::new() })
+        Box::new(Fill { texts, out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: Shaded::none(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9), tol: rl(0.0), walls: Vec::new(), span: rl(0.0) })
     }
 
     #[inline(never)]
@@ -360,6 +362,14 @@ fn srgb4(x: Real) -> Real {
     (clamp_far(crate::render::srgb(x), rl(0.0), rl(1.0)) * 1e4).round() / 1e4
 }
 
+/// Whether the way over a point, as far from both ends of an edge as the roots of `x` and `y` say, is not much longer
+/// than the edge.
+#[inline(never)]
+fn goes_over(x: Real, y: Real, long: Real, far: Real) -> bool {
+    let (x, y, long) = (x.sqrt(), y.sqrt(), long.sqrt());
+    (x + y - long) * (x + y + long) < x * y * far
+}
+
 /// What is asked most often.
 mod often {
     use super::*;
@@ -447,7 +457,11 @@ mod often {
         /// Whether edge `e` is between the strip that the triangle of side `s` is of and its round side `w`.
         #[inline(never)]
         fn blocks(&self, e: usize, s: usize, w: &Wall) -> bool {
-            let (f, o) = (self.of(FLAT, s), after(e));
+            let (f, o) = (self.ask(FLAT, s), after(e));
+            // An edge of that face is not.
+            if self.ask(FLAT, e) == f || self.ask(FLAT, self.ask(TWIN, e)) == f {
+                return false;
+            }
             let round = self.wall(e);
             let more = self.tol + w.sag() + round.map_or(rl(0.0), |o| o.sag());
             // Where the edge is closest, unless all that is left of it is far.
@@ -483,32 +497,27 @@ mod often {
         /// between the other and that, as the way over it is not much longer. Or the edge blocks the strip of `s`.
         #[inline(never)]
         pub fn crowded(&self, s: usize, w: &Wall, far: Real, near: &Vec<u32>, edges: &Vec<usize>) -> bool {
-            let at = |s: usize| *self.sh.pos.at(self.start(s));
-            // For the squares of the ways to both ends and from end to end. One way as long as that is enough, which
-            // spares most of the roots, unless the other is next to nothing.
-            let over = |x: Real, y: Real, long: Real| {
-                let (most, least) = (x.max(y), x.min(y));
-                if most >= long && far <= rl(1.0) && (least > most * 1e-20 || least == rl(0.0)) {
-                    return false;
-                }
-                let (x, y, long) = (x.sqrt(), y.sqrt(), long.sqrt());
-                (x + y - long) * (x + y + long) < x * y * far
-            };
-            let (a, b) = (at(s), at(after(s)));
+            // With less than a right angle between the ways from a point to both ends the way over it is much longer. That
+            // spares nearly all of the roots.
+            let (ia, ib) = (self.start(s), self.start(after(s)));
+            let (a, b) = (*self.sh.pos.at(ia), *self.sh.pos.at(ib));
             let long = a.sub(b).len2();
+            let least = if far <= rl(1.0) { self.span * 1e-12 } else { rl(f64::INFINITY) };
             near.iter().any(|t| {
                 let e = *edges.at(*t as usize);
                 let (i, k) = (self.start(e), self.start(after(e)));
                 let p = *self.sh.pos.at(i);
-                let (x, y) = (p.sub(a).len2(), p.sub(b).len2());
-                if over(x, y, long) {
+                let (u, v) = (p.sub(a), p.sub(b));
+                // No way goes over its own end.
+                let (on_a, on_b) = (i == ia || k == ia, i == ib || k == ib);
+                if !(u.dot(v) > least) && i != ia && i != ib && goes_over(u.len2(), v.len2(), long, far) {
                     return true;
                 }
                 // The edges are there both ways round, once is enough.
                 if i < k {
                     let q = *self.sh.pos.at(k);
-                    let wide = p.sub(q).len2();
-                    if over(x, q.sub(a).len2(), wide) || over(y, q.sub(b).len2(), wide) {
+                    let (x, y) = (q.sub(a), q.sub(b));
+                    if !(on_a || u.dot(x) > least) && goes_over(u.len2(), x.len2(), p.sub(q).len2(), far) || !(on_b || v.dot(y) > least) && goes_over(v.len2(), y.len2(), p.sub(q).len2(), far) {
                         return true;
                     }
                 }
@@ -582,6 +591,7 @@ impl<'a> Fill<'a> {
         let (lo, hi) = extent(&self.sh.pos);
         let tol = hi.sub_far(&lo).len() * 2e-8;
         self.tol = tol;
+        self.span = hi.sub_far(&lo).len2();
         self.sh.nrm.clear();
         for t in &sort_order(&keys) {
             let s = t.times(3);
