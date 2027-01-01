@@ -2314,9 +2314,10 @@ fn sky_tr(w: &World, z: Real, k: Real) -> V3 {
     vexp(vf(0.046, 0.108, 0.265).add(V3::splat(0.023 * w.physical)).mul(k).add(vf(0.03, 0.035, 0.002)).mul(-am))
 }
 
-#[inline(never)]
 fn vexp(v: V3) -> V3 {
-    v3(v.x.exp(), v.y.exp(), v.z.exp())
+    let mut x = wide(v);
+    exps(&mut x);
+    thin(x)
 }
 
 #[inline(never)]
@@ -2452,9 +2453,11 @@ impl<'a> Env<'a> {
         f / (*self.cdf.at(self.cdf.len().minus(1))) * (self.cdf.len()).f64() / (2.0 * PI * PI * sin)
     }
 
-    fn sample(&self, rng: &mut Rng) -> V3 {
+    /// A direction, and its pixel coordinates.
+    fn sample(&self, rng: &mut Rng) -> (V3, (Real, Real)) {
         let lo = pick(&self.cdf, &self.from, rng.f());
-        self.dir(rng.f() + lo.modulo(self.w).f64(), rng.f() + lo.over(self.w).f64())
+        let at = (rng.f() + lo.modulo(self.w).f64(), rng.f() + lo.over(self.w).f64());
+        (self.dir(at.0, at.1), at)
     }
 
 }
@@ -3334,8 +3337,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         }
         // One sample of the environment image.
         if !c.env.img.is_none() {
-            let wi = c.env.sample(rng);
-            let at = c.env.pix(wi);
+            let (wi, at) = c.env.sample(rng);
             let pdf = c.env.pdf(wi, at);
             if pdf > rl(0.0) {
                 let ls = LightSample { wi, dist: rl(1e30), radiance: c.env.le(at).mul(1.0 / pdf), pdf };
@@ -4080,21 +4082,23 @@ fn logs(x: f64x4) -> f64x4 {
     e * f64x4::splat(std::f64::consts::LN_2) + s * poly(s * s, [2.0, 2.0 / 3.0, 0.4, 2.0 / 7.0, 2.0 / 9.0, 2.0 / 11.0, 2.0 / 13.0, 2.0 / 15.0])
 }
 
-/// e to each lane, all below 700, to 11 digits.
-#[inline(always)]
-fn exps(x: f64x4) -> f64x4 {
+/// e to each lane, all below 700, to 11 digits, in place, as a result would be handed on in pieces.
+#[inline(never)]
+fn exps(out: &mut f64x4) {
+    let x = *out;
     let least = f64x4::splat(-700.0);
     let x = x.simd_gt(least).select(x, least);
     let n = (x * f64x4::splat(std::f64::consts::LOG2_E) + f64x4::splat(0.5)).floor();
     let r = x - n * f64x4::splat(std::f64::consts::LN_2);
     let up = unbits(bits(n + f64x4::splat(4503599627371519.0)) << u64x4::splat(52));
-    up * poly(r, [1.0, 1.0, 0.5, 1.0 / 6.0, 1.0 / 24.0, 1.0 / 120.0, 1.0 / 720.0, 1.0 / 5040.0, 1.0 / 40320.0, 1.0 / 362880.0])
+    *out = up * poly(r, [1.0, 1.0, 0.5, 1.0 / 6.0, 1.0 / 24.0, 1.0 / 120.0, 1.0 / 720.0, 1.0 / 5040.0, 1.0 / 40320.0, 1.0 / 362880.0]);
 }
 
-/// Each lane of x, all 0 or more, to the power p, in place, as a result would be handed on in pieces.
+/// Each lane of x, all 0 or more, to the power p, in place.
 #[inline(never)]
 fn powers(x: &mut f64x4, p: f64x4) {
-    *x = exps(logs(*x) * p);
+    *x = logs(*x) * p;
+    exps(x);
 }
 
 /// What is above 0 and up to 1 of each lane; 0 of what is no number.
@@ -4142,9 +4146,8 @@ fn tone(tm: usize, c: &mut f64x4) {
     if tm == 1 {
         agx(c);
     } else if tm == 2 {
-        let p = *c * all(-1.2);
-        *c = all(std::f64::consts::E);
-        powers(c, p);
+        *c *= all(-1.2);
+        exps(c);
         *c = all(1.0) - *c;
     } else if tm == 6 {
         // AgX with the contrast of a print about mid grey, for the photographic look: half of it is the
