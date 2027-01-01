@@ -536,7 +536,12 @@ mod heat {
         fn halve(&mut self, rig: &Rig) {
             let n = rig.bones.len();
             let mut i = 0;
-            while i < n {
+            loop {
+                // The next bone that it has.
+                i = self.b.iter().map(|b| *b as usize).filter(|b| *b >= i).min().unwrap_or(n);
+                if i >= n {
+                    break;
+                }
                 let (j, k) = (self.slot(i), self.slot(rig.get(i).up));
                 if j < 4 && k < 4 {
                     let (lo, hi) = if self.w[j] <= self.w[k] { (j, k) } else { (k, j) };
@@ -773,8 +778,12 @@ mod heat {
         for (j, a) in near {
             let o = &v.at(*j as usize).s;
             for z in [0, 1, 2, 3] {
-                let b = o.b[z % 4];
-                heat[b as usize % 128] += o.w[z % 4] * *a;
+                // The largest come first.
+                let (b, w) = (o.b[z % 4], o.w[z % 4]);
+                if w == rl(0.0) {
+                    break;
+                }
+                heat[b as usize % 128] += w * *a;
                 some |= 1u64 << b.min(63);
             }
         }
