@@ -311,13 +311,13 @@ impl Cloth {
             let ([p, was, ..], [q, from, ..]) = (*self.knots.at(a), *self.knots.at(b));
             let (x, y) = (parts(p)[3], parts(q)[3]);
             let mut d = q - p;
-            let l = len(&d);
+            let l = dot(d, d).sqrt();
             if t.soft < O && l < t.long {
                 continue;
             }
             // What this pass has added counts twice: else it swings back and forth.
-            unit(&mut d);
-            d *= all((l * 2.0 - t.long - len(&(from - was))) / high((x + y) * 2.0 + high(t.soft, O) * m, 1e-6));
+            let old = from - was;
+            d = d * (way() * all(I / high(l, 1e-30))) * all((l * 2.0 - t.long - dot(old, old).sqrt()) / high((x + y) * 2.0 + high(t.soft, O) * m, 1e-6));
             let k = self.knots.at_mut(a);
             k[0] = mad(k[0], d, x);
             k[2] += d;

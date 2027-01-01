@@ -9,13 +9,13 @@
 
 use crate::at::{At, AtMut, Span, SpanMut};
 use crate::cli::G;
-use crate::cloth::{facing, onto};
+use crate::cloth::onto;
 use crate::conv::{Strict, ToF64, ToU32, ToUsize};
 use crate::csg::{buckets, RayGrid};
 use crate::fall::*;
 use crate::math::*;
 use crate::mesh::*;
-use crate::ops::{grid_point, separate_cells, surface_net};
+use crate::ops::{separate_cells, surface_net};
 use crate::text::Fixed;
 use std::simd::cmp::SimdPartialOrd;
 use std::simd::{Select, StdFloat};
@@ -46,8 +46,8 @@ fn flat() -> Lane {
     Lane::from_array([1.0, 1.0, 1.0, 0.0])
 }
 
-/// The drops of a job, and the walls near them: see `feel`.
-pub type Job<'a> = Mutex<(&'a mut [Four], &'a mut Vec<Four>)>;
+/// The drops of a job, the walls near them (see `feel`), and the drops that each feels (see `find`).
+pub type Job<'a> = Mutex<(&'a mut [Four], &'a mut Vec<Four>, &'a mut Vec<u32>)>;
 
 #[derive(Default, Drop)]
 pub struct Fluid {
@@ -75,6 +75,7 @@ pub struct Fluid {
     pub all: usize,
     start: Vec<usize>,
     hits: Vec<Vec<Four>>,
+    near: Vec<Vec<u32>>,
     /// Where each mover is before and after a part of a step.
     movers: Vec<Four>,
     /// After each step the movers, two times each, then the drops by their numbers. In a still that of each thirtieth step will do.
@@ -234,27 +235,52 @@ impl Fluid {
         free!(cells, order);
     }
 
-    /// Sums over the drops near `d`, by how much it feels each: the ways from them and how dense they make it; those times how hard
-    /// both push, without how they hold together by `tie`, and the squares of the first ones; how much faster they go and how fast all
-    /// come nearer.
+    /// Adds to `near` how many drops `d` feels and their numbers.
     #[inline(never)]
-    fn sums(&self, d: &Four, tie: Small) -> [Lane; 3] {
+    fn find(&self, d: &Four, near: &mut Vec<u32>) {
         let c = self.cell(&d[0]).wrapping_sub(1057);
-        let mut sum = [all(O); 3];
-        for i in 0..count(27) {
-            let c = c.wrapping_add(i % 3).wrapping_add((i / 3 % 3).wrapping_mul(32)).wrapping_add((i / 9).wrapping_mul(1024)) % CELLS;
-            for o in self.drops.span(*self.start.at(c), *self.start.at(c.wrapping_add(1))) {
-                let way = d[0] - o[0];
-                let r2 = dot(way, way);
-                if r2 < 4.0 {
-                    let t = I - r2.sqrt() * 0.5;
-                    let f = t * t * t * 2.0889;
-                    let w = f * t * (I - t * 0.8);
-                    let e = o[1] - d[1];
-                    sum[0] += with(way * all(f), w);
-                    sum[1] += with(way * all(f * (last(o[1]) + last(d[1])) - t * tie), f * f * r2);
-                    sum[2] += with(e * all(w), dot(way, e) * f);
+        let at = near.len();
+        near.put(0);
+        for i in 0..count(9) {
+            let c = c.wrapping_add((i % 3).wrapping_mul(32)).wrapping_add((i / 3).wrapping_mul(1024)) % CELLS;
+            // Three cells in a row, but where the last one is between them.
+            let row = if c < CELLS - 2 { 3 } else { 1 };
+            for k in 0..3 / row {
+                let c = c.wrapping_add(k) % CELLS;
+                let from = *self.start.at(c);
+                for (j, o) in self.drops.span(from, *self.start.at(c.wrapping_add(row))).iter().enumerate() {
+                    let way = d[0] - o[0];
+                    if dot(way, way) < 4.0 {
+                        near.lay(from.wrapping_add(j).u32());
+                    }
                 }
+            }
+        }
+        *near.at_mut(at) = near.len().wrapping_sub(at).wrapping_sub(1).u32();
+    }
+
+    /// Sums over the drops `near` to `d`, by how much it feels each, what `PASS` needs of these: the ways from them and how dense they
+    /// make it; those times how hard both push, without how they hold together by `tie`, and the squares of the first ones; how much
+    /// faster they go and how fast all come nearer.
+    #[inline(always)]
+    fn sums<const PASS: usize>(&self, d: &Four, near: &[u32], tie: Small) -> [Lane; 3] {
+        let mut sum = [all(O); 3];
+        for o in near {
+            let o = self.drops.at(*o as usize);
+            let way = d[0] - o[0];
+            let r2 = dot(way, way);
+            let t = I - r2.sqrt() * 0.5;
+            let f = t * t * t * 2.0889;
+            let w = f * t * (I - t * 0.8);
+            if PASS == 0 {
+                sum[0] += with(way * all(f), w);
+            }
+            if PASS != 1 {
+                sum[1] += with(way * all(f * (last(o[1]) + last(d[1])) - t * tie), f * f * r2);
+            }
+            if PASS != 2 {
+                let e = o[1] - d[1];
+                sum[2] += with(e * all(w), dot(way, e) * f);
             }
         }
         sum
@@ -265,7 +291,7 @@ impl Fluid {
     /// which is the last lane of `p`, that of the body, how hard it hits there, and whether it is the ground.
     #[inline(never)]
     fn feel(&self, w: &Tumble, movers: &[Four], p: &Lane, out: &mut Vec<Four>) {
-        let (mut near, mut some, mut far) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut near, mut met, mut some, mut far) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (k, [was, now]) in movers.as_chunks::<2>().0.iter().enumerate() {
             let mut q = *p * all(self.s) - was[3];
             unturn(was, &mut q);
@@ -273,6 +299,7 @@ impl Fluid {
             let y = w.bodies.at(w.who.len().wrapping_add(k));
             let r = all(self.s * 2.0);
             near.clear();
+            met.clear();
             w.movers.at(k).rows(thin(q - r), thin(q + r), &mut near);
             if k == 0 {
                 near.put(w.walls.len().wrapping_sub(1).u32());
@@ -286,12 +313,13 @@ impl Fluid {
                     c.as_mut_array()[2] = bare(w.floor);
                 } else {
                     let t = w.walls.at(i);
-                    let n = facing(t);
+                    let n = cross(t[1] - t[0], t[2] - t[0]);
                     let x = dot(n, q - t[0]);
-                    // It is before the wall and near its plane.
-                    if x < O || x * x > dot(n, n) * self.s * self.s * 4.0 {
+                    // It is before the wall and near its plane, and was not among those of another cell.
+                    if x < O || x * x > dot(n, n) * self.s * self.s * 4.0 || met.contains(&i) {
                         continue;
                     }
+                    met.put(i);
                     let _ = onto(&q, t, &mut c);
                 }
                 let mut n = q - c;
@@ -326,16 +354,22 @@ impl Fluid {
                 out.put(h);
             }
         }
-        free!(near, some, far);
+        free!(near, met, some, far);
     }
 
     /// Part `pass` of a step of `h` for the drops `ds`: 0 how dense they are, the walls, their weight and what sticks,
     /// 1 how hard they have to push, 2 what the pushes do, 3 where they get, which the walls bound.
     #[inline(never)]
-    pub fn work(&self, w: &Tumble, pass: usize, h: Small, (ds, hits): &mut (&mut [Four], &mut Vec<Four>)) {
-        let mut hit = 0;
+    pub fn work(&self, w: &Tumble, pass: usize, h: Small, (ds, hits, near): &mut (&mut [Four], &mut Vec<Four>, &mut Vec<u32>)) {
+        let (mut hit, mut from) = (0, 0usize);
         if pass == 0 {
             hits.clear();
+            near.clear();
+        }
+        if near.is_empty() {
+            for d in ds.iter() {
+                self.find(d, near);
+            }
         }
         let rub = low((self.thick * 7.5 + self.g.sqrt()) * h, I);
         let tie = if pass == 0 { self.g * TIE } else { O };
@@ -343,7 +377,10 @@ impl Fluid {
             let mut v = d[1];
             let [much, ease, push, _] = parts(d[3]);
             if pass < 3 {
-                let s = self.sums(d, tie);
+                let to = from.wrapping_add(1).wrapping_add(*near.at(from) as usize);
+                let near = near.span(from.wrapping_add(1), to);
+                from = to;
+                let s = if pass == 0 { self.sums::<0>(d, near, tie) } else if pass == 1 { self.sums::<1>(d, near, tie) } else { self.sums::<2>(d, near, tie) };
                 if pass == 0 {
                     let first = hits.len();
                     self.feel(w, self.movers.span(0, self.movers.len()), &d[0], hits);
@@ -416,19 +453,21 @@ impl Fluid {
     /// Lets the threads do part `pass` of a step. Gives how much denser the drops are about to get, all in all.
     #[inline(never)]
     fn pass(&mut self, w: &Tumble, pass: usize, h: Small) -> Small {
-        let (mut ds, mut hits) = (copied(&self.drops), std::mem::take(&mut self.hits));
+        let (mut ds, mut hits, mut near) = (copied(&self.drops), std::mem::take(&mut self.hits), std::mem::take(&mut self.near));
         while hits.len() <= ds.len() / JOB {
             hits.put(Vec::new());
+            near.put(Vec::new());
         }
         let mut jobs: Vec<Job> = Vec::new();
-        for x in ds.chunks_mut(JOB).zip(hits.iter_mut()) {
-            jobs.put(Mutex::new(x));
+        for ((d, h), n) in ds.chunks_mut(JOB).zip(hits.iter_mut()).zip(near.iter_mut()) {
+            jobs.put(Mutex::new((d, h, n)));
         }
         crate::render::flow(self.threads.min(jobs.len()), self, w, pass, h, &jobs);
         let_go(jobs);
         // What is there is empty.
         std::mem::swap(&mut self.hits, &mut hits);
-        std::mem::forget(hits);
+        std::mem::swap(&mut self.near, &mut near);
+        std::mem::forget((hits, near));
         self.drops.clear();
         let mut sum = O;
         for d in &ds {
@@ -436,6 +475,12 @@ impl Fluid {
             // What gets too far away is gone.
             if len(&((d[0] - self.mid) * flat())) < self.far {
                 self.drops.put(*d);
+            }
+        }
+        if self.drops.len() < ds.len() {
+            // They have other numbers now.
+            for n in self.near.iter_mut() {
+                n.clear();
             }
         }
         free!(ds);
@@ -619,13 +664,6 @@ impl Fluid {
         let [x, y, z, _] = parts((hi - from) * all(I * 2.0)).map(|x| whole(high(x, O)).plus(13));
         let step = [1usize, x, x.times(y)];
         let total = step[2].times(z);
-        // The samples that a drop reaches: how far they are from the first of them, by place and by number.
-        let (mut ball, mut on) = (Vec::new(), Vec::new());
-        for i in 0..count(1728) {
-            let (a, b, c) = (i % 12, i / 12 % 12, i / 144);
-            ball.put(wide(&grid_point(a, b, c)));
-            on.put(a.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2])).u32());
-        }
         // Of each the way to the middle of the drops near it and how dense they are, then which one is the nearest and how far that is.
         let mut mids = filled(total, all(O));
         let mut whose = filled32(total, 0);
@@ -648,16 +686,31 @@ impl Fluid {
                 let first = a.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2])).wrapping_sub(step[2].wrapping_add(x).wrapping_add(1).wrapping_mul(5));
                 q -= lane(num(a), num(b), num(c), O) - all(I * 5.0);
                 let most = if j == 0 { I * 4.0 } else { O };
-                for (o, i) in ball.iter().zip(&on) {
-                    let way = (q - *o) * flat();
-                    let r2 = dot(way, way) * (WIDE * WIDE * 0.25);
-                    let i = first.wrapping_add(*i as usize);
-                    if let (true, Some(m)) = (r2 < 4.0, mids.get_mut(i)) {
-                        let t = I - r2.sqrt() * 0.5;
-                        *m += with(way * all(I * 0.5), I) * all(t * t * t * t * (I - t * 0.8) * 2.0889);
-                        if r2 < most && real(r2) < *dist.at(i) {
-                            *dist.at_mut(i) = real(r2);
-                            *whose.at_mut(i) = k.u32();
+                // The samples that it reaches are in rows of twelve, four of which are looked at at once.
+                let [qx, qy, qz, _] = parts(q).map(all);
+                for o in 0..count(144) {
+                    let (b, c) = (o % 12, o / 12);
+                    let (wy, wz) = (qy - all(num(b)), qz - all(num(c)));
+                    let row = first.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2]));
+                    for a in [0usize, 4, 8] {
+                        let wx = qx - (all(num(a)) + lane(O, I, I * 2.0, I * 3.0));
+                        let r2 = (wx * wx + wy * wy + wz * wz) * all(WIDE * WIDE * 0.25);
+                        if !r2.simd_lt(all(I * 4.0)).any() {
+                            continue;
+                        }
+                        let (r2, wx) = (parts(r2), parts(wx));
+                        for e in 0..4usize {
+                            let i = row.wrapping_add(a).wrapping_add(e);
+                            let r2 = r2[e];
+                            if let (true, Some(m)) = (r2 < 4.0, mids.get_mut(i)) {
+                                let t = I - r2.sqrt() * 0.5;
+                                let way = lane(wx[e], parts(wy)[0], parts(wz)[0], O);
+                                *m += with(way * all(I * 0.5), I) * all(t * t * t * t * (I - t * 0.8) * 2.0889);
+                                if r2 < most && real(r2) < *dist.at(i) {
+                                    *dist.at_mut(i) = real(r2);
+                                    *whose.at_mut(i) = k.u32();
+                                }
+                            }
                         }
                     }
                 }
@@ -671,7 +724,7 @@ impl Fluid {
             votes.put(if to < O { 3u8 } else { 0 });
             *d = clamp(real(to).abs(), rl(1e-3), rl(2.0));
         }
-        free!(mids, ball, on);
+        free!(mids);
         let _ = separate_cells(step, &mut votes, &dist);
         let mut net = surface_net([x, y, z], step, &votes, &dist, rl(0.02));
         let mut vs = Vec::new();
