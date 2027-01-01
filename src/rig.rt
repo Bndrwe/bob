@@ -662,9 +662,10 @@ mod heat {
         fn bent(&self, rig: &Rig, to: &mut V3, own: bool) {
             let p = if own { *to } else { self.p };
             let mut o = p;
-            for (k, w) in self.s.some().iter().enumerate() {
+            for (b, w) in self.s.b.iter().zip(&self.s.w) {
+                calm();
                 if *w > rl(0.0) {
-                    o = o.add(rig.bones.at(self.s.b[k % 4] as usize).motion.moved(p).sub(p).mul(*w));
+                    o = o.add(rig.bones.at(*b as usize).motion.moved(p).sub(p).mul(*w));
                 }
             }
             *to = o;
