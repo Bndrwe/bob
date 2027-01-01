@@ -997,9 +997,11 @@ fn noises(p: &[f64x4; 3], slope: bool) -> [f64x4; 4] {
         let h = h & whole(0xFFFFFF) | whole(0x4330_0000_0000_0000);
         (f64x4::from_array(h.to_array().map(f64::from_bits)) - all(4503599627370496.0)) * all(1.0 / 16777216.0)
     };
-    let (a, b, c, d) = (y ^ z, y1 ^ z, y ^ z1, y1 ^ z1);
-    let (c000, c100, c010, c110) = (mix(x ^ a), mix(x1 ^ a), mix(x ^ b), mix(x1 ^ b));
-    let (c001, c101, c011, c111) = (mix(x ^ c), mix(x1 ^ c), mix(x ^ d), mix(x1 ^ d));
+    let mut at = [[all(0.0); 2]; 4];
+    for (c, a) in at.iter_mut().zip([y ^ z, y1 ^ z, y ^ z1, y1 ^ z1]).take(crate::math::count(4)) {
+        *c = [mix(x ^ a), mix(x1 ^ a)];
+    }
+    let [[c000, c100], [c010, c110], [c001, c101], [c011, c111]] = at;
     let k1 = c100 - c000;
     let k2 = c010 - c000;
     let k3 = c001 - c000;
@@ -1131,8 +1133,11 @@ fn wood(p: &[V3; 4], one: bool, scale: Real, fp: Real) -> [Real; 4] {
     let (k, ring) = (f.floor().to_array(), f - f.floor());
     // Wood darkens toward the end of each ring and starts pale again; no two rings are the
     // same. Along the grain run fibres and short dark pores.
-    let of = |k: f64| hash(rl(k).to_i64(), 5, 9).get();
-    let dark = f64x4::from_array([of(k[0]), of(k[1]), of(k[2]), of(k[3])]);
+    let mut dark = [0.0; 4];
+    for (d, k) in dark.iter_mut().zip(k).take(crate::math::count(if one { 1 } else { 4 })) {
+        *d = hash(rl(k).to_i64(), 5, 9).get();
+    }
+    let dark = f64x4::from_array(dark);
     let late = ring * ring * ring * step(ring, 1.0, 0.9) * (all(0.4) + all(0.6) * dark);
     let out = if far {
         all(0.75) * late + all(0.16)
@@ -4070,8 +4075,9 @@ fn poly<const N: usize>(x: f64x4, c: [f64; N]) -> f64x4 {
 }
 
 /// The natural logarithm of each lane, all above 0, to 12 digits.
-#[inline(always)]
-fn logs(x: f64x4) -> f64x4 {
+#[inline(never)]
+fn logs(out: &mut f64x4) {
+    let x = *out;
     let whole = |x: u64| u64x4::splat(x);
     let one = f64x4::splat(1.0);
     // x is m times 2^e, and m is from sqrt(0.5) to sqrt(2).
@@ -4079,7 +4085,7 @@ fn logs(x: f64x4) -> f64x4 {
     let m = unbits((at & whole(0x000F_FFFF_FFFF_FFFF)) + whole(0x3FE6_A09E_667F_3BCD));
     let e = unbits(at >> whole(52) | whole(0x4330_0000_0000_0000)) - f64x4::splat(4503599627371519.0);
     let s = (m - one) / (m + one);
-    e * f64x4::splat(std::f64::consts::LN_2) + s * poly(s * s, [2.0, 2.0 / 3.0, 0.4, 2.0 / 7.0, 2.0 / 9.0, 2.0 / 11.0, 2.0 / 13.0, 2.0 / 15.0])
+    *out = e * f64x4::splat(std::f64::consts::LN_2) + s * poly(s * s, [2.0, 2.0 / 3.0, 0.4, 2.0 / 7.0, 2.0 / 9.0, 2.0 / 11.0, 2.0 / 13.0, 2.0 / 15.0]);
 }
 
 /// e to each lane, all below 700, to 11 digits, in place, as a result would be handed on in pieces.
@@ -4097,7 +4103,8 @@ fn exps(out: &mut f64x4) {
 /// Each lane of x, all 0 or more, to the power p, in place.
 #[inline(never)]
 fn powers(x: &mut f64x4, p: f64x4) {
-    *x = logs(*x) * p;
+    logs(x);
+    *x *= p;
     exps(x);
 }
 
@@ -4130,7 +4137,9 @@ fn agx(out: &mut f64x4) {
     let all = |x: f64| f64x4::splat(x);
     let (zero, least) = (all(0.0), all(1e-10));
     let c = mixed(c, [[0.8425, 0.0423, 0.0424, 1.0], [0.0784, 0.8785, 0.0784, 0.0], [0.0792, 0.0792, 0.8791, 0.0]]);
-    let v = parts((logs(c.simd_gt(least).select(c, least)) * all(1.442695) + all(12.47393)) / all(16.5));
+    *out = c.simd_gt(least).select(c, least);
+    logs(out);
+    let v = parts((*out * all(1.442695) + all(12.47393)) / all(16.5));
     let v = poly(v, [-0.00232, 0.1191, 0.4298, -6.868, 31.96, -40.14, 15.5]);
     let o = mixed(v, [[1.1969, -0.0529, -0.053, 0.0], [-0.098, 1.1519, -0.098, 0.0], [-0.099, -0.099, 1.1511, 0.0]]);
     *out = o.simd_gt(zero).select(o, zero);
