@@ -2678,8 +2678,17 @@ fn worth(c: &Ctx, l: V3, bounce: usize, fur: bool, rng: &mut Rng) -> Real {
     let much = l.max_comp() * c.exp * if fur { 10.0 } else { 20.0 };
     if bounce == 0 && !fur || much >= rl(1.0) || c.exp <= rl(0.0) {
         rl(1.0)
-    } else if rl(rng.next_u32() as f64) * 2.3283064365386963e-10 < much {
-        1.0 / much
+    } else {
+        chance_of(much, rng)
+    }
+}
+
+/// 1 / q with the chance q, else 0; 1 for more than 1.
+fn chance_of(q: Real, rng: &mut Rng) -> Real {
+    if q >= rl(1.0) {
+        rl(1.0)
+    } else if rl(rng.next_u32() as f64) * 2.3283064365386963e-10 < q {
+        1.0 / q
     } else {
         rl(0.0)
     }
@@ -2803,11 +2812,13 @@ struct Here<'a> {
     beta: V3,
     bounce: usize,
     fur: bool,
+    /// How much light the lamps looked at so far may give.
+    sum: Real,
 }
 
 /// What the path at s gets of the light `ls`, if nothing is in its way; it stands for `many`.
 #[inline(never)]
-fn send(c: &Ctx, s: &Here, ls: &LightSample, many: Real, rng: &mut Rng, st: &mut Stack) -> V3 {
+fn send(c: &Ctx, s: &mut Here, ls: &LightSample, many: Real, rng: &mut Rng, st: &mut Stack) -> V3 {
     let zero = V3::zero();
     // Light reaches a strand from all round.
     if ls.wi.dot(s.ng) <= rl(if s.at.m.lam > 1 { -2.0 } else { 0.0 }) {
@@ -2818,7 +2829,13 @@ fn send(c: &Ctx, s: &Here, ls: &LightSample, many: Real, rng: &mut Rng, st: &mut
         return zero;
     }
     let v = s.beta.hadamard(f).hadamard(ls.radiance);
-    let more = worth(c, v.mul(many), s.bounce, s.fur, rng);
+    let mut more = worth(c, v.mul(many), s.bounce, s.fur, rng);
+    if s.bounce == 0 && !s.fur && c.exp > rl(0.0) {
+        // Here a lamp is left out at times if the others give far more.
+        let much = v.max_comp() * many;
+        s.sum += much;
+        more = chance_of(much / (0.1 * s.sum + 0.02 / c.exp), rng);
+    }
     if more <= rl(0.0) {
         return zero;
     }
@@ -3146,7 +3163,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         }
         let mark = if few || picks < all { rng.f() } else { rl(0.0) };
         let mut ls = LightSample::none();
-        let here = Here { at: &side, ng: sng, p: po, beta, bounce, fur };
+        let mut here = Here { at: &side, ng: sng, p: po, beta, bounce, fur, sum: rl(0.0) };
         let mut i = 0;
         while i < picks {
             let (mut k, mut many) = (i, rl(1.0));
@@ -3180,7 +3197,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
                     (ls.radiance, many) = (ls.radiance.mul(many), rl(1.0));
                 }
                 // One in place of many counts for them only after the limit.
-                l = l.add(send(c, &here, &ls, many, rng, st).mul(many));
+                l = l.add(send(c, &mut here, &ls, many, rng, st).mul(many));
             }
         }
         // One sample of the environment image.
@@ -3190,13 +3207,13 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             let pdf = c.env.pdf(wi, at);
             if pdf > rl(0.0) {
                 let ls = LightSample { wi, dist: rl(1e30), radiance: c.env.le(at).mul(1.0 / pdf), pdf };
-                l = l.add(send(c, &here, &ls, rl(1.0), rng, st));
+                l = l.add(send(c, &mut here, &ls, rl(1.0), rng, st));
             }
         }
         // One sample of the emissive triangles, chosen by power.
         if c.emit_total > rl(0.0) {
             if let Some(ls) = sample_emitter(c, sp, rng) {
-                l = l.add(send(c, &here, &ls, rl(1.0), rng, st));
+                l = l.add(send(c, &mut here, &ls, rl(1.0), rng, st));
             }
         }
         // Sample the BSDF for the next direction.
@@ -4204,7 +4221,8 @@ fn lack(t: &Rows, w: usize, some: usize, spp: usize, exp: Real, y: usize) -> Vec
 fn two_passes(ctx: &mut Ctx, cam: &Cam, seed: u64, w: usize, h: usize, spp: usize, aspect: Real, threads: usize, film: bool) -> Rows {
     // A film gets a little less: its pictures share what is left of the noise.
     let (some, spp) = if film { (SOME, spp.minus(spp.max(10).minus(10) / 5)) } else { ((spp.plus(10) / 7).max(SOME), spp) };
-    let n = (1usize << 17).times(3);
+    // Room for what the paths of the first pass may tell of.
+    let n = w.times(h).times(some).clamp(1 << 13, 1 << 19).next_power_of_two().times(3);
     ctx.spots = room(n);
     for _ in 0..n {
         calm();
