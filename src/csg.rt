@@ -7,7 +7,7 @@ use crate::at::{At, AtMut, Span};
 use crate::math::*;
 use crate::mesh::*;
 use std::simd::cmp::SimdPartialOrd;
-use std::simd::f32x8;
+use std::simd::{f32x8, f64x4};
 
 const EPS: Real = rl(1e-7);
 
@@ -1282,20 +1282,21 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
     // For each box a byte with a bit for each side of it a corner is beyond. A face's box meets
     // it when its corners share no bit, and meets the part of space at +x of it when they share
     // none but the last.
-    let mut grown: Vec<(V3, V3)> = Vec::new();
+    let mut grown: Vec<([f64; 4], [f64; 4])> = Vec::new();
     for t in tools {
         calm();
         let (l, h) = t.bbox();
-        grown.put((l.sub(V3::splat(pad)), h.add(V3::splat(pad))));
+        let (l, h) = (l.sub(V3::splat(pad)), h.add(V3::splat(pad)));
+        grown.put(([l.x.0, l.y.0, l.z.0, 0.0], [h.y.0, h.z.0, h.x.0, 0.0]));
     }
     let mut code: Vec<u64> = room(a.verts.len());
     for p in &a.verts {
+        let (a, b) = (f64x4::from_array([p.x.0, p.y.0, p.z.0, 0.0]), f64x4::from_array([p.y.0, p.z.0, p.x.0, 0.0]));
         let mut c = u64::MAX;
         for (l, h) in &grown {
-            calm();
-            c = c << 8 | (p.x < l.x) as u64 | ((p.y < l.y) as u64) << 1 | ((p.y > h.y) as u64) << 2 | ((p.z < l.z) as u64) << 3 | ((p.z > h.z) as u64) << 4 | ((p.x > h.x) as u64) << 5;
+            c = c << 8 | a.simd_lt(f64x4::from_array(*l)).to_bitmask() | b.simd_gt(f64x4::from_array(*h)).to_bitmask() << 3;
         }
-        code.put(c);
+        code.lay(c);
     }
     // Each face as a fan: a ray meets the fan an odd number of times just where it meets the
     // face, even if the face is not convex.
@@ -3388,7 +3389,7 @@ impl RayGrid {
         }
         tris.truncate(k);
         let mut n = 1;
-        while n.times(n) < tris.len() / 2 && n < 128 {
+        while n.times(n) < tris.len() && n < 128 {
             n = n.up();
         }
         let ext = hi.sub(lo).max(V3::splat(rl(1e-9)));
