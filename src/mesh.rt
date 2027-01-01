@@ -1947,7 +1947,9 @@ pub fn make_icosphere(r: Real, subdiv: usize) -> BoxMesh {
     }
     let mut s = 0;
     while s < subdiv {
-        let (mut cache, mut made): (Vec<u64>, Vec<u32>) = (Vec::new(), Vec::new());
+        // The middles of the edges from each corner to those after it, at most six: the other end and the middle.
+        let n = verts.len().times(6);
+        let (mut ends, mut made) = (filled32(n, u32::MAX), filled32(n, 0));
         let mut nt = Vec::new();
         for tri in &tris {
             let mut mids = [0u32; 3];
@@ -1956,18 +1958,18 @@ pub fn make_icosphere(r: Real, subdiv: usize) -> BoxMesh {
                 let a = tri[e];
                 let b = tri[(e + 1) % 3];
                 let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                let key = pkey(lo, hi);
-                let mut i = 0;
-                while i < cache.len() && *cache.at(i) != key {
-                    i = i.up();
+                let mut i = (lo as usize).times(6);
+                while *ends.at(i) != hi && *ends.at(i) != u32::MAX {
+                    calm();
+                    i = i.plus(1);
                 }
-                if i == cache.len() {
+                if *ends.at(i) != hi {
                     let p = (*verts.far(lo as usize)).add((*verts.far(hi as usize))).mul(rl(0.5));
+                    *ends.at_mut(i) = hi;
+                    *made.at_mut(i) = verts.len().u32();
                     verts.put(p);
-                    cache.put(key);
-                    made.put((verts.len() - 1).u32());
                 }
-                mids[e] = *made.far(i);
+                mids[e] = *made.at(i);
                 e = e.up();
             }
             nt.put([tri[0], mids[0], mids[2]]);
@@ -1977,7 +1979,7 @@ pub fn make_icosphere(r: Real, subdiv: usize) -> BoxMesh {
         }
         renew(&mut tris, nt);
         s = s.up();
-        free!(cache, made);
+        free!(ends, made);
     }
     let mut m = Mesh::new();
     for p in &verts {

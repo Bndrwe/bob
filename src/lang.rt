@@ -6002,7 +6002,7 @@ pub fn clearance(a: &(Vec<V3>, Vec<[u32; 3]>), b: &(Vec<V3>, Vec<[u32; 3]>), cap
             if !boxes_overlap(*v, *v, lo, hi, r) {
                 continue;
             }
-            grid.query(*v, *v, r, &mut near);
+            grid.candidates(*v, *v, r, &mut near);
             for i in &near {
                 let (x, y, z) = *ts.at(*i as usize);
                 best = fmin(best, point_tri_dist(*v, x, y, z));
@@ -6019,9 +6019,9 @@ pub fn clearance(a: &(Vec<V3>, Vec<[u32; 3]>), b: &(Vec<V3>, Vec<[u32; 3]>), cap
         for t in fs {
             let [a, b, c] = tri_points(&p.0, t);
             let (lo, hi) = tri_box(a, b, c);
-            grid.query(lo, hi, best, &mut near);
+            grid.candidates(lo, hi, best, &mut near);
             for i in &near {
-                best = fmin(best, rims(&(a, b, c), ts.at(*i as usize)));
+                best = rims(&(a, b, c), ts.at(*i as usize), best);
             }
         }
         free!(ts, near);
