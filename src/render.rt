@@ -15,7 +15,7 @@ use crate::uv::{sheet, three};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::simd::cmp::SimdPartialOrd;
-use std::simd::{f32x4, f32x8, f64x2, f64x4, simd_swizzle, Select};
+use std::simd::{f32x4, f32x8, f64x2, f64x4, u32x8, simd_swizzle, Select};
 use std::simd::num::SimdFloat;
 use std::simd::StdFloat;
 
@@ -212,9 +212,9 @@ fn middle(b: Bin) -> Bin {
     b - simd_swizzle!(b, [4, 5, 6, 7, 0, 1, 2, 3])
 }
 
-/// The box around p, `r` to each side, with the number `n`.
-fn boxed(p: V3, r: Real, n: f32) -> Bin {
-    let (a, b) = (p.sub(V3::splat(r)), p.neg().sub(V3::splat(r)));
+/// The box from `lo` to `hi`, and `r` more to each side, with the number `n`.
+fn boxed(lo: V3, hi: V3, r: Real, n: f32) -> Bin {
+    let (a, b) = (lo.sub(V3::splat(r)), hi.neg().sub(V3::splat(r)));
     f32x8::from_array([below(a.x), below(a.y), below(a.z), n, below(b.x), below(b.y), below(b.z), n])
 }
 
@@ -223,6 +223,14 @@ fn boxed(p: V3, r: Real, n: f32) -> Bin {
 fn ends(b: Bin) -> [f32; 6] {
     let [a, b, c, _, d, e, f, _] = b.to_array();
     [a, b, c, d, e, f]
+}
+
+/// Half the surface of a box that holds something.
+#[inline(always)]
+fn surface(b: Bin) -> Real {
+    let size = -simd_swizzle!(b, [4, 5, 6, 7, 0, 1, 2, 3]) - b;
+    let [x, y, z, ..] = (size * simd_swizzle!(size, [1, 2, 0, 3, 4, 5, 6, 7])).to_array();
+    rl(f64::from(x)) + f64::from(y) + f64::from(z)
 }
 
 /// Half the surface of a box.
@@ -336,18 +344,20 @@ fn quads(nodes: &Vec<Node>, tris: &[Tri], from: usize, idx: &Vec<u32>, qs: &mut 
         let end = k.plus(nd.count as usize);
         while k < end {
             let mut q = Quad { p: [f64x4::splat(0.0); 9], base: from.plus(k).u32_in(), was: [0; 4] };
-            let mut c = 0;
-            while c < 9 {
-                let mut a = [0.0; 4];
-                let mut j = 0;
-                while j < 4 && k.plus(j) < end {
-                    a[j] = part(tris, k.plus(j), c, V3::zero()).get();
-                    q.was[j] = *idx.far(k.plus(j)) ^ DONE;
-                    j = j.up();
+            let mut a = [[0.0; 4]; 9];
+            let mut j = 0;
+            while j < 4 && k.plus(j) < end {
+                let t = tris.at(k.plus(j));
+                let of = [t.p0.x, t.p0.y, t.p0.z, t.e1.x, t.e1.y, t.e1.z, t.e2.x, t.e2.y, t.e2.z];
+                let mut c = 0;
+                while c < 9 {
+                    a[c][j] = of[c].get();
+                    c = c.up();
                 }
-                q.p[c] = f64x4::from_array(a);
-                c = c.up();
+                q.was[j] = *idx.far(k.plus(j)) ^ DONE;
+                j = j.up();
             }
+            q.p = a.map(f64x4::from_array);
             qs.put(q);
             k = k.plus(4);
         }
@@ -449,7 +459,7 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
     // Of the bins of each axis: the box, how many are in it, and the box with those after it.
     // A vector, as the compiler unrolls loops over an array of known length.
     const B: usize = 12;
-    const MANY: usize = 1 << 14;
+    const MANY: usize = 1 << 10;
     let mut bins = vec![(none(), 0usize, none()); B * 3];
     let mut nodes: Vec<Node> = Vec::with_capacity(boxes.len());
     // Work stack: the node it is the second of, start, end, how deep it is, and the boxes as in `at`.
@@ -465,11 +475,18 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
         if count <= most {
             continue;
         }
-        // Binned SAH. Along an axis without length all are in the first bin.
+        // Binned SAH, with half the bins for a few. Along an axis without length all are in the first bin.
+        let parts = if count > 20 { B } else { B / 2 };
         let (size, zero) = (-simd_swizzle!(mids, [4, 5, 6, 7, 0, 1, 2, 3]) - mids, f32x8::splat(0.0));
-        let scale = size.simd_gt(f32x8::splat(1e-12)).select(f32x8::splat(B as f32) / size, zero);
+        let scale = size.simd_gt(f32x8::splat(1e-12)).select(f32x8::splat(if count > 20 { B as f32 } else { B as f32 * 0.5 }) / size, zero);
         // Its bin and 2048, whose last twelve bits are the fraction.
-        let place = |b: Bin| ((middle(b) - mids) * scale + f32x8::splat(2048.0)).to_array();
+        let last = u32x8::splat(parts.minus(1).u32_in());
+        let place = |b: Bin| {
+            let k = u32x8::from_array(((middle(b) - mids) * scale + f32x8::splat(2048.0)).to_array().map(f32::to_bits)) >> u32x8::splat(12) & u32x8::splat(15);
+            k.simd_lt(last).select(k, last)
+        };
+        // Where the bins of each axis start.
+        let from_bin = u32x8::from_array([0, B as u32, B as u32 * 2, 0, 0, 0, 0, 0]);
         let (mut i, one) = (0, crate::math::count(1));
         while i < bins.len() {
             *bins.at_mut(i) = (none(), 0, none());
@@ -480,12 +497,11 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
         let (mut i, mut seen) = (s, 0usize);
         while i < e {
             let bx = *(&*boxes).at(i);
-            let at = place(bx);
+            let at = (place(bx) + from_bin).to_array();
             (i, seen) = (i.plus(step), seen.plus(1));
             for axis in [0, 1, 2] {
-                let b = ((at[axis % 8].to_bits() >> 12 & 15) as usize).min(B - 1).plus(axis.times(B));
-                let b = bins.at_mut(b);
-                (b.0, b.1) = (both(b.0, bx), b.1.plus(1));
+                let b = bins.at_mut(at[axis] as usize);
+                (b.0, b.1) = (both(b.0, bx), b.1.wrapping_add(1));
             }
         }
         let mut best_cost = rl(1e300);
@@ -493,7 +509,7 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
         for axis in 0..3 {
             let first = axis.times(B);
             let mut all = none();
-            let mut b = B;
+            let mut b = parts;
             while b > 0 {
                 b = b.minus(1);
                 let b = bins.at_mut(first.plus(b));
@@ -502,14 +518,14 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
             }
             all = none();
             let mut some = 0usize;
-            for split in 1..B {
+            for split in 1..parts {
                 let b = first.plus(split);
                 let (one, more, _) = *bins.at(b.minus(1));
                 some = some.plus(more);
                 // Past an empty bin the parts are those of the split before.
                 if more > 0 && some < seen {
                     all = both(all, one);
-                    let cost = area(ends(all)) * (some.f64_in()) + area(ends(bins.at(b).2)) * (seen.minus(some).f64_in());
+                    let cost = surface(all) * (some.f64_in()) + surface(bins.at(b).2) * (seen.minus(some).f64_in());
                     if cost < best_cost {
                         best_cost = cost;
                         (best_axis, best_split) = (axis, split);
@@ -528,7 +544,7 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
         while mid < b {
             let bx = *(&*boxes).at(mid);
             // As its bin is below the split.
-            let k = if half > 0 { mid.minus(s) >= half } else { (place(bx)[best_axis % 8].to_bits() >> 12 & 15) as usize >= best_split } as usize;
+            let k = if half > 0 { mid.minus(s) >= half } else { place(bx).to_array()[best_axis % 8] as usize >= best_split } as usize;
             let at = &mut sides[k % 2];
             *at = (both(at.0, bx), both(at.1, middle(bx)));
             if k == 0 {
@@ -594,8 +610,8 @@ impl Bvh {
         for (i, t) in tris.iter().enumerate() {
             // As the bits of a normal number, which cost no more than others.
             let n = f32::from_bits(i.u32_in() ^ 0x4000_0000);
-            let (r, c) = if hair { (t.e2.x, t.p0) } else { (rl(0.0), t.p0.add(t.e2)) };
-            let b = both(both(boxed(t.p0, r, n), boxed(t.p0.add(t.e1), r, n)), boxed(c, r, n));
+            let (r, q, c) = if hair { (t.e2.x, t.p0.add(t.e1), t.p0) } else { (rl(0.0), t.p0.add(t.e1), t.p0.add(t.e2)) };
+            let b = boxed(t.p0.min(q).min(c), t.p0.max(q).max(c), r, n);
             (all, mids) = (both(all, b), both(mids, middle(b)));
             let _ = boxes.push_within_capacity(b);
         }
