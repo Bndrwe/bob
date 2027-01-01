@@ -814,6 +814,17 @@ pub enum Value {
     None,
 }
 
+/// How much there is of a value to keep it for the next frame: points of a part, bones, numbers. A list with a part in it is too much.
+#[inline(never)]
+fn heft(v: &Value) -> usize {
+    match v {
+        Value::Mesh(m) => m.verts.len(),
+        Value::Rig(r) => r.bones.len(),
+        Value::List(xs) => xs.iter().fold(xs.len(), |n, x| n.plus(if let Value::Mesh(_) = x { 1 << 20 } else { heft(x) })),
+        _ => 0,
+    }
+}
+
 /// A list as a value.
 #[inline(never)]
 fn list_val(v: Vec<Value>) -> Value {
@@ -1320,7 +1331,8 @@ pub struct Interp {
     /// Scripts and texts that were parsed before: the next frame needs them again.
     texts: Vec<(String, Program)>,
     /// Every assignment so far that made no part, for jiggle() to run again at earlier times.
-    done: Vec<(String, std::rc::Rc<Expr>)>,
+    /// What stays the same has no need of that: where something else takes the name then, its value is there.
+    done: Vec<(String, std::rc::Rc<Expr>, Option<Value>)>,
     /// The clip to run, from 1, with time[0] in it. 0: time[0] counts through all of them.
     pub pick: usize,
     /// Where the call is that runs.
@@ -1356,11 +1368,14 @@ pub struct Interp {
     pub keep: bool,
     /// 1 if there is --set: what comes with it is on the first line of a text of its own, so that line is not kept.
     pub set: u32,
-    /// Parts that come out the same in every frame, each with the variables that hold a part and were
+    /// Parts, skeletons and longer lists that come out the same in every frame, each with the variables that hold a part and were
     /// read for it, and where the script makes them; and if it has pictures, all that the scene had by then, whose
     /// numbers it knows.
-    kept: Vec<(String, Shared)>,
+    /// With the angle that smooth() gave each, 0 if it did not.
+    kept: Vec<(String, Value, Real)>,
     kept_at: Vec<u64>,
+    /// What `unread` said of the call at a place.
+    free: Vec<(u64, bool)>,
     kept_tex: Vec<Vec<String>>,
     /// The cuts and adds not yet done to the part that the first argument of a call gave, or that a
     /// variable holds, and the name of that one; whether the next call can leave its own there.
@@ -1400,19 +1415,23 @@ struct Args<'a> {
 /// alignments and booleans.
 const WORDS: &str = " vertical horizontal top_rim bottom_rim outer_rim rim rims convex sharp seam cut_rim boundary all top bottom front back left right sides side x y z min center mid max true True false False ";
 
-/// Whether `e` has to do with the variable `n`.
+/// Whether `e` has to do with the variable `n`, which with `texts` may be in a text.
 #[inline(never)]
-fn reads(e: &Expr, n: &str) -> bool {
+fn reads(e: &Expr, n: &str, texts: bool) -> bool {
     match e {
         Expr::Num(_) => false,
-        Expr::Str(s) => has(s, n),
+        Expr::Str(s) => texts && has(s, n),
         Expr::Name(s) => is(s, n),
-        Expr::List(xs) => xs.iter().any(|x| reads(x, n)),
-        Expr::Comp(a, _, b, c) => reads(a, n) || reads(b, n) || c.iter().any(|x| reads(x, n)),
-        Expr::Flat(a) | Expr::Neg(a) | Expr::Not(a) => reads(a, n),
-        Expr::Bin(_, a, b, _) | Expr::Index(a, b) => reads(a, n) || reads(b, n),
-        Expr::Call(it, _, _) => it.1.iter().any(|x| reads(x, n)) || it.2.iter().any(|x| reads(&x.2, n)),
-        Expr::Cond(a, b, c) => reads(a, n) || reads(b, n) || reads(c, n),
+        Expr::List(xs) => xs.iter().any(|x| reads(x, n, texts)),
+        Expr::Comp(a, _, b, c) => reads(a, n, texts) || reads(b, n, texts) || c.iter().any(|x| reads(x, n, texts)),
+        Expr::Flat(a) | Expr::Neg(a) | Expr::Not(a) => reads(a, n, texts),
+        Expr::Bin(_, a, b, _) | Expr::Index(a, b) => reads(a, n, texts) || reads(b, n, texts),
+        Expr::Call(it, _, _) => {
+            let some = |t: bool| it.1.iter().any(|x| reads(x, n, t)) || it.2.iter().any(|x| reads(&x.2, n, t));
+            // The texts that these take are names of bones and of looks.
+            some(true) && (!any_of(&it.0, w!("bind mat smooth skeleton pose jiggle cycle")) || some(false))
+        }
+        Expr::Cond(a, b, c) => reads(a, n, texts) || reads(b, n, texts) || reads(c, n, texts),
     }
 }
 
@@ -1435,7 +1454,7 @@ fn unread(prog: &Vec<Stmt>, n: &str, mut e: &Expr) -> bool {
     for st in prog {
         let e: &Expr = match st {
             Stmt::Def(f) => {
-                if any_of(&f.name, w!("bind mat smooth")) || f.params.iter().any(|p| p.1.iter().any(|e| reads(e, n))) {
+                if any_of(&f.name, w!("bind mat smooth skeleton pose jiggle cycle")) || f.params.iter().any(|p| p.1.iter().any(|e| reads(e, n, true))) {
                     return false;
                 }
                 &f.body
@@ -1443,7 +1462,7 @@ fn unread(prog: &Vec<Stmt>, n: &str, mut e: &Expr) -> bool {
             Stmt::Assign(_, e, _) => e,
             Stmt::Expr(e, _) => e,
         };
-        if reads(e, n) {
+        if reads(e, n, true) {
             return false;
         }
     }
@@ -1522,12 +1541,17 @@ impl Args<'_> {
     /// mesh(0, name), moved out of the call rather than copied when it is a mesh.
     #[inline(never)]
     fn base(&mut self, name: Word) -> Result<BoxMesh, Fail> {
+        Ok(own(self.taken(name)?))
+    }
+    /// The same, for what may not need a mesh of its own.
+    #[inline(never)]
+    fn taken(&mut self, name: Word) -> Result<Shared, Fail> {
         if self.get(0, name).is_some() && self.kw(name).is_none() {
             if let Some(Value::Mesh(m)) = self.pos.get_mut(0) {
-                return Ok(own(std::mem::replace(m, shared(Mesh::new()))));
+                return Ok(std::mem::replace(m, shared(Mesh::new())));
             }
         }
-        self.mesh(0, name)
+        Ok(shared(self.mesh(0, name)?))
     }
     #[inline(never)]
     fn get(&self, i: usize, name: Word) -> Option<&Value> {
@@ -2329,17 +2353,6 @@ fn own(m: Shared) -> BoxMesh {
     Arc::try_unwrap(m).unwrap_or_else(|m| m.dup())
 }
 
-/// `m` smooth up to `angle` if it does not say how smooth it is.
-#[inline(never)]
-fn smoothed(m: Shared, angle: Real) -> Shared {
-    if m.smooth != rl(0.0) || angle == rl(0.0) {
-        return m;
-    }
-    let mut m = own(m);
-    m.smooth = angle;
-    shared(m)
-}
-
 const OP_ADD: u8 = 0;
 const OP_SUB: u8 = 1;
 const OP_MUL: u8 = 2;
@@ -2430,7 +2443,7 @@ impl Interp {
 
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), defs: 1, texts: Vec::new(), swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, spot: Pos(0, 0), posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), kept_tex: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new(), bad: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), defs: 1, texts: Vec::new(), swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, spot: Pos(0, 0), posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), free: Vec::new(), kept_tex: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new(), bad: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2443,6 +2456,7 @@ impl Interp {
         std::mem::swap(&mut self.world, &mut old.world);
         std::mem::swap(&mut self.kept, &mut old.kept);
         std::mem::swap(&mut self.kept_at, &mut old.kept_at);
+        std::mem::swap(&mut self.free, &mut old.free);
         std::mem::swap(&mut self.kept_tex, &mut old.kept_tex);
         std::mem::swap(&mut self.texts, &mut old.texts);
         self.defs = old.defs;
@@ -2547,8 +2561,10 @@ impl Interp {
     /// typo, or a bare selector such as all) is an error rather than a value, and so is a part
     /// made on a line of its own, which would be thrown away.
     #[inline(never)]
-    fn stmt_value(&mut self, e: &Expr, line: usize, assign: bool) -> Result<Value, Fail> {
-        let msg = match self.eval(e) {
+    fn stmt_value(&mut self, e: &Expr, line: usize, i: usize, assign: bool) -> Result<Value, Fail> {
+        // A list has no place of its own: the number of the statement tells it from others.
+        let list = self.keep && assign && line > self.set as usize && matches!(e, Expr::List(_) | Expr::Comp(..));
+        let msg = match if list { self.eval_kept(e, Pos(u32::MAX, i.u32())) } else { self.eval(e) } {
             Err(m) => m,
             Ok(v) => match (e, &v) {
                 (Expr::Name(_), Value::Sym(w)) if assign && !among(w, WORDS) => self.unknown_name(w),
@@ -2624,12 +2640,19 @@ impl Interp {
                 if !tex.iter().zip(&self.scene.tex).all(|(a, b)| is(a, b)) {
                     // It gives its place to a new one.
                     *self.kept_at.at_mut(i) = 0;
-                    replace_by(&mut self.kept.at_mut(i).1, Arc::new(Mesh::new()));
+                    replace_by(&mut self.kept.at_mut(i).1, Value::None);
                     continue;
                 }
                 for k in had..tex.len() { self.scene.tex.put(st(tex.at(k))); }
-                let (read, m) = self.kept.at(i);
-                let (mut read, v) = (st(read), Value::Mesh(m.clone()));
+                let angle = self.scene.default_smooth;
+                let (read, v, old) = self.kept.at_mut(i);
+                if let (Value::Mesh(m), true) = (&mut *v, *old != rl(0.0) && *old != angle) {
+                    let mut o = m.dup();
+                    o.smooth = rl(0.0);
+                    replace_by(m, shared(o));
+                    *old = rl(0.0);
+                }
+                let (mut read, v) = (st(read), v.clone());
                 let mut from = 0;
                 while let Some(to) = find(&read, " ", from) {
                     self.note_read(read.as_str().span(from, to));
@@ -2638,25 +2661,26 @@ impl Interp {
                 free!(read);
                 return Ok(v);
             }
-            size = size.plus(self.kept.at(i).1.verts.len());
+            size = size.plus(heft(&self.kept.at(i).1));
         }
         let timed = std::mem::replace(&mut self.timed, false);
         let mut read = std::mem::take(&mut self.read);
         // An empty list shows every warning, also one that is there already.
         let mut warn = std::mem::take(&mut self.scene.warn);
         let r = self.eval_inner(e);
-        if let Ok(Value::Mesh(m)) = &r {
-            if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && size.plus(m.verts.len()) < 1 << 19 {
+        if let Ok(v @ (Value::Mesh(_) | Value::Rig(_) | Value::List(_))) = &r {
+            let much = heft(v);
+            if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && size.plus(much) < 1 << 19 && (much > 15 || !matches!(v, Value::List(_))) {
                 // It takes the place of those it is made of.
                 while self.kept.len() > n {
                     discard(self.kept.pop());
                     self.kept_at.pop();
                     discard(self.kept_tex.pop());
                 }
-                self.kept.put((st(&self.read), m.clone()));
+                self.kept.put((st(&self.read), v.clone(), rl(0.0)));
                 self.kept_at.put(at);
                 let mut tex = Vec::new();
-                if self.scene.tex.len() > had || Interp::painted(m) {
+                if self.scene.tex.len() > had || matches!(v, Value::Mesh(m) if Interp::painted(m)) {
                     for f in &self.scene.tex { tex.put(st(f)); }
                 }
                 self.kept_tex.put(tex);
@@ -2674,6 +2698,40 @@ impl Interp {
         r
     }
 
+    /// See `unread`, which is asked once: the other frames have the same script.
+    #[inline(never)]
+    fn unread(&mut self, prog: &Vec<Stmt>, n: &str, e: &Expr) -> bool {
+        let Expr::Call(_, at, _) = e else { return false };
+        if at.0 <= self.set {
+            return unread(prog, n, e);
+        }
+        let at = pkey(at.0, at.1);
+        if let Some(x) = self.free.iter().find(|x| x.0 == at) {
+            return x.1;
+        }
+        let r = unread(prog, n, e);
+        self.free.put((at, r));
+        r
+    }
+
+    /// `m` smooth up to the angle of smooth() if it does not say how smooth it is. What is kept for the next frame is so, too.
+    #[inline(never)]
+    fn smoothed(&mut self, m: Shared) -> Shared {
+        let angle = self.scene.default_smooth;
+        if m.smooth != rl(0.0) || angle == rl(0.0) {
+            return m;
+        }
+        let at = self.kept.iter().position(|k| matches!(&k.1, Value::Mesh(k) if Arc::ptr_eq(k, &m)));
+        let mut m = own(m);
+        m.smooth = angle;
+        let m = shared(m);
+        if let Some(k) = at.and_then(|i| self.kept.get_mut(i)) {
+            replace_by(&mut k.1, Value::Mesh(m.clone()));
+            k.2 = angle;
+        }
+        m
+    }
+
     /// Runs the statement `st`, the one before `prog[i]`.
     fn run_one<'a>(&mut self, st: &'a Stmt, prog: &Vec<Stmt>, i: usize, late: &mut (&'a str, Vec<Step>)) -> Result<(), Fail> {
         match st {
@@ -2686,7 +2744,7 @@ impl Interp {
                 self.line = line;
                 self.inst = false;
                 self.timed = false;
-                self.done.push((crate::text::st(name), e.clone()));
+                self.done.push((crate::text::st(name), e.clone(), None));
                 if is(name, late.0) {
                     std::mem::swap(&mut self.owed, &mut late.1);
                     late.0 = "";
@@ -2694,17 +2752,27 @@ impl Interp {
                 }
                 // Only one part at a time can wait.
                 self.more = late.0.is_empty() && self.waits(name, e, prog, i);
-                self.still = self.posing && unread(prog, name, e);
-                let v = self.stmt_value(e, line, true)?;
+                self.still = self.posing && self.unread(prog, name, e);
+                let v = self.stmt_value(e, line, i, true)?;
                 let v = match v {
                     Value::List(_) if is_meshes(&v) && !starts(name, "_") => mesh_val(to_mesh(&v).unwrap()),
                     other => other,
                 };
-                if is_meshes(&v) {
-                    self.done.pop();
+                if is_meshes(&v) || !self.timed {
+                    discard(self.done.pop());
+                    // What it had before may differ.
+                    if !is_meshes(&v) && self.done.iter().any(|x| is(&x.0, name)) {
+                        self.done.push((crate::text::st(name), e.clone(), Some(v.clone())));
+                    }
+                } else if !self.done.iter().rev().skip(1).any(|x| is(&x.0, name)) {
+                    if let Some(old) = self.lookup(name).filter(|v| !is_meshes(v)) {
+                        let at = self.done.len().minus(1);
+                        self.done.push((crate::text::st(name), e.clone(), Some(old)));
+                        self.done.swap(at, at.up());
+                    }
                 }
                 if let Value::Mesh(m) = v {
-                    let mm = smoothed(m, self.scene.default_smooth);
+                    let mm = self.smoothed(m);
                     if !self.owed.is_empty() {
                         late.0 = name;
                         std::mem::swap(&mut self.owed, &mut late.1);
@@ -2727,9 +2795,9 @@ impl Interp {
                 self.line = line;
                 self.inst = false;
                 self.timed = false;
-                let v = self.stmt_value(e, line, false)?;
+                let v = self.stmt_value(e, line, i, false)?;
                 if is_meshes(&v) && self.scene.parts.is_empty() {
-                    let mm = smoothed(shared(to_mesh(&v).unwrap()), self.scene.default_smooth);
+                    let mm = self.smoothed(shared(to_mesh(&v).unwrap()));
                     self.scene.set_part("result", mm.clone(), None);
                     self.set_var("result", Value::Mesh(mm));
                     self.note_moved("result");
@@ -2977,7 +3045,7 @@ impl Interp {
             free!(path);
         }
         let rig = row(if one.is_some() { w!("link.") } else { w!("rope.") }, n, v3(l, rl(0.0), rl(0.0)));
-        let v = self.tie(m, Value::Rig(rig), None)?;
+        let v = self.tie(shared(m), Value::Rig(rig), None)?;
         Ok(Some((v, ps, l, r)))
     }
 
@@ -3053,7 +3121,7 @@ impl Interp {
             rig.settle(0);
             let rig = Value::Rig(rig);
             for m in [&mut g.m, &mut kid] {
-                let one = self.tie(std::mem::replace(m, Mesh::new()), rig.clone(), None)?;
+                let one = self.tie(shared(std::mem::replace(m, Mesh::new())), rig.clone(), None)?;
                 replace_by(m, one);
             }
         }
@@ -3387,7 +3455,7 @@ impl Interp {
     /// that has anything to do with that part is only one more cut from it or add to it.
     #[inline(never)]
     fn waits(&self, name: &str, e: &Expr, prog: &Vec<Stmt>, mut i: usize) -> bool {
-        if self.step_of(e).is_none() || self.funcs.iter().any(|f| reads(&f.body, name)) {
+        if self.step_of(e).is_none() || self.funcs.iter().any(|f| reads(&f.body, name, true)) {
             return false;
         }
         while let Some(Stmt::Assign(n, e, _)) = prog.get(i) {
@@ -3396,7 +3464,7 @@ impl Interp {
                 let mut e: &Expr = e;
                 let mut some = false;
                 while let Some((_, args, kw)) = self.step_of(e) {
-                    if args.is_empty() || args.iter().skip(1).any(|x| reads(x, name)) || kw.iter().any(|x| reads(&x.2, name)) {
+                    if args.is_empty() || args.iter().skip(1).any(|x| reads(x, name, true)) || kw.iter().any(|x| reads(&x.2, name, true)) {
                         return false;
                     }
                     e = args.far(0);
@@ -3404,7 +3472,7 @@ impl Interp {
                 }
                 return some && matches!(e, Expr::Name(n) if is(n, name));
             }
-            if reads(e, name) {
+            if reads(e, name, true) {
                 return false;
             }
         }
@@ -4120,11 +4188,11 @@ impl Interp {
         let keep = std::mem::replace(&mut self.keep, false);
         self.again = 1;
         let mut r = Ok(Value::None);
-        for (i, (name, e)) in done.iter().enumerate() {
+        for (i, (name, e, v)) in done.iter().enumerate() {
             if i.plus(1) == done.len() {
                 self.again = 2;
             }
-            replace_by(&mut r, self.eval(e));
+            replace_by(&mut r, match v { Some(v) => Ok(v.clone()), None => self.eval(e) });
             match &mut r {
                 Ok(v) => self.set_var(name, std::mem::replace(v, Value::None)),
                 Err(_) => break,
@@ -4341,25 +4409,25 @@ impl Interp {
 
     /// part | bind(pose, bones=): the part bent with the skeleton, or with those bones only.
     fn bind(&mut self, a: &mut Args) -> Result<Value, Fail> {
-        let m = a.base(w!("part"))?;
+        let m = a.taken(w!("part"))?;
         let m = self.tie(m, a.get(1, w!("rig")).unwrap_or(&Value::None).clone(), a.get(2, w!("bones")))?;
         Ok(mesh_val(m))
     }
 
     /// The part `m` bent with the skeleton `v`, or with the bones `only` of it.
     #[inline(never)]
-    fn tie(&mut self, m: BoxMesh, v: Value, only: Option<&Value>) -> Result<BoxMesh, Fail> {
+    fn tie(&mut self, m: Shared, v: Value, only: Option<&Value>) -> Result<BoxMesh, Fail> {
         self.timed = true;
-        let mut m = m;
-        if self.still {
-            self.still = !m.faces.is_empty();
-            if self.still {
-                let mut none = Mesh::new();
-                // How much there is of each shape counts too.
-                none.mat.more = m.mat.more.clone();
-                replace_by(&mut m, none);
-            }
-        }
+        self.still = self.still && !m.faces.is_empty();
+        let mut m = if self.still {
+            let mut none = Mesh::new();
+            // How much there is of each shape counts too.
+            none.mat.more = m.mat.more.clone();
+            let_go(m);
+            none
+        } else {
+            own(m)
+        };
         self.bend(&mut m, v, only)?;
         Ok(m)
     }
