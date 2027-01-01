@@ -17,7 +17,7 @@ ROOT = HERE.parents[1]
 
 MODULES = ("fbx", "fbx_bin", "fbx_anim", "fbx_shape")
 # Functions of export.rt that the FBX modules call too.
-SHARED = ("level", "mean_color", "group_of", "parent", "origin", "part_pivot", "number", "pose")
+SHARED = ("picture", "mean_color", "group_of", "parent", "origin", "part_pivot", "number", "pose")
 
 
 def edit(path, old, new):

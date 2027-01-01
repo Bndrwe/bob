@@ -164,19 +164,8 @@ fn geometry(f: &mut File, id: u64, name: &str, mesh: &Mesh, pivot: V3, cm: Real,
 // machine's absolute input paths. Reuse an image and texture for every
 // occurrence of that map and colour space.
 fn texture(f: &mut File, im: &Img, color: bool) -> u64 {
-    // The alpha is in the top bits, if some of it is not 255.
-    let n = if color && im.cut > 0 { 4 } else { 3 };
-    let mut pixels = room(im.w.times(im.h).times(n));
-    for i in 0..im.w.times(im.h) {
-        let p = im.at(i);
-        for x in [p.x, p.y, p.z] {
-            pixels.put(export::level(x, color));
-        }
-        if n == 4 {
-            pixels.put((*im.raw.at(i) >> 24) as u8);
-        }
-    }
-    let png = export::png(im.w, im.h, n, &pixels);
+    let mut png = Vec::new();
+    export::picture(im, if color { 0 } else { 2 }, &mut png);
     let mut hash = 0u64;
     for b in &png {
         hash = (hash ^ *b as u64).wrapping_mul(1099511628211);
