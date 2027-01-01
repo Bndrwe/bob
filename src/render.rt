@@ -453,12 +453,12 @@ fn widen(nodes: &Vec<Node>, first: &Vec<u32>, wides: &mut Vec<Wide>) {
 
 /// The tree of some triangles by their boxes, which end up in the order of the tree, the first one as number `from`.
 /// `at` is the box around them and the one around their middles, and `fork` how many threads may work on it; the
-/// tree is the same for any number.
+/// tree is the same for any number. A `fine` one takes longer to make, and less to trace.
 #[inline(never)]
-fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usize, fork: usize) -> Vec<Node> {
+fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usize, fork: usize, fine: bool) -> Vec<Node> {
     // Of the bins of each axis: the box, how many are in it, and the box with those after it.
     // A vector, as the compiler unrolls loops over an array of known length.
-    const B: usize = 12;
+    const B: usize = 15;
     const MANY: usize = 1 << 10;
     let mut bins = vec![(none(), 0usize, none()); B * 3];
     let mut nodes: Vec<Node> = Vec::with_capacity(boxes.len());
@@ -475,10 +475,10 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
         if count <= most {
             continue;
         }
-        // Binned SAH, with half the bins for a few. Along an axis without length all are in the first bin.
-        let parts = if count > 20 { B } else { B / 2 };
+        // Binned SAH, with fewer bins for a few. Along an axis without length all are in the first bin.
+        let parts = if fine { B } else if count > 20 { 12 } else { 6 };
         let (size, zero) = (-simd_swizzle!(mids, [4, 5, 6, 7, 0, 1, 2, 3]) - mids, f32x8::splat(0.0));
-        let scale = size.simd_gt(f32x8::splat(1e-12)).select(f32x8::splat(if count > 20 { B as f32 } else { B as f32 * 0.5 }) / size, zero);
+        let scale = size.simd_gt(f32x8::splat(1e-12)).select(f32x8::splat(parts as f32) / size, zero);
         // Its bin and 2048, whose last twelve bits are the fraction.
         let last = u32x8::splat(parts.minus(1).u32_in());
         let place = |b: Bin| {
@@ -561,7 +561,7 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
             let at = mid.min(boxes.len());
             let (b1, b2) = boxes.split_at_mut(at);
             let jobs = [(b1, from, sides[0], Vec::new()), (b2, from.plus(mid), sides[1], Vec::new())].map(Mutex::new);
-            among_all(2, &Share::Split(&jobs, deep, most, fork / 2));
+            among_all(2, &Share::Split(&jobs, deep, most, fork / 2, fine));
             let sides = jobs.map(|job| job.into_inner().3);
             nodes.at_mut(0).start = sides[0].len().plus(1).u32_in();
             for side in sides {
@@ -592,7 +592,7 @@ impl Bvh {
 
     /// Puts the triangles after the first `from`, which are in the tree, in it too.
     #[inline(never)]
-    fn build(&mut self, from: usize, hair: bool, threads: usize) {
+    fn build(&mut self, from: usize, hair: bool, threads: usize, fine: bool) {
         if threads == 0 {
             // Only to be drawn.
             return;
@@ -615,7 +615,7 @@ impl Bvh {
             (all, mids) = (both(all, b), both(mids, middle(b)));
             let _ = boxes.push_within_capacity(b);
         }
-        let nodes = split(&mut boxes, 0, 0, (all, mids), if hair { 8 } else { 4 }, if threads > 1 { threads.times(2) } else { 1 });
+        let nodes = split(&mut boxes, 0, 0, (all, mids), if hair { 8 } else { 4 }, if threads > 1 { threads.times(2) } else { 1 }, fine);
         let mut idx = room(n);
         for b in &boxes {
             idx.put(b.to_array()[3].to_bits() ^ 0x4000_0000);
@@ -1030,9 +1030,9 @@ fn noise_v(p: V3) -> Real {
     value_noise(p).0
 }
 
-/// Fractal noise in [0, 1] and its gradient. Of what is finer than the footprint `fp` only the mean counts.
+/// Fractal noise in [0, 1] and, with `slope`, its gradient. Of what is finer than the footprint `fp` only the mean counts.
 #[inline(never)]
-fn fbm_d(p: V3, oct: usize, fp: Real) -> (Real, V3) {
+fn fbm_d(p: V3, oct: usize, fp: Real, slope: bool) -> (Real, V3) {
     let mut s = rl(0.0);
     let mut g = V3::zero();
     let mut a = rl(0.5);
@@ -1048,7 +1048,7 @@ fn fbm_d(p: V3, oct: usize, fp: Real) -> (Real, V3) {
                 (at[0][k % 4], at[1][k % 4], at[2][k % 4]) = (q.x.get(), q.y.get(), q.z.get());
                 q = q.mul(rl(2.03)).add(vf(1.7, 9.2, 3.1));
             }
-            some = noises(&at.map(f64x4::from_array), true).map(|v| v.to_array());
+            some = noises(&at.map(f64x4::from_array), slope).map(|v| v.to_array());
         }
         let (v, dv) = if f * fp > rl(2.0) { (rl(0.5), V3::zero()) } else { let of = |k: usize| some[k % 4][i % 4]; (rl(of(0)), vf(of(1), of(2), of(3))) };
         s += a * v;
@@ -1062,7 +1062,7 @@ fn fbm_d(p: V3, oct: usize, fp: Real) -> (Real, V3) {
 
 /// `fbm_d` without the gradient.
 pub fn fbm(p: V3, oct: usize) -> Real {
-    fbm_d(p, oct, rl(0.0)).0
+    fbm_d(p, oct, rl(0.0), false).0
 }
 
 /// `pattern` of wood at four points.
@@ -1084,7 +1084,7 @@ fn wood(p: &[V3; 4], scale: Real, fp: Real) -> [Real; 4] {
     let mut q = [x; 3];
     let mut v = [all(0.5); 6];
     let mut f = fp * 0.7;
-    for k in 0..if far { 3 } else { 6 } {
+    for k in 0..crate::math::count(if far { 3 } else { 6 }) {
         calm();
         if k == 0 || k > 2 {
             let [a, b, c] = FINE[if k == 0 { 0 } else { k.minus(2) % 4 }];
@@ -1169,7 +1169,7 @@ fn pattern(kind: u8, p: V3, scale: Real, fp: Real) -> Real {
     // ground plane at z = 0) from flickering between two cells.
     let q = p.mul(scale).add(V3::splat(rl(1.234e-4)));
     let fp = fp * scale;
-    let fbm = |p: V3, oct: usize, k: Real| fbm_d(p, oct, fp * k).0;
+    let fbm = |p: V3, oct: usize, k: Real| fbm_d(p, oct, fp * k, false).0;
     match kind {
         SH_CHECKER => {
             let s = ((q.x.floor() + q.y.floor() + q.z.floor()).to_i64_in()) as i64;
@@ -1289,7 +1289,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
             (clamp(0.5 + 0.5 * p.z / fmax(tex.1, rl(1e-9)), rl(0.0), rl(1.0)), V3::zero())
         } else if k == SH_NOISE || k == SH_ALPINE {
             // Bumps too fine to see still spread what a surface mirrors.
-            fbm_d(q, 5, if m.bump > rl(0.0) { rl(0.0) } else { fp * m.shader_scale })
+            fbm_d(q, 5, if m.bump > rl(0.0) { rl(0.0) } else { fp * m.shader_scale }, m.bump > rl(0.0))
         } else if k == SH_RIPPLE {
             if m.bump > rl(0.0) {
                 // Water: wave crests run across the view, so slopes tilt toward the eye and
@@ -1297,13 +1297,13 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
                 let f = v3(d.x, d.y + 1e-9, rl(0.0)).norm_in();
                 let sd = v3(-f.y, f.x, rl(0.0));
                 // Only level faces ripple, not the sides of a body of water.
-                let (_, g) = fbm_d(v3(q.dot(f), q.dot(sd) * 0.25, q.z), 4, rl(0.0));
+                let (_, g) = fbm_d(v3(q.dot(f), q.dot(sd) * 0.25, q.z), 4, rl(0.0), true);
                 (rl(0.0), f.mul(g.x).add(sd.mul(g.y * 0.25)).mul(n.z.abs()))
             } else {
                 (rl(0.0), V3::zero())
             }
         } else if k == SH_BRICK {
-            let (v, g) = fbm_d(q.mul(rl(3.0)), 3, fp * m.shader_scale * 3.0);
+            let (v, g) = fbm_d(q.mul(rl(3.0)), 3, fp * m.shader_scale * 3.0, m.bump > rl(0.0));
             iv = 0.15 * v;
             (if mortar(q) { rl(1.0) } else { iv }, g.mul(rl(0.45)))
         } else {
@@ -1634,7 +1634,7 @@ fn unturn(g: V3) -> V3 {
 /// `fp` is the pixel's footprint, which hides what is finer.
 fn finish(m: &Material, p: V3, at: &Place, fp: Real, base: V3, rough: Real, n: V3) -> (V3, Real, V3) {
     let q = turn(p).mul(m.fin_k);
-    let (v, mut g) = fbm_d(q, 3, fp * m.fin_k);
+    let (v, mut g) = fbm_d(q, 3, fp * m.fin_k, true);
     let v = v - 0.5;
     if m.fin == FN_SOLID {
         let gt = unturn(g).mul(rl(0.02));
@@ -1673,9 +1673,9 @@ fn finish(m: &Material, p: V3, at: &Place, fp: Real, base: V3, rough: Real, n: V
 fn wear(w: Real, q: V3, fp: Real, base: V3, rough: Real, n: V3) -> (V3, Real, V3) {
     // From afar, or in light scattered from it, neither the marks nor the scratches can be told apart:
     // the marks count with the noise that gives their mean roughness.
-    let sm = if fp > rl(0.1) { rl(0.534) } else { fbm_d(q.mul(rl(25.0)).add(vf(3.1, 7.7, 1.3)), 4, fp * 25.0).0 };
+    let sm = if fp > rl(0.1) { rl(0.534) } else { fbm_d(q.mul(rl(25.0)).add(vf(3.1, 7.7, 1.3)), 4, fp * 25.0, false).0 };
     let near = w * 0.02 * (1.0 - fp * 500.0);
-    let gt = if near > rl(0.0) { unturn(fbm_d(turn(q).mul(rl(250.0)), 3, rl(0.0)).1).mul(near) } else { V3::zero() };
+    let gt = if near > rl(0.0) { unturn(fbm_d(turn(q).mul(rl(250.0)), 3, rl(0.0), true).1).mul(near) } else { V3::zero() };
     (base.mul(1.0 - 0.12 * w * sm), rough + w * 0.25 * smooth_step(rl(0.4), rl(0.8), sm), n.sub(gt.sub(n.mul(gt.dot(n)))).norm())
 }
 
@@ -4066,10 +4066,10 @@ fn exps(x: f64x4) -> f64x4 {
     up * poly(r, [1.0, 1.0, 0.5, 1.0 / 6.0, 1.0 / 24.0, 1.0 / 120.0, 1.0 / 720.0, 1.0 / 5040.0, 1.0 / 40320.0, 1.0 / 362880.0])
 }
 
-/// Each lane, all 0 or more, to the power p.
-#[inline(always)]
-fn powers(x: f64x4, p: f64) -> f64x4 {
-    exps(logs(x) * f64x4::splat(p))
+/// Each lane of x, all 0 or more, to the power p, in place, as a result would be handed on in pieces.
+#[inline(never)]
+fn powers(x: &mut f64x4, p: f64x4) {
+    *x = exps(logs(*x) * p);
 }
 
 /// What is above 0 and up to 1 of each lane; 0 of what is no number.
@@ -4095,37 +4095,48 @@ fn mixed(c: f64x4, m: [[f64; 4]; 3]) -> f64x4 {
 
 /// AgX base contrast (Wrensch's fit): log2 exposure over 16.5 stops through a sigmoid,
 /// in an inset gamut so bright saturated light rolls off to white instead of clipping hue.
-#[inline(always)]
-fn agx(c: f64x4) -> f64x4 {
+#[inline(never)]
+fn agx(out: &mut f64x4) {
+    let c = *out;
     let all = |x: f64| f64x4::splat(x);
     let (zero, least) = (all(0.0), all(1e-10));
     let c = mixed(c, [[0.8425, 0.0423, 0.0424, 1.0], [0.0784, 0.8785, 0.0784, 0.0], [0.0792, 0.0792, 0.8791, 0.0]]);
     let v = parts((logs(c.simd_gt(least).select(c, least)) * all(1.442695) + all(12.47393)) / all(16.5));
     let v = poly(v, [-0.00232, 0.1191, 0.4298, -6.868, 31.96, -40.14, 15.5]);
     let o = mixed(v, [[1.1969, -0.0529, -0.053, 0.0], [-0.098, 1.1519, -0.098, 0.0], [-0.099, -0.099, 1.1511, 0.0]]);
-    powers(o.simd_gt(zero).select(o, zero), 2.2)
+    *out = o.simd_gt(zero).select(o, zero);
+    powers(out, all(2.2));
 }
 
 /// A colour by tone curve `tm` (the place of its name in `render(tonemap=)`'s list): 255 x the sRGB value plus
 /// a half, per channel.
 #[inline(never)]
-fn tone(tm: usize, c: f64x4) -> f64x4 {
+fn tone(tm: usize, c: &mut f64x4) {
     let all = |x: f64| f64x4::splat(x);
-    let v = match tm {
-        3 | 4 | 5 => c,
-        2 => all(1.0) - exps(c * all(-1.2)),
-        1 => agx(c),
+    let was = *c * all(0.8);
+    if tm == 1 {
+        agx(c);
+    } else if tm == 2 {
+        let p = *c * all(-1.2);
+        *c = all(std::f64::consts::E);
+        powers(c, p);
+        *c = all(1.0) - *c;
+    } else if tm == 6 {
         // AgX with the contrast of a print about mid grey, for the photographic look: half of it is the
         // ACES curve, so that highlights roll off softly and colours stay.
-        6 => {
-            let high = c.simd_gt(all(0.0)).select(c, all(0.0));
-            (agx(powers(high * all(6.0), 1.3) * all(0.18)) + parts(aces(c * all(0.8)))) * all(0.5)
-        }
-        _ => aces(c * all(0.8)),
-    };
-    let v = parts(v);
-    let v = v.simd_le(all(0.0031308)).select(all(12.92) * v, all(1.055) * powers(v, 1.0 / 2.4) - all(0.055));
-    low(v, all(1.0)) * all(255.0) + all(0.5)
+        *c = c.simd_gt(all(0.0)).select(*c, all(0.0)) * all(6.0);
+        powers(c, all(1.3));
+        *c *= all(0.18);
+        agx(c);
+        *c = (*c + parts(aces(was))) * all(0.5);
+    } else if tm < 3 || tm > 5 {
+        *c = aces(was);
+    }
+    let v = parts(*c);
+    *c = v;
+    powers(c, all(1.0 / 2.4));
+    let v = v.simd_le(all(0.0031308)).select(all(12.92) * v, all(1.055) * *c - all(0.055));
+    *c = low(v, all(1.0)) * all(255.0) + all(0.5);
 }
 
 pub fn srgb(x: Real) -> Real {
@@ -4748,7 +4759,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass
         }
     }
     // Without any, what was there before is not in the tree any more.
-    if !hair.tris.is_empty() { hair.build(from, true, threads); }
+    if !hair.tris.is_empty() { hair.build(from, true, threads, false); }
     replace_by(&mut c.hair, hair);
 }
 
@@ -4818,7 +4829,9 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     // Those that stand still, then those that move.
     for pass in first..if film { 2 } else { 1 } {
         made.fill(parts, pass, film, sc, rs, unit, &mut lo, &mut hi);
-        made.bvh.build(made.still[2], false, if rs.fast { 0 } else { threads });
+        // Where many rays are to come, better trees are worth their while.
+        let fine = film && pass == 0 || rs.width.times(rs.height).times(rs.spp) > made.bvh.tris.len();
+        made.bvh.build(made.still[2], false, if rs.fast { 0 } else { threads }, fine);
         made.settle(pass);
     }
     let mut mats = made.looks(film);
@@ -5179,7 +5192,7 @@ pub fn visibility(sc: &Scene) -> Visibility {
         hi = V3::splat(rl(1.0));
     }
     let mut bvh = Bvh::new(tris, attrs);
-    bvh.build(0, false, 1);
+    bvh.build(0, false, 1, false);
     let cam = frame_camera(sc, &bvh.tris, lo, hi, rl(w.f64()) / h.f64());
     let ground_z = if rs.ground && !rs.transparent { Some(lo.z) } else { None };
     let (mut pixels, mut bbox) = (filled(n, 0usize), filled(n, [u32::MAX, u32::MAX, 0, 0]));
@@ -5221,7 +5234,9 @@ pub fn visibility(sc: &Scene) -> Visibility {
 fn tone_row(color: &Vec<V3>, w: usize, y: usize, tm: usize, exp: f64) -> Vec<f32> {
     let mut row = room(w.times(3));
     for c in color.iter().skip(y.times(w)).take(w) {
-        let [r, g, b, _] = tone(tm, wide(*c) * f64x4::splat(exp)).to_array();
+        let mut c = wide(*c) * f64x4::splat(exp);
+        tone(tm, &mut c);
+        let [r, g, b, _] = c.to_array();
         row.push(rl(r).to_f32());
         row.push(rl(g).to_f32());
         row.push(rl(b).to_f32());
@@ -6071,7 +6086,7 @@ type Half<'a> = Mutex<(&'a mut [Bin], usize, (Bin, Bin), Vec<Node>)>;
 #[derive(Drop)]
 enum Share<'a, 'b> {
     Rows(&'a Work<'a>, usize, usize, &'a Mutex<Rows>),
-    Split(&'a [Half<'b>; 2], usize, usize, usize),
+    Split(&'a [Half<'b>; 2], usize, usize, usize, bool),
     /// Drops of a fluid: see `Fluid::pass`.
     Flow(&'a crate::fluid::Fluid, &'a crate::fall::Tumble, usize, crate::fall::Small, &'a [crate::fluid::Job<'b>]),
 }
@@ -6092,11 +6107,11 @@ fn among_all(threads: usize, all: &Share) {
                     y = y.up();
                 }
             }
-            Share::Split(jobs, deep, most, fork) => {
+            Share::Split(jobs, deep, most, fork, fine) => {
                 let Some(job) = jobs.get(i) else { return false };
                 let mut job = job.lock();
                 let (from, at) = (job.1, job.2);
-                job.3 = split(&mut *job.0, from, deep, at, most, fork);
+                job.3 = split(&mut *job.0, from, deep, at, most, fork, fine);
             }
             Share::Flow(f, w, pass, h, jobs) => {
                 let Some(job) = jobs.get(i) else { return false };
