@@ -1779,8 +1779,11 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
             while cand != usize::MAX && chain < 32 && i.minus(cand) <= NEAR {
                 let mut l = 0;
                 let maxl = if n - i < 258 { n - i } else { 258 };
-                while l < maxl && (*data.at(cand.plus(l))) == (*data.at(i.plus(l))) {
-                    l += 1;
+                // One that is not longer than the best is left at its first byte that could show it.
+                if *data.at(cand.plus(best_len)) == *data.at(i.plus(best_len).min(n - 1)) {
+                    while l < maxl && (*data.at(cand.plus(l))) == (*data.at(i.plus(l))) {
+                        l += 1;
+                    }
                 }
                 if l > best_len {
                     best_len = l;
