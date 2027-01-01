@@ -55,6 +55,9 @@ if ! python3 bench/test_chains.py; then status=1; fi
 echo "== holes and blocks on parts of many faces (bench/test_dense_cuts.py)"
 if ! python3 bench/test_dense_cuts.py; then status=1; fi
 
+echo "== wrong results that said nothing (bench/test_wrong_quietly.py)"
+if ! python3 bench/test_wrong_quietly.py; then status=1; fi
+
 echo "== 2D sketches (bench/test_sketch.py)"
 if ! python3 bench/test_sketch.py; then status=1; fi
 
@@ -66,6 +69,9 @@ if ! python3 bench/test_unwrap.py; then status=1; fi
 
 echo "== smooth blends (bench/test_blend.py)"
 if ! python3 bench/test_blend.py; then status=1; fi
+
+echo "== brush strokes (bench/test_sculpt.py)"
+if ! python3 bench/test_sculpt.py; then status=1; fi
 
 echo "== shear, noise, scatter, caps, repair (bench/test_deform_more.py)"
 if ! python3 bench/test_deform_more.py; then status=1; fi
@@ -119,6 +125,9 @@ if ! python3 tools/metal/test_compat.py; then status=1; fi
 
 echo "== the FBX build still fits the sources (tools/fbx/test_build.py)"
 if ! python3 tools/fbx/test_build.py; then status=1; fi
+
+echo "== every feature has a job that tells what runs often (tools/strip/test_jobs.py)"
+if ! python3 tools/strip/test_jobs.py; then status=1; fi
 
 echo "== fuzz seeds $SEEDS"
 if ! python3 bench/fuzz.py run --seeds "$SEEDS" --jobs "$JOBS"; then status=1; fi

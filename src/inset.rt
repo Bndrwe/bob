@@ -8,7 +8,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::ops::{close, corner, crosses};
 use crate::real::{rl, Real};
-use crate::text::{Fail, which};
+use crate::text::{Fail, pick};
 
 type P = (Real, Real);
 
@@ -18,7 +18,7 @@ pub fn picked(sel: &str, n: V3) -> bool {
     if sel.is_empty() {
         return true;
     }
-    let along = match which(sel, "all top bottom left right front back sides side") {
+    let along = match pick(sel, w!("all top bottom left right front back sides side")) {
         /* all */ 0 => rl(1.0),
         /* top */ 1 => n.z,
         /* bottom */ 2 => -n.z,
@@ -214,7 +214,7 @@ pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<()
     // Borders that overlap with their sides in line, as in a neck narrower than two of them, do not
     // cross: the side lies over itself there.
     let bad = if !ok || depth == rl(0.0) && m.area() > area * rl(1.0 + 1e-6) {
-        m!("inset: a flat side has no room for a border this wide; use a smaller amount")
+        m!("inset: a flat side has no room for this border; use a smaller amount")
     } else if m.verts.len() == count {
         m!("inset: no faces match the selector")
     } else if depth != rl(0.0) && pierced(m) {

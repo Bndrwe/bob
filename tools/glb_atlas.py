@@ -3,7 +3,8 @@
 
 A game engine then draws them in one call. Their pictures go side by side into one, an atlas, and
 their UVs move along; a part of one colour gets a small square of it there. Around each picture its
-own pixels go on for --pad more, so that no other one bleeds in when it is drawn small. Metal,
+own pixels go on for --pad more, so that no other one bleeds in when it is drawn small.
+Padding follows the picture's wrap mode: a baked clamp-to-edge map keeps its edge pixels. Metal,
 roughness, clearcoat, light and normal maps go into atlases of the same layout. No picture is
 resized: the atlas gets as large as it has to, up to --most.
 
@@ -48,9 +49,12 @@ def look(m):
     at = lambda holder, key: holder.get(key, {}).get('index')
     emit = [x * ext.get(STRENGTH, {}).get('emissiveStrength', 1) for x in m.get('emissiveFactor', (0, 0, 0))]
     normal = m.get('normalTexture', {})
+    coat = ext.get(COAT, {})
+    # The same metallic-roughness picture can supply clearcoat on just one material.
+    finish = 'coat' if coat.get('clearcoatTexture', {}).get('index') == at(pbr, 'metallicRoughnessTexture') and coat.get('clearcoatFactor', 0) else 'finish'
     return (('base', at(pbr, 'baseColorTexture'), tuple(pbr.get('baseColorFactor', (1, 1, 1))[:3])),
-            ('finish', at(pbr, 'metallicRoughnessTexture'),
-             (ext.get(COAT, {}).get('clearcoatFactor', 0), pbr.get('roughnessFactor', 1), pbr.get('metallicFactor', 1))),
+            (finish, at(pbr, 'metallicRoughnessTexture'),
+             (coat.get('clearcoatFactor', 0), pbr.get('roughnessFactor', 1), pbr.get('metallicFactor', 1))),
             ('light', at(m, 'emissiveTexture'), tuple(emit)),
             ('normal', normal.get('index'), (normal.get('scale', 1) if normal else 0,) * 2 + (1,)))
 
@@ -73,9 +77,12 @@ def why_not(doc, binary, node, moving):
             return 'see-through'
         if 'COLOR_0' in prim['attributes']:
             return 'vertex colours'
+        # The finish atlas stores coat strength only. A coat roughness or normal map would be dropped.
+        if ext.get(COAT, {}).keys() & {'clearcoatRoughnessTexture', 'clearcoatNormalTexture'}:
+            return 'clearcoat picture'
         # --merge has its clearcoat in the red of the picture of the metal, as here.
         coat = {k: v for k, v in ext.get(COAT, {}).items() if k == 'clearcoatTexture'}
-        if coat and coat['clearcoatTexture']['index'] != m['pbrMetallicRoughness'].get('metallicRoughnessTexture', {}).get('index'):
+        if coat and coat['clearcoatTexture']['index'] != m.get('pbrMetallicRoughness', {}).get('metallicRoughnessTexture', {}).get('index'):
             return 'clearcoat picture'
         other = ext.keys() - PLAIN - {COAT}
         if other:
@@ -115,21 +122,36 @@ def pack(sizes):
         width *= 2
 
 
-def tile(im, size, pad):
-    """A picture of that size, with `pad` more pixels of it around, as it repeats."""
+def tile(im, size, pad, sampler=None):
+    """A picture of that size, with `pad` more pixels of it around, as its sampler draws them."""
     if im.size == (1, 1):
         w, h = size
         return Image.new('RGB', (w + 2 * pad, h + 2 * pad), im.getpixel((0, 0)))
 
+    wrap_s = (sampler or {}).get('wrapS', 10497)
+    wrap_t = (sampler or {}).get('wrapT', 10497)
+
+    def coord(i, n, mode):
+        if mode == 33071:  # clamp to the edge, as glb_bake writes
+            return min(n - 1, max(0, i))
+        if mode == 33648:  # mirrored repeat
+            i %= 2 * n
+            return i if i < n else 2 * n - 1 - i
+        return i % n
+
     def around(im, x0, y0):
         (w, h), out = im.size, Image.new('RGB', (im.width + 2 * x0, im.height + 2 * y0))
-        for x in range(x0 % w - w, out.width, w):
-            for y in range(y0 % h - h, out.height, h):
-                out.paste(im, (x, y))
+        out.paste(im, (x0, y0))
+        for x in (*range(x0), *range(x0 + w, out.width)):
+            c = x0 + coord(x - x0, w, wrap_s)
+            out.paste(out.crop((c, y0, c + 1, y0 + h)), (x, y0))
+        for y in (*range(y0), *range(y0 + h, out.height)):
+            r = y0 + coord(y - y0, h, wrap_t)
+            out.paste(out.crop((0, r, out.width, r + 1)), (0, y))
         return out
 
     if im.size != size:
-        # From three by three of it, so that its edges blend into the opposite ones.
+        # The filter sees the same neighbours across each edge as the source sampler.
         w, h = size
         im = around(im, *im.size).resize((3 * w, 3 * h), Image.BILINEAR).crop((w, h, 2 * w, 2 * h))
     return around(im, pad, pad)
@@ -184,9 +206,19 @@ def join(doc, binary, pad=8, most=8192):
         spots, wide, high = pack([(w + 2 * pad, h + 2 * pad) for w, h in sizes])
         if wide <= most or not parts:
             break
-        big = tiles[max(range(len(tiles)), key=lambda i: sizes[i][0] * sizes[i][1])]
-        apart += [(n.get('name', 'part'), 'no room') for n in parts if big in looks(n)]
-        parts = [n for n in parts if big not in looks(n)]
+        # Atlas sides are powers of two. Drop pictures that cannot fit even alone
+        # before giving up a larger-area picture that still fits.
+        limit = 1 << (most.bit_length() - 1) if most >= 16 else 0
+        drop = {one for one, (w, h) in zip(tiles, sizes) if max(w, h) + 2 * pad > limit}
+        if not drop:
+            drop.add(tiles[max(range(len(tiles)), key=lambda i: sizes[i][0] * sizes[i][1])])
+        left = []
+        for node in parts:
+            if drop.isdisjoint(looks(node)):
+                left.append(node)
+            else:
+                apart.append((node.get('name', 'part'), 'no room'))
+        parts = left
     if not parts:
         return binary, 0, None, apart
 
@@ -199,23 +231,25 @@ def join(doc, binary, pad=8, most=8192):
             continue
         sheet = Image.new('RGB', (wide, high), none if kind == 'normal' else 0)
         for t, one in enumerate(tiles):
-            _, index, by = one[i]
+            source, index, by = one[i]
             im = Image.new('RGB', (1, 1), none) if index is None else picture(index)
-            if kind == 'finish' and index is not None and not coated(doc, index):
-                im = Image.merge('RGB', (Image.new('L', im.size, 255), *im.split()[1:]))
             table = []
             for c in range(3):
                 f = by[c] / (top[kind] if kind != 'normal' or c < 2 else 1)
                 if kind == 'finish':
-                    values = [v / 255 * f for v in range(256)]
+                    # Red is coat only when this material asked for it. Otherwise bake the factor.
+                    values = [f] * 256 if c == 0 and source != 'coat' else [v / 255 * f for v in range(256)]
                 elif kind == 'normal':
                     values = [(v / 255 - 0.5) * f + 0.5 for v in range(256)] if index is not None else [v / 255 for v in range(256)]
                 else:
                     values = [srgb(linear(v / 255) * f) for v in range(256)]
                 table += [min(255, max(0, int(v * 255 + 0.5))) for v in values]
-            sheet.paste(tile(im.point(table), sizes[t], pad), spots[t])
+            sampler = doc['textures'][index].get('sampler') if index is not None else None
+            wrap = doc['samplers'][sampler] if sampler is not None else None
+            sheet.paste(tile(im.point(table), sizes[t], pad, wrap), spots[t])
         sheets[kind] = sheet
 
+    tile_index = {one: t for t, one in enumerate(tiles)}
     pos, nrm, uvs, order = [], [], [], []
     for node in parts:
         m = where[id(node)]
@@ -223,7 +257,7 @@ def join(doc, binary, pad=8, most=8192):
         # The cofactors in placed() carry the sign of the determinant. Undo it when reversing the winding.
         sign = -1 if turned else 1
         for prim, one in zip(doc['meshes'][node['mesh']]['primitives'], looks(node)):
-            t, at = tiles.index(one), prim['attributes']
+            t, at = tile_index[one], prim['attributes']
             p, n = placed(m, *(numbers(doc, binary, at[a]) for a in ('POSITION', 'NORMAL')))
             idx = [len(pos) + k for k, in numbers(doc, binary, prim['indices'])]
             order += [k for j in range(0, len(idx), 3) for k in (idx[j:j + 3][::-1] if turned else idx[j:j + 3])]
@@ -276,11 +310,6 @@ def join(doc, binary, pad=8, most=8192):
     nodes.append({'name': 'atlas', 'mesh': len(doc['meshes']) - 1})
     scenes[active].setdefault('nodes', []).append(len(nodes) - 1)
     return clean(doc, binary), len(parts), (wide, high), apart
-
-
-def coated(doc, index):
-    """Whether a material has its clearcoat in the red of this picture."""
-    return any(m.get('extensions', {}).get(COAT, {}).get('clearcoatTexture', {}).get('index') == index for m in doc['materials'])
 
 
 def clean(doc, binary):

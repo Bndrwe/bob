@@ -19,9 +19,9 @@
 +    cat!("bob: 3D modeling and path tracing from a script; `bob spec` gives the language.", cli.as_str().span(4, n)).replace("bob ", &format!("{p} ")) + &format!("\n  {p} devices\n  render and eval accept --gpu (default) or --cpu")
  }
  
- fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
--    let mut o = Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] };
-+    let mut o = Opts { metal: true, json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] };
+ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
+-    let mut o = Box::new(Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
++    let mut o = Box::new(Opts { metal: true, json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
      let mut i = start;
      while i < args.len() {
          calm();
@@ -43,7 +43,7 @@
 +            i += 1;
 +            continue;
 +        }
-         let k = which(a, "--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge");
+         let k = pick(a, w!("--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge"));
          // From --out on they have a value.
          let mut v = String::new();
 @@ -698,7 +717,7 @@
@@ -56,7 +56,7 @@
      }
      if sc.render.spp > 1 << 16 {
 @@ -742,7 +761,7 @@
-         return Err(m!("nothing to render: the script makes no part, or only empty ones (names that start with _ are not parts)").fail());
+         return Err(m!("nothing to render: the script makes no part, or empty ones (names that start with _ are not parts)").fail());
      }
      let start = std::time::Instant::now();
 -    let img = render::render(sc, &all, clock(), start, sum, moment, last, held, &mut Vec::new());
@@ -73,9 +73,9 @@
          free!(one);
          let mut looks = coat::looks(&hair);
          let (mut n, mut k) = (0usize, 0);
-@@ -1821,17 +1840,22 @@
+@@ -1821,24 +1840,29 @@
              }
-             cmd_run(o)
+             cmd_run(given)
          }
 +        _ if is(&args[1], "devices") => {
 +            say(&format!("cpu    {} threads\n", std::thread::available_parallelism().map_or(1, |x| x.get())));
@@ -83,14 +83,21 @@
 +            Ok(())
 +        }
          /* spec */ 2 => {
-             let t = if args.len() > 2 { args[2].as_str() } else { "" };
-             let out = spec_text(t);
-             if out.is_empty() {
-                 return Err(words!(t!("no spec topic '"), t, m!("' (see `bob spec`)")));
+             let mut i = 2;
+             loop {
+                 let t = args.get(i).map_or("", |t| t.as_str());
+                 let mut out = spec_text(t);
+                 if out.is_empty() {
+                     return Err(words!(t!("no spec topic '"), t, m!("' (see `bob spec`)")));
+                 }
+-                say(&out);
++                say(&out.replace("bob ", &format!("{} ", render::program())));
+                 free!(out);
+                 i = i.up();
+                 if i >= args.len() {
+                     return Ok(());
+                 }
              }
--            say_line(&out);
-+            say_line(&out.replace("bob ", &format!("{} ", render::program())));
-             Ok(())
          }
          /* version --version -V */ 3 | 4 | 5 => {
 -            say_s(words!(t!("bob "), VERSION, '\n', PROJECT_URL, '\n'));

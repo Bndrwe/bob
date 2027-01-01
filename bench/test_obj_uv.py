@@ -12,6 +12,7 @@ try:
 except ImportError:  # Windows native Python has no fcntl; serialization lock is POSIX-only.
     fcntl = None
 import json
+import math
 import os
 from pathlib import Path
 import struct
@@ -173,6 +174,42 @@ world(color=(0.7,0.7,0.7),strength=0.8)
 camera((0,0,3.2),(0,0,0),fov=42)
 render(size=({WIDTH},{HEIGHT}),spp=8,bounces=1,seed=11,threads=1,denoise=false,ground=false)
 """
+
+    def test_padding_either_texture_axis_keeps_the_same_detail(self):
+        def render_checker(w, h):
+            # Show the same 64 x 64 texels on the same quad, regardless of the padding.
+            def checker(x, y):
+                level = 224 if (x // 4 + y // 4) % 2 else 16
+                return level, level, level
+
+            write_hdr_grid(self.dir / "checker.hdr", w, h, checker)
+            u, v = 64 / w, 64 / h
+            scene = f"""\
+_verts = [(-1,-1,0),(1,-1,0),(1,1,0),(-1,1,0)]
+_uv = [(0,0),({u},0),({u},{v}),(0,{v})]
+p = mesh(_verts,[(0,1,2,3)],uvs=_uv) | mat("sample",texture="checker.hdr")
+world(color=(1,1,1))
+camera((0,0,3.2),(0,0,0),fov=42)
+render(size=({WIDTH},{HEIGHT}),spp=8,bounces=1,seed=11,threads=1,denoise=false,ground=false,studio=false)
+"""
+            luma = self.render_y4m(scene)[0]
+            return [luma[y * WIDTH + x] for y in range(8, HEIGHT - 8) for x in range(8, WIDTH - 8)]
+
+        reference = render_checker(256, 256)
+        self.assertGreater(max(reference) - min(reference), 30)
+        for w, h in ((64, 256), (256, 64)):
+            with self.subTest(size=(w, h)):
+                rendered = render_checker(w, h)
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(rendered, reference)), 1)
+
+    def test_constant_uv_samples_one_texel(self):
+        vertices = UNIT_QUAD_OBJ.split("vt ", 1)[0]
+        (self.dir / "point_uv.obj").write_text(vertices + "vt 0.25 0.75\nf 1/1 2/1 3/1 4/1\n", encoding="utf-8")
+        planes = self.render_y4m(self.quad_scene('texture="quad.hdr"', obj_name="point_uv.obj"))
+        for y in (12, 28):
+            for x in (12, 28):
+                r, g, b = sample_region_rgb(planes, WIDTH, HEIGHT, x, y, x + 6, y + 6)
+                self.assertGreater(r, max(g, b) + 40, (r, g, b))
 
     def test_uv_orientation_and_non_square_no_aspect_warp(self):
         # Camera at +Z looking at origin with Z-up: +X is right, +Y is up.
@@ -744,6 +781,36 @@ light("area",at=(3,0,3),look=(0,0,0),size=1,power=25)
             own, back = [self.render_y4m(self.quad_scene(look, "slab." + x)) for x in ("obj", "glb")]
             self.assertLess(sum(abs(a - b) for p, q in zip(own, back) for a, b in zip(p, q)) / sum(map(len, own)), 0.2)
 
+    def test_a_surface_that_moved_off_takes_the_nearest_triangle(self):
+        # A ball of which each triangle has a place of its own in the picture. What a cavity adds is off the surface, by
+        # more than one round of the search reaches and less than the next.
+        n, m = 14, 9
+        ring = lambda i, j: tuple(round(x, 5) for x in (math.sin(math.pi * j / m) * math.cos(2 * math.pi * i / n), math.sin(math.pi * j / m) * math.sin(2 * math.pi * i / n), math.cos(math.pi * j / m)))
+        tris = []
+        for j in range(m):
+            for i in range(n):
+                a, b, c, d = ring(i, j), ring(i, j + 1), ring((i + 1) % n, j + 1), ring((i + 1) % n, j)
+                tris += [t for t in ((a, b, c), (a, c, d)) if len(set(t)) == 3]
+        points = sorted({p for t in tris for p in t})
+        out = [f"v {x} {y} {z}" for x, y, z in points] + [f"vt {(k + 0.5) / len(tris):.6f} 0.5" for k in range(len(tris))]
+        out += ["f " + " ".join(f"{points.index(p) + 1}/{k + 1}" for p in t) for k, t in enumerate(tris)]
+        (self.dir / "ball.obj").write_text("\n".join(out) + "\n")
+        write_split_hdr(self.dir / "split.hdr")
+        doc, bin_, prim = self.glb('p = load("ball.obj") | mat("m", texture="split.hdr") | shell(0.1)\n')
+        at, uv = accessor(doc, bin_, prim["attributes"]["POSITION"]), accessor(doc, bin_, prim["attributes"]["TEXCOORD_0"])
+        a = doc["accessors"][prim["indices"]]
+        size = {5123: "H", 5125: "I"}[a["componentType"]]
+        idx = struct.unpack_from(f"<{a['count']}{size}", bin_, doc["bufferViews"][a["bufferView"]]["byteOffset"])
+        seen = 0
+        for k in range(0, len(idx), 3):
+            t = [(at[i][0], -at[i][2], at[i][1]) for i in idx[k:k + 3]]
+            mid = [sum(p[x] for p in t) / 3 for x in range(3)]
+            d = sorted((off_triangle(mid, t), i) for i, t in enumerate(tris))
+            if d[1][0] - d[0][0] > 1e-3:
+                seen += 1
+                self.assertEqual(int(uv[idx[k]][0] * len(tris)), d[0][1], f"triangle {k // 3}")
+        self.assertGreater(seen, 100)
+
     def test_glb_seam_splits_vertices(self):
         (self.dir / "slab.obj").write_text(slab(1), encoding="utf-8")
         doc, bin_, prim = self.glb('p = load("slab.obj") | smooth(180)\n')
@@ -810,6 +877,23 @@ def accessor(doc, bin_, i):
     at = doc["bufferViews"][a["bufferView"]]["byteOffset"]
     v = struct.unpack_from(f"<{a['count'] * n}f", bin_, at)
     return [v[k:k + n] for k in range(0, len(v), n)]
+
+
+def off_triangle(p, t):
+    """How far p is from a triangle."""
+    sub, dot = lambda a, b: [x - y for x, y in zip(a, b)], lambda a, b: sum(x * y for x, y in zip(a, b))
+    a, u, v, w = t[0], sub(t[1], t[0]), sub(t[2], t[0]), sub(p, t[0])
+    uu, uv, vv, wu, wv = dot(u, u), dot(u, v), dot(v, v), dot(w, u), dot(w, v)
+    k = uu * vv - uv * uv
+    x, y = (vv * wu - uv * wv) / k, (uu * wv - uv * wu) / k
+    if x >= 0 and y >= 0 and x + y <= 1:
+        return math.dist(p, [c + x * d + y * e for c, d, e in zip(a, u, v)])
+    best = math.inf
+    for q, r in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+        d = sub(r, q)
+        s = min(1.0, max(0.0, dot(sub(p, q), d) / dot(d, d)))
+        best = min(best, math.dist(p, [c + s * e for c, e in zip(q, d)]))
+    return best
 
 
 def slab(n):

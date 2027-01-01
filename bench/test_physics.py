@@ -68,6 +68,9 @@ def film(script, *args):
         moves.setdefault(j["nodes"][c["target"]["node"]]["name"], {})[c["target"]["path"]] = every
     paths = {}
     for name, m in moves.items():
+        if name not in out["parts"]:
+            # A bone of a rope.
+            continue
         box = out["parts"][name]
         lo, hi = box["bbox_min"], box["bbox_max"]
         o = [(lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2, -(lo[1] + hi[1]) / 2]

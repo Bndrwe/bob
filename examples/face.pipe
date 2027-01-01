@@ -1,0 +1,72 @@
+# A toy creature that blinks, looks, talks and smiles: morph() mixes the shapes of a part, a GLB gets them as morph targets with their names.
+# bob eval face.pipe --scene --out face.glb                      (a clip of 4 s; the log says what each shape moves)
+# bob eval face.pipe --scene --frames 48 --render face.gif --fast
+render(size=(480,480), frames=96, fps=24, spp=48)
+units("cm")
+smooth(60)
+# ---- the acting: how much of each shape at the time t, from 0 to 1; it crouches before it jumps, and ears and tuft (flop, 0.4 when still) lag behind
+blink = keys(t, [(0,0),(0.4,0),(0.5,1),(0.62,0),(1.38,0),(1.48,1),(1.6,1),(1.72,0),(2.9,0),(3.04,1),(3.45,1),(3.6,0),(4,0)])
+jaw = keys(t, [(0,0),(1.55,0),(1.72,1),(2.1,0.75),(2.3,0.15),(2.42,0.6),(2.55,0.15),(2.67,0.5),(2.85,0),(4,0)])
+smile = keys(t, [(0,0.2),(1.2,0.1),(1.5,0),(1.8,1),(3.4,1),(4,0.2)])
+brow = keys(t, [(0,0.3),(0.7,0.3),(0.9,0.85),(1.3,0.7),(1.5,0),(1.75,1),(2.3,0.5),(4,0.3)])
+flop = keys(t, [(0,0.4),(1.25,0.4),(1.55,0.2),(1.75,1),(1.95,0),(2.15,0.95),(2.35,0.2),(2.55,0.5),(2.8,0.4),(4,0.4)])
+look = keys(t, [(0,(0,0,0)),(0.65,(0,0,0)),(0.78,(-6,0,-24)),(1.3,(-6,0,-24)),(1.6,(0,0,0)),(4,(0,0,0))])
+turn = keys(t, [(0,(0,0,0)),(0.7,(0,0,0)),(1.0,(0,6,-14)),(1.35,(0,6,-14)),(1.6,(4,0,0)),(1.8,(-5,0,0)),(2.15,(0,0,0)),(2.45,(0,-6,5)),(2.75,(0,5,-3)),(3.1,(3,-7,4)),(3.5,(3,-7,4)),(4,(0,0,0))])
+tall = keys(t, [(0,1),(1.25,1),(1.52,0.86),(1.7,1.12),(1.95,1.02),(2.08,0.9),(2.25,1.04),(2.4,1),(4,1)])
+hop = keys(t, [(0,0),(1.58,0),(1.82,1.5,"out"),(2.05,0,"in"),(4,0)])
+wide = tall**-0.5
+def ride(p) = p | scale(wide,wide,tall) | rot(turn) | move(0,0,hop)
+def both(p) = p | mirror(x)
+
+# ---- the body: a sheet of paper wrapped round an egg, with the mouth in its middle; (u,v) is a place on the paper, d how deep below it
+def on(u, v, d=0) = [(x*(5.1-0.5*z), y*(4.8-0.4*z), 5+4.8*z) for k in [4/(4+u*u+v*v)] for (x,y,z) in [(u*k*(1-d),(1-2*k)*(1-d),v*k*(1-d))]][0]
+# rings round the mouth, from a slit (m=0) to circles; near is how much of the mouth they still feel
+def ring(m, d, jaw, smile) = [on(u, -0.05 + 0.1*(exp(m)-exp(-m))*sin(w) - 0.2*jaw*near*(1-sin(w)) + (1.2+1.2*smile)*near*u*u, d)
+  for near in [exp(-(m/1.5)**2)] for w in [2*pi*i/96 for i in range(96)] for u in [0.1*(exp(m)+exp(-m))*cos(w)*(1+near*(0.2*smile+0.4*jaw*sin(w)**2))]]
+def _body(jaw=0, smile=0) = loft([[on(0,0,0.7)]] + [ring(m,d,jaw,smile) for (m,d) in [(0.2,0.6),(0.2,0.045),(0.05,0.035),(0.04,0.02),(0.05,0.008),(0.09,0.001)]+[(0.1*i,0) for i in range(2,60)]] + [[(0,4.8,5)]])
+def _inside(jaw=0, smile=0) = loft([[on(0,0,0.5)]] + [ring(m,d,jaw,smile) for (m,d) in [(0.12,0.45),(0.12,0.046),(0.16,0.046),(0.16,0.5)]] + [[on(0,0,0.55)]])
+def _tongue(jaw=0) = sphere(1,segs=48,rings=32) | scale(0.95,1.2,0.55) | move(on(0,-0.48*jaw,0.7-0.44*jaw))
+body = morph(_body, jaw=jaw, smile=smile) | ride() | mat("cream", color="#faebcf", roughness=0.45)
+inside = morph(_inside, jaw=jaw, smile=smile) | ride() | mat("dark", color="#21100d", roughness=0.6)
+tongue = morph(_tongue, jaw=jaw) | ride() | mat("tongue", color="#e65c40", roughness=0.35)
+
+# ---- eyes: domes that turn about their middles; a blink squashes them to an arch, and iris and pupil sink in a little meanwhile
+_eye = on(0.43,0.42,0.24)
+def dome(r, a, blink=0, sink=0) = loft([[(x, y*(1-(0.2+sink)*blink), z*(1-(0.88+3*sink)*blink)+0.3*blink*(1-x*x)) for w in ([2*pi*j/64 for j in range(64)] if s>0 else [0])
+  for (x,y,z) in [(r*sin(s)*cos(w)*(1-3*sink*blink),-r*cos(s),r*sin(s)*sin(w))]] for s in [a*i/24 for i in range(25)]] + [[(0,0,0.25*blink)]])
+def _ball(blink=0) = dome(1.7,pi/2,blink)
+def _iris(blink=0) = dome(1.73,0.87,blink,0.018)
+def _pupil(blink=0) = dome(1.76,0.54,blink,0.034)
+def _shine(blink=0) = join(dome(1.80-1.2*blink,0.18) | rot(-24,0,-15), dome(1.79-1.2*blink,0.08) | rot(14,0,15))
+def eye(p, side, turned, color, glow=0) = p | rot(turned) | rot(-11,0,4*side) | move(side*_eye[0]*wide,_eye[1]*wide,_eye[2]*tall) | rot(turn) | move(0,0,hop) | mat("eye", color=color, roughness=0.4, emissive=color, emission=glow)
+eye_l = morph(_ball, blink=blink) | eye(1,look,"#1a1414")
+eye_r = morph(_ball, blink=blink) | eye(-1,look,"#1a1414")
+iris_l = morph(_iris, blink=blink) | eye(1,look,"#cc661a")
+iris_r = morph(_iris, blink=blink) | eye(-1,look,"#cc661a")
+pupil_l = morph(_pupil, blink=blink) | eye(1,look,"#0d0a0a")
+pupil_r = morph(_pupil, blink=blink) | eye(-1,look,"#0d0a0a")
+shine_l = morph(_shine, blink=blink) | eye(1,(0,0,0),"#ffffff",0.7)
+shine_r = morph(_shine, blink=blink) | eye(-1,(0,0,0),"#ffffff",0.7)
+
+# ---- brows, cheeks and a nose that lie on the body
+def _brows(brow=0) = both(tube([on(0.24+0.03*i, 0.86+0.21*brow-0.0035*(i-3)**2) for i in range(11)], [0.16*sin(pi*(i+1.5)/13)+0.05 for i in range(11)], segs=20))
+def _cheeks(smile=0) = both(loft([[on(0.72+0.15*q*cos(w), -0.04+0.12*smile+0.11*q*sin(w), d) for w in [2*pi*j/64 for j in range(64)]] for (q,d) in [(0.01,-0.012),(0.3,-0.011),(0.6,-0.010),(0.85,-0.007),(1,-0.001),(1,0.03),(0.01,0.04)]]))
+brows = morph(_brows, brow=brow) | ride() | mat("dark", color="#21100d", roughness=0.6)
+cheeks = morph(_cheeks, smile=smile) | ride() | mat("cheek", color="#f28542", roughness=0.5)
+nose = sphere(1,segs=48,rings=32) | scale(0.34,0.25,0.22) | move(on(0,0.17)) | ride() | mat("dark", color="#21100d", roughness=0.6)
+
+# ---- ears with dark tips, a tuft and feet
+def petal(x0, x1, fat, flop) = both(loft([[(3+2.6*x-0.55*f*sin(w), 0.4+0.42*f*cos(w), 7.6+3.6*x-(3.2-2.4*flop)*x*x+0.85*f*sin(w)) for w in [2*pi*j/48 for j in range(48)]] for x in linspace(x0,x1,25) for f in [fat*sqrt(max(0,1-(2*x-1)**2))+0.001]]))
+def _ears(flop=0) = petal(0,0.8,1,flop)
+def _tips(flop=0) = petal(0.72,1,1.02,flop)
+def _tuft(flop=0) = tube(spline([(0,0.3,9.2),(0,0.2,10.2),(0.4-0.2*flop,0.1,10.9+0.2*flop),(1.2-0.5*flop,0,11.2+0.7*flop),(2.2-flop,0,10.7+1.7*flop)],8), [0.95*(1-i/32)**0.8+0.03 for i in range(33)], segs=32)
+ears = morph(_ears, flop=flop) | ride() | mat("orange", color="#e66b24", roughness=0.5)
+tips = morph(_tips, flop=flop) | ride() | mat("dark", color="#21100d", roughness=0.6)
+tuft = morph(_tuft, flop=flop) | ride() | mat("orange", color="#e66b24", roughness=0.5)
+feet = both(sphere(1,segs=48,rings=32) | scale(1.25,1.7,0.8) | move(2,-1.3,0.8+hop)) | mat("dark", color="#21100d", roughness=0.6)
+
+stand = cyl(7,0.8,z0=-0.8,segs=128) | bevel(top_rim,0.25,segs=6) | mat("stand", color="#f7e3c4", roughness=0.5)
+world(color="#ffdbb3", strength=0.7)
+ground(color="#f5c28c")
+light("area", at=(-5,-42,24), look=(0,0,5), size=24, power=20000)
+camera((4,-37,11),(0,0,5.5),fov=30)

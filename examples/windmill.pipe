@@ -1,0 +1,8 @@
+# A windmill whose motor turns its sails.
+render(frames=90, fps=30)
+tower = cone(0.45,0.28,2.2) | move(0,0,1.1) | mat("plaster", color="#efe9dc")
+cap = sphere(0.3) | scale(1,1.1,0.7) | move(0,0,2.2) | mat("red_clay")
+_sail = box(0.03,0.02,1.1,at=(0,0,0.6)) + box(0.24,0.008,0.85,at=(0.1,0,0.7))
+sails = join(_sail, _sail | rot(0,90,0), _sail | rot(0,180,0), _sail | rot(0,270,0), cyl(0.06,0.3,axis=y,at=(0,0.1,0))) | move(0,-0.55,2.2) | mat("wood")
+hinge(sails, tower, at=(0,-0.55,2.2), axis=y, speed=60)
+camera((2.6,-4.6,2.2), (0,0,1.7), fov=42)

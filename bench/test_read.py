@@ -7,6 +7,7 @@ from pathlib import Path
 import random
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 import zipfile
@@ -53,6 +54,9 @@ def three_mf(objects, items, unit="millimeter", **files):
 
 MESH = ("<mesh><vertices>" + "".join('<vertex x="%d" y="%d" z="%d"/>' % p for p in CORNERS) + "</vertices><triangles>"
         + "".join("<triangle v1='%d' v2='%d' v3='%d'/>" % t for t in TRIANGLES) + "</triangles></mesh>")
+
+
+UV_TRIANGLE = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n"
 
 
 class Read(unittest.TestCase):
@@ -125,6 +129,24 @@ class Read(unittest.TestCase):
             self.assertEqual(run.returncode, 1)
             self.assertIn(message, run.stderr)
 
+    def test_counts_before_welding(self):
+        doc, data = gltf([{"name": "thin", "mesh": 0, "scale": [1, 1, 1e-7]},
+                          {"name": "solid", "mesh": 0}], scene=(0, 1))
+        original = glb(doc, data)
+        parts = self.inspect("two.glb", original)
+        thin, solid = parts["thin"], parts["solid"]
+        self.assertEqual((thin["verts"], thin["faces"], solid["faces"]), (4, 4, 12))
+        for part, diagonal in [(thin, (5 + 9e-14) ** 0.5), (solid, 14 ** 0.5)]:
+            self.assertIn("before_weld", part)
+            before = part["before_weld"]
+            self.assertEqual((before["verts"], before["faces"]), (8, 12))
+            self.assertAlmostEqual(before["tolerance"], 1e-6 * diagonal, delta=1e-14)
+        path = self.dir / "two.glb"
+        lines = self.bob("inspect", path).stdout.splitlines()
+        self.assertIn("(F=12 before weld)", lines[1])
+        self.assertNotIn("before weld", lines[2])
+        self.assertEqual(path.read_bytes(), original)
+
     def test_glb_strips_fans_and_plain_corners(self):
         # A tetrahedron as a strip: 0 1 2 3 0 1.
         spots = [(0, 0, 0), (0, 1, 0), (1, 0, 0), (0, 0, 1)]
@@ -161,6 +183,44 @@ class Read(unittest.TestCase):
         self.assertIn("no part 'six', only one two", run.stderr)
         run = self.bob("eval", "--json", "-", script=f'load("{path}", parts=true, to="mm")')
         self.check(json.loads(run.stdout)["parts"]["two"], (5000, -3000, 0), (6000, 0, 2000), 6e9, 1)
+
+    def test_load_in_unused_branch(self):
+        # Until the UVs arrive the first statement cannot say whether a is true.
+        path = self.dir / "a.obj"
+        path.write_text(UV_TRIANGLE)
+        fallback = (self.dir / "unused.obj").as_posix()
+        script = f'a = load("{path.as_posix()}") | mat("clay", normal_tex="n.png")\nb = box(1) if a else load("{fallback}")'
+        run = self.bob("eval", "--json", "-", script=script)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(json.loads(run.stdout)["parts"]["b"]["volume"], 1)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and (os.cpu_count() or 1) > 1, "needs pipes with names and two threads")
+    def test_files_are_read_at_the_same_time(self):
+        # normal_tex= needs UVs, which a part has only once its file is there. The pipes are filled last one first.
+        names = ["a.obj", "b.obj"]
+        for name in names:
+            os.mkfifo(self.dir / name)
+        (self.dir / "f.pipe").write_text("\n".join(f'{n[0]} = load("{n}") | mat("clay", normal_tex="n.png")' for n in names))
+        run = subprocess.Popen([BOB, "eval", "f.pipe"], cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        fill = "import sys\nfor n in sys.argv[2:]: open(n, 'w').write(sys.argv[1])"
+        try:
+            subprocess.run([sys.executable, "-c", fill, UV_TRIANGLE, *reversed(names)], cwd=self.dir, timeout=20, check=True)
+            out = run.communicate(timeout=20)[0]
+        finally:
+            run.kill()
+            run.wait()
+        self.assertEqual(run.returncode, 0, out)
+
+    def test_a_guess_at_a_file_is_no_need(self):
+        # Until a.obj is there a is not what it will be, so what a later line asks for may never be used.
+        (self.dir / "a.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n")
+        one = f'a = load("{self.dir}/a.obj") | mat("clay", normal_tex="n.png")\n'
+        for more in ('b = box(1) if a else load("none.obj")\n', 'n = bbox(a)[1][0]\nb = box(1) if n == 1 else load("none.obj")\n'):
+            run = self.bob("eval", "--json", "-", script=one + more)
+            self.check(json.loads(run.stdout)["parts"]["b"], (-.5, -.5, -.5), (.5, .5, .5), 1, 1)
+        # A mistake before a file that is not there is still said first.
+        run = self.bob("eval", "-", script=one + 'c = boxx(1)\nd = load("none.obj")\n')
+        self.assertIn("line 2 col 5: ", run.stderr)
 
     def test_3mf(self):
         inner = f'<model><resources><object id="1" name="in &lt;&amp;&gt;">{MESH}</object></resources></model>'
@@ -246,7 +306,7 @@ class Read(unittest.TestCase):
         for to, size in (("3mf", 1000), ("ply", 1), ("off", 1), ("stl", 1), ("obj", 1), ("glb", 1)):
             run = self.bob("convert", self.dir / "a.glb", self.dir / f"b.{to}")
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertIn("parts=2", run.stdout)
+            self.assertIn("OK 2 parts ", run.stdout)
             parts = json.loads(self.bob("inspect", "--json", self.dir / f"b.{to}").stdout)["parts"]
             self.assertEqual(len(parts), 2 if to in ("3mf", "glb") else 1)
             self.assertAlmostEqual(sum(p["volume"] for p in parts.values()) / size ** 3, 12, places=4)

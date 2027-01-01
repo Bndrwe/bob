@@ -1,0 +1,628 @@
+// Shortens the addresses of what is far from where the stack pointer or another register points: a
+// distance of more than 127 bytes takes four bytes of code, in each instruction. Where a function
+// seldom runs, one instruction more takes an address near several of these places into a register that
+// has nothing in it which is still needed, and they count from that. What is read and written, and
+// where, stays the same.
+//
+// Which registers are free, the instructions tell: a register is needed where something may read it
+// before anything writes it. What is not known here reads all of them.
+
+use crate::high;
+use crate::lean::{Atom, Body, Kind, Runs, To, atom, signed};
+use crate::pack::Step;
+
+/// A bit for each register.
+pub type Set = u16;
+pub const ALL: Set = 0xffff;
+/// Those that may take an address: not the stack pointer nor rbp, and not r12 and r13, which take a
+/// byte more, nor r14 and r15, which the compiler keeps for itself.
+const MAY: [usize; 10] = [0, 1, 2, 6, 7, 3, 8, 9, 10, 11];
+
+/// What an instruction does with the registers.
+#[derive(Clone, Copy)]
+pub struct Use {
+    pub reads: Set,
+    /// All that it may write.
+    pub writes: Set,
+    /// Those it always writes in full.
+    pub fills: Set,
+}
+
+/// What is said of an instruction that is not in the lists of `uses`: then nothing near it changes.
+pub const ANY: Use = Use { reads: ALL, writes: ALL, fills: 0 };
+
+/// Of one that names no register.
+pub const NONE: Use = Use { reads: 0, writes: 0, fills: 0 };
+
+/// What the functions read, by their numbers: before they return, and with what is behind that. And
+/// what is needed there.
+#[derive(Drop)]
+pub struct Needs {
+    calls: Vec<Set>,
+    jumps: Vec<Set>,
+    backs: Vec<Set>,
+    /// What those need that a call by an address may lead to.
+    open: Set,
+    /// And behind the end of one. No code goes on there, but data between the functions look as if they did.
+    end: Set,
+}
+
+/// What the instruction does itself, without what it leads to.
+pub fn uses(a: &Atom) -> Use {
+    let Some(s) = a.step() else {
+        return ANY;
+    };
+    if s.n != a.n {
+        return if a.guards() { NONE } else { ANY };
+    }
+    let half = a.code[..a.n].iter().take_while(|x| matches!(**x, 0x66 | 0xf0 | 0xf2 | 0xf3 | 0x2e | 0x3e | 0x64)).any(|x| *x == 0x66);
+    let one = |r: usize| 1 << r as Set;
+    // A byte of the first four registers may have the number of one of the next four.
+    let small = |r: usize| if (4..8).contains(&r) { 1 << r | 1 << (r - 4) } else { 1 << r as Set };
+    let mut out = NONE;
+    let low = (s.op & 7) + 8 * (s.wide & 1);
+    let Some(at) = s.operands else {
+        return match s.op {
+            0x04 | 0x05 | 0x0c | 0x0d | 0x14 | 0x15 | 0x1c | 0x1d | 0x24 | 0x25 | 0x2c | 0x2d | 0x34 | 0x35 | 0x98 => Use { reads: 1, writes: 1, fills: 0 },
+            0x3c | 0x3d | 0xa8 | 0xa9 => Use { reads: 1, ..out },
+            // cdq, cqo
+            0x99 => Use { reads: 1, writes: 4, fills: if half { 0 } else { 4 } },
+            0xb8..=0xbf if !half => Use { reads: 0, writes: one(low), fills: one(low) },
+            0xb0..=0xb7 | 0xb8..=0xbf => Use { reads: small(low), writes: small(low), fills: 0 },
+            0x50..=0x57 => Use { reads: one(low) | 16, writes: 16, fills: 0 },
+            0x58..=0x5f => Use { reads: 16, writes: one(low) | 16, fills: one(low) },
+            0x1c8..=0x1cf => Use { reads: one(low), writes: one(low), fills: 0 },
+            0x90 if s.wide & 1 == 0 => out,
+            // Traps, vzeroupper, jumps, calls and returns: what these lead to is looked at elsewhere.
+            0x10b | 0x1177 | 0xcc | 0x70..=0x7f | 0x180..=0x18f | 0xe8 | 0xe9 | 0xeb | 0xc3 => out,
+            _ => ANY,
+        };
+    };
+    let modrm = a.code[at] as usize;
+    let reg = (modrm >> 3 & 7) + 8 * (s.wide >> 2 & 1);
+    let more = modrm >> 3 & 7;
+    let direct = modrm >> 6 == 3;
+    let rm = (modrm & 7) + 8 * (s.wide & 1);
+    if !direct {
+        if modrm & 7 == 4 {
+            let sib = a.code[at + 1] as usize;
+            let index = (sib >> 3 & 7) + 8 * (s.wide >> 1 & 1);
+            if index != 4 {
+                out.reads |= one(index);
+            }
+            if modrm >> 6 != 0 || sib & 7 != 5 {
+                out.reads |= one((sib & 7) + 8 * (s.wide & 1));
+            }
+        } else if modrm >> 6 != 0 || modrm & 7 != 5 {
+            out.reads |= one(rm);
+        }
+    }
+    // The register, and what the other operand names if that is one.
+    let (mut r, mut rw, mut f, mut fr) = (0, 0, 0, 0);
+    let of = if direct { one(rm) } else { 0 };
+    let of_small = if direct { small(rm) } else { 0 };
+    match s.op {
+        // cmp, test
+        0x38 | 0x3a | 0x84 => r = small(reg) | of_small,
+        0x39 | 0x3b | 0x85 => r = one(reg) | of,
+        0x00..=0x37 if s.op & 1 == 0 => {
+            r = small(reg) | of_small;
+            rw = if s.op & 2 == 0 { of_small } else { small(reg) };
+        }
+        0x00..=0x37 => {
+            r = one(reg) | of;
+            rw = if s.op & 2 == 0 { of } else { one(reg) };
+        }
+        0x63 | 0x69 | 0x6b | 0x8b | 0x8d | 0x1b6 | 0x1b7 | 0x1be | 0x1bf => {
+            fr = if matches!(s.op, 0x1b6 | 0x1be) { of_small } else { of };
+            f = one(reg);
+        }
+        0x88 => {
+            r = small(reg) | of_small;
+            rw = of_small;
+        }
+        0x8a => {
+            r = small(reg) | of_small;
+            rw = small(reg);
+        }
+        0x89 => {
+            fr = one(reg);
+            f = of;
+        }
+        0x86 | 0x87 | 0x1c0 | 0x1c1 => {
+            r = small(reg) | of_small;
+            rw = r;
+        }
+        0x80 | 0xc0 | 0xd0 | 0x190..=0x19f => {
+            r = of_small;
+            rw = of_small;
+        }
+        0x81 | 0x83 | 0xc1 | 0xd1 | 0x1ba => {
+            r = of;
+            rw = of;
+        }
+        0xfe if more < 2 => {
+            r = of_small;
+            rw = of_small;
+        }
+        0xc6 if more == 0 => {
+            r = of_small;
+            rw = of_small;
+        }
+        0xc7 if more == 0 => f = of,
+        0xd2 | 0xd3 => {
+            r = of_small | 2;
+            rw = of_small;
+        }
+        0xf6 | 0xf7 if more < 2 => r = of_small,
+        0xf6 | 0xf7 if more < 4 => {
+            r = of_small;
+            rw = of_small;
+        }
+        0xf6 | 0xf7 => {
+            r = of_small | 1 | 4;
+            rw = 1 | 4;
+        }
+        // A jump by a register.
+        0xff if more == 4 => r = of,
+        0xff if more < 2 => {
+            r = of;
+            rw = of;
+        }
+        // cmov, imul, and those that look for a bit
+        0x140..=0x14f | 0x1af | 0x1b8 | 0x1bc | 0x1bd => {
+            r = one(reg) | of;
+            rw = one(reg);
+        }
+        0x1a3 | 0x1ab | 0x1b3 | 0x1bb => {
+            r = one(reg) | of;
+            rw = of;
+        }
+        0x1a4 | 0x1a5 | 0x1ac | 0x1ad => {
+            r = one(reg) | of | 2;
+            rw = of;
+        }
+        0x1b0 | 0x1b1 => {
+            r = small(reg) | of_small | 1;
+            rw = of_small | 1;
+        }
+        // Those with names of both kinds of registers, and some of the newer ones: movd, movq, cvtsi2sd,
+        // cvttsd2si, movmskps, pmovmskb, andn, blsr, mulx, shlx, rorx.
+        0x16e | 0x17e | 0x112a | 0x112c | 0x1150 | 0x116e | 0x117e | 0x11d7 | 0x12f2 | 0x12f3 | 0x12f6 | 0x12f7 | 0x13f0 => {
+            r = one(reg) | of | one(s.third);
+            rw = r;
+            // mulx reads rdx, which it does not name.
+            r |= if s.op == 0x12f6 { 4 } else { 0 };
+        }
+        // Those that name only vector registers, but for the address: moves, comparisons, square roots, `and`,
+        // `or`, sums, products and what else there is in the program.
+        0x1110 | 0x1111 | 0x1128 | 0x112e | 0x1151 | 0x1154..=0x115a | 0x115c..=0x115f => (),
+        0x1162 | 0x1166 | 0x116a | 0x116c | 0x116d | 0x1170..=0x1174 | 0x1176 | 0x11c2 | 0x11d4 | 0x11f6 | 0x11fc | 0x11fe => (),
+        0x1200 | 0x1229 | 0x1237 | 0x123f | 0x1240 | 0x1258 | 0x1259 | 0x1278 | 0x12b9 => (),
+        0x1300 | 0x1309 | 0x130b | 0x130f | 0x1338 | 0x1339 | 0x134c => (),
+        _ => return ANY,
+    }
+    out.reads |= r | fr;
+    out.writes |= rw | f;
+    if half {
+        out.reads |= f;
+    } else {
+        out.fills = f;
+    }
+    out
+}
+
+/// For each line of `lines`, the bytes of an instruction, what `uses` says of it: the registers that it
+/// reads, may write and fills, or that it is not known. `test_strip.py` compares that.
+pub fn tell(lines: &str) -> String {
+    let mut out = String::new();
+    for line in lines.lines() {
+        let bytes: Vec<u8> = line.split(' ').filter_map(|x| u8::from_str_radix(x, 16).ok()).collect();
+        match atom(&bytes).filter(|a| a.step().is_some_and(|s| s.n == a.n)).map(|a| uses(&a)) {
+            Some(x) if x.reads != ALL || x.writes != ALL => out.push_str(&format!("{:x} {:x} {:x}\n", x.reads, x.writes, x.fills)),
+            _ => out.push_str("?\n"),
+        }
+    }
+    out
+}
+
+impl Body {
+    /// The registers that are needed before each instruction. `back`: what is needed behind a return.
+    fn needed(&self, each: &[Use], back: Option<Set>, of: &Needs) -> Vec<Set> {
+        let count = self.atoms.len();
+        let mut out: Vec<Set> = vec![0; count + 1];
+        out[count] = of.end;
+        let jump = |to: To| match to {
+            To::Entry(k) if back.is_none() => of.calls.get(k).copied().unwrap_or(ALL),
+            To::Entry(k) => of.jumps.get(k).copied().unwrap_or(ALL),
+            _ => ALL,
+        };
+        let rows = self.tables.iter().flatten().copied().collect::<Vec<usize>>();
+        loop {
+            let mut changed = false;
+            for i in (0..count).rev() {
+                let a = &self.atoms[i];
+                let next = out[i + 1];
+                let after = match (a.kind, a.to) {
+                    (Kind::Call, To::Entry(k)) => next | of.calls.get(k).copied().unwrap_or(ALL),
+                    (Kind::Call, _) => ALL,
+                    _ if a.calls_by_address() => next | of.open,
+                    (Kind::Jump, To::Inside(t)) => out[t],
+                    (_, To::Inside(t)) => next | out[t],
+                    (Kind::End, To::Nothing) => match a.code[0] {
+                        0xc3 => back.unwrap_or(0),
+                        0x0f if a.code[1] == 0x0b => 0,
+                        _ if rows.is_empty() => ALL,
+                        _ => rows.iter().fold(0, |x, t| x | out[*t]),
+                    },
+                    (Kind::End, to) => jump(to),
+                    // A branch to another function.
+                    (Kind::Stack, To::Entry(_)) => next | jump(a.to),
+                    _ if a.code[0] == 0xcc && a.n == 1 => 0,
+                    _ => next,
+                };
+                let now = after & !each[i].fills | each[i].reads;
+                if now != out[i] {
+                    out[i] = now;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return out;
+            }
+        }
+    }
+
+    fn all_uses(&self) -> Vec<Use> {
+        self.atoms.iter().map(uses).collect()
+    }
+}
+
+/// What the functions need, by what `uses` says of each instruction. `open` tells which ones something may lead to that is
+/// not in `bodies`. `whole`: nothing leads there but what is in `bodies`, by an address, and the system; else these may need
+/// everything when they return.
+pub fn needs(bodies: &[Option<&Body>], open: &[bool], uses: &dyn Fn(&Atom) -> Use, whole: bool) -> Needs {
+    let each: Vec<Vec<Use>> = bodies.iter().map(|x| x.map_or(Vec::new(), |x| x.atoms.iter().map(uses).collect())).collect();
+    let anything = if whole { 0 } else { ALL };
+    // What is not here may read anything.
+    let start = || bodies.iter().map(|x| if x.is_some() { 0 } else { ALL }).collect::<Vec<Set>>();
+    let mut open = open.to_vec();
+    for x in bodies.iter().flatten() {
+        for a in &x.atoms {
+            // An address that is taken can lead there from anywhere.
+            if let (To::Entry(k), Kind::Plain | Kind::Fixed | Kind::Branch | Kind::Jump) = (a.to, a.kind) {
+                open[k] = true;
+            }
+        }
+    }
+    let backs: Vec<Set> = open.iter().map(|x| if *x { anything } else { 0 }).collect();
+    let mut out = Needs { calls: start(), jumps: start(), backs, open: anything, end: anything };
+    loop {
+        let mut changed = false;
+        // What is needed behind the calls by an address.
+        let mut behind = 0;
+        for (i, x) in bodies.iter().enumerate() {
+            if let Some(x) = x {
+                let after = x.needed(&each[i], Some(out.backs[i]), &out);
+                let (c, j) = (x.needed(&each[i], None, &out)[0], after[0]);
+                for (a, next) in x.atoms.iter().zip(after.iter().skip(1)) {
+                    if let To::Entry(k) = a.to {
+                        // What it calls comes back here, what it goes to comes back where this one does.
+                        let more = if a.kind == Kind::Call { *next } else { out.backs[i] };
+                        changed |= out.backs[k] | more != out.backs[k];
+                        out.backs[k] |= more;
+                    }
+                    behind |= if a.calls_by_address() { *next } else { 0 };
+                }
+                changed |= c != out.calls[i] || j != out.jumps[i];
+                out.calls[i] = c;
+                out.jumps[i] = j;
+            }
+        }
+        for (k, _) in open.iter().enumerate().filter(|x| *x.1) {
+            let (back, any) = (out.backs[k] | behind, out.open | out.calls[k]);
+            changed |= back != out.backs[k] || any != out.open;
+            (out.backs[k], out.open) = (back, any);
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// A place in memory that an instruction names by a register and a distance of four bytes.
+#[derive(Clone, Copy)]
+struct Place {
+    base: usize,
+    by: i64,
+    /// Where the byte is that tells the operands.
+    at: usize,
+    index: bool,
+}
+
+fn place(a: &Atom, s: &Step) -> Option<Place> {
+    let at = s.operands?;
+    let modrm = a.code[at] as usize;
+    if s.n != a.n || modrm >> 6 != 2 || a.to != To::Nothing {
+        return None;
+    }
+    let sib = modrm & 7 == 4;
+    let low = if sib { a.code[at + 1] as usize & 7 } else { modrm & 7 };
+    let index = sib && (a.code[at + 1] >> 3 & 7 != 4 || s.wide & 2 != 0);
+    let n = at + if sib { 2 } else { 1 };
+    let by = i32::from_le_bytes([a.code[n], a.code[n + 1], a.code[n + 2], a.code[n + 3]]) as i64;
+    Some(Place { base: low + 8 * (s.wide & 1), by, at, index })
+}
+
+/// The same instruction with register `r`, which is `by` bytes before the place.
+fn from(a: &Atom, s: &Step, p: &Place, r: usize, by: i64) -> Option<Atom> {
+    let mut out = a.code[..p.at].to_vec();
+    let modrm = a.code[p.at];
+    // The bit for the last eight registers.
+    if (r >= 8) != (p.base >= 8) {
+        if s.op >= 0x1000 {
+            if out.get(p.at.checked_sub(4)?) != Some(&0xc4) {
+                return None;
+            }
+            out[p.at - 3] ^= 0x20;
+        } else {
+            let before = if s.op >= 0x200 { 3 } else if s.op >= 0x100 { 2 } else { 1 };
+            let x = out.get_mut(p.at.checked_sub(before + 1)?)?;
+            if *x & 0xf0 != 0x40 {
+                return None;
+            }
+            *x ^= 1;
+            // Then it may say nothing any more. It has to be there for a byte of some registers.
+            let bytes = s.op & 1 == 0 && (s.op < 0x40 || (0x84..0x8c).contains(&s.op)) || matches!(s.op, 0x1b0 | 0x1c0);
+            if *x == 0x40 && !(bytes && modrm >> 3 & 7 > 3) {
+                out.remove(p.at - before - 1);
+            }
+        }
+    }
+    let kind = if by == 0 { 0 } else { 0x40 };
+    let low = r as u8 & 7;
+    let sib = modrm & 7 == 4;
+    if p.index {
+        out.extend_from_slice(&[modrm & 0x3f | kind, a.code[p.at + 1] & 0xf8 | low]);
+    } else {
+        out.push(modrm & 0x38 | kind | low);
+    }
+    if by != 0 {
+        out.push((by & 0xff) as u8);
+    }
+    out.extend_from_slice(&a.code[p.at + if sib { 6 } else { 5 }..a.n]);
+    let mut x = atom(&out)?;
+    x.kind = a.kind;
+    x.runs = a.runs;
+    Some(x)
+}
+
+/// The same instruction with `r`, if that is shorter.
+fn shorter(a: &Atom, r: usize, by: i64) -> Option<Atom> {
+    let s = a.step()?;
+    let p = place(a, &s)?;
+    from(a, &s, &p, r, by).filter(|x| x.n < a.n)
+}
+
+/// Takes the address `by` bytes from register `base` into `r`.
+fn lea(r: usize, base: usize, by: i64) -> Option<Atom> {
+    let short = (-128..128).contains(&by);
+    let (low, reg) = (base as u8 & 7, (r as u8 & 7) << 3);
+    let mut out = vec![0x48 | (r as u8 >> 3) << 2 | base as u8 >> 3, 0x8d, if short { 0x40 } else { 0x80 } | reg | low];
+    if low == 4 {
+        out.push(0x24);
+    }
+    let number = (by as i32).to_le_bytes();
+    out.extend_from_slice(&number[..if short { 1 } else { 4 }]);
+    let mut x = atom(&out)?;
+    if base == 4 {
+        x.stack = 2;
+    }
+    Some(x)
+}
+
+fn fits(by: i64) -> bool {
+    (-128..128).contains(&by)
+}
+
+impl Body {
+    /// Leaves out each `vzeroupper` behind which nothing needs the zeros.
+    pub fn clear(&mut self, me: usize, of: &Needs) {
+        let each: Vec<Use> = self.atoms.iter().map(high::uses).collect();
+        let needed = self.needed(&each, of.backs.get(me).copied(), of);
+        let gone: Vec<bool> = self.atoms.iter().zip(needed.iter().skip(1)).map(|(a, x)| high::clears(a) && a.runs != Runs::Often && *x == 0).collect();
+        self.without(&gone);
+    }
+
+    /// Shortens the addresses. Tells how many bytes that takes away.
+    pub fn near(&mut self, me: usize, of: &Needs) -> usize {
+        let count = self.atoms.len();
+        let mut each = self.all_uses();
+        // The registers that are needed before each instruction, and those that have an address by now.
+        let mut needed = self.needed(&each, of.backs.get(me).copied(), of);
+        let led = self.led();
+        let from = self.sources();
+        // What goes before each instruction.
+        let mut more: Vec<Option<Atom>> = vec![None; count + 1];
+        // Where a register points, from another one, since the program's own `lea`: that is so up to here.
+        let mut known: [Option<(usize, i64)>; 16] = [None; 16];
+        let mut saved = 0;
+        let mut any = false;
+        for i in 0..count {
+            if led[i] {
+                known = [None; 16];
+            }
+            let a = self.atoms[i];
+            let step = a.step();
+            if let (Kind::Plain, false, Some(s)) = (a.kind, a.runs == Runs::Often, step) {
+                if let Some(p) = place(&a, &s) {
+                    let mut now = a;
+                    for r in MAY {
+                        if let Some((base, start)) = known[r] {
+                            if base == p.base && fits(p.by - start) {
+                                if let Some(x) = self::from(&a, &s, &p, r, p.by - start) {
+                                    if x.n < now.n {
+                                        now = x;
+                                        // It is needed up to here, in what comes later too.
+                                        each[i].reads |= 1 << r;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if now.n < a.n {
+                        saved += a.n as i64 - now.n as i64;
+                        self.atoms[i] = now;
+                    } else if let Some((gain, r, start, list)) = self.best(i, &p, &each, &needed, &from) {
+                        more[i] = lea(r, p.base, start);
+                        any = true;
+                        saved += gain;
+                        let mut last = i;
+                        for (k, by) in list {
+                            let a = self.atoms[k];
+                            if let Some(x) = shorter(&a, r, by - start) {
+                                self.atoms[k] = x;
+                                last = k;
+                            }
+                        }
+                        for x in &mut needed[i..=last] {
+                            *x |= 1 << r;
+                        }
+                        for x in &mut each[i..=last] {
+                            x.reads |= 1 << r;
+                        }
+                        for (k, x) in known.iter_mut().enumerate() {
+                            if k == r || x.is_some_and(|x| x.0 == r) {
+                                *x = None;
+                            }
+                        }
+                    }
+                }
+            }
+            // What it writes points elsewhere from here on.
+            let writes = if matches!(a.kind, Kind::Plain | Kind::Branch) { each[i].writes } else { ALL };
+            for r in 0..16 {
+                if writes >> r & 1 != 0 || known[r].is_some_and(|x| writes >> x.0 & 1 != 0) {
+                    known[r] = None;
+                }
+            }
+            if let (Kind::Plain, 0x8d, Some(s)) = (a.kind, step.map_or(0, |s| s.op), step) {
+                if let (Some(p), true) = (place(&a, &s), s.wide & 8 != 0) {
+                    let r = (a.code[p.at] as usize >> 3 & 7) + 8 * (s.wide >> 2 & 1);
+                    if !p.index && r != p.base {
+                        known[r] = Some((p.base, p.by));
+                    }
+                }
+            }
+        }
+        if any {
+            self.insert(&more);
+        }
+        saved.max(0) as usize
+    }
+
+    /// The first and the last instruction that jump to each one. What a table leads to has the first one before all.
+    fn sources(&self) -> Vec<(usize, usize)> {
+        let mut out = vec![(usize::MAX, 0); self.atoms.len() + 1];
+        for (i, a) in self.atoms.iter().enumerate() {
+            if let To::Inside(t) = a.to {
+                out[t] = (out[t].0.min(i), out[t].1.max(i));
+            }
+        }
+        for t in self.tables.iter().flatten() {
+            out[*t] = (0, usize::MAX);
+        }
+        out
+    }
+
+    /// The best register to take an address before the instruction `i`, which names the place `p`: how many bytes
+    /// that saves, the register, how far the address is from the one that it counts from, and what may use it.
+    fn best(&self, i: usize, p: &Place, each: &[Use], needed: &[Set], from: &[(usize, usize)]) -> Option<(i64, usize, i64, Vec<(usize, i64)>)> {
+        let mut best = None;
+        let mut most = 0;
+        for r in MAY {
+            if needed[i] >> r & 1 != 0 || r == p.base {
+                continue;
+            }
+            let list = self.ahead(i, r, p.base, each, needed, from);
+            for x in list.iter().take(64) {
+                for start in [x.1, x.1 + 128, x.1 - 127] {
+                    if !fits(p.by - start) || i32::try_from(start).is_err() {
+                        continue;
+                    }
+                    let mut gain = -(lea(r, p.base, start)?.n as i64);
+                    for (k, by) in &list {
+                        if fits(by - start) {
+                            let a = &self.atoms[*k];
+                            gain += shorter(a, r, by - start).map_or(0, |x| a.n as i64 - x.n as i64);
+                        }
+                    }
+                    if gain > most {
+                        most = gain;
+                        best = Some((gain, r, start, list.iter().copied().filter(|x| fits(x.1 - start)).collect()));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// The instructions from `i` on that name a place far from `base`, as long as `r` is free, `base` stays, and
+    /// there is no way in but by `i`.
+    fn ahead(&self, i: usize, r: usize, base: usize, each: &[Use], needed: &[Set], from: &[(usize, usize)]) -> Vec<(usize, i64)> {
+        let mut out = Vec::new();
+        // Where it is jumped to from further on.
+        let mut loops: Vec<usize> = Vec::new();
+        let mut end = self.atoms.len();
+        for k in i..self.atoms.len() {
+            let a = &self.atoms[k];
+            end = k;
+            if k > i && from[k].0 != usize::MAX && from[k].1 >= k {
+                loops.push(k);
+            }
+            let enters = k > i && from[k].0 < i;
+            if enters || needed[k] >> r & 1 != 0 || matches!(a.kind, Kind::Call | Kind::Fixed) {
+                break;
+            }
+            // It may name a place and then write the register.
+            if let (Some(p), false, Kind::Plain) = (a.step().and_then(|s| place(a, &s)), a.runs == Runs::Often, a.kind) {
+                if p.base == base && each[k].reads >> r & 1 == 0 {
+                    out.push((k, p.by));
+                }
+            }
+            if (each[k].reads | each[k].writes) >> r & 1 != 0 || each[k].writes >> base & 1 != 0 {
+                break;
+            }
+        }
+        // A jump back from behind the end is a way in.
+        while let Some(k) = loops.pop() {
+            if from[k].1 >= end {
+                end = k;
+            }
+        }
+        out.retain(|x| x.0 < end);
+        out
+    }
+
+    /// Puts the instructions `more` before those of the same number. What led to these leads to the new ones.
+    fn insert(&mut self, more: &[Option<Atom>]) {
+        let (mut now, mut atoms) = (Vec::new(), Vec::new());
+        for (i, a) in self.atoms.iter().enumerate() {
+            now.push(atoms.len());
+            if let Some(x) = more[i] {
+                atoms.push(x);
+            }
+            atoms.push(*a);
+        }
+        now.push(atoms.len());
+        for a in atoms.iter_mut() {
+            if let To::Inside(t) = a.to {
+                a.to = To::Inside(now[t]);
+            }
+        }
+        for t in self.tables.iter_mut().flatten() {
+            *t = now[*t];
+        }
+        self.atoms = atoms;
+    }
+}

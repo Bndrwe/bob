@@ -1,0 +1,8 @@
+render(frames=24, fps=24)
+man = skeleton("biped", size=1.8)
+bird = skeleton("bird", size=1.2)
+horse = skeleton("quadruped", size=1.5)
+at = [bone(cycle(man, k, i / 40), "hand_r") for k in ["walk", "run", "idle", "jump", "turn", "wave", "attack"] for i in range(40)]
+up = [bone(cycle(bird, k, i / 40), "wingtip_l") for k in ["flap", "glide"] for i in range(40)]
+on = [bone(cycle(horse, k, i / 40, style=0.8, path=[(0, 0, 0), (0, -3, 0), (1, -5, 0)], bank=2), "foot_l") for k in ["walk", "run", "idle"] for i in range(40)]
+marks = [sphere(0.02, segs=8, at=p) for p in at + up + on] | join()

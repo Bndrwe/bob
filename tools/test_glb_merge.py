@@ -62,6 +62,26 @@ class Merge(unittest.TestCase):
             index = mesh['primitives'][0]['attributes']['_DATA']
             self.assertEqual(doc['accessors'][index].get('normalized', False), normalized)
 
+    def test_rgb_bytes_stay_on_four_byte_boundaries(self):
+        from test_glb_shapes import glb, sheet, flat
+
+        doc, binary = glb([(name, sheet(flat, 1)[0]) for name in ('a', 'b')])
+        expected = []
+        for mesh in doc['meshes']:
+            # Use the fourth byte of each colour as padding instead of alpha.
+            index = mesh['primitives'][0]['attributes']['COLOR_0']
+            acc = doc['accessors'][index]
+            acc['type'] = 'VEC3'
+            doc['bufferViews'][acc['bufferView']]['byteStride'] = 4
+            expected.extend(numbers(doc, binary, index))
+        binary = glb_merge.merge(doc, binary)
+        self.assertEqual(len(doc['meshes']), 1)
+        index = doc['meshes'][0]['primitives'][0]['attributes']['COLOR_0']
+        acc = doc['accessors'][index]
+        self.assertEqual(doc['bufferViews'][acc['bufferView']].get('byteStride', 3), 4)
+        self.assertTrue(acc['normalized'])
+        self.assertEqual(numbers(doc, binary, index), expected)
+
     def test_sparse_accessors_survive_other_merges(self):
         from test_glb_shapes import glb, sheet, flat
 
@@ -84,6 +104,17 @@ class Merge(unittest.TestCase):
                     view = doc['bufferViews'][sparse[key]['bufferView']]
                     start = view['byteOffset']
                     self.assertEqual(binary[start:start + view['byteLength']], payload)
+
+    def test_normalized_positions_before_placement(self):
+        from test_glb_shapes import quantized
+
+        doc, binary = quantized(['a', 'b'])
+        doc['nodes'][1].update(translation=[5, 0, 0], scale=[2, 3, 1])
+        binary = glb_merge.merge(doc, binary)
+        mesh, = doc['meshes']
+        pos = mesh['primitives'][0]['attributes']['POSITION']
+        self.assertEqual(numbers(doc, binary, pos),
+                         [(-1, 0, 0), (1, 0, 0), (0, 1, 0), (3, 0, 0), (7, 0, 0), (5, 3, 0)])
 
     def test_root_shared_between_scenes_keeps_its_mesh(self):
         from test_glb_shapes import glb, sheet, flat
@@ -152,6 +183,20 @@ render(frames=8, fps=8)
         for clip in doc['animations']:
             for channel in clip['channels']:
                 self.assertEqual(doc['nodes'][channel['target']['node']]['name'], 'c')
+
+    def test_index_width_counts_all_parts(self):
+        from test_glb_shapes import glb, sheet, flat
+
+        # Two lots of 32766 vertices, then a triangle or a quad. Index 65535 needs a uint.
+        block = [(2 * i + x, y, 0) for i in range(10922) for x, y in ((0, 0), (1, 0), (0, 1))]
+        for last, kind in ((block[:3], 5123), (sheet(flat, 1)[0], 5125)):
+            with self.subTest(kind=kind):
+                doc, binary = glb([('a', block), ('b', block), ('c', last)])
+                binary = glb_merge.merge(doc, binary)
+                prim = doc['meshes'][0]['primitives'][0]
+                self.assertEqual(doc['accessors'][prim['indices']]['componentType'], kind)
+                indices = [x for x, in numbers(doc, binary, prim['indices'])]
+                self.assertEqual(indices[-len(last):], [65532, 65533, 65534, 65532, 65534, 65535][:len(last)])
 
     def test_nothing_to_merge(self):
         _, before, after = self.run_on('a = box(1) | mat("steel")\nb = box(1, at=(2,0,0)) | mat("gold")\n')

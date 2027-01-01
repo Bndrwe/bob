@@ -20,7 +20,7 @@ import math
 import struct
 import sys
 
-from glb_shapes import append, items, numbers, vectors
+from glb_shapes import append, items, numbers, pack_vectors, write_vectors
 from glb_uv import node_matrix, placed, read_glb, write_glb
 
 
@@ -55,24 +55,35 @@ def alone(doc):
 
 def join(doc, binary, nodes, prims):
     """One primitive of those of several nodes, in the space of their parent."""
-    pos, nrm, order, others = [], [], [], {}
+    # Pack positions, normals and indices per part rather than keeping all their tuples at once.
+    pos, nrm, order, others = bytearray(), bytearray(), bytearray(), {}
+    accessors = doc['accessors']
+    count = sum(accessors[p['attributes']['POSITION']]['count'] for p in prims)
+    letter, kind = ('H', 5123) if count <= 65535 else ('I', 5125)
     for i, prim in zip(nodes, prims):
-        order += [len(pos) + k for k, in numbers(doc, binary, prim['indices'])]
+        base = len(pos) // 12
+        idx = numbers(doc, binary, prim['indices'])
+        order.extend(struct.pack(f'<{len(idx)}{letter}', *(base + k for k, in idx)))
         p, n = placed(node_matrix(doc['nodes'][i]), *(numbers(doc, binary, prim['attributes'][a]) for a in ('POSITION', 'NORMAL')))
-        pos += p
-        nrm += [(x / d, y / d, z / d) for x, y, z in n for d in (math.hypot(x, y, z) or 1,)]
+        pos.extend(pack_vectors(p))
+        unit = [(x / d, y / d, z / d) for x, y, z in n for d in (math.hypot(x, y, z) or 1,)]
+        nrm.extend(pack_vectors(unit))
+        del idx, p, n, unit
         for name, index in prim['attributes'].items():
             if name not in ('POSITION', 'NORMAL'):
                 others.setdefault(name, []).extend(items(doc, binary, index))
-    out = {'POSITION': vectors(doc, binary, pos, bounds=True), 'NORMAL': vectors(doc, binary, nrm)}
-    accessors = doc['accessors']
+    out = {'POSITION': write_vectors(doc, binary, pos, bounds=True), 'NORMAL': write_vectors(doc, binary, nrm)}
     for name, raw in others.items():
         like = accessors[prims[0]['attributes'][name]]
-        accessors.append({'bufferView': append(doc, binary, b''.join(raw)), 'count': len(raw)} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})
+        # Vertex attributes start on four-byte boundaries, even RGB byte colours.
+        padding = b'\0' * (-len(raw[0]) % 4)
+        view = append(doc, binary, padding.join(raw) + padding)
+        if padding:
+            doc['bufferViews'][view]['byteStride'] = len(raw[0]) + len(padding)
+        accessors.append({'bufferView': view, 'count': len(raw)} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})
         out[name] = len(accessors) - 1
-    letter, kind = ('H', 5123) if len(pos) <= 65535 else ('I', 5125)
-    accessors.append({'bufferView': append(doc, binary, struct.pack(f'<{len(order)}{letter}', *order), 34963),
-                      'componentType': kind, 'count': len(order), 'type': 'SCALAR'})
+    accessors.append({'bufferView': append(doc, binary, order, 34963),
+                      'componentType': kind, 'count': len(order) // struct.calcsize('<' + letter), 'type': 'SCALAR'})
     return dict(prims[0], attributes=out, indices=len(accessors) - 1)
 
 

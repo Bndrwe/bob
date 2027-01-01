@@ -156,7 +156,7 @@ impl Track {
     pub fn skin_sample(&mut self, base: &Mesh, part: Option<&Mesh>, end: bool, limit: &mut usize) -> Result<(), String> {
         if let (Some(a), Some(now)) = (base.mat.bind(), part) {
             if let Some(b) = now.mat.bind() {
-                if a.key == b.key && a.rest.len() == b.rest.len() {
+                if a.key == b.key && a.rest.len() == b.rest.len() && now.mat.shapes().is_none() {
                     self.frames.put(0);
                     return Ok(());
                 }
@@ -178,7 +178,16 @@ impl Track {
     pub fn capture(&mut self, base: &Mesh, now: &Mesh, name: String, animated: bool, limit: &mut usize) -> Result<(), String> {
         let mut delta = Vec::new();
         for (i, (p, q)) in base.verts.iter().zip(now.verts.iter()).enumerate() {
-            let at = if base.mat.bind().is_some() { now.mat.bind().map_or(*q, |b| b.rest.at(i).p) } else { *q };
+            let mut at = *q;
+            if let (true, Some(b)) = (base.mat.bind().is_some(), now.mat.bind()) {
+                // As morph() has it, before the joints move.
+                at = b.rest.at(i).p;
+                if let Some(s) = now.mat.shapes() {
+                    for (k, w) in s.much.iter().enumerate() {
+                        at = at.add(s.all.at(k.up().times(now.verts.len()).plus(i)).sub(*s.all.at(i)).mul(*w));
+                    }
+                }
+            }
             let d = at.sub(*p);
             if d.len2() > rl(1e-24) {
                 delta.put((i.u32(), d));

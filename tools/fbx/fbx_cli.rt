@@ -98,7 +98,7 @@ fn fbx_variants(sc: &Scene, chosen: &Vec<usize>, src: &str, o: &Opts, takes: &Ve
     let mut names: Vec<String> = Vec::new();
     let (args, shapes, _) = fbx_own();
     for setting in &shapes {
-        let parsed = parse(setting)?;
+        let parsed = parse(setting);
         let Some(Stmt::Assign(name, _, _)) = parsed.first() else {
             return Err(fail(st("--shape expects name=value")));
         };
@@ -154,7 +154,7 @@ fn fbx_film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize,
     std::mem::swap(&mut scene, &mut it.scene);
     for t in takes.iter_mut() {
         t.path = Vec::new();
-        t.key = if t.rest.verts.is_empty() { 0 } else { t.key };
+        t.key = if t.poses.is_empty() { 0 } else { t.key };
     }
     for (c, span) in spans.iter().enumerate() {
         it.pick = if named { c.up() } else { 0 };
@@ -172,7 +172,7 @@ fn fbx_film(it: &mut Interp, chosen: &Vec<usize>, src: &str, o: &Opts, n: usize,
                     continue;
                 }
                 let part = now.part(&t.name);
-                if !t.rest.verts.is_empty() {
+                if !t.poses.is_empty() {
                     if let Some(track) = rec.shapes.get_mut(i) {
                         track.skin_sample(&t.rest, part, end, &mut rec.limit)?;
                     }
@@ -268,7 +268,7 @@ fn fbx_file(it: &mut Interp, chosen: &Vec<usize>, roots: &Vec<Vec<crate::fbx_sha
         }
     }
     let images = fbx_images(&it.scene, chosen)?;
-    let data = crate::fbx::write(&picked(&it.scene, chosen), &it.scene, &takes, &mut spans, &rec, fps, &images)?;
+    let data = crate::fbx::write(&picked(&it.scene, chosen, false), &it.scene, &takes, &mut spans, &rec, fps, &images)?;
     for c in &spans {
         // A GLB of the same run tells of them itself.
         if !c.name.is_empty() && !o.outs.iter().any(|p| kind(p, "glb") == 0) {

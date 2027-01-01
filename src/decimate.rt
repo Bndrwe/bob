@@ -91,7 +91,7 @@ struct Lists {
     seen: Vec<u32>,
     turn: u32,
     /// Where the triangles of the fan go, with their boxes and normals.
-    to: Vec<((V3, V3, V3), (V3, V3), V3)>,
+    to: Vec<Boxed>,
     /// The normal of each triangle, as in normal(), and twice its area, before the first pass.
     ns: Vec<(V3, Real)>,
     /// The edges of a pass and the keys of their costs.
@@ -102,6 +102,17 @@ struct Lists {
 #[inline(never)]
 fn has(t: &[u32; 3], v: u32) -> bool {
     t[0] == v || t[1] == v || t[2] == v
+}
+
+/// A triangle with its box and normal.
+type Boxed = ((V3, V3, V3), (V3, V3), V3);
+
+/// Whether triangle r passes through one of `to`.
+#[inline(never)]
+fn hits(r: &(V3, V3, V3), to: &Vec<Boxed>, eps: Real) -> bool {
+    let (l, h) = tri_box(r.0, r.1, r.2);
+    // Two that cross have corners on both sides of each other's plane.
+    to.iter().any(|(t, (a, b), m)| boxes_overlap(l, h, *a, *b, rl(0.0)) && parts(r, t.0, *m, eps) && parts(t, r.0, unit_normal(r), eps) && (enters(r, t, eps) || enters(t, r, eps)))
 }
 
 impl Work {
@@ -240,8 +251,18 @@ impl Work {
         (out.0 + len2 * q[10] * 1e-8, out.1)
     }
 
+    /// Puts the triangles of the fan into `to`, once u and v are at p.
+    #[inline(never)]
+    fn fan(&self, u: u32, v: u32, p: V3, s: &mut Lists) {
+        s.to.clear();
+        for i in &s.fan {
+            let t = self.at(*i, u, v, p);
+            s.to.push((t, tri_box(t.0, t.1, t.2), unit_normal(&t)));
+        }
+    }
+
     /// Whether the triangles at u and v, in `s`, keep facing the same way when both move to p,
-    /// and cross no others.
+    /// and cross no others that they did not cross before.
     #[inline(never)]
     fn fits(&mut self, u: u32, v: u32, p: V3, s: &mut Lists) -> bool {
         for i in &s.fan {
@@ -253,23 +274,19 @@ impl Work {
         for w in &s.ring {
             grow(&mut b, self.moved(*w, u, v, p));
         }
-        s.to.clear();
-        for i in &s.fan {
-            let t = self.at(*i, u, v, p);
-            s.to.push((t, tri_box(t.0, t.1, t.2), unit_normal(&t)));
-        }
+        self.fan(u, v, p, s);
         s.near.clear();
         self.cells(b, NONE, &mut s.near);
         let eps = self.size * 1e-9;
+        let mut cross = Vec::new();
         for j in &s.near {
-            let r = self.at(*j, u, v, p);
-            let (l, h) = tri_box(r.0, r.1, r.2);
-            for (t, (a, b), m) in &s.to {
-                // Two that cross have corners on both sides of each other's plane.
-                if boxes_overlap(l, h, *a, *b, rl(0.0)) && parts(&r, t.0, *m, eps) && parts(t, r.0, unit_normal(&r), eps) && (enters(&r, t, eps) || enters(t, &r, eps)) { return false; }
-            }
+            if hits(&self.at(*j, u, v, p), &s.to, eps) { cross.put(*j); }
         }
-        true
+        // Parts that were only joined may cross here already: that may stay so.
+        if !cross.is_empty() { self.fan(NONE, NONE, p, s); }
+        let ok = cross.iter().all(|j| hits(&self.at(*j, NONE, NONE, p), &s.to, eps));
+        free!(cross);
+        ok
     }
 
     /// The numbers of triangles at u or v and of their corners, which it puts in `s`.
@@ -381,8 +398,9 @@ impl Work {
         self.ts.truncate(n as usize);
     }
 
-    /// Goes over the edges from the cheapest until at most `goal` triangles are left. After
-    /// the first part of them it sorts them again, as long as that helps. True if it is stuck.
+    /// Goes over the edges from the cheapest until at most `goal` triangles are left. Once
+    /// it was at a quarter of them and lost some triangles it sorts them again, as long as that
+    /// helps. True if it is stuck.
     fn run(&mut self, goal: usize) -> bool {
         let mut s = Lists { fan: Vec::new(), ring: Vec::new(), near: Vec::new(), seen: filled32(self.ps.len(), 0), turn: 0, to: Vec::new(), ns: Vec::new(), es: Vec::new(), ks: Vec::new() };
         self.index();
@@ -421,7 +439,7 @@ impl Work {
             let mut order = sort_order(&s.ks);
             for i in &order {
                 calm();
-                if left <= goal || (left < start && n > s.es.len() / 4) { break; }
+                if left <= goal || (left.plus(start / 32) < start && n > s.es.len() / 4) { break; }
                 let e = *s.es.at(*i);
                 let c = *s.ks.at(*i);
                 left = left.minus(self.collapse((e >> 32) as u32, (e & 0xffff_ffff) as u32, c, &mut s));

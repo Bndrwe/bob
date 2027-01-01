@@ -754,7 +754,7 @@ pub(super) fn run(args: &Vec<String>) -> Result<(), Fail> {
     if let Some(dir) = path.parent() {
         std::env::set_current_dir(dir).map_err(|e| e.to_string())?;
     }
-    let o = parse_opts(&vec!["bob".to_owned(), "eval".to_owned(), path.to_string_lossy().into_owned()], 2)?;
+    let o = *parse_opts(&vec!["bob".to_owned(), "eval".to_owned(), path.to_string_lossy().into_owned()], 2)?;
     let title = CString::new(format!("bob · {}", path.file_name().unwrap_or_default().to_string_lossy())).unwrap_or_default();
     std::thread::spawn(move || render_loop(path, o));
     // SAFETY: view_main runs the AppKit event loop on this, the main, thread and never returns.

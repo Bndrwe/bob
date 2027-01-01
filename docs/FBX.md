@@ -3,8 +3,8 @@
 `bob-fbx` is Bob with one more format: it writes FBX 7.4 binary files directly. It is a download of its own, works offline and needs no converter, Autodesk SDK or Blender installation. Run `bob-fbx spec fbx` for a short reference.
 
 ```sh
-curl -LO https://github.com/Bndrwe/bob/releases/download/v1.4/bob-fbx-linux-x86_64
-curl -LO https://github.com/Bndrwe/bob/releases/download/v1.4/SHA256SUMS-fbx
+curl -LO https://github.com/Bndrwe/bob/releases/download/v2.0/bob-fbx-linux-x86_64
+curl -LO https://github.com/Bndrwe/bob/releases/download/v2.0/SHA256SUMS-fbx
 sha256sum -c --ignore-missing SHA256SUMS-fbx
 mkdir -p ~/.local/bin && install -m 755 bob-fbx-linux-x86_64 ~/.local/bin/bob-fbx
 ```
@@ -12,14 +12,14 @@ mkdir -p ~/.local/bin && install -m 755 bob-fbx-linux-x86_64 ~/.local/bin/bob-fb
 On Windows, in PowerShell:
 
 ```powershell
-curl.exe -Lo bob-fbx.exe https://github.com/Bndrwe/bob/releases/download/v1.4/bob-fbx-windows-x86_64.exe
+curl.exe -Lo bob-fbx.exe https://github.com/Bndrwe/bob/releases/download/v2.0/bob-fbx-windows-x86_64.exe
 .\bob-fbx.exe spec fbx
 ```
 
 On a Mac (`bob-fbx-macos-x86_64` for one with an Intel processor):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/Bndrwe/bob/releases/download/v1.4/bob-fbx-macos-arm64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/Bndrwe/bob/releases/download/v2.0/bob-fbx-macos-arm64
 chmod +x ~/.local/bin/bob-fbx
 ```
 
@@ -102,7 +102,7 @@ Use `render(frames=24, fps=24)` or the CLI options `--frames` and `--fps` to sam
 
 When a channel moves in any clip, the other clips include keys for its value even when it stays still. For example, switching from a turn to a walk resets the character's heading. Manual `--shape` controls remain unkeyed.
 
-`bind()` exports the neutral mesh, bind pose, joint hierarchy and skin clusters. Bones ending in `_half` are part of Bob's skinning algorithm. Several meshes with the same skeleton and motion share one rig. Shape deltas operate in bind space. In a deformation with fixed vertex order and faces, changed samples become animated blend shapes. Repeated samples share their target. A change to topology or part presence can leave an unskinned part static with a warning. A skin retains the initial topology and weights. Keep these stable across frames and across explicit targets. An export with frames runs the script twice for each of them.
+`bind()` exports the neutral mesh, bind pose, joint hierarchy and skin clusters. Bones ending in `_half` are part of Bob's skinning algorithm. Several meshes with the same skeleton and motion share one rig. Shape deltas operate in bind space. In a deformation with fixed vertex order and faces, also by `morph()`, changed samples become animated blend shapes, named `frame_N`. Repeated samples share their target. A change to topology or part presence can leave an unskinned part static with a warning. A skin retains the initial topology and weights. Keep these stable across frames and across explicit targets. An export with frames runs the script twice for each of them.
 
 ## Interchange details
 

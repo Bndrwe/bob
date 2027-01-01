@@ -13,6 +13,10 @@
 // Where anything is not as expected, nothing is packed. `test_the_code_does_the_same` in
 // ../test_strip.py follows both programs through all of their code.
 
+use crate::lean::{self, Body, Laid, Ranges, Runs, To};
+use crate::high;
+use crate::near;
+use std::collections::HashMap;
 use crate::{PAGE, SHF_ALLOC, SHF_EXECINSTR, word};
 
 const SHT_PROGBITS: u32 = 1;
@@ -27,9 +31,15 @@ const ALIGN: usize = 8;
 /// What has fewer bytes fills gaps.
 const SMALL: usize = 64;
 
+/// How often fragments are looked for, also in fragments.
+const ROUNDS: usize = 3;
+const ROOM: [u8; 7] = [0x4c, 0x8d, 0xbb, 0x10, 0x10, 0, 0];
+/// By how many bytes the stack's limit goes up.
+const FRAGMENT: usize = 64;
+
 /// What an instruction does to the order in which things run.
 #[derive(Clone, Copy, PartialEq)]
-enum Way {
+pub enum Way {
     /// It goes on with the next one, as far as it is known.
     On,
     /// It never does.
@@ -46,10 +56,19 @@ enum Way {
 
 /// An instruction: its length, its way, and where its distance of four bytes is, if it has one.
 #[derive(Clone, Copy)]
-struct Step {
-    n: usize,
-    way: Way,
-    field: Option<usize>,
+pub struct Step {
+    pub n: usize,
+    pub way: Way,
+    pub field: Option<usize>,
+    /// The byte that tells its operands, if it has one.
+    pub operands: Option<usize>,
+    /// What it does, the last byte of that. Before it, for the longer ones, 0x100, 0x200 and 0x300,
+    /// and for those of the vector kind 0x1100, 0x1200 and 0x1300.
+    pub op: usize,
+    /// Its prefix for more registers: 8 for 64 bits, then 4, 2 and 1 for the register, the index and
+    /// the base. And the register that only the vector kind names.
+    pub wide: usize,
+    pub third: usize,
 }
 
 fn byte(b: &[u8], at: usize) -> Option<usize> {
@@ -57,7 +76,7 @@ fn byte(b: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The instruction at `at`, if it is one of those that are known here.
-fn step(b: &[u8], at: usize) -> Option<Step> {
+pub fn step(b: &[u8], at: usize) -> Option<Step> {
     let mut i = at;
     let (mut half, mut wide, mut high) = (false, false, 0);
     // Prefixes.
@@ -75,6 +94,8 @@ fn step(b: &[u8], at: usize) -> Option<Step> {
         high = (rex & 4) * 2;
         i += 1;
     }
+    let (mut map, mut third) = (0, 0);
+    let mut bits = if rex & 0xf0 == 0x40 { rex & 15 } else { 0 };
     let mut op = byte(b, i)?;
     i += 1;
     let long = if half && !wide { 2 } else { 4 };
@@ -83,6 +104,7 @@ fn step(b: &[u8], at: usize) -> Option<Step> {
     let (operands, number) = match op {
         0x0f => {
             op = byte(b, i)?;
+            map = 0x100;
             i += 1;
             match op {
                 0x05 | 0x31 | 0x77 | 0xa2 | 0xc8..=0xcf => (false, 0),
@@ -91,10 +113,14 @@ fn step(b: &[u8], at: usize) -> Option<Step> {
                     (false, 0)
                 }
                 0x38 => {
+                    map = 0x200;
+                    op = byte(b, i)?;
                     i += 1;
                     (true, 0)
                 }
                 0x3a => {
+                    map = 0x300;
+                    op = byte(b, i)?;
                     i += 1;
                     (true, 1)
                 }
@@ -110,11 +136,16 @@ fn step(b: &[u8], at: usize) -> Option<Step> {
         }
         0xc4 | 0xc5 => {
             // The short form names the first of three maps of instructions.
-            let map = if op == 0xc5 { 1 } else { byte(b, i)? & 31 };
+            let short = op == 0xc5;
+            let (one, two) = (byte(b, i)?, byte(b, i + 1)?);
+            let which = if short { 1 } else { one & 31 };
+            map = 0x1000 + 0x100 * which;
+            bits = if short { (one >> 7 ^ 1) * 4 } else { (two >> 7) * 8 + (one >> 5 ^ 7) };
+            third = (if short { one } else { two }) >> 3 & 15 ^ 15;
             i += if op == 0xc5 { 1 } else { 2 };
             op = byte(b, i)?;
             i += 1;
-            match (map, op) {
+            match (which, op) {
                 (1, 0x77) => (false, 0),
                 (1, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6) | (3, _) => (true, 1),
                 (1 | 2, _) => (true, 0),
@@ -164,9 +195,10 @@ fn step(b: &[u8], at: usize) -> Option<Step> {
         }
         _ => return None,
     };
-    let mut field = None;
+    let (mut field, mut names) = (None, None);
     if operands {
         let modrm = byte(b, i)?;
+        names = Some(i);
         i += 1;
         let (kind, mut base) = (modrm >> 6, modrm & 7);
         if kind != 3 {
@@ -191,7 +223,7 @@ fn step(b: &[u8], at: usize) -> Option<Step> {
     if i > b.len() || i - at > 15 {
         return None;
     }
-    Some(Step { n: i - at, way, field })
+    Some(Step { n: i - at, way, field, operands: names, op: map + op, wide: bits, third })
 }
 
 const FILL_CODE: usize = FILL as usize;
@@ -206,12 +238,14 @@ struct Far {
 }
 
 #[derive(Drop)]
-struct Function {
-    at: usize,
-    size: usize,
+pub struct Function {
+    pub at: usize,
+    pub size: usize,
     /// How many bytes of it are code and tables of jumps, without what fills up at the end, but for
     /// one byte of that, a trap, if the code leads there.
-    code: usize,
+    pub code: usize,
+    /// Its tables of jumps: where each is, and how many rows it has.
+    pub tables: Vec<(usize, usize)>,
     fars: Vec<Far>,
     /// Where its constants start, or its size, and the places that lead there.
     pool: usize,
@@ -303,6 +337,7 @@ fn read(b: &[u8], at: usize, size: usize) -> Option<Function> {
     // Tables follow the code, each up to the next one. A row is the distance from the table's start.
     tables.sort_unstable();
     let count = tables.len();
+    let mut rows = Vec::new();
     let mut t = 0;
     while t < count {
         let table = *tables.get(t)?;
@@ -314,6 +349,7 @@ fn read(b: &[u8], at: usize, size: usize) -> Option<Function> {
         if row == table || until - row >= 16 || b.get(row..until)?.iter().any(|x| *x != FILL) {
             return None;
         }
+        rows.push((table, (row - table) / 4));
         code = row;
         goes_on = false;
         jumps = None;
@@ -328,7 +364,7 @@ fn read(b: &[u8], at: usize, size: usize) -> Option<Function> {
     }
     let code = if traps { end + 1 } else { code };
     let jumps = if traps { None } else { jumps };
-    Some(Function { at, size, code: code - at, fars, pool: pool - at, leas, jumps, stays })
+    Some(Function { at, size, code: code - at, tables: rows, fars, pool: pool - at, leas, jumps, stays })
 }
 
 /// The index of what is equal and comes first, for each of the keys.
@@ -437,8 +473,31 @@ pub struct Code {
     pub first: Vec<u8>,
 }
 
-/// The packed program. Its first page has room for code from `used` on.
-pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
+/// For each function in the list what of it runs more than seldom, and its size: see ../often.py.
+fn ranges(often: &str) -> Option<HashMap<&str, (usize, Ranges)>> {
+    let hex = |x: &str| usize::from_str_radix(x, 16).ok();
+    let mut out = HashMap::new();
+    for line in often.lines() {
+        let mut words = line.split(' ');
+        let (name, size) = (words.next()?, hex(words.next()?)?);
+        let (mut list, mut end) = (Vec::new(), 0);
+        for x in words {
+            let runs = if x.contains('+') { Runs::Often } else { Runs::Little };
+            let (gap, n) = x.split_once(['+', '-'])?;
+            let from = end + hex(gap)?;
+            end = from + hex(n)?;
+            list.push((from, end, runs));
+        }
+        // What follows a `#` tells apart those that are made of one for different types.
+        out.entry(name.split('#').next()?).or_insert((0, vec![(0, usize::MAX, Runs::Often)]));
+        out.insert(name, (size, list));
+    }
+    Some(out)
+}
+
+/// The packed program. Its first page has room for code from `used` on. `often` tells what of the
+/// functions runs often.
+pub fn pack(b: &[u8], used: usize, often: &str) -> Option<(Vec<u8>, Code)> {
     let table = word(b, 40, 8)? as usize;
     let (each, count) = (word(b, 58, 2)? as usize, word(b, 60, 2)? as usize);
     let (mut symbols, mut relocations, mut others) = (None, None, Vec::new());
@@ -452,7 +511,9 @@ pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
             top = top.max(address + size);
         }
         if kind == SHT_SYMTAB {
-            symbols = Some((at, size));
+            // The section that it is linked to has the names.
+            let names = table + word(b, s + 40, 4)? as usize * each;
+            symbols = Some((at, size, word(b, names + 24, 8)? as usize));
         } else if kind == SHT_RELA && flags & SHF_ALLOC != 0 {
             if relocations.is_some() {
                 return None;
@@ -470,12 +531,25 @@ pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
         }
     }
     let (start, end) = text?;
-    let (symbols, size) = symbols?;
+    let (symbols, size, words) = symbols?;
     let mut names: Vec<(usize, usize)> = Vec::new();
+    // What of a function at an address runs often.
+    let mut hot: Vec<(usize, Ranges)> = Vec::new();
+    let often = ranges(often)?;
     let mut s = symbols;
     while s < symbols + size {
         if word(b, s + 4, 1)? & 15 == STT_FUNC && word(b, s + 6, 2)? as usize == index {
             names.push((word(b, s + 8, 8)? as usize, word(b, s + 16, 8)? as usize));
+            let name = b.get(words + word(b, s, 4)? as usize..)?;
+            let name = std::str::from_utf8(&name[..name.iter().position(|x| *x == 0)?]).ok()?;
+            let size = word(b, s + 16, 8)? as usize;
+            match often.get(name) {
+                Some(x) if x.0 == size => hot.push((word(b, s + 8, 8)? as usize, x.1.clone())),
+                // It has changed, or is new, and so its bytes are not known.
+                Some(_) => hot.push((word(b, s + 8, 8)? as usize, vec![(0, usize::MAX, Runs::Often)])),
+                None if name.split('#').next().is_some_and(|x| often.contains_key(x)) => hot.push((word(b, s + 8, 8)? as usize, vec![(0, usize::MAX, Runs::Often)])),
+                None => (),
+            }
         }
         s += 24;
     }
@@ -527,6 +601,10 @@ pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
     for i in led {
         stays[i] = true;
     }
+    // A call of a fragment takes eight bytes of the stack that no look has counted. So its limit goes
+    // up by more than that, where a thread starts: `lea r15, [rbx + 4112]`.
+    let places = b.get(start..end)?.windows(ROOM.len()).filter(|x| *x == &ROOM[..]).count();
+    let room = if places == 2 { Some(places) } else { None };
     // What starts from outside the code, and from what stays.
     let (at, size) = relocations?;
     let mut outer = vec![24];
@@ -591,14 +669,106 @@ pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
         }
         same = next;
     }
-    let mut keep: Vec<usize> = (0..all.len()).filter(|i| lives[*i] && !stays[*i]).map(|i| same[i]).collect();
-    keep.sort_unstable();
-    keep.dedup();
+    // The functions as lists of instructions, but for those that stay. What cannot be read so is as
+    // it was.
+    let entry = |v: usize| find(v).map_or(To::Address(v), |k| To::Entry(same[k]));
+    let mut often: Vec<Ranges> = vec![Vec::new(); all.len()];
+    for (at, mut list) in hot {
+        often[same[find(at)?]].append(&mut list);
+    }
+    if room.is_none() {
+        often = vec![vec![(0, usize::MAX, Runs::Often)]; all.len()];
+    }
+    let mut bodies: Vec<Option<Body>> = all.iter().zip(&often).map(|(f, often)| lean::body(b, f, often, &entry)).collect();
+    let mut traps: Vec<Option<u8>> = vec![None; all.len()];
+    for _ in 0..4 {
+        traps = bodies.iter().map(|x| x.as_ref()?.traps(&|k| traps[k])).collect();
+    }
+    for (i, body) in bodies.iter_mut().enumerate() {
+        if stays[i] || same[i] != i {
+            *body = None;
+        } else if let Some(x) = body {
+            x.trap(&|k| traps[k]);
+            x.look(&|k| traps[k]);
+            x.hop(&|k| traps[k]);
+        }
+    }
+    // What is still led to.
+    let mut lives = vec![false; all.len()];
+    let mut todo: Vec<usize> = Vec::new();
+    for at in &outer {
+        todo.push(same[find(word(b, *at, 8)? as usize)?]);
+    }
+    todo.extend((0..all.len()).filter(|i| stays[*i]));
+    while let Some(i) = todo.pop() {
+        if !std::mem::replace(&mut lives[i], true) {
+            match &bodies[i] {
+                Some(x) => todo.extend(x.leads()),
+                None => todo.extend(all[i].fars.iter().filter_map(|far| Some(same[find(far.to)?]))),
+            }
+        }
+    }
+    for (body, lives) in bodies.iter_mut().zip(&lives) {
+        if !lives {
+            *body = None;
+        }
+    }
+    let mut apart = lean::apart(&bodies);
+    // What starts from outside, or from what stays, may need anything when it comes back.
+    let mut open = stays.clone();
+    for at in &outer {
+        open[same[find(word(b, *at, 8)? as usize)?]] = true;
+    }
+    for (i, f) in all.iter().enumerate() {
+        if bodies[i].is_none() && lives[i] {
+            for far in &f.fars {
+                if let Some(k) = find(far.to) {
+                    open[same[k]] = true;
+                }
+            }
+        }
+    }
+    // What stays is only looked at.
+    let rest: Vec<Option<Body>> = all.iter().enumerate().map(|(i, f)| if bodies[i].is_none() && lives[i] { lean::body(b, f, &Vec::new(), &entry) } else { None }).collect();
+    let both: Vec<Option<&Body>> = bodies.iter().zip(&rest).map(|(x, y)| x.as_ref().or(y.as_ref())).collect();
+    let needs = near::needs(&both, &open, &high::uses, true);
+    for (i, x) in bodies.iter_mut().enumerate().filter_map(|(i, x)| Some((i, x.as_mut()?))) {
+        x.clear(i, &needs);
+    }
+    let needs = near::needs(&bodies.iter().map(|x| x.as_ref()).collect::<Vec<_>>(), &open, &near::uses, false);
+    for (i, x) in bodies.iter_mut().enumerate().filter_map(|(i, x)| Some((i, x.as_mut()?))) {
+        x.near(i, &needs);
+        x.shorten();
+    }
+    for _ in 0..ROUNDS {
+        if !lean::share(&mut bodies, &mut apart)? {
+            break;
+        }
+    }
+    for (i, x) in bodies.iter_mut().enumerate().filter_map(|(i, x)| Some((i, x.as_mut()?))) {
+        x.finish(i, all.len());
+    }
+    let count = bodies.len();
+    stays.resize(count, false);
+    let mut laid: Vec<Option<Laid>> = Vec::new();
+    for (i, body) in bodies.iter().enumerate() {
+        laid.push(match body {
+            Some(x) => Some(x.lay()?),
+            None if i < all.len() && lives[i] && !stays[i] => {
+                let f = &all[i];
+                let mut fars: Vec<(usize, usize, To)> = f.fars.iter().map(|x| (x.at, x.end, entry(x.to))).collect();
+                fars.extend(f.leas.iter().map(|x| (x.at, x.end, To::Pool(f.at))));
+                Some(Laid { code: b.get(f.at..f.at + f.code)?.to_vec(), fars, jumps: f.jumps.and_then(find).map(|k| same[k]) })
+            }
+            None => None,
+        });
+    }
+    let keep: Vec<usize> = (0..count).filter(|i| laid[*i].is_some()).collect();
     // Which one follows, for a function that ends with a jump to it.
-    let mut then: Vec<Option<usize>> = vec![None; all.len()];
-    let mut follows = vec![false; all.len()];
+    let mut then: Vec<Option<usize>> = vec![None; count];
+    let mut follows = vec![false; count];
     for i in &keep {
-        if let Some(to) = all[*i].jumps.and_then(find).map(|k| same[k]) {
+        if let Some(to) = laid[*i].as_ref()?.jumps {
             let mut last = to;
             while let Some(x) = then[last] {
                 last = x;
@@ -629,9 +799,9 @@ pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
     }
     rooms.0.sort_by_key(|x| x.1 - x.0);
     rooms.0.push(last);
-    let length = |i: usize| all[i].code - if then[i].is_some() { 5 } else { 0 };
+    let length = |i: usize| laid[i].as_ref().map_or(0, |x| x.code.len()) - if then[i].is_some() { 5 } else { 0 };
     // What moves as one: constants, or functions, of which this is the first one.
-    let mut place: Vec<usize> = all.iter().map(|f| f.at).collect();
+    let mut place: Vec<usize> = (0..count).map(|i| all.get(i).map_or(0, |f| f.at)).collect();
     let mut units: Vec<(usize, usize, Vec<u8>)> = Vec::new();
     for i in keep.iter().rev().filter(|i| !follows[**i]) {
         let mut n = 0;
@@ -645,7 +815,7 @@ pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
     }
     let constants = |i: usize| b.get(all[i].at + all[i].pool..all[i].at + all[i].size);
     let mut pools = Vec::new();
-    for i in &keep {
+    for i in keep.iter().filter(|i| **i < all.len()) {
         let x = constants(*i)?;
         if !x.is_empty() {
             pools.push(x.to_vec());
@@ -670,30 +840,48 @@ pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
         }
     }
     let goes = |to: usize| find(to).map_or(to, |k| place[same[k]]);
-    for (i, f) in all.iter().enumerate() {
-        let moves = keep.binary_search(&i).is_ok();
-        if !moves && !stays[i] {
-            continue;
+    let distance = |to: usize, from: usize| ((to.wrapping_sub(from) & 0xffff_ffff) as u32).to_le_bytes();
+    for (i, f) in all.iter().enumerate().filter(|x| stays[x.0]) {
+        let mut code = b.get(f.at..f.at + f.size)?.to_vec();
+        for far in &f.fars {
+            put(&mut code, far.at, &distance(if far.to == f.at { place[i] } else { goes(far.to) }, f.at + far.end))?;
         }
-        let at = place[i];
-        let n = if moves { length(i) } else { f.size };
-        let mut code = b.get(f.at..f.at + n)?.to_vec();
-        let mut lead = |far: &Far, to: usize| put(&mut code, far.at, &((to.wrapping_sub(at + far.end) & 0xffff_ffff) as u32).to_le_bytes());
-        for far in f.fars.iter().filter(|far| far.at < n) {
-            lead(far, if far.to == f.at { at } else { goes(far.to) })?;
-        }
-        if moves && !f.leas.is_empty() {
-            let x = constants(i)?;
-            let to = pools.iter().find_map(|(y, at)| Some(*at + inside(x, y)?))?;
-            for far in &f.leas {
-                lead(far, to - AHEAD)?;
-            }
+        put(&mut out, f.at, &code)?;
+    }
+    for i in keep {
+        let (at, n) = (place[i], length(i));
+        let x = laid[i].as_ref()?;
+        let mut code = x.code.get(..n)?.to_vec();
+        for (field, end, to) in x.fars.iter().copied().filter(|x| x.0 < n) {
+            let to = match to {
+                To::Entry(k) => place[k],
+                To::Address(v) => v,
+                To::Pool(v) => {
+                    let x = constants(find(v)?)?;
+                    pools.iter().find_map(|(y, at)| Some(*at + inside(x, y)?))? - AHEAD
+                }
+                _ => return None,
+            };
+            put(&mut code, field, &distance(to, at + end))?;
         }
         put(&mut out, at, &code)?;
     }
     for at in outer {
         let to = goes(word(b, at, 8)? as usize) as u64;
         put(&mut out, at, &to.to_le_bytes())?;
+    }
+    if let Some(places) = room {
+        // Nothing else has these bytes.
+        let mut found = 0;
+        for i in start..end - ROOM.len() {
+            if out.get(i..i + ROOM.len()) == Some(&ROOM[..]) {
+                put(&mut out, i + 3, &[(PAGE + 16 + FRAGMENT & 0xff) as u8])?;
+                found += 1;
+            }
+        }
+        if found != places {
+            return None;
+        }
     }
     let stop = rooms.0.pop()?.0;
     let from = rooms.0.iter().find(|x| x.0 == used).map_or(PAGE, |x| x.1);

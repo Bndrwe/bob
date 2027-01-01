@@ -103,6 +103,10 @@ Blender's own bake, expect image maps. Tick **Bake texture maps** in the import 
 `--bake` (and optionally `--bake-size 1024`), to unwrap each mesh and bake colour, roughness and
 normals to packed images, then replace the node tree with those maps. Baking needs Cycles.
 
+It bakes on the graphics card: the one chosen in Blender's preferences (System, Cycles Render Devices), or the
+first that Cycles finds. Without a card, or if the card fails, as when its memory is full, the CPU bakes. Only the
+part being baked is loaded, not the whole scene. The last line says where it ran.
+
 The `clearcoat_tex` mask is omitted from GLB and ignored by the importer.
 
 ## Run the importer tests

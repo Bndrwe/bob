@@ -21,7 +21,6 @@ import difflib
 import hashlib
 import http.client
 import json
-import math
 import os
 import re
 import shutil
@@ -32,7 +31,6 @@ import sys
 import threading
 import time
 import zlib
-from decimal import Decimal
 from functools import reduce
 from operator import add, floordiv, mul
 from urllib.parse import urlsplit
@@ -48,9 +46,8 @@ BATCH_EXTS = tuple(ext[1:] for ext in MESH_EXTS) + ("png",)
 IMAGE_BYTES = 700_000  # largest PNG sent back as-is (base64 grows it by a third)
 SHOW_WIDTH = 512  # default width of the picture sent back: images cost many tokens
 INSTRUCTIONS = (
-    "Bob builds solid parts and renders scenes from short scripts. Read spec once. eval checks "
-    "every part: fix leaks, stray pieces and warnings. render with preview=true to check the look. "
-    "Relative paths are in cwd."
+    "Bob builds solid parts and renders scenes from short scripts. Few calls: read spec once, with all you need in it; "
+    "render with preview=true checks the script and shows it; mend all at once with edits; then one render writes the picture and the models."
 )
 
 STRING = {"type": "string"}
@@ -60,20 +57,17 @@ SOURCE = {"script": STRING, "path": STRING, "edits": {"type": "array", "items": 
 TOOLS = [
     {
         "name": "spec",
-        "description": "Bob's language reference. topic: none for the core; names (gear thread) for just these; "
-        "or materials, scene, anim, rig, sculta, " + ("fbx, " if FBX else "") + "cli, all.",
+        "description": "Bob's language. topic, all in one: core, materials nature scene anim physics rig game, or names (gear thread).",
         "inputSchema": {"type": "object", "properties": {"topic": STRING}},
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "eval",
-        "description": "Run a script: warnings, then a line per part (see Check in spec). "
-        "path (.pipe) keeps the script: then send only path and edits [[old, new], ...], "
-        "and get only the parts that changed (path alone: all). "
-        f"out: files to write ({' '.join(MESH_EXTS)}), the last part or all with scene=true, or "
-        "merge=true: a GLB of one mesh. "
-        "Many models: scripts {name: script} and/or sets [{var: value}, ...] (new "
-        "top-level values); writes out_dir/<name>[_k].<ext> (glb).",
+        "description": "Check a script (see Check in spec). "
+        "path (.pipe, in cwd) keeps it: then send only path and edits [[old, new], ...], "
+        "and get what changed (path alone: all). "
+        f"out: files ({' '.join(MESH_EXTS)}) of the last part, with scene=true all, merge=true: a GLB of one mesh. "
+        "Many models: scripts {name: script}, sets [{var: value}, ...] (new top-level values): out_dir/<name>[_k].<ext> (glb).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -91,14 +85,16 @@ TOOLS = [
     },
     {
         "name": "render",
-        "description": "Render script (or path, edits) to out (.png .gif .y4m) and show the PNG. preview: small. "
-        "fast: drawn, not ray traced (see Check in spec). "
-        "size: WxH. show: width sent back (512; 0: none). frames>1 animates.",
+        "description": "Render script (or path, edits) to out (.png .gif .y4m) and show the PNG. preview: small, with eval's report. models: as eval's out, scene. "
+        "fast: drawn, not ray traced, for a draft: tell the user. "
+        "size: WxH. show: width you see (512; 0: none).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 **SOURCE,
                 "out": STRING,
+                "models": STRINGS,
+                "scene": BOOLEAN,
                 "preview": BOOLEAN,
                 "fast": BOOLEAN,
                 "size": STRING,
@@ -112,8 +108,8 @@ TOOLS = [
     },
     {
         "name": "live_preview",
-        "description": "Link to a live view of path (.pipe) for the user, new on every save. "
-        "script: write it to path first. lan: also a phone link. fast: drawn.",
+        "description": "Link to a live view of path (.pipe), new on every save. "
+        "script: put in path first. lan: also for phones. fast: drawn.",
         "inputSchema": {
             "type": "object",
             "properties": {"path": STRING, "script": STRING, "lan": BOOLEAN, "fast": BOOLEAN, "stop": BOOLEAN, "cwd": STRING},
@@ -122,7 +118,7 @@ TOOLS = [
     },
     {
         "name": "inspect",
-        "description": "Check an .stl or .obj mesh (watertight, genus, volume, bbox).",
+        "description": "Check an .stl or .obj (watertight, genus, volume, bbox).",
         "inputSchema": {"type": "object", "properties": {"path": STRING, "cwd": STRING}, "required": ["path"]},
         "annotations": {"readOnlyHint": True},
     },
@@ -376,14 +372,20 @@ def png_read(data):
     pos, idat, ihdr = 8, [], None
     while pos + 8 <= len(data):
         n, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        if pos + 12 + n > len(data):
+            raise ValueError("truncated PNG chunk")
         body = data[pos + 8 : pos + 8 + n]
         if kind == b"IHDR":
+            if n != 13:
+                raise ValueError("invalid PNG header")
             ihdr = struct.unpack(">IIBBBBB", body)
         elif kind == b"IDAT":
             idat.append(body)
         elif kind == b"IEND":
             break
         pos += 12 + n
+    if ihdr is None:
+        raise ValueError("missing PNG header")
     w, h, depth, color, _, _, interlace = ihdr
     ch = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
     if w < 1 or h < 1 or depth != 8 or ch is None or interlace:
@@ -538,104 +540,110 @@ def text(s):
     return {"type": "text", "text": s}
 
 
-def fold_copies(parts):
-    """The parts with each run of 3 or more numbered ones (leaf_0, leaf_1, ...) that have the
-    same checks as one entry, "leaf_0..93", with their count and the box around them all. A
-    scene of 100 copies would otherwise cost thousands of tokens on every run. They are "copies"
-    when they differ only in place; parts of other sizes, turned or not alike at all, are "parts"
-    whose "sizes" vary."""
-    runs = []  # [stem, first, last, stats, lo, hi]
-    for name, part in parts.items():
-        stem, _, num = name.rpartition("_")
-        at = int(num) if stem and num.isdecimal() and str(int(num)) == num else None
-        rest = {k: v for k, v in part.items() if k not in ("bbox_min", "bbox_max")}
-        lo, hi = part.get("bbox_min"), part.get("bbox_max")
-        r = runs[-1] if runs else None
-        if r and r[2] is not None and at is not None and lo and hi and r[4] and r[0] == stem and at == r[2] + 1 and rest == r[3]:
-            r[2], r[4], r[5] = at, list(map(min, r[4], lo)), list(map(max, r[5], hi))
-            r[6].append((name, part))
-        else:
-            runs.append([stem, at, at, rest, lo, hi, [(name, part)]])
-    out = {}
-    for stem, first, last, rest, lo, hi, each in runs:
-        label = "%s_%s..%s" % (stem, first, last)
-        if len(each) < 3 or label in parts:
-            out.update(each)
-        else:
-            sizes = [box_size(p) for _, p in each]
-            same = all(abs(a - b) <= t + u for s, t in sizes for r, u in sizes[:1] for a, b in zip(s, r))
-            head = {"copies": len(each)} if same else {"parts": len(each), "sizes": "vary"}
-            out[label] = dict(head, **rest, bbox_min=lo, bbox_max=hi)
+def brief(x, n=4):
+    """A number as Bob's text report has it: n digits, whole numbers with all, and without the 0 before the point."""
+    if abs(x) < 1e-9:
+        return "0"
+    d = n - 1
+    while d and abs(x) >= 10 ** (n - d):
+        d -= 1
+    while abs(x) < 10 ** (n - 1 - d) and d < 15:
+        d += 1
+    s = "%.*f" % (d, x)
+    s = s.rstrip("0").rstrip(".") if d else s
+    return s.replace("0.", ".", 1) if s.startswith(("0.", "-0.")) else s
+
+
+def checks(part):
+    """What is not as it is for most parts."""
+    layer, out = part.get("layer"), ""
+    if layer:
+        out += " layer"
+    if part.get("components", 1) != 1:
+        out += " pieces=%d" % part["components"]
+    if part.get("genus", 0) and not layer:
+        out += " g=%d" % part["genus"]
+    if not part["watertight"] and not layer:
+        at = [float("%.4g" % v) for v in part.get("open_at", ())]
+        out += " WT=NO NM=%d B=%d open_at=[%s]" % (part.get("non_manifold_edges", 0), part.get("boundary_edges", 0), ",".join("%g" % (v + 0.0) for v in at))
     return out
 
 
-def box_size(part):
-    """The size of a part's box, and how far it can be off: Bob gives 4 digits of each number."""
-    lo, hi = part["bbox_min"], part["bbox_max"]
-    return [b - a for a, b in zip(lo, hi)], 1e-3 * max(map(abs, lo + hi))
+def much(part):
+    """The volume, or the area of what is one layer (only --full has that)."""
+    k, v = ("area", part.get("surface_area")) if part.get("layer") else ("vol", part.get("volume"))
+    return "" if v is None else " %s=%s" % (k, brief(v, 3))
 
 
-def plainly(v):
-    """A value as Bob writes it: a small number without an exponent."""
-    if isinstance(v, list):
-        return "[" + ",".join(map(plainly, v)) + "]"
-    return format(Decimal(repr(v)), "f") if isinstance(v, float) else v if isinstance(v, str) else json.dumps(v, separators=(",", ":"))
+def fold_copies(parts):
+    """The parts as Bob's text report groups them: [(name, those parts, whether they are copies)]. Numbered ones in a row
+    (leaf_0, leaf_1, ...) with the same checks are one entry, leaf_0..93, if they differ only in place or are 3 or more."""
+    runs = []  # [stem, next number, checks, [(name, part)]]
+    for name, part in parts.items():
+        stem, _, num = name.rpartition("_")
+        at = int(num) if stem and num.isdecimal() else None
+        said = checks(part)
+        if runs and at is not None and runs[-1][:3] == [stem, at, said]:
+            runs[-1][1] += 1
+            runs[-1][3].append((name, part))
+        else:
+            runs.append([stem, None if at is None else at + 1, said, [(name, part)]])
+    out = []
+    for stem, end, _, each in runs:
+        while each:
+            same = next((i for i, (_, p) in enumerate(each) if not alike(p, each[0][1])), len(each))
+            n = len(each) if len(each) > 2 else same
+            now, each = each[:n], each[n:]
+            out.append((now[0][0] + (".." + now[-1][0].rpartition("_")[2] if n > 1 else ""), [p for _, p in now], same >= n))
+    return out
 
 
-def part_line(name, part):
-    """A part's checks as Bob's text report has them, in about half the tokens of the JSON."""
-    part = dict(part)
-    lo, hi = part.pop("bbox_min", None), part.pop("bbox_max", None)
-    vary = " sizes vary" if part.pop("sizes", None) else ""
-    for k in ("copies", "parts", "material"):  # the name says how many, the script what of
-        part.pop(k, None)
-    if "watertight" in part:
-        part["watertight"] = "ok" if part["watertight"] else "NO"
-    line = name + ":"
-    for k, v in part.items():
-        line += " %s=%s" % (PART_KEYS.get(k, k), plainly(v))
-    if lo and hi:
-        line += " bbox=%s..%s" % (plainly(lo), plainly(hi))
-    return line + vary
+def alike(p, q):
+    """Whether two parts are of one size. A report without --full has 4 digits of each number."""
+    (lo, hi), (a, b) = [(x["bbox_min"], x["bbox_max"]) for x in (p, q)]
+    off = (1e-6 if "tris" in p else 2e-3) * max(map(abs, lo + hi + a + b))
+    return much(p) == much(q) and all(abs(h - l - (y - x)) <= off for l, h, x, y in zip(lo, hi, a, b))
 
 
-PART_KEYS = {"faces": "F", "watertight": "WT", "components": "pieces", "genus": "g", "volume": "vol",
-             "boundary_edges": "B", "non_manifold_edges": "NM"}
+def part_lines(parts, before=""):
+    """A line per part or run of parts: its box as x, y and z, each from:to or +-half, then the checks. After 40 only what leaks."""
+    lines, more = [], 0
+    for name, each, same in fold_copies(parts):
+        said = checks(each[0])
+        if len(lines) > 39 and "NO" not in said:
+            more += len(each)
+            continue
+        lo = [min(v) for v in zip(*(p["bbox_min"] for p in each))]
+        hi = [max(v) for v in zip(*(p["bbox_max"] for p in each))]
+        line = before + name
+        for x, y in zip(lo, hi):
+            line += " +-" + brief(y) if abs(x + y) < y * 1e-4 else " %s:%s" % (brief(x), brief(y))
+        lines.append(line + said + (much(each[0]) if same else " sizes vary"))
+    return lines + ([before + "%d more parts, none leaks" % more] if more else [])
 
 
-def told(rep, name="", brief=False):
+def closed(part):
+    return part["watertight"] or part.get("layer", False)
+
+
+def told(rep, name="", leaks=False, show=None):
     """Bob's JSON report of a script as lines, each after the script's name if it is one of several: the error, the
-    warnings, a line per part. brief: of the parts, only those that leak (eval gives the rest)."""
+    warnings, how many parts and faces, a line per part (`show`: of these only). leaks: of the parts, only those that leak
+    (eval gives the rest)."""
     rep, at = dict(rep), name + ": " if name else ""
     for k in ("ok", "elapsed_ms", "eval_ms", "written", "set", "lights", "render"):
         rep.pop(k, None)
     lines = [at + "error: " + rep.pop("error")] if "error" in rep else []
     lines += [at + "warning: " + w for w in rep.pop("warnings", ())]
-    for k, part in fold_copies(rep.pop("parts", {})).items():
-        if not (brief and part.get("watertight")):
-            lines.append(part_line((name + " " + k).strip() if name else "- " + k, part))
+    parts = rep.pop("parts", {})
+    if parts and not leaks and not name:
+        lines.append("OK %d parts F=%d WT=%s" % (len(parts), sum(p["faces"] for p in parts.values()), "ok" if all(map(closed, parts.values())) else "NO"))
+        if show is not None and len(show) < len(parts):
+            lines[-1] += ", %d as before" % (len(parts) - len(show))
+    show = parts if show is None else show
+    lines += part_lines({k: p for k, p in show.items() if not (leaks and closed(p))}, name + " " if name else "")
     lines += [at + l for l in rep.pop("log", ())]
     return lines + [at + "%s: %s" % (k, json.dumps(v, separators=(",", ":"))) for k, v in rep.items()]
-
-
-def in_short(v):
-    """A number of `--full` with 4 digits, as Bob's other reports have it."""
-    if isinstance(v, list):
-        return [in_short(x) for x in v]
-    if not isinstance(v, float) or abs(v) >= 1e15:
-        return v
-    if abs(v) < 1e-9:
-        return 0
-    v = float("%.*f" % (max(0, 3 - math.floor(math.log10(abs(v)))), v))
-    return int(v) if v == int(v) else v
-
-
-def compact(part):
-    """A part of `--full` with what the other reports have: 4 digits, and not what is plain."""
-    plain = {"components": 1, "genus": 0, "material": "default"}
-    if part["watertight"]:
-        plain.update(boundary_edges=0, non_manifold_edges=0)
-    return {k: in_short(v) for k, v in part.items() if k not in ("verts", "tris", "surface_area") and plain.get(k) != v}
 
 
 _checked = {}  # realpath(script): the parts, as exact as --full has them, of the last eval of that file
@@ -644,21 +652,16 @@ _checked = {}  # realpath(script): the parts, as exact as --full has them, of th
 def told_changes(rep, file, edits):
     """The lines of a kept script's report. After edits, of the parts only those whose checks are not as the last eval
     of the file had them, and those that leak. They are compared exactly: a hole that moves in a plate leaves the
-    4 digits that are shown as they were."""
+    digits that are shown as they were."""
     parts, was = rep.get("parts", {}), _checked.get(file)
     if not rep.get("ok"):
         return told(rep)
     _checked[file] = parts
     if not edits or was is None:
         was = {}
-    show = {k: compact(p) for k, p in parts.items() if p != was.get(k) or not p["watertight"]}
-    gone = fold_copies({k: compact(p) for k, p in was.items() if k not in parts})
-    lines = told(dict(rep, parts=show))
-    if gone:
-        lines.append("gone: " + ", ".join(gone))
-    if len(show) < len(parts):
-        lines.append("same checks as before: %d part%s" % (len(parts) - len(show), "s" * (len(parts) - len(show) > 1)))
-    return lines
+    lines = told(rep, show={k: p for k, p in parts.items() if p != was.get(k) or not closed(p)})
+    gone = fold_copies({k: p for k, p in was.items() if k not in parts})
+    return lines + (["gone: " + ", ".join(g[0] for g in gone)] if gone else [])
 
 
 def get_str(args, key, required=False):
@@ -718,6 +721,17 @@ def script_path(path, cwd):
     return os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
 
 
+_script_locks = {}
+_script_locks_lock = threading.Lock()
+
+
+def script_lock(full):
+    """One lock per saved script, so its read, edit and save happen in turn."""
+    key = os.path.normcase(os.path.realpath(full))
+    with _script_locks_lock:
+        return _script_locks.setdefault(key, threading.Lock())
+
+
 def get_script(args, cwd):
     """The script of a call: script, or else what path has, with the edits done. A path keeps it for the next call."""
     script, path, edits = get_str(args, "script"), get_str(args, "path"), args.get("edits")
@@ -726,25 +740,27 @@ def get_script(args, cwd):
             raise ToolError("missing argument: script, or path of a .pipe file that has it")
         return script if edits is None else edited(script, edits)
     full = script_path(path, cwd)
-    try:
-        old = None
-        if os.path.isfile(full):
-            with open(full, "r", encoding="utf-8") as f:
-                old = f.read()
-        elif script is None:
-            raise ToolError("%s: no such file; send script too, once" % full)
-        new = old if script is None else script
-        if edits is not None:
-            new = edited(new, edits)
-        if new != old:
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "w", encoding="utf-8") as f:
-                f.write(new)
-    except (OSError, UnicodeDecodeError) as e:
-        raise ToolError("%s: %s" % (full, e))
-    return new
+    with script_lock(full):
+        try:
+            old = None
+            if os.path.isfile(full):
+                with open(full, "r", encoding="utf-8") as f:
+                    old = f.read()
+            elif script is None:
+                raise ToolError("%s: no such file; send script too, once" % full)
+            new = old if script is None else script
+            if edits is not None:
+                new = edited(new, edits)
+            if new != old:
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as f:
+                    f.write(new)
+        except (OSError, UnicodeDecodeError) as e:
+            raise ToolError("%s: %s" % (full, e))
+        return new
 
 
+SHELL_LINES = (" Final, in one run: ", " Several: ", " --fast ")
 _spec_cache = {}
 
 
@@ -753,12 +769,13 @@ def tool_spec(args, job):
     if not re.match(r"^[A-Za-z0-9_=, -]{0,200}$", topic):
         raise ToolError("topic is a word such as materials or gear, or several")
     said, before = [], []
-    for word in dict.fromkeys(topic.replace(",", " ").split() or [""]):
+    for word in dict.fromkeys("" if w == "core" else w for w in topic.replace(",", " ").split() or [""]):
         if word not in _spec_cache:
             code, out, err = run_bob(["spec"] + ([word] if word else []), default_dir_or_home(), None, 60, job)
             if code != 0:
                 raise ToolError((err or out).strip() or "bob spec failed")
-            _spec_cache[word] = out.strip("\n")
+            # The core's lines on bob in a shell are of no use here: the tools say how.
+            _spec_cache[word] = "\n".join(l for l in out.strip("\n").split("\n") if word or not l.startswith(SHELL_LINES))
         # A line that is said of two of them comes once.
         said += [l for l in _spec_cache[word].split("\n") if l not in before]
         before = list(said)
@@ -917,6 +934,14 @@ def tool_batch(args, job):
     return [text("\n".join(body))], good < n
 
 
+def file_list(args, key):
+    files = args.get(key) or []
+    files = [files] if isinstance(files, str) else files
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        raise ToolError(key + " must be a list of file paths")
+    return files
+
+
 def tool_eval(args, job):
     if any(args.get(k) is not None for k in ("scripts", "sets", "out_dir")) or args.get("ext"):
         return tool_batch(args, job)
@@ -925,11 +950,7 @@ def tool_eval(args, job):
     _, mode = find_bob()
     path = get_str(args, "path")
     argv = ["eval"] + (["--full"] if path else []) + shape_args(args)
-    outs = args.get("out") or []
-    if isinstance(outs, str):
-        outs = [outs]
-    if not isinstance(outs, list) or not all(isinstance(o, str) for o in outs):
-        raise ToolError("out must be a list of file paths")
+    outs = file_list(args, "out")
     for o in outs:
         argv += ["--out", prepare_out(o, cwd, mode, MESH_EXTS)]
     argv += ["--" + k for k in ("scene", "merge") if args.get(k)]
@@ -943,9 +964,9 @@ def tool_eval(args, job):
         file = os.path.realpath(script_path(path, cwd))
         lines = told_changes(rep, file, args.get("edits") and args.get("script") is None)
     else:
-        # The text report says the same as the JSON in about half the size; its first line has the time
-        # and its last ones the files, which are named below as the host sees them.
-        lines = [l for l in out.splitlines() if not l.startswith(("OK [", "wrote "))]
+        # The text report says the same as the JSON in a third of the size; its last lines have the files,
+        # which are named below as the host sees them.
+        lines = [l for l in out.splitlines() if not l.startswith("wrote ")]
     msg, failed = "\n".join([l for l in [err.strip()] + lines if l]) or "(no output, exit code %d)" % code, code != 0
     if outs and not failed:
         msg += "\nwrote: " + ", ".join(os.path.normpath(os.path.join(cwd, os.path.expanduser(o))) for o in outs)
@@ -965,7 +986,13 @@ def tool_render(args, job):
     cwd = work_dir(args)
     script = get_script(args, cwd)
     _, mode = find_bob()
-    argv = ["eval", "--json", "--render", prepare_out(out, cwd, mode, (".png", ".gif", ".y4m"))]
+    path, preview = get_str(args, "path"), args.get("preview")
+    argv = ["eval", "--full" if path and preview else "--json", "--render", prepare_out(out, cwd, mode, (".png", ".gif", ".y4m"))]
+    models = file_list(args, "models")
+    for m in models:
+        argv += ["--out", prepare_out(m, cwd, mode, MESH_EXTS)]
+    if args.get("scene"):
+        argv.append("--scene")
     size = get_str(args, "size")
     if size is not None:
         if not re.match(r"^\d{1,5}x\d{1,5}$", size.strip()):
@@ -977,7 +1004,7 @@ def tool_render(args, job):
     frames = get_int(args, "frames", 1, 10000)
     if frames:
         argv += ["--frames", str(frames)]
-    if args.get("preview"):
+    if preview:
         argv.append("--preview")
     if args.get("fast"):
         argv.append("--fast")
@@ -987,17 +1014,21 @@ def tool_render(args, job):
     code, stdout, err = run_bob(argv, cwd, script.encode("utf-8"), timeout_for(900), job)
     try:
         rep = json.loads(stdout)
-        lines = told(rep, brief=True)
+        if path and preview:
+            lines = told_changes(rep, os.path.realpath(script_path(path, cwd)), args.get("edits") and args.get("script") is None)
+        else:
+            lines = told(rep, leaks=not preview)
     except ValueError:
         rep, lines = {}, [stdout.strip()]
     failed = code != 0 or rep.get("ok") is False
     msg = "\n".join([l for l in [err.strip()] + lines if l])
     content = []
     if not failed:
-        written = rep.get("written") or []
+        written = (rep.get("written") or [])[len(models):]
         host = render_paths(cwd, out, written)
         shown = len(host) if len(host) <= 4 else 2
         names = host[:shown] + (["... (%d files)" % len(host), host[-1]] if shown < len(host) else [])
+        names += [os.path.normpath(os.path.join(cwd, os.path.expanduser(m))) for m in models]
         msg = "wrote: " + ", ".join(names) + ("\n" + msg if msg else "")
         first = host[0]
         if show and first.lower().endswith(".png") and os.path.isfile(first):
@@ -1095,10 +1126,25 @@ def tool_live(args, job):
             )
             try:
                 info = json.loads(proc.stdout.readline())
-            except ValueError:
-                raise ToolError("the live preview did not start: " + proc.stderr.read().decode("utf-8", "replace").strip()[-500:])
-            if fast:
-                info["fast"] = True
+                if not isinstance(info, dict) or not isinstance(info.get("url"), str):
+                    raise ValueError("unexpected startup reply")
+                if fast:
+                    info["fast"] = True
+            except BaseException as exc:
+                if proc.poll() is None:
+                    try:
+                        stop(proc)
+                    except OSError:
+                        pass
+                try:
+                    err = proc.stderr.read().decode("utf-8", "replace").strip()[-500:] if isinstance(exc, ValueError) else ""
+                finally:
+                    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                        if pipe is not None:
+                            pipe.close()
+                if isinstance(exc, ValueError):
+                    raise ToolError("the live preview did not start: " + (err or str(exc))) from exc
+                raise
             _previews[key] = (proc, info)
     end = time.monotonic() + 30
     want = None

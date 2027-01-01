@@ -133,6 +133,21 @@ class Decimate(unittest.TestCase):
         self.assertTrue(d["parts"]["p"]["watertight"])
         self.assertIn("decimate stopped early", r.stdout + r.stderr)
 
+    def test_joined_parts_that_cross(self):
+        # 32 ripples of six thin layers through a dome: more than a minute, and half of the volume.
+        fin = ("sheet(rows=[[(14*r/8*cos(2*pi*k/420)+0.3*sin(9*r/8*pi)*sin(2*pi*k/420), 14*r/8*sin(2*pi*k/420)"
+               "-0.3*sin(9*r/8*pi)*cos(2*pi*k/420), 6*(1-(r/8)**2)-s*1.6) for r in range(1,25)] for s in range(6)], t=0.12)")
+        for shape, pieces in ((f"sphere(42, segs=128) | scale(1,1,0.45) | join([{fin} for k in range(32)])", 33),
+                              ("join([sphere(1, segs=64, at=(0.7*k,0,0)) for k in range(8)])", 8)):
+            with self.subTest(shape=shape):
+                a, b = self.part(shape), self.part(f"{shape} | decimate(0.1)")
+                self.assertLess(b["faces"], 0.21 * a["faces"])
+                self.assertEqual(b["components"], pieces)
+                self.assertAlmostEqual(b["volume"] / a["volume"], 1, delta=0.03)
+                for k in ("bbox_min", "bbox_max"):
+                    for x, y in zip(a[k], b[k]):
+                        self.assertAlmostEqual(x, y, delta=0.01 * a["bbox_max"][0])
+
     def test_open_sheet(self):
         # A bumpy sheet whose outline is square: its border may not move.
         n = 20
