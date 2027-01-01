@@ -1323,7 +1323,7 @@ impl<'a> Stage<'a> {
         let all_ids = self.line(of, 1, y);
         for x in 0..w {
             let ids = load(all_ids, x.wrapping_mul(PER)).to_array().map(f32::to_bits);
-            let whole = u32x8::from_array(ids) == u32x8::splat(ids[0]) && self.alike(ids[0], ids[0]);
+            let whole = ids == [ids[0]; PER] && self.alike(ids[0], ids[0]);
             let zero = f32x4::splat(0.0);
             let (mut l, mut cover) = (zero, rl(0.0));
             // Each thing once, in the middle of the points that it has.

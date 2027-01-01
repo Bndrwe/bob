@@ -118,6 +118,8 @@ struct Bvh {
     attrs: Vec<TriAttr>,
     /// The number of each material in the order of the parts, if that is another.
     rank: Vec<u32>,
+    /// About how many rays are to come, 0 if not known: better trees are worth their while where that is many.
+    rays: usize,
 }
 
 /// Where the pattern of a piece lies: its centre, its half height, the way its grain runs, and the
@@ -587,12 +589,12 @@ impl Bvh {
     }
 
     fn new(tris: Vec<Tri>, attrs: Vec<TriAttr>) -> Bvh {
-        Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs, rank: Vec::new() }
+        Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs, rank: Vec::new(), rays: 0 }
     }
 
     /// Puts the triangles after the first `from`, which are in the tree, in it too.
     #[inline(never)]
-    fn build(&mut self, from: usize, hair: bool, threads: usize, fine: bool) {
+    fn build(&mut self, from: usize, hair: bool, threads: usize) {
         if threads == 0 {
             // Only to be drawn.
             return;
@@ -615,7 +617,7 @@ impl Bvh {
             (all, mids) = (both(all, b), both(mids, middle(b)));
             let _ = boxes.push_within_capacity(b);
         }
-        let nodes = split(&mut boxes, 0, 0, (all, mids), if hair { 8 } else { 4 }, if threads > 1 { threads.times(2) } else { 1 }, fine);
+        let nodes = split(&mut boxes, 0, 0, (all, mids), if hair { 8 } else { 4 }, if threads > 1 { threads.times(2) } else { 1 }, self.rays > n);
         let mut idx = room(n);
         for b in &boxes {
             idx.put(b.to_array()[3].to_bits() ^ 0x4000_0000);
@@ -4782,7 +4784,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass
         }
     }
     // Without any, what was there before is not in the tree any more.
-    if !hair.tris.is_empty() { hair.build(from, true, threads, false); }
+    if !hair.tris.is_empty() { hair.build(from, true, threads); }
     replace_by(&mut c.hair, hair);
 }
 
@@ -4852,9 +4854,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     // Those that stand still, then those that move.
     for pass in first..if film { 2 } else { 1 } {
         made.fill(parts, pass, film, sc, rs, unit, &mut lo, &mut hi);
-        // Where many rays are to come, better trees are worth their while.
-        let fine = film && pass == 0 || rs.width.times(rs.height).times(rs.spp) > made.bvh.tris.len();
-        made.bvh.build(made.still[2], false, if rs.fast { 0 } else { threads }, fine);
+        made.bvh.build(made.still[2], false, if rs.fast { 0 } else { threads });
         made.settle(pass);
     }
     let mut mats = made.looks(film);
@@ -5116,7 +5116,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     for r in &rows {
         calm();
         for c in r {
-            let _ = rgb.push_within_capacity(std::num::casts::FloatCast::cast(*c));
+            let _ = rgb.push_within_capacity(rl(f64::from(*c)).to_usize_in().min(255) as u8);
         }
     }
     let stats = cat!(t!("render "), w, 'x', h, if rs.fast { t!(" drawn (--fast)") } else { t!("") }, t!(" spp="), spp, t!(" bounces="), bounces, t!(" tris="), ntris, t!(" lights="), nlights, t!(" threads="), threads, t!(" bvh="), Fixed(t_bvh, 1), t!("ms trace="), Fixed(t_trace - t_bvh, 1), t!("ms denoise="), Fixed(t_dn - t_trace, 1), t!("ms"));
@@ -5215,7 +5215,7 @@ pub fn visibility(sc: &Scene) -> Visibility {
         hi = V3::splat(rl(1.0));
     }
     let mut bvh = Bvh::new(tris, attrs);
-    bvh.build(0, false, 1, false);
+    bvh.build(0, false, 1);
     let cam = frame_camera(sc, &bvh.tris, lo, hi, rl(w.f64()) / h.f64());
     let ground_z = if rs.ground && !rs.transparent { Some(lo.z) } else { None };
     let (mut pixels, mut bbox) = (filled(n, 0usize), filled(n, [u32::MAX, u32::MAX, 0, 0]));
@@ -5418,6 +5418,8 @@ impl Made {
         b.quads.truncate(q);
         b.tris.truncate(t);
         b.attrs.truncate(t);
+        // What stands still in a film is there for more than one picture.
+        b.rays = rs.width.times(rs.height).times(rs.spp).times(if film && pass == 0 { 16 } else { 1 });
         self.edges.truncate(e);
         self.mats.truncate(m);
         self.tex.truncate(m);

@@ -10,6 +10,7 @@ pub(crate) type f64x2 = Lanes<2>;
 pub(crate) type f64x4 = Lanes<4>;
 /// Its sums and products wrap, as the build has no overflow checks (`-O` without `-C overflow-checks`).
 pub(crate) type u32x8 = Lanes<8, u32>;
+pub(crate) type u64x4 = Lanes<4, u64>;
 pub(crate) type u8x32 = Lanes<32, u8>;
 
 #[derive(Clone, Copy)]
