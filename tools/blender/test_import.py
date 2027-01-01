@@ -197,6 +197,13 @@ class PipeComments(unittest.TestCase):
         hints = self.read('panel = box(1, 1, 1) | mat("wood", texture="a#b.png") # note\n')
         self.assertEqual(hints["mats"]["panel"]["texture"], "a#b.png")
 
+    def test_power_tower_and_huge_repetition_do_not_hang_the_hint_reader(self):
+        # Bob evaluates 9**9**9 as floats and overflows at once; the hint reader
+        # must skip it the same way instead of building the exact integer.
+        hints = self.read('x = 9**9**9\ny = "x" * 1000000000\n'
+                          'panel = box(1, 1, 1) | mat("wood", bump=2**3)\n')
+        self.assertEqual(hints["mats"]["panel"], {"bump": 8.0, "_preset": "wood"})
+
     def test_unclosed_quote_does_not_hide_later_hints(self):
         hints = self.read("""
 light("area", at=(0, 0, 4),
