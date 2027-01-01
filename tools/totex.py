@@ -7,6 +7,7 @@ for mat(texture=, rough_tex=, bump_tex=, clearcoat_tex=).
 Colour photos are sRGB and get decoded to linear light; pass --linear for data maps
 (roughness, bump/height, clearcoat weight) so their values pass through unchanged. --max caps the longer side (minimum 2).
 """
+import argparse
 import array
 import math
 import re
@@ -105,12 +106,16 @@ def rgb8(im):
 
 
 def main(a):
-    if len(a) < 2:
-        sys.exit(__doc__)
-    cap = int(a[a.index("--max") + 1]) if "--max" in a else 1024
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("source")
+    parser.add_argument("output")
+    parser.add_argument("--max", type=int, default=1024, dest="cap")
+    parser.add_argument("--linear", action="store_true")
+    args = parser.parse_args(a)
+    cap = args.cap
     if cap < 2:
         sys.exit("totex: --max must be at least 2 for Bob textures")
-    with Image.open(a[0]) as source:
+    with Image.open(args.source) as source:
         # Radiance has no EXIF orientation tag, so bake it into the pixels.
         im = rgb8(ImageOps.exif_transpose(source))
     s = min(1.0, cap / max(im.size))
@@ -120,7 +125,7 @@ def main(a):
         sys.exit("totex: the image is %d pixels wide; a Radiance scanline holds at most 32767. Lower --max." % w)
     if (w, h) != im.size:
         im = im.resize((w, h), Image.LANCZOS)
-    lut = [v / 255 if "--linear" in a else ((v / 255) / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4) for v in range(256)]
+    lut = [v / 255 if args.linear else ((v / 255) / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4) for v in range(256)]
     out = bytearray(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y %d +X %d\n" % (h, w))
     for row in rgbe_rows(im, lut):
         if w < 8:  # Radiance uses flat RGBE pixels below the RLE scanline minimum.
@@ -130,7 +135,7 @@ def main(a):
         out += bytes((2, 2, w >> 8, w & 255))
         for channel in row:
             out += rle(channel)
-    with open(a[1], "wb") as f:
+    with open(args.output, "wb") as f:
         f.write(out)
 
 
