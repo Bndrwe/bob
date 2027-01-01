@@ -3850,7 +3850,7 @@ impl Interp {
         }
     }
 
-    /// Whether the call `e` has more to it than a box that is moved. A function of the script has, unless one reads a
+    /// Whether the call `e` has more to it than a ball that is moved, which is made as fast as it is copied. A function of the script has, unless one reads a
     /// variable with a name as in `vars`, which could be that.
     #[inline(never)]
     fn worth(&self, e: &Expr, vars: &Vec<String>) -> bool {
@@ -3858,7 +3858,7 @@ impl Interp {
         if self.funcs.iter().any(|f| is(&f.name, &it.0)) {
             return !self.funcs.iter().any(|f| vars.iter().any(|v| reads(&f.body, v, true)));
         }
-        !among(&it.0, MATH) && !any_of(&it.0, w!("box cube plane cyl cylinder cone move translate rot rotate scale mirror mat material color")) || it.1.iter().any(|x| self.worth(x, vars))
+        !among(&it.0, MATH) && !any_of(&it.0, w!("box cube plane cyl cylinder cone sphere uvsphere icosphere torus pipe revolve lathe prism polygon ngon tube loft move translate rot rotate scale mirror mat material color smooth flat")) || it.1.iter().any(|x| self.worth(x, vars))
     }
 
     /// Follows `list[i][j]` on a variable that holds a list without copying the list: `path` gets
