@@ -116,6 +116,30 @@ class Merge(unittest.TestCase):
         self.assertEqual(numbers(doc, binary, pos),
                          [(-1, 0, 0), (1, 0, 0), (0, 1, 0), (3, 0, 0), (7, 0, 0), (5, 3, 0)])
 
+    def test_gpu_instances_survive_other_merges(self):
+        from glb_shapes import vectors
+        from test_glb_shapes import glb, sheet, flat
+
+        ext = 'EXT_mesh_gpu_instancing'
+        for shared in (False, True):
+            with self.subTest(shared=shared):
+                doc, binary = glb([(name, sheet(flat, 1)[0]) for name in ('a', 'b', 'instances')])
+                doc['extensionsUsed'] = doc['extensionsRequired'] = [ext]
+                if shared:
+                    doc['nodes'].append({'mesh': 2})
+                    doc['scenes'][0]['nodes'].append(3)
+                values = {'TRANSLATION': [(1, 2, 3), (4, 5, 6)], 'SCALE': [(1, 1, 1), (2, 3, 4)]}
+                attrs = {key: vectors(doc, binary, rows) for key, rows in values.items()}
+                doc['nodes'][2]['extensions'] = {ext: {'attributes': attrs}}
+                doc['buffers'][0]['byteLength'] = len(binary)
+
+                binary = glb_merge.merge(doc, binary)
+                self.assertEqual(len(doc['meshes']), 2)
+                self.assertEqual(doc['meshes'][doc['nodes'][2]['mesh']]['name'], 'instances')
+                for key, rows in values.items():
+                    index = doc['nodes'][2]['extensions'][ext]['attributes'][key]
+                    self.assertEqual(numbers(doc, binary, index), rows)
+
     def test_root_shared_between_scenes_keeps_its_mesh(self):
         from test_glb_shapes import glb, sheet, flat
 
