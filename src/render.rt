@@ -1027,7 +1027,7 @@ fn noises(p: &[f64x4; 3], slope: bool) -> [f64x4; 4] {
 /// Value noise and its gradient.
 #[inline(never)]
 pub fn value_noise(p: V3) -> (Real, V3) {
-    // As `noises`, but the lanes are the corners.
+    // `hash3` of the eight corners in lanes. To 2^52 and a half the last bits of a number are whole.
     let all = |x: f64| f64x4::splat(x);
     let p = wide(p);
     let low = p.floor();
@@ -1055,9 +1055,9 @@ fn noise_v(p: V3) -> Real {
     value_noise(p).0
 }
 
-/// Fractal noise in [0, 1] and, with `slope`, its gradient. Of what is finer than the footprint `fp` only the mean counts.
+/// Fractal noise in [0, 1] and its gradient. Of what is finer than the footprint `fp` only the mean counts.
 #[inline(never)]
-fn fbm_d(p: V3, oct: usize, fp: Real, slope: bool) -> (Real, V3) {
+fn fbm_d(p: V3, oct: usize, fp: Real) -> (Real, V3) {
     let mut s = rl(0.0);
     let mut g = V3::zero();
     let mut a = rl(0.5);
@@ -1073,7 +1073,7 @@ fn fbm_d(p: V3, oct: usize, fp: Real, slope: bool) -> (Real, V3) {
                 (at[0][k % 4], at[1][k % 4], at[2][k % 4]) = (q.x.get(), q.y.get(), q.z.get());
                 q = q.mul(rl(2.03)).add(vf(1.7, 9.2, 3.1));
             }
-            some = noises(&at.map(f64x4::from_array), slope).map(|v| v.to_array());
+            some = noises(&at.map(f64x4::from_array), true).map(|v| v.to_array());
         }
         let (v, dv) = if f * fp > rl(2.0) { (rl(0.5), V3::zero()) } else { let of = |k: usize| some[k % 4][i % 4]; (rl(of(0)), vf(of(1), of(2), of(3))) };
         s += a * v;
@@ -1087,87 +1087,7 @@ fn fbm_d(p: V3, oct: usize, fp: Real, slope: bool) -> (Real, V3) {
 
 /// `fbm_d` without the gradient.
 pub fn fbm(p: V3, oct: usize) -> Real {
-    fbm_d(p, oct, rl(0.0), false).0
-}
-
-/// `pattern` of wood at four points, or at `one`, the first.
-#[inline(never)]
-fn wood(p: &[V3; 4], one: bool, scale: Real, fp: Real) -> [Real; 4] {
-    let all = |x: f64| f64x4::splat(x);
-    let over = |x: f64x4, least: f64x4| x.simd_gt(least).select(x, least);
-    let step = |x: f64x4, a: f64, b: f64| {
-        let t = low(over((x - all(a)) / all(b - a), all(0.0)), all(1.0));
-        t * t * (all(3.0) - all(2.0) * t)
-    };
-    let scale = scale.get();
-    let [a, b, c, d] = p;
-    let at = |v: [Real; 4]| f64x4::from_array([v[0].get(), v[1].get(), v[2].get(), v[3].get()]) * all(scale) + all(1.234e-4);
-    let (x, y, z) = (at([a.x, b.x, c.x, d.x]), at([a.y, b.y, c.y, d.y]), at([a.z, b.z, c.z, d.z]));
-    // The noise that bends the rings, in three octaves, then that of two fibres and of the pores.
-    const FINE: [[f64; 3]; 4] = [[0.35, 0.7, 0.7], [0.8, 24.0, 24.0], [2.0, 80.0, 80.0], [7.0, 130.0, 130.0]];
-    let far = fp > rl(0.08);
-    let mut q = [x; 3];
-    let mut v = [all(0.5); 8];
-    let mut f = fp * 0.7;
-    let mut some = [[0.0; 4]; 3];
-    let last = crate::math::count(if far { 2 } else { 5 });
-    for k in 0..=last {
-        calm();
-        if k == 0 || k > 2 {
-            let [a, b, c] = FINE[if k == 0 { 0 } else { k.minus(2) % 4 }];
-            q = [x * all(a), y * all(b), z * all(c)];
-        } else {
-            q = [q[0] * all(2.03) + all(1.7), q[1] * all(2.03) + all(9.2), q[2] * all(2.03) + all(3.1)];
-        }
-        if one {
-            // Four of these at once.
-            for (a, q) in some.iter_mut().zip(q) {
-                a[k % 4] = q.to_array()[0];
-            }
-            if k % 4 == 3 || k == last {
-                let of = noises(&some.map(f64x4::from_array), false)[0].to_array();
-                for j in 0..4 {
-                    *v.at_mut((k / 4).times(4).plus(j)) = all(of[j]);
-                }
-            }
-        } else if k > 2 || f <= rl(2.0) {
-            v[k % 8] = noises(&q, false)[0];
-        }
-        f *= 2.03;
-    }
-    if one {
-        // What is too fine to be seen counts as its mean.
-        let mut f = fp * 0.7;
-        for v in v.iter_mut().take(3) {
-            if f > rl(2.0) {
-                *v = all(0.5);
-            }
-            f *= 2.03;
-        }
-    }
-    // Rings around an axis along x, offset from the part: boards show long flat-sawn grain
-    // instead of a target pattern. The rings wander slowly, which draws the pointed arches.
-    let s = (all(0.5) * v[0] + all(0.25) * v[1] + all(0.125) * v[2]) * all(1.0 / 0.875);
-    let [_, _, _, thick, thin, pore, _, _] = v;
-    let (u, v) = (y + all(3.7), z * all(1.6) + all(2.3));
-    let f = ((u * u + v * v).sqrt() + all(0.8) * s) * all(8.0);
-    let (k, ring) = (f.floor().to_array(), f - f.floor());
-    // Wood darkens toward the end of each ring and starts pale again; no two rings are the
-    // same. Along the grain run fibres and short dark pores.
-    let mut dark = [0.0; 4];
-    for (d, k) in dark.iter_mut().zip(k).take(crate::math::count(if one { 1 } else { 4 })) {
-        *d = hash(rl(k).to_i64(), 5, 9).get();
-    }
-    let dark = f64x4::from_array(dark);
-    let late = ring * ring * ring * step(ring, 1.0, 0.9) * (all(0.4) + all(0.6) * dark);
-    let out = if far {
-        all(0.75) * late + all(0.16)
-    } else {
-        let fibre = thick * all(0.6) + thin * all(0.4);
-        let pore = step(pore, 0.7, 0.85);
-        low(over(all(0.75) * late + all(0.55) * (fibre - all(0.25)) + all(0.3) * pore, all(0.0)), all(1.0))
-    };
-    out.to_array().map(rl)
+    fbm_d(p, oct, rl(0.0)).0
 }
 
 fn voronoi(p: V3) -> Real {
@@ -1220,7 +1140,7 @@ fn pattern(kind: u8, p: V3, scale: Real, fp: Real) -> Real {
     // ground plane at z = 0) from flickering between two cells.
     let q = p.mul(scale).add(V3::splat(rl(1.234e-4)));
     let fp = fp * scale;
-    let fbm = |p: V3, oct: usize, k: Real| fbm_d(p, oct, fp * k, false).0;
+    let fbm = |p: V3, oct: usize, k: Real| fbm_d(p, oct, fp * k).0;
     match kind {
         SH_CHECKER => {
             let s = ((q.x.floor() + q.y.floor() + q.z.floor()).to_i64_in()) as i64;
@@ -1236,7 +1156,24 @@ fn pattern(kind: u8, p: V3, scale: Real, fp: Real) -> Real {
             let t = q.x * 0.6 + q.z * 0.4 + 6.0 * fbm(q.mul(rl(0.8)), 6, rl(0.8));
             (1.0 - t.sin().abs()).powi(6) * 0.85 + 0.15 * fbm(q.mul(rl(3.0)), 3, rl(3.0))
         }
-        SH_WOOD => wood(&[p; 4], true, scale, fp)[0],
+        SH_WOOD => {
+            // Rings around an axis along x, offset from the part: boards show long flat-sawn grain
+            // instead of a target pattern. The rings wander slowly, which draws the pointed arches.
+            let r = ((q.y + 3.7) * (q.y + 3.7) + (q.z * 1.6 + 2.3) * (q.z * 1.6 + 2.3)).sqrt() + 0.8 * fbm(q.hadamard(vf(0.35, 0.7, 0.7)), 3, rl(0.7));
+            let f = r * 8.0;
+            let ring = f - f.floor();
+            // Wood darkens toward the end of each ring and starts pale again; no two rings are the
+            // same. Along the grain run fibres and short dark pores.
+            let late = ring * ring * ring * smooth_step(rl(1.0), rl(0.9), ring) * (0.4 + 0.6 * hash(f.floor().to_i64(), 5, 9));
+            if fp > rl(0.08) {
+                return 0.75 * late + 0.16;
+            }
+            let (x, y, z) = (f64x4::splat(q.x.get()), f64x4::splat(q.y.get()), f64x4::splat(q.z.get()));
+            let k = f64x4::from_array([24.0, 80.0, 130.0, 0.0]);
+            let of = thin(noises(&[x * f64x4::from_array([0.8, 2.0, 7.0, 0.0]), y * k, z * k], false)[0]);
+            let fibre = of.x * 0.6 + of.y * 0.4;
+            clamp(0.75 * late + 0.55 * (fibre - 0.25) + 0.3 * smooth_step(rl(0.7), rl(0.85), of.z), rl(0.0), rl(1.0))
+        }
         SH_BRICK => {
             if mortar(q) {
                 rl(1.0)
@@ -1335,12 +1272,12 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
         }
         // Noise, and the stone inside bricks, come with exact gradients for the bump below.
         let q = pattern_at(p, m.shader_scale, *n, k == SH_BRICK);
-        let (mut iv, mut near) = (rl(0.0), [rl(0.0); 4]);
+        let mut iv = rl(0.0);
         let (s, gn) = if k == SH_GRADIENT {
             (clamp(0.5 + 0.5 * p.z / fmax(tex.1, rl(1e-9)), rl(0.0), rl(1.0)), V3::zero())
         } else if k == SH_NOISE || k == SH_ALPINE {
             // Bumps too fine to see still spread what a surface mirrors.
-            fbm_d(q, 5, if m.bump > rl(0.0) { rl(0.0) } else { fp * m.shader_scale }, m.bump > rl(0.0))
+            fbm_d(q, 5, if m.bump > rl(0.0) { rl(0.0) } else { fp * m.shader_scale })
         } else if k == SH_RIPPLE {
             if m.bump > rl(0.0) {
                 // Water: wave crests run across the view, so slopes tilt toward the eye and
@@ -1348,24 +1285,17 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
                 let f = v3(d.x, d.y + 1e-9, rl(0.0)).norm_in();
                 let sd = v3(-f.y, f.x, rl(0.0));
                 // Only level faces ripple, not the sides of a body of water.
-                let (_, g) = fbm_d(v3(q.dot(f), q.dot(sd) * 0.25, q.z), 4, rl(0.0), true);
+                let (_, g) = fbm_d(v3(q.dot(f), q.dot(sd) * 0.25, q.z), 4, rl(0.0));
                 (rl(0.0), f.mul(g.x).add(sd.mul(g.y * 0.25)).mul(n.z.abs()))
             } else {
                 (rl(0.0), V3::zero())
             }
         } else if k == SH_BRICK {
-            let (v, g) = fbm_d(q.mul(rl(3.0)), 3, fp * m.shader_scale * 3.0, m.bump > rl(0.0));
+            let (v, g) = fbm_d(q.mul(rl(3.0)), 3, fp * m.shader_scale * 3.0);
             iv = 0.15 * v;
             (if mortar(q) { rl(1.0) } else { iv }, g.mul(rl(0.45)))
         } else {
-            if k == SH_WOOD && m.bump > rl(0.0) && fp * m.shader_scale < rl(0.2) {
-                // With those that tell its slope below.
-                let e = 0.5 / fmax(m.shader_scale, rl(1e-3)) * 0.05;
-                near = wood(&[p, v3(p.x + e, p.y, p.z), v3(p.x, p.y + e, p.z), v3(p.x, p.y, p.z + e)], false, m.shader_scale, fp * m.shader_scale);
-                (near[0], V3::zero())
-            } else {
-                (pattern(k, p, m.shader_scale, fp), V3::zero())
-            }
+            (pattern(k, p, m.shader_scale, fp), V3::zero())
         };
         base = m.color.lerp(m.color2, s).mul(pt * (1.0 - 0.8 * gap));
         rough += (0.9 - rough) * gap;
@@ -1415,8 +1345,6 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
                     ((if mortar(qq) { rl(1.0) } else { iv + gn.dot(ax) * d }) - s) / e
                 };
                 v3(at(vf(1.0, 0.0, 0.0)), at(vf(0.0, 1.0, 0.0)), at(vf(0.0, 0.0, 1.0)))
-            } else if k == SH_WOOD {
-                v3((near[1] - s) / e, (near[2] - s) / e, (near[3] - s) / e)
             } else {
                 v3(
                     (pattern(k, p.add(v3(e, rl(0.0), rl(0.0))), m.shader_scale, fp) - s) / e,
@@ -1685,7 +1613,7 @@ fn unturn(g: V3) -> V3 {
 /// `fp` is the pixel's footprint, which hides what is finer.
 fn finish(m: &Material, p: V3, at: &Place, fp: Real, base: V3, rough: Real, n: V3) -> (V3, Real, V3) {
     let q = turn(p).mul(m.fin_k);
-    let (v, mut g) = fbm_d(q, 3, fp * m.fin_k, true);
+    let (v, mut g) = fbm_d(q, 3, fp * m.fin_k);
     let v = v - 0.5;
     if m.fin == FN_SOLID {
         let gt = unturn(g).mul(rl(0.02));
@@ -1724,9 +1652,9 @@ fn finish(m: &Material, p: V3, at: &Place, fp: Real, base: V3, rough: Real, n: V
 fn wear(w: Real, q: V3, fp: Real, base: V3, rough: Real, n: V3) -> (V3, Real, V3) {
     // From afar, or in light scattered from it, neither the marks nor the scratches can be told apart:
     // the marks count with the noise that gives their mean roughness.
-    let sm = if fp > rl(0.1) { rl(0.534) } else { fbm_d(q.mul(rl(25.0)).add(vf(3.1, 7.7, 1.3)), 4, fp * 25.0, false).0 };
+    let sm = if fp > rl(0.1) { rl(0.534) } else { fbm_d(q.mul(rl(25.0)).add(vf(3.1, 7.7, 1.3)), 4, fp * 25.0).0 };
     let near = w * 0.02 * (1.0 - fp * 500.0);
-    let gt = if near > rl(0.0) { unturn(fbm_d(turn(q).mul(rl(250.0)), 3, rl(0.0), true).1).mul(near) } else { V3::zero() };
+    let gt = if near > rl(0.0) { unturn(fbm_d(turn(q).mul(rl(250.0)), 3, rl(0.0)).1).mul(near) } else { V3::zero() };
     (base.mul(1.0 - 0.12 * w * sm), rough + w * 0.25 * smooth_step(rl(0.4), rl(0.8), sm), n.sub(gt.sub(n.mul(gt.dot(n)))).norm())
 }
 
@@ -4084,114 +4012,39 @@ fn unbits(x: u64x4) -> f64x4 {
     f64x4::from_array(x.to_array().map(f64::from_bits))
 }
 
-/// The sum of c[k] x^k.
-#[inline(always)]
-fn poly<const N: usize>(x: f64x4, c: [f64; N]) -> f64x4 {
-    let mut sum = f64x4::splat(0.0);
-    for c in c.iter().rev() {
-        sum = sum * x + f64x4::splat(*c);
-    }
-    sum
-}
-
-/// The natural logarithm of each lane, all above 0, to 12 digits.
-#[inline(always)]
-fn logs(out: &mut f64x4) {
-    let x = *out;
-    let whole = |x: u64| u64x4::splat(x);
-    let one = f64x4::splat(1.0);
-    // x is m times 2^e, and m is from sqrt(0.5) to sqrt(2).
-    let at = bits(x) + whole(0x0009_5F61_9980_C433);
-    let m = unbits((at & whole(0x000F_FFFF_FFFF_FFFF)) + whole(0x3FE6_A09E_667F_3BCD));
-    let e = unbits(at >> whole(52) | whole(0x4330_0000_0000_0000)) - f64x4::splat(4503599627371519.0);
-    let s = (m - one) / (m + one);
-    *out = e * f64x4::splat(std::f64::consts::LN_2) + s * poly(s * s, [2.0, 2.0 / 3.0, 0.4, 2.0 / 7.0, 2.0 / 9.0, 2.0 / 11.0, 2.0 / 13.0, 2.0 / 15.0]);
-}
-
-/// e to each lane, all below 700, to 11 digits, in place, as a result would be handed on in pieces.
-#[inline(always)]
-fn exps(out: &mut f64x4) {
-    let x = *out;
-    let least = f64x4::splat(-700.0);
-    let x = x.simd_gt(least).select(x, least);
-    let n = (x * f64x4::splat(std::f64::consts::LOG2_E) + f64x4::splat(0.5)).floor();
-    let r = x - n * f64x4::splat(std::f64::consts::LN_2);
-    let up = unbits(bits(n + f64x4::splat(4503599627371519.0)) << u64x4::splat(52));
-    *out = up * poly(r, [1.0, 1.0, 0.5, 1.0 / 6.0, 1.0 / 24.0, 1.0 / 120.0, 1.0 / 720.0, 1.0 / 5040.0, 1.0 / 40320.0, 1.0 / 362880.0]);
-}
-
-/// Each lane of x, all 0 or more, to the power p, in place.
-#[inline(never)]
-fn powers(x: &mut f64x4, p: f64) {
-    logs(x);
-    *x *= f64x4::splat(p);
-    exps(x);
-}
-
-/// What is above 0 and up to 1 of each lane; 0 of what is no number.
-#[inline(always)]
-fn parts(x: f64x4) -> f64x4 {
-    let zero = f64x4::splat(0.0);
-    low(x.simd_gt(zero).select(x, zero), f64x4::splat(1.0))
-}
-
-#[inline(always)]
-fn aces(x: f64x4) -> f64x4 {
-    let all = |x: f64| f64x4::splat(x);
-    (x * (all(2.51) * x + all(0.03))) / (x * (all(2.43) * x + all(0.59)) + all(0.14))
-}
-
-/// r, g and b times a column each.
-#[inline(always)]
-fn mixed(c: f64x4, m: [[f64; 4]; 3]) -> f64x4 {
-    let [r, g, b, _] = c.to_array();
-    let [x, y, z] = m.map(f64x4::from_array);
-    x * f64x4::splat(r) + y * f64x4::splat(g) + z * f64x4::splat(b)
+fn aces(x: Real) -> Real {
+    let a = rl(2.51);
+    let b = rl(0.03);
+    let c = rl(2.43);
+    let d = rl(0.59);
+    let e = rl(0.14);
+    clamp((x * (a * x + b)) / (x * (c * x + d) + e), rl(0.0), rl(1.0))
 }
 
 /// AgX base contrast (Wrensch's fit): log2 exposure over 16.5 stops through a sigmoid,
 /// in an inset gamut so bright saturated light rolls off to white instead of clipping hue.
 #[inline(never)]
-fn agx(out: &mut f64x4) {
-    let c = *out;
-    let all = |x: f64| f64x4::splat(x);
-    let (zero, least) = (all(0.0), all(1e-10));
-    let c = mixed(c, [[0.8425, 0.0423, 0.0424, 1.0], [0.0784, 0.8785, 0.0784, 0.0], [0.0792, 0.0792, 0.8791, 0.0]]);
-    *out = c.simd_gt(least).select(c, least);
-    logs(out);
-    let v = parts((*out * all(1.442695) + all(12.47393)) / all(16.5));
-    let v = poly(v, [-0.00232, 0.1191, 0.4298, -6.868, 31.96, -40.14, 15.5]);
-    let o = mixed(v, [[1.1969, -0.0529, -0.053, 0.0], [-0.098, 1.1519, -0.098, 0.0], [-0.099, -0.099, 1.1511, 0.0]]);
-    *out = o.simd_gt(zero).select(o, zero);
-    powers(out, 2.2);
+fn agx_curve(x: Real) -> Real {
+    let v = clamp_far((fmax_far(x, rl(1e-10)).ln() * 1.442695 + 12.47393) / 16.5, rl(0.0), rl(1.0));
+    let v2 = v * v;
+    let v4 = v2 * v2;
+    15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232
 }
 
-/// A colour by tone curve `tm` (the place of its name in `render(tonemap=)`'s list): 255 x the sRGB value plus
-/// a half, per channel.
 #[inline(never)]
-fn tone(tm: usize, c: &mut f64x4) {
-    let all = |x: f64| f64x4::splat(x);
-    let was = *c * all(0.8);
-    if tm == 1 {
-        agx(c);
-    } else if tm == 2 {
-        *c = all(1.0) - wide(vexp(thin(*c).mul(rl(-1.2))));
-    } else if tm == 6 {
-        // AgX with the contrast of a print about mid grey, for the photographic look: half of it is the
-        // ACES curve, so that highlights roll off softly and colours stay.
-        *c = c.simd_gt(all(0.0)).select(*c, all(0.0)) * all(6.0);
-        powers(c, 1.3);
-        *c *= all(0.18);
-        agx(c);
-        *c = (*c + parts(aces(was))) * all(0.5);
-    } else if tm < 3 || tm > 5 {
-        *c = aces(was);
-    }
-    let v = parts(*c);
-    *c = v;
-    powers(c, 1.0 / 2.4);
-    let v = v.simd_le(all(0.0031308)).select(all(12.92) * v, all(1.055) * *c - all(0.055));
-    *c = low(v, all(1.0)) * all(255.0) + all(0.5);
+fn agx(c: V3) -> V3 {
+    let r = agx_curve(c.dot(vf(0.8425, 0.0784, 0.0792)));
+    let g = agx_curve(c.dot(vf(0.0423, 0.8785, 0.0792)));
+    let b = agx_curve(c.dot(vf(0.0424, 0.0784, 0.8791)));
+    let o = v3(1.1969 * r - 0.098 * g - 0.099 * b, -0.0529 * r + 1.1519 * g - 0.099 * b, -0.053 * r - 0.098 * g + 1.1511 * b);
+    v3(fmax(o.x, rl(0.0)).powf(rl(2.2)), fmax(o.y, rl(0.0)).powf(rl(2.2)), fmax(o.z, rl(0.0)).powf(rl(2.2)))
+}
+
+/// AgX with the contrast of a print about mid grey, for the photographic look: `tone` mixes it with the
+/// ACES curve, so that highlights roll off softly and colours stay.
+fn film(c: V3) -> V3 {
+    let f = |x: Real| 0.18 * (fmax(x, rl(0.0)) * 6.0).powf(rl(1.3));
+    agx(v3(f(c.x), f(c.y), f(c.z)))
 }
 
 pub fn srgb(x: Real) -> Real {
@@ -5146,7 +4999,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     for r in &rows {
         calm();
         for c in r {
-            let _ = rgb.push_within_capacity(std::num::casts::FloatCast::cast(*c));
+            rgb.put(byte(rl(f64::from(*c))));
         }
     }
     let stats = cat!(t!("render "), w, 'x', h, if rs.fast { t!(" drawn (--fast)") } else { t!("") }, t!(" spp="), spp, t!(" bounces="), bounces, t!(" tris="), ntris, t!(" lights="), nlights, t!(" threads="), threads, t!(" bvh="), Fixed(t_bvh, 1), t!("ms trace="), Fixed(t_trace - t_bvh, 1), t!("ms denoise="), Fixed(t_dn - t_trace, 1), t!("ms"));
@@ -5283,18 +5136,34 @@ pub fn visibility(sc: &Scene) -> Visibility {
     Visibility { w, h, pixels, bbox }
 }
 
-/// Row y of the image tone mapped with curve `tm` at exposure `exp`, as `tone` has it.
+/// Row y of the image tone mapped with curve `tm` at exposure `exp`: 255 x the sRGB value plus
+/// a half, per channel.
 fn tone_row(color: &Vec<V3>, w: usize, y: usize, tm: usize, exp: f64) -> Vec<f32> {
     let mut row = room(w.times(3));
-    for c in color.iter().skip(y.times(w)).take(w) {
-        let mut c = wide(*c) * f64x4::splat(exp);
-        tone(tm, &mut c);
-        let [r, g, b, _] = c.to_array();
-        row.push(rl(r).to_f32());
-        row.push(rl(g).to_f32());
-        row.push(rl(b).to_f32());
+    let mut i = y.times(w);
+    while i < y.plus(1).times(w) {
+        let c = (*color.at(i));
+        let ag = if tm == 1 { agx(c.mul(rl(exp))) } else if tm == 6 { film(c.mul(rl(exp))) } else { V3::zero() };
+        let q = |k: usize| clamp(srgb(tone(tm, c.axis(k) * exp, ag.axis(k))), rl(0.0), rl(1.0)) * 255.0 + 0.5;
+        for k in [0, 1, 2] {
+            row.push(q(k).to_f32());
+        }
+        i += 1;
     }
     row
+}
+
+/// Tone curve `tm` (the place of its name in `render(tonemap=)`'s list) at linear value v; `agx`
+/// is the AgX value, worked out for the whole color.
+#[inline(never)]
+fn tone(tm: usize, v: Real, agx: Real) -> Real {
+    match tm {
+        3 | 4 | 5 => clamp(v, rl(0.0), rl(1.0)),
+        2 => clamp(1.0 - (-v * 1.2).exp(), rl(0.0), rl(1.0)),
+        1 => agx,
+        6 => 0.5 * (agx + aces(v * 0.8)),
+        _ => aces(v * 0.8),
+    }
 }
 
 /// Bilinear lookup at pixel coordinates (x, y), clamped to the frame.

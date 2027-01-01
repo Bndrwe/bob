@@ -86,7 +86,6 @@ def convert(name: str, source: str) -> str:
         edit("use std::simd::{f32x4, f32x8, f64x2, f64x4, u32x8, u64x4, simd_swizzle, Select};", "use lanes::{f32x4, f32x8, f64x2, f64x4, u32x8, u64x4};")
         source = re.sub(r"simd_swizzle!\((\w+), ", r"lanes::swizzle(\1, ", source)
         edit("use std::simd::num::SimdFloat;", "")
-        edit("std::num::casts::FloatCast::cast(*c)", "*c as u8")
         edit("use std::simd::StdFloat;", "")
         edit(" + Copy + Unconditional,", " + Copy,")
         edit("(dyn Fn(usize) -> bool + Sync + Unconditional)", "(dyn Fn(usize) -> bool + Sync)")
