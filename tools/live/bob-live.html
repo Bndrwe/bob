@@ -210,6 +210,7 @@ const FRAG = `#version 300 es
 precision highp float; precision highp int;
 in vec3 P, N; in vec2 T; flat in vec2 F; out vec4 o;
 uniform vec3 eye, emi, sheen, ink; uniform vec4 base, mat; uniform sampler2D map, orm, glow; uniform float cut, ior, pulse, thick; uniform mat4 vp;
+uniform sampler2D normalMap; uniform float normalScale;
 uniform highp samplerCube env; uniform vec3 sh[9]; uniform sampler2D back; uniform vec2 res;
 ${TONE}${LIGHT}
 vec3 diffuseSky(vec3 n) { return max(sh[0] + sh[1] * n.y + sh[2] * n.z + sh[3] * n.x + sh[4] * n.x * n.y + sh[5] * n.y * n.z
@@ -218,13 +219,23 @@ float ggx(float nh, float a) { a *= a; float d = nh * nh * (a - 1.) + 1.; return
 float vis(float nl, float nv, float a) { a *= a; return .5 / max(nl * sqrt(nv * nv * (1. - a) + a) + nv * sqrt(nl * nl * (1. - a) + a), 1e-5); }
 vec2 dfg(float r, float nv) { vec4 c = r * vec4(-1, -.0275, -.572, .022) + vec4(1, .0425, 1.04, -.04);
   float a = min(c.x * c.x, exp2(-9.28 * nv)) * c.x + c.y; return vec2(-1.04, 1.04) * a + c.zw; }
+// Match Bob's two UV directions, even on mirrored islands. In glTF V runs down,
+// but the green channel of an OpenGL normal map points up the picture.
+vec3 mappedNormal(vec3 n, vec3 x, vec3 y) {
+  if (normalScale == 0.) return n;
+  vec2 a = dFdx(T), b = dFdy(T); float det = a.x * b.y - a.y * b.x;
+  vec3 u = x * b.y - y * a.y, v = x * b.x - y * a.x, q = texture(normalMap, T).xyz * 2. - 1.;
+  if (det * det <= 1e-12 * dot(a, a) * dot(b, b) || dot(u, u) == 0. || dot(v, v) == 0.) return n;
+  return normalize(n * max(q.z, .002) + sign(det) * normalScale * (normalize(u) * q.x + normalize(v) * q.y));
+}
 void main() {
+  vec3 x = dFdx(P), y = dFdy(P), surface = normalize(N);
+  if (dot(surface, cross(x, y)) < 0.) surface = -surface; // open and mirrored parts are lit from both sides
+  vec3 v = normalize(eye - P), n = mappedNormal(surface, x, y);
   vec4 C = base * texture(map, T); if (C.a < cut) discard; vec4 M = texture(orm, T);
-  vec3 v = normalize(eye - P), n = normalize(N), g = cross(dFdx(P), dFdy(P));
-  if (dot(n, g) < 0.) n = -n; // open and mirrored parts are lit from both sides
   float nv = clamp(dot(n, v), 1e-3, 1.), metal = mat.x * M.b, rough = clamp(mat.y * M.g, .03, 1.), coat = mat.z, trans = mat.w * (1. - metal);
   float f = (ior - 1.) / (ior + 1.); vec3 f0 = mix(vec3(f * f), C.rgb, metal), alb = C.rgb * (1. - metal);
-  float a = rough * rough, sun = shadow(P + n * thick * .004, n);
+  float a = rough * rough, sun = shadow(P + surface * thick * .004, surface);
   vec3 dif = diffuseSky(n), r = reflect(-v, n), spec, cc = vec3(0), sh2 = vec3(0);
   vec2 e = dfg(rough, nv); vec3 ess = f0 * e.x + e.y;
   spec = textureLod(env, r, rough * 5.).rgb * ess;
@@ -383,7 +394,8 @@ function material(m = {}) {
   const p = m.pbrMetallicRoughness || {}, e = m.extensions || {}, x = (n, k, d) => (e['KHR_materials_' + n] || {})[k] ?? d;
   const base = p.baseColorFactor || [1, 1, 1, 1], trans = x('transmission', 'transmissionFactor', 0), power = x('emissive_strength', 'emissiveStrength', 1);
   const map = t => t && !t.texCoord ? t.index : undefined;
-  return {name: m.name || '', glass: trans > 0, blend: m.alphaMode === 'BLEND', maps: [map(p.baseColorTexture), map(p.metallicRoughnessTexture), map(m.emissiveTexture)], u: {
+  return {name: m.name || '', glass: trans > 0, blend: m.alphaMode === 'BLEND',
+    normal: map(m.normalTexture), scale: m.normalTexture?.scale ?? 1, maps: [map(p.baseColorTexture), map(p.metallicRoughnessTexture), map(m.emissiveTexture)], u: {
     cut: m.alphaMode === 'MASK' ? m.alphaCutoff ?? .5 : 0, alpha: m.alphaMode ? base[3] : 1,
     base: m.alphaMode ? base : [...base.slice(0, 3), 1], mat: [p.metallicFactor ?? 1, p.roughnessFactor ?? 1, x('clearcoat', 'clearcoatFactor', 0), trans],
     emi: mulv(m.emissiveFactor || [0, 0, 0], power * ((m.extras || {}).bob_shader ? .08 : 1)), sheen: x('sheen', 'sheenColorFactor', [0, 0, 0]), ior: x('ior', 'ior', 1.5)}};
@@ -591,6 +603,7 @@ function upload(s) {
     b.vao = vao; gl.bindVertexArray(null);
     b.tri = vao(keep(vbo(p.idx, gl.ELEMENT_ARRAY_BUFFER))); b.type = p.idx instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     if (b.skin) { b.tex = gl.createTexture(); s.texs.push(b.tex); }
+    b.normal = p.uv && picture(s, p.mat.normal, false);
     b.center = mulv(add(p.lo, p.hi), .5);
   }
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_CUBE_MAP, envTex);
@@ -614,7 +627,7 @@ function picture(s, i, colour) {
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_WRAP_S, q.wrapS || gl.REPEAT], [gl.TEXTURE_WRAP_T, q.wrapT || gl.REPEAT]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
   };
   fill(null);
-  createImageBitmap(s.g.picture(source), {premultiplyAlpha: 'none', colorSpaceConversion: 'none'}).then(im => { if (s.texs.includes(t)) { fill(im); s.dirty = true; draw(); } }, () => {});
+  createImageBitmap(s.g.picture(source), {premultiplyAlpha: 'none', colorSpaceConversion: 'none'}).then(im => { if (s.texs.includes(t)) { fill(im); t.ready = true; s.dirty = true; draw(); } }, () => {});
   return t;
 }
 function free(s) { s.bufs.forEach(b => gl.deleteBuffer(b)); s.vaos.forEach(b => gl.deleteVertexArray(b)); s.texs.forEach(b => gl.deleteTexture(b)); s.texs = []; }
@@ -637,6 +650,10 @@ function drawBatch(p, b, lines) {
   if (!b.n) return;
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, b.tex || white); set(p, {skin: b.skin ? 1 : 0, map: 4, orm: 5, glow: 6});
   for (let i = 0; i < 3; i++) { gl.activeTexture(gl.TEXTURE4 + i); gl.bindTexture(gl.TEXTURE_2D, b.maps[i] || plain); }
+  if (p === prog.main) {
+    gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, b.normal || plain);
+    set(p, {normalMap: 7, normalScale: b.normal?.ready ? b.p.mat.scale : 0});
+  }
   if (lines && !b.edges) {
     const i = b.p.idx, seen = new Set(), e = [], nv = b.p.pos.length / 3;
     for (let k = 0; k < i.length; k++) { const a = i[k], c = i[k % 3 === 2 ? k - 2 : k + 1], q = Math.min(a, c) * nv + Math.max(a, c); if (i.length > 9e5 || !seen.has(q)) { if (i.length <= 9e5) seen.add(q); e.push(a, c); } }

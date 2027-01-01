@@ -63,6 +63,7 @@ Through MCP, use the `live_preview` tool. With `--page FILE.html --json` it prin
 ## Limits
 
 The view uses the exported GLB with simple lighting: one light casts shadows, glowing parts do not
-light others, metal does not mirror nearby parts, and wood, marble, photo textures on parts
-without UVs, normal maps, fog and `hdri=` skies show only in a render. It reads the sky, exposure and tone curve from the script when
+light others and metal does not mirror nearby parts. The view reads embedded normal maps on
+the first UV set and derives the tangent directions from the triangles. Wood, marble, photo
+textures on parts without UVs, height maps, fog and `hdri=` skies show only in a render. It reads the sky, exposure and tone curve from the script when
 they are plain values. A script that moves things with `t` shows its first frame.
