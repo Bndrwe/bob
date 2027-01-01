@@ -15,7 +15,7 @@ use crate::uv::{sheet, three};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::simd::cmp::SimdPartialOrd;
-use std::simd::{f32x4, f32x8, f64x2, f64x4, simd_swizzle, Select};
+use std::simd::{f32x4, f32x8, f64x2, f64x4, u64x4, simd_swizzle, Select};
 use std::simd::num::SimdFloat;
 use std::simd::StdFloat;
 
@@ -948,18 +948,29 @@ fn smooth_t(t: Real) -> Real {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Value noise and its gradient.
+/// Value noise at four points, `p` their x, y and z, and, with `slope`, its gradient.
 #[inline(never)]
-pub fn value_noise(p: V3) -> (Real, V3) {
-    let xi = p.x.floor();
-    let yi = p.y.floor();
-    let zi = p.z.floor();
-    let (tx, ty, tz) = (p.x - xi, p.y - yi, p.z - zi);
-    let (fx, fy, fz) = (smooth_t(tx), smooth_t(ty), smooth_t(tz));
-    // `hash3` of the eight corners, with what they share worked out once.
-    let [x, y, z] = spread(xi.to_i64_in() as i64, yi.to_i64_in() as i64, zi.to_i64_in() as i64);
-    let x1 = x.wrapping_add(SPREAD[0]);
-    let (y1, z1) = (y.wrapping_add(SPREAD[1]), z.wrapping_add(SPREAD[2]));
+fn noises(p: &[f64x4; 3], slope: bool) -> [f64x4; 4] {
+    let all = |x: f64| f64x4::splat(x);
+    let whole = |x: u64| u64x4::splat(x);
+    let bits = |x: f64x4| u64x4::from_array(x.to_array().map(f64::to_bits));
+    let low = p.map(|x| x.floor());
+    // The corner, as whole numbers, each times its `SPREAD`: to 2^52 and a half the last bits of a number are whole.
+    let [x, y, z] = [0, 1, 2].map(|k| (bits(low[k % 3] + all(6755399441055744.0)) - whole(0x4338_0000_0000_0000)) * whole(SPREAD[k % 3].cast_unsigned()));
+    let t = [p[0] - low[0], p[1] - low[1], p[2] - low[2]];
+    let [fx, fy, fz] = t.map(|t| t * t * (all(3.0) - all(2.0) * t));
+    let x1 = x + whole(SPREAD[0].cast_unsigned());
+    let (y1, z1) = (y + whole(SPREAD[1].cast_unsigned()), z + whole(SPREAD[2].cast_unsigned()));
+    // `mix` of each.
+    let mix = |mut h: u64x4| {
+        h ^= h >> whole(33);
+        h *= whole(0xff51afd7ed558ccd);
+        h ^= h >> whole(33);
+        h *= whole(0xc4ceb9fe1a85ec53);
+        h ^= h >> whole(33);
+        let h = h & whole(0xFFFFFF) | whole(0x4330_0000_0000_0000);
+        (f64x4::from_array(h.to_array().map(f64::from_bits)) - all(4503599627370496.0)) * all(1.0 / 16777216.0)
+    };
     let (a, b, c, d) = (y ^ z, y1 ^ z, y ^ z1, y1 ^ z1);
     let (c000, c100, c010, c110) = (mix(x ^ a), mix(x1 ^ a), mix(x ^ b), mix(x1 ^ b));
     let (c001, c101, c011, c111) = (mix(x ^ c), mix(x1 ^ c), mix(x ^ d), mix(x1 ^ d));
@@ -971,12 +982,23 @@ pub fn value_noise(p: V3) -> (Real, V3) {
     let k6 = c101 - c001 - k1;
     let k7 = c111 - c011 - c101 + c001 - k4;
     let v = c000 + k1 * fx + k2 * fy + k3 * fz + k4 * fx * fy + k5 * fy * fz + k6 * fz * fx + k7 * fx * fy * fz;
-    let g = v3(
-        6.0 * tx * (1.0 - tx) * (k1 + k4 * fy + k6 * fz + k7 * fy * fz),
-        6.0 * ty * (1.0 - ty) * (k2 + k4 * fx + k5 * fz + k7 * fx * fz),
-        6.0 * tz * (1.0 - tz) * (k3 + k5 * fy + k6 * fx + k7 * fx * fy),
-    );
-    (v, g)
+    if !slope {
+        return [v; 4];
+    }
+    let [tx, ty, tz] = t.map(|t| all(6.0) * t * (all(1.0) - t));
+    [
+        v,
+        tx * (k1 + k4 * fy + k6 * fz + k7 * fy * fz),
+        ty * (k2 + k4 * fx + k5 * fz + k7 * fx * fz),
+        tz * (k3 + k5 * fy + k6 * fx + k7 * fx * fy),
+    ]
+}
+
+/// Value noise and its gradient.
+#[inline(never)]
+pub fn value_noise(p: V3) -> (Real, V3) {
+    let [v, x, y, z] = noises(&[p.x, p.y, p.z].map(|x| f64x4::splat(x.get())), true).map(|v| rl(v.to_array()[0]));
+    (v, v3(x, y, z))
 }
 
 /// Scalar value noise in [0, 1], without the gradient.
@@ -992,11 +1014,21 @@ fn fbm_d(p: V3, oct: usize, fp: Real) -> (Real, V3) {
     let mut a = rl(0.5);
     let mut f = rl(1.0);
     let mut q = p;
+    let mut some = [[0.0; 4]; 4];
     for i in 0..oct {
-        let (v, dv) = if f * fp > rl(2.0) { (rl(0.5), V3::zero()) } else { value_noise(q) };
+        if i % 4 == 0 && f * fp <= rl(2.0) {
+            // Four octaves at once.
+            let mut at = [[0.0; 4]; 3];
+            for k in 0..4 {
+                calm();
+                (at[0][k % 4], at[1][k % 4], at[2][k % 4]) = (q.x.get(), q.y.get(), q.z.get());
+                q = q.mul(rl(2.03)).add(vf(1.7, 9.2, 3.1));
+            }
+            some = noises(&at.map(f64x4::from_array), true).map(|v| v.to_array());
+        }
+        let (v, dv) = if f * fp > rl(2.0) { (rl(0.5), V3::zero()) } else { let of = |k: usize| some[k % 4][i % 4]; (rl(of(0)), vf(of(1), of(2), of(3))) };
         s += a * v;
         g = g.add(dv.mul(a * f));
-        q = q.mul(rl(2.03)).add(vf(1.7, 9.2, 3.1));
         a *= 0.5;
         f *= 2.03;
     }
@@ -1007,6 +1039,60 @@ fn fbm_d(p: V3, oct: usize, fp: Real) -> (Real, V3) {
 /// `fbm_d` without the gradient.
 pub fn fbm(p: V3, oct: usize) -> Real {
     fbm_d(p, oct, rl(0.0)).0
+}
+
+/// `pattern` of wood at four points.
+#[inline(never)]
+fn wood(p: &[V3; 4], scale: Real, fp: Real) -> [Real; 4] {
+    let all = |x: f64| f64x4::splat(x);
+    let over = |x: f64x4, least: f64x4| x.simd_gt(least).select(x, least);
+    let step = |x: f64x4, a: f64, b: f64| {
+        let t = low(over((x - all(a)) / all(b - a), all(0.0)), all(1.0));
+        t * t * (all(3.0) - all(2.0) * t)
+    };
+    let scale = scale.get();
+    let [a, b, c, d] = p;
+    let at = |v: [Real; 4]| f64x4::from_array([v[0].get(), v[1].get(), v[2].get(), v[3].get()]) * all(scale) + all(1.234e-4);
+    let (x, y, z) = (at([a.x, b.x, c.x, d.x]), at([a.y, b.y, c.y, d.y]), at([a.z, b.z, c.z, d.z]));
+    // The noise that bends the rings, in three octaves, then that of two fibres and of the pores.
+    const FINE: [[f64; 3]; 4] = [[0.35, 0.7, 0.7], [0.8, 24.0, 24.0], [2.0, 80.0, 80.0], [7.0, 130.0, 130.0]];
+    let far = fp > rl(0.08);
+    let mut q = [x; 3];
+    let mut v = [all(0.5); 6];
+    let mut f = fp * 0.7;
+    for k in 0..if far { 3 } else { 6 } {
+        calm();
+        if k == 0 || k > 2 {
+            let [a, b, c] = FINE[if k == 0 { 0 } else { k.minus(2) % 4 }];
+            q = [x * all(a), y * all(b), z * all(c)];
+        } else {
+            q = [q[0] * all(2.03) + all(1.7), q[1] * all(2.03) + all(9.2), q[2] * all(2.03) + all(3.1)];
+        }
+        if k > 2 || f <= rl(2.0) {
+            v[k % 6] = noises(&q, false)[0];
+        }
+        f *= 2.03;
+    }
+    // Rings around an axis along x, offset from the part: boards show long flat-sawn grain
+    // instead of a target pattern. The rings wander slowly, which draws the pointed arches.
+    let s = (all(0.5) * v[0] + all(0.25) * v[1] + all(0.125) * v[2]) * all(1.0 / 0.875);
+    let [_, _, _, thick, thin, pore] = v;
+    let (u, v) = (y + all(3.7), z * all(1.6) + all(2.3));
+    let f = ((u * u + v * v).sqrt() + all(0.8) * s) * all(8.0);
+    let (k, ring) = (f.floor().to_array(), f - f.floor());
+    // Wood darkens toward the end of each ring and starts pale again; no two rings are the
+    // same. Along the grain run fibres and short dark pores.
+    let of = |k: f64| hash(rl(k).to_i64(), 5, 9).get();
+    let dark = f64x4::from_array([of(k[0]), of(k[1]), of(k[2]), of(k[3])]);
+    let late = ring * ring * ring * step(ring, 1.0, 0.9) * (all(0.4) + all(0.6) * dark);
+    let out = if far {
+        all(0.75) * late + all(0.16)
+    } else {
+        let fibre = thick * all(0.6) + thin * all(0.4);
+        let pore = step(pore, 0.7, 0.85);
+        low(over(all(0.75) * late + all(0.55) * (fibre - all(0.25)) + all(0.3) * pore, all(0.0)), all(1.0))
+    };
+    out.to_array().map(rl)
 }
 
 fn voronoi(p: V3) -> Real {
@@ -1075,22 +1161,7 @@ fn pattern(kind: u8, p: V3, scale: Real, fp: Real) -> Real {
             let t = q.x * 0.6 + q.z * 0.4 + 6.0 * fbm(q.mul(rl(0.8)), 6, rl(0.8));
             (1.0 - t.sin().abs()).powi(6) * 0.85 + 0.15 * fbm(q.mul(rl(3.0)), 3, rl(3.0))
         }
-        SH_WOOD => {
-            // Rings around an axis along x, offset from the part: boards show long flat-sawn grain
-            // instead of a target pattern. The rings wander slowly, which draws the pointed arches.
-            let r = ((q.y + 3.7) * (q.y + 3.7) + (q.z * 1.6 + 2.3) * (q.z * 1.6 + 2.3)).sqrt() + 0.8 * fbm(q.hadamard(vf(0.35, 0.7, 0.7)), 3, rl(0.7));
-            let f = r * 8.0;
-            let ring = f - f.floor();
-            // Wood darkens toward the end of each ring and starts pale again; no two rings are the
-            // same. Along the grain run fibres and short dark pores.
-            let late = ring * ring * ring * smooth_step(rl(1.0), rl(0.9), ring) * (0.4 + 0.6 * hash(f.floor().to_i64(), 5, 9));
-            if fp > rl(0.08) {
-                return 0.75 * late + 0.16;
-            }
-            let fibre = noise_v(q.hadamard(vf(0.8, 24.0, 24.0))) * 0.6 + noise_v(q.hadamard(vf(2.0, 80.0, 80.0))) * 0.4;
-            let pore = smooth_step(rl(0.7), rl(0.85), noise_v(q.hadamard(vf(7.0, 130.0, 130.0))));
-            clamp(0.75 * late + 0.55 * (fibre - 0.25) + 0.3 * pore, rl(0.0), rl(1.0))
-        }
+        SH_WOOD => wood(&[p; 4], scale, fp)[0],
         SH_BRICK => {
             if mortar(q) {
                 rl(1.0)
@@ -1180,7 +1251,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
         }
         // Noise, and the stone inside bricks, come with exact gradients for the bump below.
         let q = pattern_at(p, m.shader_scale, *n, k == SH_BRICK);
-        let mut iv = rl(0.0);
+        let (mut iv, mut near) = (rl(0.0), [rl(0.0); 4]);
         let (s, gn) = if k == SH_GRADIENT {
             (clamp(0.5 + 0.5 * p.z / fmax(tex.1, rl(1e-9)), rl(0.0), rl(1.0)), V3::zero())
         } else if k == SH_NOISE || k == SH_ALPINE {
@@ -1203,7 +1274,14 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
             iv = 0.15 * v;
             (if mortar(q) { rl(1.0) } else { iv }, g.mul(rl(0.45)))
         } else {
-            (pattern(k, p, m.shader_scale, fp), V3::zero())
+            if k == SH_WOOD && m.bump > rl(0.0) && fp * m.shader_scale < rl(0.2) {
+                // With those that tell its slope below.
+                let e = 0.5 / fmax(m.shader_scale, rl(1e-3)) * 0.05;
+                near = wood(&[p, v3(p.x + e, p.y, p.z), v3(p.x, p.y + e, p.z), v3(p.x, p.y, p.z + e)], m.shader_scale, fp * m.shader_scale);
+                (near[0], V3::zero())
+            } else {
+                (pattern(k, p, m.shader_scale, fp), V3::zero())
+            }
         };
         base = m.color.lerp(m.color2, s).mul(pt * (1.0 - 0.8 * gap));
         rough += (0.9 - rough) * gap;
@@ -1253,6 +1331,8 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
                     ((if mortar(qq) { rl(1.0) } else { iv + gn.dot(ax) * d }) - s) / e
                 };
                 v3(at(vf(1.0, 0.0, 0.0)), at(vf(0.0, 1.0, 0.0)), at(vf(0.0, 0.0, 1.0)))
+            } else if k == SH_WOOD {
+                v3((near[1] - s) / e, (near[2] - s) / e, (near[3] - s) / e)
             } else {
                 v3(
                     (pattern(k, p.add(v3(e, rl(0.0), rl(0.0))), m.shader_scale, fp) - s) / e,
