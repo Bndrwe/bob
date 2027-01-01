@@ -1376,6 +1376,9 @@ pub struct Interp {
     kept_at: Vec<(u64, usize)>,
     /// What `unread` said of the call at a place.
     free: Vec<(u64, bool)>,
+    /// In a comprehension the places of what gives the same part each time, see `steady`; and whether one runs.
+    same: Vec<u64>,
+    loops: bool,
     kept_tex: Vec<Vec<String>>,
     /// The cuts and adds not yet done to the part that the first argument of a call gave, or that a
     /// variable holds, and the name of that one; whether the next call can leave its own there.
@@ -2443,7 +2446,7 @@ impl Interp {
 
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), defs: 1, texts: Vec::new(), swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, spot: Pos(0, 0), posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), free: Vec::new(), kept_tex: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new(), bad: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), defs: 1, texts: Vec::new(), swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, joints: Vec::new(), shifts: false, trial: false, pick: 0, spot: Pos(0, 0), posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), free: Vec::new(), same: Vec::new(), loops: false, kept_tex: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new(), bad: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2678,11 +2681,7 @@ impl Interp {
             let much = heft(v);
             if !self.timed && self.scene.warn.is_empty() && self.missing_assets.is_empty() && size.plus(much) < 1 << 19 && (much > 15 || !matches!(v, Value::List(_))) {
                 // It takes the place of those it is made of.
-                while self.kept.len() > n {
-                    discard(self.kept.pop());
-                    self.kept_at.pop();
-                    discard(self.kept_tex.pop());
-                }
+                self.unkeep(n);
                 self.kept.put((st(&self.read), v.clone(), rl(0.0)));
                 self.kept_at.put((at, much));
                 let mut tex = Vec::new();
@@ -3539,6 +3538,14 @@ impl Interp {
         let r = match e {
             Expr::Num(v) => Ok(Value::Num(*v)),
             Expr::Call(_, at, _) | Expr::Bin(_, _, _, at) if self.keep && at.0 > self.set => self.eval_kept(e, *at),
+            Expr::Call(_, at, _) if self.same.contains(&pkey(at.0, at.1)) => {
+                let (same, n, log) = (std::mem::take(&mut self.same), self.kept.len(), self.scene.log.len());
+                let r = self.eval_kept(e, *at);
+                // What writes a line does so each time.
+                if self.scene.log.len() > log { self.unkeep(n); }
+                self.same = same;
+                r
+            }
             _ => self.eval_inner(e),
         };
         self.eval_depth = self.eval_depth.minus(1);
@@ -3600,41 +3607,23 @@ impl Interp {
             }
             Expr::Comp(elem, vars, iter, filt) => {
                 let it = self.eval(iter)?;
-                let xs = match it {
+                let mut xs = match it {
                     Value::List(xs) => xs,
                     v => return Err(words!(m!("cannot iterate over a "), v.kind())),
                 };
-                let mark = self.vars.len();
                 let mut out = Vec::new();
                 let keep = std::mem::replace(&mut self.keep, false);
-                let mut xs = xs;
-                for x in xs.iter_mut() {
-                    let x = std::mem::replace(x, Value::None);
-                    if vars.len() == 1 {
-                        self.vars.put((st(&vars[0]), x));
-                    } else {
-                        match x {
-                            Value::List(parts) => {
-                                let mut i = 0;
-                                while i < vars.len() {
-                                    let v = if i < parts.len() { parts[i].clone() } else { Value::None };
-                                    self.vars.put((st(&vars[i]), v));
-                                    i += 1;
-                                }
-                            }
-                            _ => return Err(m!("cannot unpack a non-list in a comprehension").fail()),
-                        }
-                    }
-                    let pass = match filt {
-                        Some(f) => self.holds(f)?,
-                        None => true,
-                    };
-                    if pass {
-                        let v = self.eval(elem)?;
-                        out.put(v);
-                    }
-                    self.vars.truncate(mark);
+                let (loops, n) = (std::mem::replace(&mut self.loops, true), self.kept.len());
+                let mut same = Vec::new();
+                if !loops && xs.len() > 1 {
+                    self.steady(elem, vars, false, &mut same);
                 }
+                std::mem::swap(&mut self.same, &mut same);
+                let r = self.each(elem, vars, filt, &mut xs, &mut out);
+                self.same = same;
+                self.loops = loops;
+                self.unkeep(n);
+                r?;
                 self.keep = keep;
                 Ok(list_val(out))
             }
@@ -3790,6 +3779,88 @@ impl Interp {
         }
     }
 
+    /// Puts in `out` the value of `elem` for each of `xs` as `vars` that `filt` holds for.
+    #[inline(never)]
+    fn each(&mut self, elem: &Expr, vars: &Vec<String>, filt: &Option<Box<Expr>>, xs: &mut Vec<Value>, out: &mut Vec<Value>) -> Result<(), Fail> {
+        let mark = self.vars.len();
+        for x in xs.iter_mut() {
+            let x = std::mem::replace(x, Value::None);
+            if vars.len() == 1 {
+                self.vars.put((st(&vars[0]), x));
+            } else {
+                match x {
+                    Value::List(parts) => {
+                        let mut i = 0;
+                        while i < vars.len() {
+                            let v = if i < parts.len() { parts[i].clone() } else { Value::None };
+                            self.vars.put((st(&vars[i]), v));
+                            i += 1;
+                        }
+                    }
+                    _ => return Err(m!("cannot unpack a non-list in a comprehension").fail()),
+                }
+            }
+            let pass = match filt {
+                Some(f) => self.holds(f)?,
+                None => true,
+            };
+            if pass {
+                let v = self.eval(elem)?;
+                out.put(v);
+            }
+            self.vars.truncate(mark);
+        }
+        Ok(())
+    }
+
+    /// Forgets what is kept but for the first `n`.
+    #[inline(never)]
+    fn unkeep(&mut self, n: usize) {
+        while self.kept.len() > n {
+            discard(self.kept.pop());
+            self.kept_at.pop();
+            discard(self.kept_tex.pop());
+        }
+    }
+
+    /// The places in `e` of calls that have nothing to do with `vars` and take longer than to copy a part. `step` is for
+    /// one that another is done on: a cut or an add of that waits for the next one.
+    #[inline(never)]
+    fn steady(&self, e: &Expr, vars: &Vec<String>, step: bool, out: &mut Vec<u64>) {
+        match e {
+            Expr::Call(it, at, _) => {
+                let more = self.step_of(e).is_some();
+                if !(step && more) && self.worth(e, vars) && !vars.iter().any(|v| reads(e, v, true)) {
+                    out.put(pkey(at.0, at.1));
+                    return;
+                }
+                for (i, x) in it.1.iter().enumerate() {
+                    self.steady(x, vars, more && i == 0, out);
+                }
+                for x in &it.2 {
+                    self.steady(&x.2, vars, false, out);
+                }
+            }
+            Expr::List(xs) => {
+                for x in xs {
+                    self.steady(x, vars, false, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the call `e` has more to it than a box that is moved. A function of the script has, unless one reads a
+    /// variable with a name as in `vars`, which could be that.
+    #[inline(never)]
+    fn worth(&self, e: &Expr, vars: &Vec<String>) -> bool {
+        let Expr::Call(it, _, _) = e else { return false };
+        if self.funcs.iter().any(|f| is(&f.name, &it.0)) {
+            return !self.funcs.iter().any(|f| vars.iter().any(|v| reads(&f.body, v, true)));
+        }
+        !among(&it.0, MATH) && !any_of(&it.0, w!("box cube plane cyl cylinder cone move translate rot rotate scale mirror mat material color")) || it.1.iter().any(|x| self.worth(x, vars))
+    }
+
     /// Follows `list[i][j]` on a variable that holds a list without copying the list: `path` gets
     /// the variable's place and then each index. False, with nothing evaluated, for anything else.
     /// Whether `e` holds.
@@ -3882,7 +3953,10 @@ impl Interp {
             i += 1;
         }
         self.depth = self.depth.plus(1);
+        // The same place has other variables in there.
+        let same = std::mem::take(&mut self.same);
         let r = self.eval(&func.body);
+        self.same = same;
         self.depth = self.depth.minus(1);
         self.vars.truncate(mark);
         let_go(func);
