@@ -104,8 +104,8 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
         let n = n.norm();
         fnorm.put(n);
         for i in t {
-            out.nrm.put(n);
-            out.idx.put(*i);
+            out.nrm.lay(n);
+            out.idx.lay(*i);
         }
     }
     let crease = m.crease();
@@ -149,16 +149,17 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
             e = e.up();
             let q = o.plus(e % 3);
             let (a, b) = (*out.idx.at(p) as usize, *out.idx.at(q));
-            let mut k = fill.at(a).plus(1);
+            let k = fill.at(a).plus(1);
             *fill.at_mut(a) = k;
-            let end = *start.at(a.plus(1));
-            while k < end {
-                crate::math::calm();
-                let r = *inc.at(k as usize) as usize;
-                k = k.plus(1);
+            for r in inc.span(k as usize, *start.at(a.plus(1)) as usize) {
+                let r = *r as usize;
                 let y = r / 3;
                 let t = ts.at(y);
-                let s = if t[0] == b { 0 } else if t[1] == b { 1 } else if t[2] == b { 2 } else { continue };
+                if t[0] != b && t[1] != b && t[2] != b {
+                    continue;
+                }
+                crate::math::calm();
+                let s = if t[0] == b { 0 } else if t[1] == b { 1 } else { 2 };
                 if y == x {
                     continue;
                 }
@@ -172,13 +173,12 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
                     unite(&mut fan, e[2], e[3]);
                 }
                 if auto && c >= cos_t && c <= LEVEL {
-                    bent.push([p.u32_in(), r.u32_in(), q.u32_in(), e[3].u32_in()]);
+                    bent.put([p.u32_in(), r.u32_in(), q.u32_in(), e[3].u32_in()]);
                 }
             }
         }
     }
     free!(fill);
-    discard(inc);
     if !bent.is_empty() {
         let bend = bends(&mut flat, &fnorm, &bent);
         for e in &bent {
@@ -198,29 +198,36 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
             *farea.at_mut(r) = *farea.at(r) + *farea.at(t);
         }
     }
-    // A corner on its own keeps the normal of its triangle.
+    // A corner on its own keeps the normal of its triangle, and so do those that come together from triangles
+    // with the same one. The first of others is marked.
     let mut c = 0;
     while c < nc {
         let r = find(&mut fan, c);
         if r < c {
             *fan.at_mut(c) = r.u32_in();
-            *out.nrm.at_mut(c) = V3::zero();
-            *out.nrm.at_mut(r) = V3::zero();
+            if *fnorm.at(r / 3) != *fnorm.at(c / 3) {
+                *inc.at_mut(r) = u32::MAX;
+                *out.nrm.at_mut(r) = V3::zero();
+            }
         }
         c = c.plus(1);
     }
-    for c in 0..nc {
-        calm();
-        let r = *fan.at(c) as usize;
-        let t = c / 3;
-        if r < c || *out.nrm.at(c) == V3::zero() {
-            let i = c.modulo(3);
-            let o = t.times(3);
-            let p = out.at(c);
-            let e1 = out.at(o.plus(i.plus(1).modulo(3))).sub(p);
-            let e2 = out.at(o.plus(i.plus(2).modulo(3))).sub(p);
-            let w = *farea.at(find(&mut flat, t)) * e1.cross(e2).len().atan2(e1.dot(e2));
-            *out.nrm.at_mut(r) = out.nrm.at(r).add(fnorm.at(t).mul(w));
+    for t in 0..nt {
+        let o = t.times(3);
+        let [x, y, z] = [*fan.at(o) as usize, *fan.at(o.plus(1)) as usize, *fan.at(o.plus(2)) as usize];
+        let marked = [*inc.at(x) == u32::MAX, *inc.at(y) == u32::MAX, *inc.at(z) == u32::MAX];
+        if !marked[0] && !marked[1] && !marked[2] {
+            continue;
+        }
+        let (p, q, s) = (out.at(o), out.at(o.plus(1)), out.at(o.plus(2)));
+        let (n, area) = (*fnorm.at(t), *farea.at(find(&mut flat, t)));
+        for (on, r, p, q, s) in [(marked[0], x, p, q, s), (marked[1], y, q, s, p), (marked[2], z, s, p, q)] {
+            calm();
+            if on {
+                let (e1, e2) = (q.sub(p), s.sub(p));
+                let w = area * e1.cross(e2).len().atan2(e1.dot(e2));
+                *out.nrm.at_mut(r) = out.nrm.at(r).add(n.mul(w));
+            }
         }
     }
     for c in 0..nc {
@@ -229,7 +236,7 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
         *out.nrm.at_mut(c) = if r < c { *out.nrm.at(r) } else { out.nrm.at(c).norm() };
     }
     out.fan = fan;
-    free!(flat, bent, start);
+    free!(flat, bent, start, inc);
     out
 }
 
@@ -301,7 +308,7 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
         if let (Some(r), true) = (sh.fan.get(i).copied(), sh.uv.is_empty()) {
             if (r as usize) < i {
                 let c = *out.idx.at(r as usize);
-                out.idx.put(c);
+                out.idx.lay(c);
                 i += 1;
                 continue;
             }
@@ -326,8 +333,8 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
             c = d.u32_in();
             before.put((*last.at(k)));
             (*last.at_mut(k)) = c;
-            out.pos.put(p);
-            out.nrm.put(q);
+            out.pos.lay(p);
+            out.nrm.lay(q);
             if let Some(t) = t {
                 out.uv.put(*t);
             }
@@ -336,7 +343,7 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
                 *src.at_mut(d) = v;
             }
         }
-        out.idx.put(c);
+        out.idx.lay(c);
         i += 1;
     }
     free!(last, before);

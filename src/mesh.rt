@@ -9,6 +9,8 @@ use crate::morph::Shapes;
 use crate::render::value_noise;
 use crate::rig::Bind;
 use crate::text::{is, st, pick};
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::{f64x4, simd_swizzle};
 use std::sync::Arc;
 
 /// A picture read from a file, top row first.
@@ -916,17 +918,48 @@ pub fn quad_split(m: &Mesh, f: &Vec<u32>) -> usize {
     let p1 = (*m.verts.at((*f.at(1)) as usize));
     let p2 = (*m.verts.at((*f.at(2)) as usize));
     let p3 = (*m.verts.at((*f.at(3)) as usize));
-    // As convexity finds it, with the points at hand.
-    let term = |a: V3, b: V3| v3((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y));
-    let n = V3::zero().add(term(p0, p1)).add(term(p1, p2)).add(term(p2, p3)).add(term(p3, p0)).norm_in();
+    // As convexity finds it, with the points at hand: all four sides at once.
+    let [x, y, z] = [|p: V3| p.x, |p: V3| p.y, |p: V3| p.z].map(|f| f64x4::from_array([f(p0).0, f(p1).0, f(p2).0, f(p3).0]));
+    let next = |v: f64x4| simd_swizzle!(v, [1, 2, 3, 0]);
+    let (i, j, k) = (next(x), next(y), next(z));
+    let sum = |v: f64x4| {
+        let v = v.to_array();
+        rl(0.0) + v[0] + v[1] + v[2] + v[3]
+    };
+    let n = v3(sum((y - j) * (z + k)), sum((z - k) * (x + i)), sum((x - i) * (y + j)));
+    let (x, y, z) = (i - x, j - y, k - z);
+    let (i, j, k) = (next(x), next(y), next(z));
+    let l = x * x + y * y + z * z;
+    let side = (y * k - z * j) * f64x4::splat(n.x.0) + (z * i - x * k) * f64x4::splat(n.y.0) + (x * j - y * i) * f64x4::splat(n.z.0);
+    let (d02, d13) = (p2.sub(p0), p3.sub(p1));
+    let off = p1.sub(p0).dot(d02.cross(p3.sub(p0)));
+    // Without roots, by squares, unless it is a close call.
+    if (side.simd_gt(f64x4::splat(0.0)) & (side * side).simd_gt(l * next(l) * f64x4::splat((n.len2() * 1e-17).0))).all() {
+        let all = d02.len2() + d13.len2();
+        let few = all * all * all * 1e-12;
+        if off * off < few * 0.9 {
+            return FLAT;
+        }
+        if off * off > few * 9.0 {
+            return if d13.dot(d13) < d02.dot(d02) { 2 } else { 1 };
+        }
+    }
+    close_split(&[p0, p1, p2, p3], n, off)
+}
+
+/// The same with its roots.
+#[inline(never)]
+fn close_split(p: &[V3; 4], n: V3, off: Real) -> usize {
+    let [p0, p1, p2, p3] = *p;
+    let (d02, d13) = (p2.sub(p0), p3.sub(p1));
     let (e0, e1, e2, e3) = (p1.sub(p0), p2.sub(p1), p3.sub(p2), p0.sub(p3));
+    let n = n.norm_in();
     let (l0, l1, l2, l3) = (e0.len(), e1.len(), e2.len(), e3.len());
     if bends(e0, e1, n, l0 * l1) || bends(e1, e2, n, l1 * l2) || bends(e2, e3, n, l2 * l3) || bends(e3, e0, n, l3 * l0) {
         return 0;
     }
-    let (d02, d13) = (p2.sub(p0), p3.sub(p1));
     let e = d02.len() + d13.len();
-    if p1.sub(p0).dot(d02.cross(p3.sub(p0))).abs() <= rl(1e-6) * e * e * e {
+    if off.abs() <= rl(1e-6) * e * e * e {
         return FLAT;
     }
     if d13.dot(d13) < d02.dot(d02) { 2 } else { 1 }
@@ -1047,27 +1080,31 @@ fn convexity_in(m: &Mesh, f: &Vec<u32>, n: V3) -> (bool, bool) {
     if k < 2 {
         return (true, k == 1);
     }
-    // The corner reached, the side that led there and its length.
+    // The corner reached, the side that led there and the square of its length.
     let mut b = (*m.verts.at((*f.at(1)) as usize));
     let mut e2 = b.sub((*m.verts.at((*f.at(0)) as usize)));
-    let mut l2 = e2.len();
+    let mut l2 = e2.len2();
     let mut i = 0;
     while i < k {
         let (e1, l1) = (e2, l2);
         let j = i.plus(2);
         let c = (*m.verts.at((*f.at(if j < k { j } else { j.minus(k) })) as usize));
         e2 = c.sub(b);
-        l2 = e2.len();
+        l2 = e2.len2();
         b = c;
+        i += 1;
         let cr = e1.cross(e2).dot(n);
-        let scale = l1 * l2;
+        // Without roots unless it is a close call.
+        if cr > rl(0.0) && cr * cr > l1 * l2 * 1e-17 {
+            continue;
+        }
+        let scale = l1.sqrt() * l2.sqrt();
         if cr < rl(-1e-9) * scale {
             return (false, collinear);
         }
         if cr <= rl(1e-9) * scale {
             collinear = true;
         }
-        i += 1;
     }
     (true, collinear)
 }
@@ -2610,7 +2647,7 @@ impl PGrid {
         PGrid::cell(p, self.h)
     }
     #[inline(never)]
-    fn cell(p: V3, h: Real) -> (i64, i64, i64) {
+    pub fn cell(p: V3, h: Real) -> (i64, i64, i64) {
         let f = |x: Real| PGrid::along(x, h);
         (f(p.x), f(p.y), f(p.z))
     }
@@ -2673,11 +2710,16 @@ impl PGrid {
     }
     #[inline(always)]
     fn hash(&self, k: (i64, i64, i64)) -> usize {
+        PGrid::bucket(k, self.mask)
+    }
+    /// The bucket of cell k, of one more than `mask`.
+    #[inline(always)]
+    pub fn bucket(k: (i64, i64, i64), mask: usize) -> usize {
         let mut h = k.0.cast_unsigned().wrapping_mul(0x9E3779B97F4A7C15);
         h ^= k.1.cast_unsigned().wrapping_mul(0xC2B2AE3D27D4EB4F);
         h ^= k.2.cast_unsigned().wrapping_mul(0x165667B19E3779F9);
         h ^= h >> 29;
-        h as usize & self.mask
+        h as usize & mask
     }
     /// The first entry of the bucket of cell k, for `next`, or u32::MAX. Points of other cells can
     /// be in it too.

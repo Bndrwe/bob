@@ -6,6 +6,8 @@ use crate::at::cold::Far;
 use crate::at::{At, AtMut, Span};
 use crate::math::*;
 use crate::mesh::*;
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::f32x8;
 
 const EPS: Real = rl(1e-7);
 
@@ -2422,9 +2424,9 @@ fn split_fans(m: &mut Mesh, radial: bool, eps: Real, orig: &mut Option<BoxMesh>)
         let base = cv.len();
         for i in 0..k {
             let next = (i + 1) % k;
-            cv.put((f[i], base.plus(next).u32()));
+            cv.lay((f[i], base.plus(next).u32_in()));
             corners.put((fi, i));
-            keys.put(pkey(f[i].min(f[next]), f[i].max(f[next])));
+            keys.lay(pkey(f[i].min(f[next]), f[i].max(f[next])));
         }
     }
     let nc = keys.len();
@@ -2828,26 +2830,92 @@ fn around(f: &Vec<u32>, i: usize) -> u32 {
     *f.at(if i < f.len() { i } else { i.minus(f.len()) })
 }
 
-/// Inserts every vertex that lies on the interior of a face edge into that edge.
-/// Appends to `cand` the vertices of cell `k` other than `ia` and `ib` inside the box lo..hi, in the
-/// reverse of the order in which they were put in.
-/// Out of line so the box stays in registers through the loop.
-fn near_box(grid: &PGrid, k: (i64, i64, i64), verts: &Vec<V3>, ia: u32, ib: u32, lo: V3, hi: V3, cand: &mut Vec<u32>) {
-    let mut c = grid.first(k);
-    while c != u32::MAX {
-        let (vi, more) = grid.next(c);
-        c = more;
-        let p = (*verts.at(vi as usize));
-        if p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y || p.z < lo.z || p.z > hi.z || vi == ia || vi == ib {
-            continue;
+/// The vertices of a mesh in buckets of cells, those of a bucket side by side in order, to look at eight at a time.
+#[derive(Drop)]
+struct Shelves {
+    h: Real,
+    mask: usize,
+    /// Those of bucket b are start[b]..start[b + 1].
+    start: Vec<u32>,
+    id: Vec<u32>,
+    /// Their x, then after `wide` of them their y, and then their z.
+    at: Vec<f32>,
+    wide: usize,
+    cells: Vec<(i64, i64, i64)>,
+}
+
+impl Shelves {
+    #[inline(never)]
+    fn new(h: Real, verts: &Vec<V3>) -> Box<Shelves> {
+        let n = verts.len();
+        let mut mask = 63usize;
+        while mask < n {
+            calm();
+            mask = mask.times(2).plus(1);
         }
-        // Not one of another cell in the same bucket.
-        if grid.key(p) == k {
-            cand.put(vi);
+        let wide = n.plus(8);
+        let mut s = Box::new(Shelves { h, mask, start: filled32(mask.plus(2), 0), id: filled32(n, 0), at: filled(wide.times(3), 0.0f32), wide, cells: room(n) });
+        let mut to = room(n);
+        for p in verts {
+            calm();
+            let k = PGrid::cell(*p, h);
+            let b = PGrid::bucket(k, mask);
+            s.cells.put(k);
+            to.put(b.u32_in());
+            let c = s.start.at_mut(b);
+            *c = c.plus(1);
+        }
+        add_up(&mut s.start);
+        let mut i = n;
+        while i > 0 {
+            i = i.minus(1);
+            let c = s.start.at_mut(*to.at(i) as usize);
+            *c = c.minus(1);
+            let c = *c as usize;
+            let p = *verts.at(i);
+            *s.id.at_mut(c) = i.u32_in();
+            *s.at.at_mut(c) = p.x.to_f32();
+            *s.at.at_mut(c.plus(wide)) = p.y.to_f32();
+            *s.at.at_mut(c.plus(wide.times(2))) = p.z.to_f32();
+        }
+        free!(to);
+        s
+    }
+
+    /// Appends to `cand` the vertices of cell `k` other than `ia` and `ib` inside the box lo..hi.
+    #[inline(never)]
+    fn inside(&self, k: (i64, i64, i64), verts: &Vec<V3>, ia: u32, ib: u32, lo: V3, hi: V3, cand: &mut Vec<u32>) {
+        let b = PGrid::bucket(k, self.mask);
+        let (mut i, end) = (*self.start.at(b) as usize, *self.start.at(b.plus(1)) as usize);
+        let on = |k: usize, lo: Real, hi: Real| {
+            let v = f32x8::from_slice(self.at.span(k, k.plus(8)));
+            (v.simd_ge(f32x8::splat(lo.to_f32())) & v.simd_le(f32x8::splat(hi.to_f32()))).to_bitmask() as u32
+        };
+        while i < end {
+            // Rounded, what is inside stays inside.
+            let mut some = on(i, lo.x, hi.x) & on(i.plus(self.wide), lo.y, hi.y) & on(i.plus(self.wide.times(2)), lo.z, hi.z);
+            while some != 0 {
+                let j = i.plus(some.trailing_zeros() as usize);
+                some &= some.wrapping_sub(1);
+                if j >= end {
+                    break;
+                }
+                let vi = *self.id.at(j);
+                let p = *verts.at(vi as usize);
+                if p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y || p.z < lo.z || p.z > hi.z || vi == ia || vi == ib {
+                    continue;
+                }
+                // Not one of another cell in the same bucket.
+                if *self.cells.at(vi as usize) == k {
+                    cand.put(vi);
+                }
+            }
+            i = i.plus(8);
         }
     }
 }
 
+/// Inserts every vertex that lies on the interior of a face edge into that edge.
 #[inline(never)]
 pub fn fix_tjunctions(m: &mut Mesh, eps: Real) {
     thread_edges(m, eps, None);
@@ -2881,7 +2949,7 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
         for i in 0..k {
             let (a, b) = (f[i], *f.at(if i.up() < k { i.up() } else { 0 }));
             total += m.verts.at(b as usize).sub(*m.verts.at(a as usize)).len();
-            ends.put((a, b));
+            ends.lay((a, b));
         }
     }
     let mut h = fmax(total / fmax(rl(ends.len().f64_in()), rl(1.0)), eps * 16.0);
@@ -2891,18 +2959,14 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
         let (lo, hi) = m.bbox();
         h = fmin(h, fmax(fmax(eps * 16.0, h * 0.125), hi.sub(lo).len() * 2.0 / rl(n.f64_in()).sqrt()));
     }
-    let mut grid = PGrid::with_capacity(h, n / 2);
-    let mut i = n;
-    while i > 0 {
-        i -= 1;
-        grid.insert((*m.verts.at(i)), i.u32_in());
-    }
-    let verts = &m.verts;
+    let grid = Shelves::new(if h > rl(0.0) { h } else { rl(1.0) }, &m.verts);
+    let (verts, h) = (&m.verts, grid.h);
     // Both directions of an edge see the same candidate vertices, so the
     // corners are grouped by undirected edge and the grid is searched once.
     let mut keys: Vec<u64> = Vec::new();
     for (a, b) in &ends {
-        keys.put(pkey((*a).min(*b), (*a).max(*b)));
+        calm();
+        keys.lay(pkey((*a).min(*b), (*a).max(*b)));
     }
     let nc = keys.len();
     let mut ord = sort_order(&keys);
@@ -2943,8 +3007,7 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
                 // 3 eps (the extra eps covers rounding); cheaper than the projection.
                 let flo = a.min(b).sub(V3::splat(eps * 3.0));
                 let fhi = a.max(b).add(V3::splat(eps * 3.0));
-                let (x0, y0, z0) = grid.key(lo);
-                let (x1, y1, z1) = grid.key(hi);
+                let ((x0, y0, z0), (x1, y1, z1)) = (PGrid::cell(lo, h), PGrid::cell(hi, h));
                 let cells = (x1.minus(x0).plus(1)).times(y1.minus(y0).plus(1)).times(z1.minus(z0).plus(1));
                 if cells <= 4096 {
                     // Only the cells along the edge: of those with this x and y, the ones at the
@@ -2971,7 +3034,7 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
                                 last = if t0 > t1 { z.minus(1) } else { z1.min(PGrid::along(fmax(p, q) + far, h)) };
                             }
                             while z <= last {
-                                near_box(&grid, (x, y, z), verts, ia, ib, flo, fhi, &mut cand);
+                                grid.inside((x, y, z), verts, ia, ib, flo, fhi, &mut cand);
                                 z = z.up();
                             }
                             y = y.plus(1);
@@ -2988,7 +3051,7 @@ fn thread_edges(m: &mut Mesh, eps: Real, skip: Option<&Vec<u64>>) {
                 }
                 shared = finite;
             }
-            if l2 > eps * eps {
+            if l2 > eps * eps && !cand.is_empty() {
                 hits.clear();
                 ks.clear();
                 for vi in &cand {
@@ -3789,25 +3852,21 @@ impl Grid {
         let low = lo.sub(V3::splat(pad));
         let (x0, y0, z0) = self.coord(low);
         let (x1, y1, z1) = self.coord(hi.add(V3::splat(pad)));
-        let n = self.n;
+        let (n, turn) = (self.n, self.turn);
         let mut z = z0;
         while z <= z1 {
             let mut y = y0;
             while y <= y1 {
                 let c = z.times(n.1).plus(y).times(n.0).plus(x0);
                 // The cells of a row follow one another in the list.
-                let mut k = *self.start.at(c);
-                let end = *self.start.at(c.plus(x1.minus(x0)).plus(1));
-                while k < end {
-                    calm();
-                    let i = *self.idx.at(k);
-                    k = k.plus(1);
+                for i in self.idx.span(*self.start.at(c), *self.start.at(c.plus(x1.minus(x0)).plus(1))) {
+                    let i = *i;
                     // A box in several cells is looked at once.
                     let s = self.seen.at_mut(i as usize);
-                    if *s == self.turn {
+                    if *s == turn {
                         continue;
                     }
-                    *s = self.turn;
+                    *s = turn;
                     let (a, b) = self.boxes.at(i as usize);
                     if a.x - pad <= hi.x && b.x >= low.x && a.y - pad <= hi.y && b.y >= low.y && a.z - pad <= hi.z && b.z >= low.z {
                         out.put(i);
@@ -3869,7 +3928,7 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
             if d.abs() > eps {
                 any_off = true;
             }
-            ds.put(d);
+            ds.lay(d);
         }
         if !any_off {
             // Coplanar: q's edges bound the overlap, whose fate is fixed.
@@ -3907,7 +3966,7 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
                     let t = da / (da - db);
                     q.v[j].lerp(q.v[(j + 1) % m], t)
                 };
-                pts.put(pt);
+                pts.lay(pt);
             }
             j += 1;
         }
@@ -3931,10 +3990,9 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
         let mut t0 = 0.0f64;
         let mut t1 = 1.0f64;
         let dv = s1.sub(s0);
-        let mut e = 0;
         let mut empty = false;
-        while e < k {
-            let (n, w) = (*en.at(e));
+        for (n, w) in &en {
+            let (n, w) = (*n, *w);
             let f0 = n.dot(s0) - w;
             let fd = n.dot(dv);
             if fd.abs() < rl(1e-300) {
@@ -3952,7 +4010,6 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
                     t0 = t.get();
                 }
             }
-            e += 1;
         }
         if empty || rl(t1) - t0 <= rl(0.0) {
             continue;
@@ -3964,28 +4021,27 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
         }
         // Endpoints on p's boundary split its edges.
         let mut runs = false;
-        let mut e = 0;
-        while e < k {
+        for e in 0..k {
             calm();
             let (n, w) = (*en.at(e));
+            let on = [(n.dot(a) - w).abs() <= tol, (n.dot(b) - w).abs() <= tol];
+            runs = runs || on[0] && on[1]; // segment runs along p's edge
+            if !on[0] && !on[1] {
+                continue;
+            }
             let ea = p.v[e];
             let eb = *p.v.at(if e.plus(1) < k { e.plus(1) } else { 0 });
-            let mut on = true;
-            for q in &[a, b] {
+            for (q, on) in [a, b].iter().zip(on.iter()) {
                 calm();
-                if (n.dot(*q) - w).abs() <= tol {
+                if *on {
                     let l2 = eb.sub(ea).len2();
                     let t = q.sub(ea).dot(eb.sub(ea)) / l2;
                     // With `sides`, not on the edges that go on in line with this one.
                     if !sides || t * (rl(1.0) - t) * l2 > -tol * l2.sqrt() {
                         (*ins.at_mut(e)).put((t, *q));
                     }
-                } else {
-                    on = false;
                 }
             }
-            runs = runs || on; // segment runs along p's edge
-            e += 1;
         }
         if runs { &mut along } else { &mut segs }.put((a, b));
     }
