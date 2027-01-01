@@ -29,6 +29,32 @@ The installers set up the command. From a checkout: `python3 tools/live/bob-live
 
 Relative paths in the script start from the current folder, as with `bob eval`; `--cwd` changes it.
 
+## Optional faster live builds
+
+```sh
+bob-live scene.pipe --jobs 4
+bob-live scene.pipe --jobs 4 --build-cache my-private-cache
+```
+
+For expensive static models, `--jobs 2` through `--jobs 8` split independent parts into groups.
+On a save, only changed groups run again. Each worker runs a separate native Bob process. Small
+models and repeated shapes may be faster with the default single build. Scenes of eight parts
+or fewer stay together so Bob can check gaps between parts.
+
+The fast path accepts one named shape per line, literal arguments, simple transforms and
+materials. Keep camera, light, sky and render settings before or after the parts. Local
+OBJ, STL, PLY, OFF and PNG inputs must have plain relative paths under the working folder.
+Animations, physics, shared variables and other unsupported input get a full build. So do
+groups with warnings or errors, to keep Bob's diagnostics on the original file and lines.
+The Render button and `--page` always use the complete script.
+
+`--build-cache DIR` can also be used alone. Use an existing private folder you trust
+(on Unix, owned by you with mode 700). It holds a disposable `bob-live-*.bin` file per
+project, up to 256 MiB each, containing model data, part names and statistics. The cache
+checks the contents of Bob, the source and local input files before reuse. Delete the file to
+clear that project's cache. The model can contain private geometry and images. No cache is
+written by default. An unavailable cache is ignored.
+
 ## Send it to someone
 
 ```sh
