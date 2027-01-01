@@ -57,7 +57,7 @@ SOURCE = {"script": STRING, "path": STRING, "edits": {"type": "array", "items": 
 TOOLS = [
     {
         "name": "spec",
-        "description": "Bob's language. topic, all at once: core, with it materials nature scene anim physics rig game, or names (gear thread).",
+        "description": "Bob's language. topic, all in one: core, materials nature scene anim physics rig game, or names (gear thread).",
         "inputSchema": {"type": "object", "properties": {"topic": STRING}},
         "annotations": {"readOnlyHint": True},
     },
@@ -65,7 +65,7 @@ TOOLS = [
         "name": "eval",
         "description": "Check a script (see Check in spec). "
         "path (.pipe, in cwd) keeps it: then send only path and edits [[old, new], ...], "
-        "and get only what changed (path alone: all). "
+        "and get what changed (path alone: all). "
         f"out: files ({' '.join(MESH_EXTS)}) of the last part, with scene=true all, merge=true: a GLB of one mesh. "
         "Many models: scripts {name: script}, sets [{var: value}, ...] (new top-level values): out_dir/<name>[_k].<ext> (glb).",
         "inputSchema": {
@@ -86,7 +86,7 @@ TOOLS = [
     {
         "name": "render",
         "description": "Render script (or path, edits) to out (.png .gif .y4m) and show the PNG. preview: small, with eval's report. models: as eval's out, scene. "
-        "fast: drawn, not ray traced, for a quick look or a video draft: tell the user. "
+        "fast: drawn, not ray traced, for a draft: tell the user. "
         "size: WxH. show: width sent back (512; 0: none).",
         "inputSchema": {
             "type": "object",
@@ -108,7 +108,7 @@ TOOLS = [
     },
     {
         "name": "live_preview",
-        "description": "Link to a live view of path (.pipe) for the user, new on every save. "
+        "description": "Link to a live view of path (.pipe), new on every save. "
         "script: write it to path first. lan: also a phone link. fast: drawn.",
         "inputSchema": {
             "type": "object",
