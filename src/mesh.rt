@@ -758,7 +758,7 @@ impl Mesh {
     fn triangulate(&self, stl: bool, lean: bool) -> (Vec<V3>, Vec<[u32; 3]>) {
         let mut stored = Mesh::new();
         let mut verts = copied(&self.verts);
-        let mut out = Vec::new();
+        let mut out = room(self.faces.len().times(2));
         let ws = splits(self);
         let mut fi = 0;
         for f in &self.faces {
@@ -768,13 +768,13 @@ impl Mesh {
                 continue;
             }
             if f.len() == 3 {
-                out.put([f[0], f[1], f[2]]);
+                out.lay([f[0], f[1], f[2]]);
                 continue;
             }
             if w == 1 || w == 2 || (w == FLAT && !stl) {
                 let (a, b) = quad_halves(f, if w == FLAT { 1 } else { w });
-                out.put(a);
-                out.put(b);
+                out.lay(a);
+                out.lay(b);
                 continue;
             }
             let start = out.len();
@@ -795,7 +795,7 @@ impl Mesh {
             } else if convex && !collinear {
                 let mut i = 1;
                 while i.plus(1) < f.len() {
-                    out.put([(*f.at(0)), (*f.at(i)), (*f.at(i.plus(1)))]);
+                    out.lay([(*f.at(0)), (*f.at(i)), (*f.at(i.plus(1)))]);
                     i = i.plus(1);
                 }
             } else if convex {
@@ -994,7 +994,7 @@ pub fn splits(m: &Mesh) -> Vec<usize> {
         if w == 1 || w == 2 {
             ks.put(diag_key(f, w));
         }
-        ws.put(w);
+        ws.lay(w);
     }
     if ks.is_empty() {
         return ws;

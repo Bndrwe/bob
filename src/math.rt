@@ -639,7 +639,7 @@ pub fn add_up<T: Copy + Strict>(v: &mut Vec<T>) {
 pub fn iota32(n: u32) -> Vec<u32> {
     let mut v = room(n as usize);
     for i in 0..n {
-        v.put(i);
+        v.lay(i);
     }
     v
 }
