@@ -10,7 +10,7 @@ Bob 2.0
 - **CAD:** STEP files keep cones and the bores of gears round, with their real radius.
 - **Camera:** `camera(roll=)` tilts the view.
 - **Fewer tokens:** an AI sends 65 % fewer over 12 test jobs from the command line, 48 % fewer through MCP (estimated count, the conversation sent with each call included). One call now checks a script and shows the picture, and all errors come in one run, each with its fix.
-- **Faster:** measured on the examples against 1.4, STEP files take 26 % less time on average, GLB files 12 %, quick pictures 9 %, ray traced ones 7 %.
+- **Faster:** measured on the examples against 1.4, STEP files take 24 % less time on average, GLB files 13 %, quick pictures 7 %, ray traced ones 6 %.
 - Many fixes in the tools, the live preview, textures, batch runs and the graphics card program.
 
 Thanks to Adam Hamilton, SalmanDEmad, YichengQiao, jzeng151, SiveAlice, sep-zxy, ochyai, narutoFyy, jpb1311, jasonzFong, Simon Driescher, Shiwang, SIVASAI, Jackzigen and Muhammad Rauf.
