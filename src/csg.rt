@@ -668,6 +668,13 @@ impl Grid {
     }
 
     pub fn new(boxes: Vec<(V3, V3)>) -> Box<Grid> {
+        let n = boxes.len();
+        Grid::sized(boxes, n)
+    }
+
+    /// One with about `cells` cells.
+    #[inline(never)]
+    fn sized(boxes: Vec<(V3, V3)>, cells: usize) -> Box<Grid> {
         let mut lo = V3::splat(rl(1e300));
         let mut hi = V3::splat(rl(-1e300));
         for (a, b) in &boxes {
@@ -677,11 +684,11 @@ impl Grid {
         }
         let count = boxes.len();
         let size = hi.sub(lo).max(V3::splat(rl(1e-9)));
-        // The longest side of the cells is halved until there is a cell for each box, so a flat
+        // The longest side of the cells is halved until there are enough, so a flat
         // part gets no layers of cells across its thickness.
         let mut n = (1, 1, 1);
         let mut c = size;
-        while n.0.times(n.1).times(n.2) < count.min(1 << 20) {
+        while n.0.times(n.1).times(n.2) < cells.min(1 << 20) {
             if c.x >= c.y && c.x >= c.z {
                 n.0 = n.0.times(2);
                 c.x = c.x * 0.5;
@@ -711,25 +718,30 @@ impl Grid {
     }
 }
 
-/// Whether the edge from u to v passes through triangle t, by more than eps on both sides.
+/// Whether an edge of triangle a passes through triangle t, by more than eps on both sides.
 #[inline(never)]
-fn pierces(u: V3, v: V3, t: &(V3, V3, V3), eps: Real) -> bool {
+pub fn enters(a: &(V3, V3, V3), t: &(V3, V3, V3), eps: Real) -> bool {
     let (p, q, r) = (*t);
     let n = tri_normal(p, q, r);
     let l = n.len();
     let n = n.mul(rl(1.0) / l);
-    let (d, f) = (u.sub(p).dot(n), v.sub(p).dot(n));
-    if !(fmin(d, f) < -eps && fmax(d, f) > eps) {
+    let d = [a.0.sub(p).dot(n), a.1.sub(p).dot(n), a.2.sub(p).dot(n)];
+    if !(fmin(d[0], fmin(d[1], d[2])) < -eps && fmax(d[0], fmax(d[1], d[2])) > eps) {
         return false;
     }
-    let x = u.lerp(v, d / (d - f));
-    // Which side of an edge x is on, in units of length.
-    let on = |a: V3, b: V3| tri_normal(a, b, x).dot(n) > -eps * b.sub(a).len();
-    // Nothing crosses a triangle without an area.
-    l > eps * (q.sub(p).len() + r.sub(p).len()) && on(p, q) && on(q, r) && on(r, p)
+    [(a.0, a.1, d[0], d[1]), (a.1, a.2, d[1], d[2]), (a.2, a.0, d[2], d[0])].iter().any(|(u, v, d, f)| {
+        if !(fmin(*d, *f) < -eps && fmax(*d, *f) > eps) {
+            return false;
+        }
+        let x = u.lerp(*v, *d / (*d - *f));
+        // Which side of an edge x is on, in units of length.
+        let on = |a: V3, b: V3| tri_normal(a, b, x).dot(n) > -eps * b.sub(a).len();
+        // Nothing crosses a triangle without an area.
+        l > eps * (q.sub(p).len() + r.sub(p).len()) && on(p, q) && on(q, r) && on(r, p)
+    })
 }
 
-/// The normal of a triangle as pierces() has it: not a number without an area.
+/// The normal of a triangle as enters() has it: not a number without an area.
 pub fn unit_normal(t: &(V3, V3, V3)) -> V3 {
     let n = tri_normal(t.0, t.1, t.2);
     n.mul(rl(1.0) / n.len())
@@ -742,16 +754,15 @@ pub fn parts(a: &(V3, V3, V3), p: V3, n: V3, eps: Real) -> bool {
     fmin(x, fmin(y, z)) < -eps && fmax(x, fmax(y, z)) > eps
 }
 
-/// Whether an edge of triangle a passes through triangle b.
-#[inline(never)]
-pub fn enters(a: &(V3, V3, V3), b: &(V3, V3, V3), eps: Real) -> bool {
-    pierces(a.0, a.1, b, eps) || pierces(a.1, a.2, b, eps) || pierces(a.2, a.0, b, eps)
-}
-
 /// The triangles that pass through one another, but for two of those that `old` has.
 #[inline(never)]
 pub fn crossings(ts: &Vec<(V3, V3, V3)>, old: &Vec<bool>, eps: Real) -> Vec<usize> {
-    let mut g = Grid::of(ts);
+    let mut boxes = room(ts.len());
+    for (a, b, c) in ts {
+        boxes.lay(tri_box(*a, *b, *c));
+    }
+    // With `old` most are small ones, near each other on a surface, and the order is the same to all.
+    let mut g = Grid::sized(boxes, if old.is_empty() { ts.len() } else { ts.len().times(16) });
     let (mut near, mut out) = (Vec::new(), Vec::new());
     let known = |i: usize| old.get(i) == Some(&true);
     for (i, t) in ts.iter().enumerate() {

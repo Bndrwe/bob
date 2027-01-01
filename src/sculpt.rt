@@ -395,19 +395,18 @@ impl Clay {
             let [a, b, c] = tri_points(&self.m.0, t);
             let n = tri_normal(a, b, c);
             let l = n.len();
-            let m = a.add(b).add(c);
+            let m = a.add(b).add(c).mul(l / 3.0);
             for v in t {
                 calm();
                 let v = *v as usize;
-                let s = self.sum.at_mut(v);
+                let s = at::AtMut::at_mut(&mut self.sum, v);
+                let (o, p) = (at::AtMut::at_mut(&mut self.ns, v), at::AtMut::at_mut(&mut self.ms, v));
                 if *s == rl(0.0) {
                     *s = rl(1e-300);
-                    *self.ns.at_mut(v) = V3::zero();
-                    *self.ms.at_mut(v) = V3::zero();
+                    (*o, *p) = (V3::zero(), V3::zero());
                 }
                 *s = *s + l;
-                self.ns.at_mut(v).go(&n, rl(1.0));
-                self.ms.at_mut(v).go(&m, l / 3.0);
+                (*o, *p) = (o.add(n), p.add(m));
             }
         }
         for t in &self.some {
