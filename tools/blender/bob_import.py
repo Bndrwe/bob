@@ -91,9 +91,21 @@ def _ev(node, env):
         return -v if isinstance(node.op, ast.USub) else v
     if isinstance(node, ast.BinOp):
         a, b = _ev(node.left, env), _ev(node.right, env)
+        if isinstance(node.op, ast.Pow):
+            # Bob's numbers are floats (OP_POW is powf in src/lang.rt), so a power
+            # tower overflows at once there. Python int ** int instead builds the
+            # exact integer: 9**9**9 would hang the import on a 370-million-digit
+            # number, and the callers' skip-on-exception never gets a chance.
+            return float(a) ** float(b)
+        if isinstance(node.op, ast.Mult):
+            # Repetition is not a Bob hint value; cap it so "x" * 10**9 cannot
+            # allocate gigabytes before the callers can skip the expression.
+            for seq, count in ((a, b), (b, a)):
+                if isinstance(seq, (str, tuple, list)) and isinstance(count, int) \
+                        and len(seq) * max(count, 0) > 100_000:
+                    raise ValueError("repetition too large")
         ops = {ast.Add: lambda: a + b, ast.Sub: lambda: a - b, ast.Mult: lambda: a * b,
-               ast.Div: lambda: a / b, ast.FloorDiv: lambda: a // b, ast.Mod: lambda: a % b,
-               ast.Pow: lambda: a ** b}
+               ast.Div: lambda: a / b, ast.FloorDiv: lambda: a // b, ast.Mod: lambda: a % b}
         return ops[type(node.op)]()
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and callable(_MATH.get(node.func.id)):
         return _MATH[node.func.id](*[_ev(a, env) for a in node.args])
