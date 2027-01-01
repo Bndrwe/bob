@@ -25,17 +25,18 @@ For a game or Blender, ask for a GLB. For a picture, give the resolution. For a 
 1. Install Bob if needed, then run `bob spec`.
 2. Write a short `.pipe` script. Keep differently coloured pieces as separate parts: a part has
    one material.
-3. Run `bob eval --json scene.pipe` and read the checks. Fix warnings, leaks (`WT=NO`), extra
-   pieces, and the wrong hole count before spending a long render.
-4. Look once with `--preview`, then write the final picture and files.
+3. Check and look in one run: `bob eval --preview --render s.png scene.pipe`. Fix warnings, leaks (`WT=NO`), extra
+   pieces, and the wrong hole count, all in one go, before spending a long render.
+4. Write the final picture and the files in one run. Few calls save tokens: an agent sends its whole conversation
+   again with each.
 5. Change the model by asking: "Make the mug blue and the handle thicker."
 
 Useful commands:
 
 ```sh
 bob spec
-bob eval --json --preview --render preview.png scene.pipe
-bob eval --json --out scene.glb --render scene.png scene.pipe
+bob eval --preview --render preview.png scene.pipe
+bob eval -q --out scene.glb --render scene.png scene.pipe
 bob eval --scene --out scene.glb scene.pipe
 bob-live scene.pipe
 ```

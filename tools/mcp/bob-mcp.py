@@ -46,8 +46,8 @@ BATCH_EXTS = tuple(ext[1:] for ext in MESH_EXTS) + ("png",)
 IMAGE_BYTES = 700_000  # largest PNG sent back as-is (base64 grows it by a third)
 SHOW_WIDTH = 512  # default width of the picture sent back: images cost many tokens
 INSTRUCTIONS = (
-    "Bob builds solid parts and renders scenes from short scripts. Read spec once. eval until nothing is wrong, "
-    "render with preview=true to see the look, then write the files."
+    "Bob builds solid parts and renders scenes from short scripts. Few calls: read spec once, with all you need in it; "
+    "render with preview=true checks the script and shows it; mend all at once with edits; then one render writes the picture and the models."
 )
 
 STRING = {"type": "string"}
@@ -57,7 +57,7 @@ SOURCE = {"script": STRING, "path": STRING, "edits": {"type": "array", "items": 
 TOOLS = [
     {
         "name": "spec",
-        "description": "Bob's language: the core, or topic: names in it (gear thread) or topics it lists.",
+        "description": "Bob's language. topic, all at once: core, with it materials nature scene anim physics rig game, or names (gear thread).",
         "inputSchema": {"type": "object", "properties": {"topic": STRING}},
         "annotations": {"readOnlyHint": True},
     },
@@ -85,7 +85,7 @@ TOOLS = [
     },
     {
         "name": "render",
-        "description": "Render script (or path, edits) to out (.png .gif .y4m) and show the PNG. preview: small. "
+        "description": "Render script (or path, edits) to out (.png .gif .y4m) and show the PNG. preview: small, with eval's report. models: as eval's out, scene. "
         "fast: drawn, not ray traced, for a quick look or a video draft: tell the user. "
         "size: WxH. show: width sent back (512; 0: none).",
         "inputSchema": {
@@ -93,6 +93,8 @@ TOOLS = [
             "properties": {
                 **SOURCE,
                 "out": STRING,
+                "models": STRINGS,
+                "scene": BOOLEAN,
                 "preview": BOOLEAN,
                 "fast": BOOLEAN,
                 "size": STRING,
@@ -758,7 +760,7 @@ def get_script(args, cwd):
         return new
 
 
-SHELL_LINES = (" Look once: ", " Several: ", " --fast ")
+SHELL_LINES = (" Final, in one run: ", " Several: ", " --fast ")
 _spec_cache = {}
 
 
@@ -767,7 +769,7 @@ def tool_spec(args, job):
     if not re.match(r"^[A-Za-z0-9_=, -]{0,200}$", topic):
         raise ToolError("topic is a word such as materials or gear, or several")
     said, before = [], []
-    for word in dict.fromkeys(topic.replace(",", " ").split() or [""]):
+    for word in dict.fromkeys("" if w == "core" else w for w in topic.replace(",", " ").split() or [""]):
         if word not in _spec_cache:
             code, out, err = run_bob(["spec"] + ([word] if word else []), default_dir_or_home(), None, 60, job)
             if code != 0:
@@ -932,6 +934,14 @@ def tool_batch(args, job):
     return [text("\n".join(body))], good < n
 
 
+def file_list(args, key):
+    files = args.get(key) or []
+    files = [files] if isinstance(files, str) else files
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        raise ToolError(key + " must be a list of file paths")
+    return files
+
+
 def tool_eval(args, job):
     if any(args.get(k) is not None for k in ("scripts", "sets", "out_dir")) or args.get("ext"):
         return tool_batch(args, job)
@@ -940,11 +950,7 @@ def tool_eval(args, job):
     _, mode = find_bob()
     path = get_str(args, "path")
     argv = ["eval"] + (["--full"] if path else []) + shape_args(args)
-    outs = args.get("out") or []
-    if isinstance(outs, str):
-        outs = [outs]
-    if not isinstance(outs, list) or not all(isinstance(o, str) for o in outs):
-        raise ToolError("out must be a list of file paths")
+    outs = file_list(args, "out")
     for o in outs:
         argv += ["--out", prepare_out(o, cwd, mode, MESH_EXTS)]
     argv += ["--" + k for k in ("scene", "merge") if args.get(k)]
@@ -980,7 +986,13 @@ def tool_render(args, job):
     cwd = work_dir(args)
     script = get_script(args, cwd)
     _, mode = find_bob()
-    argv = ["eval", "--json", "--render", prepare_out(out, cwd, mode, (".png", ".gif", ".y4m"))]
+    path, preview = get_str(args, "path"), args.get("preview")
+    argv = ["eval", "--full" if path and preview else "--json", "--render", prepare_out(out, cwd, mode, (".png", ".gif", ".y4m"))]
+    models = file_list(args, "models")
+    for m in models:
+        argv += ["--out", prepare_out(m, cwd, mode, MESH_EXTS)]
+    if args.get("scene"):
+        argv.append("--scene")
     size = get_str(args, "size")
     if size is not None:
         if not re.match(r"^\d{1,5}x\d{1,5}$", size.strip()):
@@ -992,7 +1004,7 @@ def tool_render(args, job):
     frames = get_int(args, "frames", 1, 10000)
     if frames:
         argv += ["--frames", str(frames)]
-    if args.get("preview"):
+    if preview:
         argv.append("--preview")
     if args.get("fast"):
         argv.append("--fast")
@@ -1002,17 +1014,21 @@ def tool_render(args, job):
     code, stdout, err = run_bob(argv, cwd, script.encode("utf-8"), timeout_for(900), job)
     try:
         rep = json.loads(stdout)
-        lines = told(rep, leaks=True)
+        if path and preview:
+            lines = told_changes(rep, os.path.realpath(script_path(path, cwd)), args.get("edits") and args.get("script") is None)
+        else:
+            lines = told(rep, leaks=not preview)
     except ValueError:
         rep, lines = {}, [stdout.strip()]
     failed = code != 0 or rep.get("ok") is False
     msg = "\n".join([l for l in [err.strip()] + lines if l])
     content = []
     if not failed:
-        written = rep.get("written") or []
+        written = (rep.get("written") or [])[len(models):]
         host = render_paths(cwd, out, written)
         shown = len(host) if len(host) <= 4 else 2
         names = host[:shown] + (["... (%d files)" % len(host), host[-1]] if shown < len(host) else [])
+        names += [os.path.normpath(os.path.join(cwd, os.path.expanduser(m))) for m in models]
         msg = "wrote: " + ", ".join(names) + ("\n" + msg if msg else "")
         first = host[0]
         if show and first.lower().endswith(".png") and os.path.isfile(first):

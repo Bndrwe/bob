@@ -10,6 +10,9 @@ wrote. No AI is asked: the scripts, mistakes and changes are fixed. What differs
   together save tries. How many mistakes an agent really makes was not measured: this is an assumption.
 - Where a version has a word that the other lacks (cloth, soft, morph, tree, sculpt), the older script does what it can without.
   Its result is then not as good; the count says nothing of that.
+- sent: with every call an agent sends its whole conversation again, and that is what it pays for (less where the provider keeps
+  the text). So this counts everything once more for each later call. The skill of 1.4 has a call for each step, and its agent does
+  that here; the one of now puts together what goes together.
 - An agent reads one name of the spec for each word that it needs and that the core only names, a topic where the skill sends it to one.
 """
 import argparse
@@ -192,14 +195,22 @@ class Session:
         skill = side.text("skills/bob/SKILL.md")
         self.scenes = self.scenes and "Trees, characters" in skill
         self.many = "bob spec gear thread" in skill
+        # And whether it puts into one call what goes together.
+        self.once = "sends the whole conversation" in skill
         self.text = b if side.present and b else a
         self.side, self.d, self.c, self.calls, self.runs = side, d, T.Count(side.count), 0, 0
         self.film = "frames=" in self.text
+        self.sent = 0
         self.slips = []
         for right, wrong in slips:
             assert self.text.count(right) == 1, (self.name, right)
             self.text = self.text.replace(right, wrong)
             self.slips.append((wrong, right))
+
+    def turn(self):
+        """A call: with it goes all that was said before."""
+        self.calls += 1
+        self.sent += self.c.read + self.c.back + self.c.wrote
 
     def named(self, out):
         """The mistakes whose lines are named in what came back, and out of the script."""
@@ -219,12 +230,14 @@ def shell(side, job, d):
     s = Session(side, job, d)
     c = s.c
 
-    def run(command, more=(), reading=False, also=0):
-        s.calls += 1
+    def run(command, more=(), reading=False, same=False):
+        """same: in the command before, so no call of its own"""
+        if not same:
+            s.turn()
         c.wrote += c.count(command)
         argv = [side.bob] + command.split()[1:] + list(more)
         r = subprocess.run(argv, cwd=d, capture_output=True, text=True, timeout=600)
-        if "s.png" in argv:
+        if "s.png" in argv and r.returncode == 0:
             c.picture(open(os.path.join(d, "s.png"), "rb").read(24))
         n = c.count(r.stderr + r.stdout)
         if reading:
@@ -240,7 +253,7 @@ def shell(side, job, d):
 
     def edit(pairs):
         for old, new in pairs:
-            s.calls += 1
+            s.turn()
             c.wrote += c.count("s.pipe") + c.count(old) + c.count(new)
         save()
 
@@ -249,8 +262,10 @@ def shell(side, job, d):
         c.read += c.count(side.text("skills/bob/scenes.md"))
     run("bob spec", reading=True)
     for w in [" ".join(s.words)] if s.many and s.words else s.words:
-        run("bob spec " + w, reading=True)
-    s.calls += 1
+        run("bob spec " + w, reading=True, same=s.once)
+    if s.once:
+        return shell_once(s, run)
+    s.turn()
     c.wrote += c.count("s.pipe") + c.count(s.text)
     save()
     while True:
@@ -272,12 +287,41 @@ def shell(side, job, d):
     return s
 
 
+def shell_once(s, run):
+    """As the skill says it now: the script, its check and the picture in one command, the changes and the next run too."""
+    def write(said):
+        s.c.wrote += sum(map(s.c.count, said))
+        with open(os.path.join(s.d, "s.pipe"), "w") as f:
+            f.write(s.text)
+
+    frames = "--frames 1 " if s.film else ""
+    look = "bob eval --preview %s--render s.png s.pipe" % frames
+    s.turn()
+    write(["s.pipe", s.text])
+    while True:
+        s.runs += 1
+        r = run(look, CHEAP, same=True)
+        if not s.slips:
+            break
+        now = s.named(r.stderr + r.stdout)
+        s.turn()
+        write([x for p in now for x in ("s.pipe", *p)])
+    assert r.returncode == 0, (s.name, r.stderr)
+    s.text = s.text.replace(*s.change)
+    s.turn()
+    write(["s.pipe", *s.change])
+    assert run(look, CHEAP, same=True).returncode == 0
+    r = run("bob eval -q --render %s --out s.glb s.pipe" % ("s.y4m" if s.film else "f.png"), CHEAP + (["--frames", "1"] if s.film else []) + ["--size", "64x64"])
+    assert r.returncode == 0, (s.name, r.stderr)
+    return s
+
+
 def mcp(side, job, d):
     s = Session(side, job, d)
     c, server, tmp = s.c, T.Server(side, d), os.path.dirname(d)
 
     def call(tool, args, more=None, reading=False):
-        s.calls += 1
+        s.turn()
         c.wrote += c.count(tool) + sum(c.count(k) + c.count(v if isinstance(v, str) else json.dumps(v, separators=(",", ":"))) for k, v in args.items())
         r = server.ask("tools/call", {"name": tool, "arguments": dict(args, **(more or {}))})
         out = ""
@@ -296,24 +340,36 @@ def mcp(side, job, d):
     c.read += c.count(server.ask("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}})["instructions"])
     for t in server.ask("tools/list", {})["tools"]:
         c.read += c.count(json.dumps({k: t[k] for k in ("name", "description", "inputSchema")}, separators=(",", ":")))
-    call("spec", {}, reading=True)
-    if s.words:
+    call("spec", {"topic": " ".join(["core"] + s.words)} if s.once and s.words else {}, reading=True)
+    if s.words and not s.once:
         call("spec", {"topic": " ".join(s.words)}, reading=True)
     sent = {"path": "s.pipe", "script": s.text}
+    if s.once:
+        look, tool, cheap = {"out": "s.png", "preview": True, **({"frames": 1} if s.film else {})}, "render", {"spp": 1}
+    else:
+        look, tool, cheap = {}, "eval", None
     while True:
         s.runs += 1
-        r, out = call("eval", sent)
+        r, out = call(tool, dict(sent, **look), cheap)
         if not s.slips:
             break
         sent = {"path": "s.pipe", "edits": [list(x) for x in s.named(out)]}
     assert not r["isError"], (s.name, out)
+    last = ({"path": "s.pipe", "out": "s.y4m" if s.film else "f.png"}, {"spp": 1, "size": "64x64", **({"frames": 1} if s.film else {})})
+    if s.once:
+        s.text = s.text.replace(*s.change)
+        assert not call("render", {"path": "s.pipe", "edits": [list(s.change)], **look}, cheap)[0]["isError"]
+        r, out = call("render", dict(last[0], models=["s.glb"]), last[1])
+        assert not r["isError"], (s.name, out)
+        server.close()
+        return s
     look = {"path": "s.pipe", "out": "s.png", "preview": True, **({"frames": 1} if s.film else {})}
     assert not call("render", look, {"spp": 1})[0]["isError"]
     s.text = s.text.replace(*s.change)
     call("eval", {"path": "s.pipe", "edits": [list(s.change)]})
     assert not call("render", look, {"spp": 1})[0]["isError"]
     call("eval", {"path": "s.pipe", "out": ["s.glb"]})
-    r, out = call("render", {"path": "s.pipe", "out": "s.y4m" if s.film else "f.png"}, {"spp": 1, "size": "64x64", **({"frames": 1} if s.film else {})})
+    r, out = call("render", *last)
     assert not r["isError"], (s.name, out)
     server.close()
     return s
@@ -335,7 +391,7 @@ def main():
         if os.environ.get("OLD_BOB"):
             sides.insert(0, ("old", T.Side(os.environ["OLD_BOB"], T.texts_of(a.old_rev, os.path.join(tmp, "old")), False, count)))
         for way in a.way.split():
-            print("\n%-22s %s" % (way, "  ".join("%-38s" % (k + ": read+back+wrote=all, tries, calls") for k, _ in sides)))
+            print("\n%-22s %s" % (way, "  ".join("%-38s" % (k + ": read+back+wrote=all, tries, calls, sent") for k, _ in sides)))
             total = {}
             for job in JOBS:
                 if a.only and a.only not in job[0]:
@@ -345,8 +401,8 @@ def main():
                     d = os.path.join(tmp, "work%d" % len(os.listdir(tmp)))
                     os.mkdir(d)
                     s = {"shell": shell, "mcp": mcp}[way](side, job, d)
-                    row[key] = [s.c.read, s.c.back, s.c.wrote, s.runs, s.calls]
-                    total[key] = [x + y for x, y in zip(total.get(key, [0] * 5), row[key])]
+                    row[key] = [s.c.read, s.c.back, s.c.wrote, s.runs, s.calls, s.sent + s.c.read + s.c.back + s.c.wrote]
+                    total[key] = [x + y for x, y in zip(total.get(key, [0] * 6), row[key])]
                 result.append(row)
                 show(row, sides)
             show(dict(total, job="all"), sides)
@@ -358,7 +414,7 @@ def main():
 
 def show(row, sides):
     vs = [row[k] for k, _ in sides]
-    line = "%-22s %s" % (row["job"], "  ".join("%-38s" % ("%d+%d+%d=%d, %d, %d" % (*v[:3], sum(v[:3]), *v[3:])) for v in vs))
+    line = "%-22s %s" % (row["job"], "  ".join("%-38s" % ("%d+%d+%d=%d, %d, %d, %d" % (*v[:3], sum(v[:3]), *v[3:])) for v in vs))
     print(line + ("  %s fewer" % T.less(sum(vs[0][:3]), sum(vs[1][:3])) if len(vs) > 1 else ""), flush=True)
 
 
