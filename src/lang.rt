@@ -1373,7 +1373,7 @@ pub struct Interp {
     /// numbers it knows.
     /// With the angle that smooth() gave each, 0 if it did not.
     kept: Vec<(String, Value, Real)>,
-    kept_at: Vec<u64>,
+    kept_at: Vec<(u64, usize)>,
     /// What `unread` said of the call at a place.
     free: Vec<(u64, bool)>,
     kept_tex: Vec<Vec<String>>,
@@ -2634,12 +2634,12 @@ impl Interp {
         let mut size = 0usize;
         for i in 0..n {
             calm();
-            if *self.kept_at.at(i) == at {
+            if self.kept_at.at(i).0 == at {
                 // The numbers of its pictures have to be what they were.
                 let tex = self.kept_tex.at(i);
                 if !tex.iter().zip(&self.scene.tex).all(|(a, b)| is(a, b)) {
                     // It gives its place to a new one.
-                    *self.kept_at.at_mut(i) = 0;
+                    *self.kept_at.at_mut(i) = (0, 0);
                     replace_by(&mut self.kept.at_mut(i).1, Value::None);
                     continue;
                 }
@@ -2661,7 +2661,7 @@ impl Interp {
                 free!(read);
                 return Ok(v);
             }
-            size = size.plus(heft(&self.kept.at(i).1));
+            size = size.plus(self.kept_at.at(i).1);
         }
         let timed = std::mem::replace(&mut self.timed, false);
         let mut read = std::mem::take(&mut self.read);
@@ -2678,7 +2678,7 @@ impl Interp {
                     discard(self.kept_tex.pop());
                 }
                 self.kept.put((st(&self.read), v.clone(), rl(0.0)));
-                self.kept_at.put(at);
+                self.kept_at.put((at, much));
                 let mut tex = Vec::new();
                 if self.scene.tex.len() > had || matches!(v, Value::Mesh(m) if Interp::painted(m)) {
                     for f in &self.scene.tex { tex.put(st(f)); }
