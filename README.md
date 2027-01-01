@@ -17,8 +17,8 @@ line](#how-to-use-it). If you want to support future work on Bob,
 A short [tutorial and prompting guide](docs/tutorial.md) is there too.
 
 - **Small:** one static binary of 1,311,298 bytes, no dependencies.
-- **Fast:** on Bob's 31-part benchmark set, up to 629x faster than Blender (252x on average) and
-  up to 2.8x faster than Sculta 0.6.0 (1.9x on average) ([numbers and limits](#benchmarks)). Long scripts
+- **Fast:** on Bob's 31-part benchmark set, up to 604x faster than Blender (250x on average) and
+  up to 3.3x faster than Sculta 0.6.0 (2.1x on average) ([numbers and limits](#benchmarks)). Long scripts
   stay fast: a plate with 160 cuts, one after another, builds in about 0.05 s.
 - **Photoreal:** a CPU path tracer with HDRI and physical skies, real metals, glass, subsurface
   scattering, photo textures, depth of field and lens effects. One line, `photo()`, puts the subject
@@ -371,16 +371,16 @@ it is not the same job. Every engine starts, builds the part and saves a GLB.
 
 | | Bob | Sculta 0.6.0 | Blender 4.0.2 |
 |---|---|---|---|
-| Whole run (start, build, save GLB) | 2.08 ms | 4.01 ms (1.9x slower) | 523 ms (252x slower) |
-| Modeling step only | 0.81 ms | 1.42 ms (1.7x slower) | 24.4 ms (30x slower) |
-| Peak memory | 1.21 MB | 8.12 MB (6.7x more) | 224 MB (186x more) |
-| Cold start | 0.76 ms | 1.90 ms | 332 ms |
+| Whole run (start, build, save GLB) | 1.96 ms | 4.04 ms (2.1x slower) | 490 ms (250x slower) |
+| Modeling step only | 0.64 ms | 1.38 ms (2.1x slower) | 22.8 ms (35x slower) |
+| Peak memory | 1.93 MB | 8.06 MB (4.2x more) | 223 MB (116x more) |
+| Cold start | 0.75 ms | 1.39 ms | 323 ms |
 | Program size | 1.31 MB | 7.57 MB | 149 MB, plus 466 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 
-Bob is faster than Sculta on all 31 parts (1.3x to 2.8x) and faster than Blender on every part's
-whole run (74x to 629x). The machine is shared, so single-part ratios carry some noise. These are
+Bob is faster than Sculta on all 31 parts (1.6x to 3.3x) and faster than Blender on every part's
+whole run (84x to 604x). The machine is shared, so single-part ratios carry some noise. These are
 Bob's own test parts, small and quick to build, so Blender's startup time dominates its numbers.
 
 The same scripts, unchanged, on Bob and on Sculta 0.6.0, from start to saved GLB (geometric mean):
