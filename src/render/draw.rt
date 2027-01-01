@@ -1103,9 +1103,14 @@ impl<'a> Stage<'a> {
             let hid = if round { rl(1.0) } else { part((c + wrap) / (2.0 * wrap + 0.02)) };
             let c = if round { rl(1.0) } else if c < wrap { fmax(c + wrap, rl(0.0)) * (c + wrap) / (4.0 * wrap) } else { c };
             if much * color.max_comp() >= self.dim && c > rl(0.0) {
-                let f = mix(dull * all(c / PI), four(&eval_opaque(&side, &wi).0), if round { rl(1.0) } else if back { rl(0.0) } else { sharp });
                 let free = if back { self.free(k, &s.p, &s.ng.neg(), lt) } else { self.lamp(a, k, &s.p, &if round { wi } else { s.ng }, lt) };
-                l = l + f * four(&color) * all(much * (1.0 - (1.0 - free) * hid));
+                let much = much * (1.0 - (1.0 - free) * hid);
+                if much > rl(0.0) {
+                    let t = if round { rl(1.0) } else if back { rl(0.0) } else { sharp };
+                    let f = dull * all(c / PI);
+                    let f = if t > rl(0.0) { mix(f, four(&eval_opaque(&side, &wi).0), t) } else { f };
+                    l = l + f * four(&color) * all(much);
+                }
             }
         }
         l
