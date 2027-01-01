@@ -1072,7 +1072,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         let n_pos;
         let mut n_nrm;
         if opt_part {
-            let no_nrm: Vec<V3> = Vec::new();
+            let mut no_nrm: Vec<V3> = Vec::new();
             n_pos = data.points(&sh.pos, &no_nrm, pv);
             free!(no_nrm);
             let off_n = data.bin.len();
