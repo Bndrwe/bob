@@ -16,7 +16,7 @@ line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
 A short [tutorial and prompting guide](docs/tutorial.md) is there too.
 
-- **Small:** one static binary of 1,232,658 bytes, no dependencies.
+- **Small:** one static binary of 1,311,298 bytes, no dependencies.
 - **Fast:** on Bob's 31-part benchmark set, up to 629x faster than Blender (252x on average) and
   up to 2.8x faster than Sculta 0.6.0 (1.9x on average) ([numbers and limits](#benchmarks)). Long scripts
   stay fast: a plate with 160 cuts, one after another, builds in about 0.05 s.
@@ -133,7 +133,7 @@ and needs only the card's driver, or on Linux with an AMD card ROCm's HIP librar
 ([Windows](tools/gpu/README.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.4/bob-gpu-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v2.0/bob-gpu-linux-x86_64
 chmod +x ~/.local/bin/bob-gpu
 bob-gpu devices                             # the cards that it can use
 bob-gpu render --out house.png house.pipe
@@ -147,7 +147,7 @@ For FBX files with rigs, clips and blend shapes there is `bob-fbx`, a program of
 ([Windows and macOS](docs/FBX.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.4/bob-fbx-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v2.0/bob-fbx-linux-x86_64
 chmod +x ~/.local/bin/bob-fbx
 bob-fbx eval --scene --out scene.fbx scene.pipe
 ```
@@ -375,7 +375,7 @@ it is not the same job. Every engine starts, builds the part and saves a GLB.
 | Modeling step only | 0.81 ms | 1.42 ms (1.7x slower) | 24.4 ms (30x slower) |
 | Peak memory | 1.21 MB | 8.12 MB (6.7x more) | 224 MB (186x more) |
 | Cold start | 0.76 ms | 1.90 ms | 332 ms |
-| Program size | 1.23 MB | 7.57 MB | 149 MB, plus 466 MB of libraries |
+| Program size | 1.31 MB | 7.57 MB | 149 MB, plus 466 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 

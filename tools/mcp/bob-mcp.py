@@ -87,7 +87,7 @@ TOOLS = [
         "name": "render",
         "description": "Render script (or path, edits) to out (.png .gif .y4m) and show the PNG. preview: small, with eval's report. models: as eval's out, scene. "
         "fast: drawn, not ray traced, for a draft: tell the user. "
-        "size: WxH. show: width sent back (512; 0: none).",
+        "size: WxH. show: width you see (512; 0: none).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -109,7 +109,7 @@ TOOLS = [
     {
         "name": "live_preview",
         "description": "Link to a live view of path (.pipe), new on every save. "
-        "script: write it to path first. lan: also a phone link. fast: drawn.",
+        "script: put in path first. lan: also for phones. fast: drawn.",
         "inputSchema": {
             "type": "object",
             "properties": {"path": STRING, "script": STRING, "lan": BOOLEAN, "fast": BOOLEAN, "stop": BOOLEAN, "cwd": STRING},
@@ -118,7 +118,7 @@ TOOLS = [
     },
     {
         "name": "inspect",
-        "description": "Check an .stl or .obj mesh (watertight, genus, volume, bbox).",
+        "description": "Check an .stl or .obj (watertight, genus, volume, bbox).",
         "inputSchema": {"type": "object", "properties": {"path": STRING, "cwd": STRING}, "required": ["path"]},
         "annotations": {"readOnlyHint": True},
     },
