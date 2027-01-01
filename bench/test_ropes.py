@@ -10,6 +10,7 @@ import unittest
 import test_joints
 from test_joints import FILM, angles, at, crossings
 from test_physics import G, bob, film, glb, turned
+from test_rig import Glb
 
 
 def ropes(script):
@@ -108,6 +109,22 @@ class Springs(unittest.TestCase):
 
 
 class Ropes(unittest.TestCase):
+    def test_rope_skin_weights(self):
+        g = Glb("render(frames=3)\ncord = rope([(0,0,2),(0,0,1)], free=true)\n", "--scene")
+        node = g.node("cord")
+        attrs = g.doc["meshes"][node["mesh"]]["primitives"][0]["attributes"]
+        joints, weights = g.data(attrs["JOINTS_0"]), g.data(attrs["WEIGHTS_0"])
+        self.assertEqual(len(joints), len(weights))
+        blends = 0
+        for js, ws in zip(joints, weights):
+            self.assertAlmostEqual(sum(ws), 1.0, places=6)
+            self.assertTrue(all(w >= 0 for w in ws))
+            used = [j for j, w in zip(js, ws) if w > 0]
+            self.assertEqual(len(used), len(set(used)))
+            if len(used) > 1:
+                blends += 1
+        self.assertGreater(blends, 0)
+
     def test_a_rope_hangs_as_a_catenary(self):
         for length in (2.02, 2.6, 5):
             k, _ = ropes(FILM + f"c = rope([(-1,0,3),(1,0,3)], length={length})\nb = sphere(0.1,at=(0,3,1))\ndrop(b)\n")
