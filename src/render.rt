@@ -975,6 +975,18 @@ fn smooth_t(t: Real) -> Real {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// `mix` of each.
+#[inline(always)]
+fn mixes(mut h: u64x4) -> f64x4 {
+    let whole = |x: u64| u64x4::splat(x);
+    h ^= h >> whole(33);
+    h *= whole(0xff51afd7ed558ccd);
+    h ^= h >> whole(33);
+    h *= whole(0xc4ceb9fe1a85ec53);
+    h ^= h >> whole(33);
+    (unbits(h & whole(0xFFFFFF) | whole(0x4330_0000_0000_0000)) - f64x4::splat(4503599627370496.0)) * f64x4::splat(1.0 / 16777216.0)
+}
+
 /// Value noise at four points, `p` their x, y and z, and, with `slope`, its gradient.
 #[inline(never)]
 fn noises(p: &[f64x4; 3], slope: bool) -> [f64x4; 4] {
@@ -987,19 +999,9 @@ fn noises(p: &[f64x4; 3], slope: bool) -> [f64x4; 4] {
     let [fx, fy, fz] = t.map(|t| t * t * (all(3.0) - all(2.0) * t));
     let x1 = x + whole(SPREAD[0].cast_unsigned());
     let (y1, z1) = (y + whole(SPREAD[1].cast_unsigned()), z + whole(SPREAD[2].cast_unsigned()));
-    // `mix` of each.
-    let mix = |mut h: u64x4| {
-        h ^= h >> whole(33);
-        h *= whole(0xff51afd7ed558ccd);
-        h ^= h >> whole(33);
-        h *= whole(0xc4ceb9fe1a85ec53);
-        h ^= h >> whole(33);
-        let h = h & whole(0xFFFFFF) | whole(0x4330_0000_0000_0000);
-        (f64x4::from_array(h.to_array().map(f64::from_bits)) - all(4503599627370496.0)) * all(1.0 / 16777216.0)
-    };
     let mut at = [[all(0.0); 2]; 4];
     for (c, a) in at.iter_mut().zip([y ^ z, y1 ^ z, y ^ z1, y1 ^ z1]).take(crate::math::count(4)) {
-        *c = [mix(x ^ a), mix(x1 ^ a)];
+        *c = [mixes(x ^ a), mixes(x1 ^ a)];
     }
     let [[c000, c100], [c010, c110], [c001, c101], [c011, c111]] = at;
     let k1 = c100 - c000;
@@ -1025,8 +1027,27 @@ fn noises(p: &[f64x4; 3], slope: bool) -> [f64x4; 4] {
 /// Value noise and its gradient.
 #[inline(never)]
 pub fn value_noise(p: V3) -> (Real, V3) {
-    let [v, x, y, z] = noises(&[p.x, p.y, p.z].map(|x| f64x4::splat(x.get())), true).map(|v| rl(v.to_array()[0]));
-    (v, v3(x, y, z))
+    // As `noises`, but the lanes are the corners.
+    let all = |x: f64| f64x4::splat(x);
+    let p = wide(p);
+    let low = p.floor();
+    let by = u64x4::from_array([SPREAD[0].cast_unsigned(), SPREAD[1].cast_unsigned(), SPREAD[2].cast_unsigned(), 0]);
+    let at = (bits(low + all(6755399441055744.0)) - u64x4::splat(0x4338_0000_0000_0000)) * by;
+    let ([x, y, z, _], [x1, y1, z1, _]) = (at.to_array(), (at + by).to_array());
+    let of = |z: u64| mixes(u64x4::from_array([x, x1, x, x1]) ^ u64x4::from_array([y, y, y1, y1]) ^ u64x4::splat(z)).to_array().map(rl);
+    let ([c000, c100, c010, c110], [c001, c101, c011, c111]) = (of(z), of(z1));
+    let t = p - low;
+    let V3 { x: fx, y: fy, z: fz } = thin(t * t * (all(3.0) - all(2.0) * t));
+    let k1 = c100 - c000;
+    let k2 = c010 - c000;
+    let k3 = c001 - c000;
+    let k4 = c110 - c010 - k1;
+    let k5 = c011 - c001 - k2;
+    let k6 = c101 - c001 - k1;
+    let k7 = c111 - c011 - c101 + c001 - k4;
+    let v = c000 + k1 * fx + k2 * fy + k3 * fz + k4 * fx * fy + k5 * fy * fz + k6 * fz * fx + k7 * fx * fy * fz;
+    let n = v3(k1 + k4 * fy + k6 * fz + k7 * fy * fz, k2 + k4 * fx + k5 * fz + k7 * fx * fz, k3 + k5 * fy + k6 * fx + k7 * fx * fy);
+    (v, thin(all(6.0) * t * (all(1.0) - t) * wide(n)))
 }
 
 /// Scalar value noise in [0, 1], without the gradient.
