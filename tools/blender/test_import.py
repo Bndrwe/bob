@@ -209,6 +209,15 @@ light("point", radius=0.3); render(ground=false)
         self.assertEqual(hints["lights"][1]["radius"], 0.3)
         self.assertFalse(hints["render"]["ground"])
 
+    def test_sums_without_end_are_skipped(self):
+        """Issue 354: Bob's numbers are floats, so these overflow or mean nothing."""
+        doubled = "\n".join(["s = \"ab\"", *["s = s + s"] * 60, "n = 9", *["n = n * n"] * 60])
+        for line in ("x = 9**9**9", "x = \"x\" * 1000000000", "x = (1, 2) * 1000000000",
+                     "x = \"%1000000000d\" % 1", doubled):
+            with self.subTest(line=line[:30]):
+                hints = self.read(line + "\nk = 2**3 * 0.05\npanel = box(1, 1, 1) | mat(\"wood\", bump=k)\n")
+                self.assertAlmostEqual(hints["mats"]["panel"]["bump"], 0.4)
+
 
 class BlenderExport(unittest.TestCase):
     def setUp(self):

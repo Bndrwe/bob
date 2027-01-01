@@ -91,6 +91,12 @@ def _ev(node, env):
         return -v if isinstance(node.op, ast.USub) else v
     if isinstance(node, ast.BinOp):
         a, b = _ev(node.left, env), _ev(node.right, env)
+        # Bob's numbers are floats: 9**9**9 overflows at once, where whole numbers would grow
+        # without end. Text and lists only add up, and not to more than a hint can need.
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            a, b = float(a), float(b)
+        elif not isinstance(node.op, ast.Add) or len(a) + len(b) > 100000:
+            raise ValueError("unsupported")
         ops = {ast.Add: lambda: a + b, ast.Sub: lambda: a - b, ast.Mult: lambda: a * b,
                ast.Div: lambda: a / b, ast.FloorDiv: lambda: a // b, ast.Mod: lambda: a % b,
                ast.Pow: lambda: a ** b}
