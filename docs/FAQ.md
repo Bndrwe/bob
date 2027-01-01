@@ -311,7 +311,7 @@ models as the Linux program, byte for byte, and passes the other tests. A separa
 
 ## What are the system requirements?
 
-- One program of about 1.31 MB (1,311,298 bytes on Linux), no libraries to install and no extra data files.
+- One program of about 1.30 MB (1,299,010 bytes on Linux), no libraries to install and no extra data files.
 - Any 64-bit processor from Intel or AMD, or Apple Silicon. The usual programs need AVX2, which most processors
   since 2013 have, but not every Pentium, Celeron and Atom. For the others there are programs that end in `-noavx`:
   the same models and pictures, but pictures take about twice as long as on the same machine with AVX2.
