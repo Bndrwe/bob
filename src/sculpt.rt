@@ -14,6 +14,9 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::real::{rl, Real};
 use crate::uv::{three, three_more, Near};
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::num::SimdFloat;
+use std::simd::{f64x4, StdFloat};
 
 /// No more triangles than this are made.
 pub const MOST: usize = 600_000;
@@ -55,8 +58,12 @@ pub struct Clay {
     sum: Vec<Real>,
     /// Where the corners were when `crossed` looked.
     old: Vec<V3>,
-    /// The boxes around each eight parts of the path, and the largest radius there.
-    rims: Vec<(V3, V3, Real)>,
+    /// Of each eight parts of the path, four such in the lanes of one: the box around them, the first point and its radius, and
+    /// the largest radius.
+    rims: Vec<[[f64; 4]; 11]>,
+    /// Of each part, four in one: its start and its end, the square of how long it is, the radius at the start, how much larger it
+    /// is at the end, and 1 if nothing is between the two.
+    bits: Vec<[[f64; 4]; 10]>,
     /// For each corner that is in the middle of an edge the end with the larger number and the next in the middle of one
     /// from the other end; and for each the first such from it.
     mids: Vec<[u32; 3]>,
@@ -141,9 +148,22 @@ pub fn told(brush: usize, p: &Vec<V3>, r: &Vec<Real>, by: &V3, [high, hard]: [Re
     Some(out)
 }
 
+#[inline(always)]
+fn four(x: &[f64; 4]) -> f64x4 {
+    f64x4::from_array(*x)
+}
+
+/// Puts `xs` in lane `i` of all of `to`.
+#[inline(always)]
+fn lanes<const N: usize>(to: &mut [[f64; 4]; N], i: usize, xs: [Real; N]) {
+    for (o, x) in to.iter_mut().zip(xs) {
+        o[i % 4] = x.0;
+    }
+}
+
 impl Clay {
     pub fn new(m: (Vec<V3>, Vec<[u32; 3]>)) -> Clay {
-        Clay { m, s: Vec::new(), n: 0, lo: V3::zero(), hi: V3::zero(), some: Vec::new(), ns: Vec::new(), ms: Vec::new(), sum: Vec::new(), old: Vec::new(), rims: Vec::new(), mids: Vec::new(), short: Vec::new() }
+        Clay { m, s: Vec::new(), n: 0, lo: V3::zero(), hi: V3::zero(), some: Vec::new(), ns: Vec::new(), ms: Vec::new(), sum: Vec::new(), old: Vec::new(), rims: Vec::new(), bits: Vec::new(), mids: Vec::new(), short: Vec::new() }
     }
 
     /// Drops it, in less code than `let_go`.
@@ -153,6 +173,7 @@ impl Clay {
         empty(&mut self.sum);
         empty(&mut self.old);
         empty(&mut self.rims);
+        empty(&mut self.bits);
         empty(&mut self.short);
         std::mem::forget(self);
     }
@@ -179,35 +200,42 @@ impl Clay {
     #[inline(never)]
     fn reach(&self, p: V3) -> V3 {
         let mut out = v3(rl(1e300), rl(0.0), rl(0.0));
-        let (mut a, mut r) = (V3::splat(rl(1e100)), rl(1.0));
+        let [px, py, pz] = [p.x, p.y, p.z].map(|x| f64x4::splat(x.0));
         // It is not farther than any of its points.
-        let mut most = rl(1e300);
-        for i in 0..self.rims.len() {
-            calm();
-            let (b, r) = self.spot(i.times(PART));
-            most = fmin(most, p.to(b) / r);
+        let mut most = f64x4::splat(1e300);
+        for o in &self.rims {
+            let (x, y, z) = (px - four(&o[6]), py - four(&o[7]), pz - four(&o[8]));
+            most = ((x * x + y * y + z * z).sqrt() / four(&o[9])).simd_min(most);
         }
-        let mut k = 0;
-        while k < self.n {
-            if k % PART == 0 {
-                let (lo, hi, r1) = *at::At::at(&self.rims, k / PART);
+        let most = most.to_array().iter().fold(rl(1e300), |a, x| fmin(a, rl(*x)));
+        for (i, o) in self.rims.iter().enumerate() {
+            let (x, y, z) = (px - px.simd_max(four(&o[0])).simd_min(four(&o[3])), py - py.simd_max(four(&o[1])).simd_min(four(&o[4])), pz - pz.simd_max(four(&o[2])).simd_min(four(&o[5])));
+            let d = (x * x + y * y + z * z).to_array();
+            for j in 0..count(8) {
                 // Nothing there is nearer than what it has, but for the rounding.
-                if p.to(p.max(lo).min(hi)) > fmin(out.x, most) * r1 * 1.000001 {
-                    k = k.plus(PART);
-                    if k < self.n { (a, r) = self.spot(k.minus(1)); }
+                let reach = fmin(out.x, most) * o[10][j / 2 % 4] * 1.000001;
+                if rl(d[j / 2 % 4]) > reach * reach {
                     continue;
                 }
+                let i = i.wrapping_mul(8).wrapping_add(j);
+                let Some(o) = self.bits.get(i) else { break };
+                let (ax, ay, az, bx, by, bz) = (four(&o[0]), four(&o[1]), four(&o[2]), four(&o[3]), four(&o[4]), four(&o[5]));
+                let (dx, dy, dz) = (bx - ax, by - ay, bz - az);
+                let t = (((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / four(&o[6]) + four(&o[9])).simd_max(f64x4::splat(0.0)).simd_min(f64x4::splat(1.0));
+                let q = four(&o[7]) + four(&o[8]) * t;
+                let back = f64x4::splat(1.0) - t;
+                let (x, y, z) = (px - (bx - dx * back), py - (by - dy * back), pz - (bz - dz * back));
+                let x = (x * x + y * y + z * z).sqrt() / q;
+                if !x.simd_lt(f64x4::splat(out.x.0)).any() {
+                    continue;
+                }
+                let (x, t, q) = (x.to_array(), t.to_array(), q.to_array());
+                for k in 0..count(4) {
+                    if rl(x[k % 4]) < out.x {
+                        out = v3(rl(x[k % 4]), rl(t[k % 4]) + i.wrapping_mul(4).wrapping_add(k).f64(), rl(q[k % 4]));
+                    }
+                }
             }
-            let (b, s) = (*at::At::at(&self.s, k.plus(3)), at::At::at(&self.s, k.plus(self.n).plus(3)).x);
-            let d = b.sub(a);
-            // Where it starts anew, as at the other eye, nothing is between.
-            let l = d.len2();
-            let t = if k == 0 || at::At::at(&self.s, k.plus(self.n).plus(3)).y == rl(0.0) { rl(1.0) } else { clamp(p.sub(a).dot(d) / fmax(l, rl(1e-300)), rl(0.0), rl(1.0)) };
-            let q = r + (s - r) * t;
-            let x = p.sub(b.sub(d.mul(1.0 - t))).len() / q;
-            if x < out.x { out = v3(x, t + k.f64(), q); }
-            (a, r) = (b, s);
-            k = k.plus(1);
         }
         out
     }
@@ -245,7 +273,20 @@ impl Clay {
     fn frame(&mut self) {
         (self.lo, self.hi) = self.around(0, self.n);
         self.rims.clear();
+        self.bits.clear();
+        let (mut a, mut r) = (V3::zero(), rl(1.0));
+        for k in 0..self.n {
+            calm();
+            let (b, s) = self.spot(k);
+            // Where it starts anew, as at the other eye, nothing is between.
+            let new = k == 0 || at::At::at(&self.s, k.plus(self.n).plus(3)).y == rl(0.0);
+            if new { a = b; }
+            if k % 4 == 0 { self.bits.put([[1e160; 4], [1e160; 4], [1e160; 4], [1e160; 4], [1e160; 4], [1e160; 4], [1.0; 4], [1.0; 4], [0.0; 4], [0.0; 4]]); }
+            lanes(self.bits.at_mut(k / 4), k, [a.x, a.y, a.z, b.x, b.y, b.z, fmax_far(b.sub(a).len2(), rl(1e-300)), r, s - r, rl(f64::from(new))]);
+            (a, r) = (b, s);
+        }
         for i in 0..self.n.plus(PART - 1) / PART {
+            let j = i;
             let i = i.times(PART);
             let (from, to) = (i.minus((i > 0) as usize), i.plus(PART).min(self.n));
             let (lo, hi) = self.around(from, to);
@@ -254,7 +295,9 @@ impl Clay {
                 calm();
                 r = fmax_far(r, self.spot(k).1);
             }
-            self.rims.put((lo, hi, r));
+            if j % 4 == 0 { self.rims.put([[1e100; 4], [1e100; 4], [1e100; 4], [1e100; 4], [1e100; 4], [1e100; 4], [1e100; 4], [1e100; 4], [1e100; 4], [1.0; 4], [0.0; 4]]); }
+            let (b, s) = self.spot(i);
+            lanes(self.rims.at_mut(j / 4), j, [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, b.x, b.y, b.z, s, r]);
         }
     }
 
