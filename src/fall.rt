@@ -24,7 +24,8 @@ pub use crate::render::Lane;
 use crate::text::{is, st};
 use std::num::MaybeNan;
 use std::simd::cmp::{SimdPartialEq, SimdPartialOrd};
-use std::simd::{f32x8, simd_swizzle, Select};
+use std::simd::num::SimdUint;
+use std::simd::{f32x8, simd_swizzle, u32x8, Select};
 
 /// A number that may be none: what is computed with it leaves nothing to prove.
 pub type Small = MaybeNan<f32>;
@@ -481,30 +482,23 @@ pub fn rows(m: &mut [Lane]) -> &mut [Lane] {
 fn top(ps: &[Eight], n: usize, d: &mut Lane) {
     let [a, b, c, _] = d.to_array().map(|x| f32x8::splat(x));
     // The farthest in each lane, and the eight that it is of.
-    let (mut far, mut of) = (f32x8::splat(-1e30), f32x8::splat(-1.0));
-    let (mut at, one, step) = (f32x8::splat(0.0), f32x8::splat(1.0), count(1));
-    let mut i = 0;
-    while let Some([x, y, z]) = ps.get(i) {
-        if i.wrapping_mul(8) >= n {
-            break;
-        }
+    let (mut far, mut of) = (f32x8::splat(-1e30), u32x8::splat(u32::MAX));
+    let (mut at, one) = (u32x8::splat(0), u32x8::splat(1));
+    for [x, y, z] in ps.iter().take(n.div_ceil(8)) {
         let w = a * f32x8::from_array(*x) + b * f32x8::from_array(*y) + c * f32x8::from_array(*z);
         let more = w.simd_gt(far);
         (far, of) = (more.select(w, far), more.select(at, of));
         at += one;
-        // A step that the compiler does not know: this goes often, but is not written out.
-        i = i.wrapping_add(step);
     }
-    let (far, of) = (far.to_array(), of.to_array());
-    let mut j = 0;
-    for k in 1..8 {
-        calm();
-        if far[k] > far[j] || far[k] == far[j] && of[k] < of[j] {
-            j = k;
-        }
-    }
-    let best = ps.get(rl(f64::from(of[j])).to_usize()).filter(|_| of[j] >= 0.0).map_or(all(O), |p| Lane::from_array([p[0][j], p[1][j], p[2][j], 1.0]));
-    *d = best;
+    // The first of the farthest.
+    let more = |a: f32x8, b: f32x8| a.simd_gt(b).select(a, b);
+    let most = more(far, simd_swizzle!(far, [4, 5, 6, 7, 0, 1, 2, 3]));
+    let most = more(most, simd_swizzle!(most, [2, 3, 0, 1, 6, 7, 4, 5]));
+    let most = far.simd_eq(more(most, simd_swizzle!(most, [1, 0, 3, 2, 5, 4, 7, 6])));
+    let of = most.select(of, u32x8::splat(u32::MAX));
+    let first = of.reduce_min();
+    let j = of.simd_eq(u32x8::splat(first)).to_bitmask().trailing_zeros() as usize % 8;
+    *d = ps.get(first as usize).map_or(all(O), |p| Lane::from_array([p[0][j], p[1][j], p[2][j], 1.0]));
 }
 
 /// Puts `p` after the `n` points of `ps`.
@@ -636,8 +630,15 @@ impl Body {
     /// How far it is from `b` along `n`, which points from there to here, but for the skins, and the way between the points that say so.
     #[inline(never)]
     fn apart(&self, b: &Body, n: &Lane, way: &mut Lane) -> Small {
-        let mut p = *n;
-        b.far(&mut p);
+        *way = *n;
+        b.far(way);
+        self.past(n, way)
+    }
+
+    /// The same from the point `way`, the farthest of the other along `n`.
+    #[inline(never)]
+    fn past(&self, n: &Lane, way: &mut Lane) -> Small {
+        let p = *way;
         *way = all(O) - *n;
         self.far(way);
         *way -= p;
@@ -1307,7 +1308,13 @@ impl Tumble {
         // A door is wide and thin: that takes longer. What only falls is left as it always was.
         for _ in 0..if self.drives { 24 } else { 8 } {
             calm();
-            let gap = x.apart(y, &n, &mut e);
+            e = n;
+            y.far(&mut e);
+            // Often the ball around the first says it already.
+            if dot(x.out[3] - e, n) - x.size * 1.01 - skin > reach {
+                return;
+            }
+            let gap = x.past(&n, &mut e);
             if gap - skin > reach {
                 return;
             }
