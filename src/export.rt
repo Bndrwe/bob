@@ -226,8 +226,8 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
         let (across, along) = wedges(p, q, s);
         for (i, r) in [x, y, z].iter().enumerate() {
             calm();
-            if marked[i] {
-                let w = area * rl(across[i]).atan2(rl(along[i]));
+            if marked[i % 3] {
+                let w = area * rl(across[i % 4]).atan2(rl(along[i % 4]));
                 let sum = out.nrm.at_mut(*r);
                 *sum = sum.add(n.mul(w));
             }
@@ -372,7 +372,7 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
 fn stream<const W: usize>(b: &mut Vec<u8>, xs: impl Iterator<Item = [u8; W]> + Drop) {
     let (mut some, mut k) = ([0u8; 192], 0usize);
     for x in xs {
-        if k > 192 - W {
+        if k > 192usize.saturating_sub(W) {
             add(b, some.get(..k).unwrap_or(&[]));
             k = 0;
         }

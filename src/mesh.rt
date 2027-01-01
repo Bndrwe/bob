@@ -955,7 +955,7 @@ fn close_split(p: &[V3; 4], n: V3, off: Real) -> usize {
     let n = n.norm();
     for i in 0..count(4) {
         calm();
-        let (a, b) = (p[(i + 1) % 4].sub(p[i % 4]), p[(i + 2) % 4].sub(p[(i + 1) % 4]));
+        let (a, b) = (p[(i + 1) % 4].sub(p[i % 4]), p[i.plus(2) % 4].sub(p[(i + 1) % 4]));
         if bends(a, b, n, a.to(V3::zero()) * b.to(V3::zero())) {
             return 0;
         }

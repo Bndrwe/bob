@@ -502,7 +502,7 @@ fn split(boxes: &mut [Bin], from: usize, deep: usize, at: (Bin, Bin), most: usiz
             let at = (place(bx) + from_bin).to_array();
             (i, seen) = (i.plus(step), seen.plus(1));
             for axis in [0, 1, 2] {
-                let b = bins.at_mut(at[axis] as usize);
+                let b = bins.at_mut(at[axis % 8] as usize);
                 (b.0, b.1) = (both(b.0, bx), b.1.wrapping_add(1));
             }
         }

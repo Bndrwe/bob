@@ -688,7 +688,7 @@ impl<'a> Stage<'a> {
     /// That of all points of row y.
     #[inline(never)]
     fn line<'b>(&self, of: &'b Rows, part: usize, y: usize) -> &'b [f32] {
-        let n = self.v.w.wrapping_add(7) / 8 * 8 * PER;
+        let n = (self.v.w.wrapping_add(7) / 8).wrapping_mul(8 * PER);
         let from = (y % BAND).wrapping_mul(n);
         of.at((y / BAND).wrapping_mul(2).wrapping_add(part)).get(from..from.wrapping_add(n)).unwrap_or(&[])
     }
@@ -1404,7 +1404,7 @@ impl<'a> Stage<'a> {
             let (mut sum, mut much) = ([zero; 3], f32x4::splat(1e-9));
             for (q, b) in self.dirs.iter().skip(3 * WAYS).zip(self.table.iter().take(TABLE)) {
                 let [x, y, z, _] = (w * *q).to_array();
-                let h = f32x4::splat(1.0 + x + y + z) * k + one;
+                let h = (one + f32x4::splat(x) + f32x4::splat(y) + f32x4::splat(z)) * k + one;
                 let [_, _, _, part] = q.to_array();
                 let h = h * h;
                 let e = f32x4::splat(part) / (h * h);
@@ -1416,7 +1416,7 @@ impl<'a> Stage<'a> {
             }
             let much = much.to_array();
             for j in 0..3usize {
-                *self.table.at_mut(i.wrapping_add(TABLE.wrapping_mul(j.wrapping_add(1)))) = sum[j] * f32x4::splat(1.0 / much[j]);
+                *self.table.at_mut(i.wrapping_add(TABLE.wrapping_mul(j.wrapping_add(1)))) = sum[j] * (one / f32x4::splat(much[j]));
             }
         }
         for l in &self.lamps {
