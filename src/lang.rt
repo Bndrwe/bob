@@ -2454,17 +2454,23 @@ impl Interp {
         std::mem::swap(&mut self.binds, &mut old.binds);
         std::mem::swap(&mut self.swings, &mut old.swings);
         std::mem::swap(&mut self.world, &mut old.world);
-        std::mem::swap(&mut self.kept, &mut old.kept);
-        std::mem::swap(&mut self.kept_at, &mut old.kept_at);
-        std::mem::swap(&mut self.free, &mut old.free);
-        std::mem::swap(&mut self.kept_tex, &mut old.kept_tex);
-        std::mem::swap(&mut self.texts, &mut old.texts);
+        self.hand(&mut old);
         self.defs = old.defs;
         self.renew();
         self.pick = old.pick;
         self.posing = old.posing;
         self.held = old.held;
         let_go(old);
+    }
+
+    /// Exchanges with `o` what comes out the same in every frame.
+    #[inline(never)]
+    fn hand(&mut self, o: &mut Interp) {
+        std::mem::swap(&mut self.kept, &mut o.kept);
+        std::mem::swap(&mut self.kept_at, &mut o.kept_at);
+        std::mem::swap(&mut self.free, &mut o.free);
+        std::mem::swap(&mut self.kept_tex, &mut o.kept_tex);
+        std::mem::swap(&mut self.texts, &mut o.texts);
     }
 
     /// Forgets the variables, which hold a copy of each part, once the script has run.
@@ -3229,14 +3235,16 @@ impl Interp {
     /// first, as only there all is where it is modelled, with what the joints are told in each.
     #[inline(never)]
     fn paths(&mut self, prog: &Vec<Stmt>, n: usize, fps: Real, poses: &mut Vec<fall::Four>) -> Result<Box<Interp>, Fail> {
-        let mut first: Option<Box<Interp>> = None;
+        let (mut first, mut same): (Option<Box<Interp>>, _) = (None, Interp::boxed());
         for k in 0..n.max(1) {
             let mut it = Interp::boxed();
+            it.hand(&mut same);
             std::mem::swap(&mut it.assets, &mut self.assets);
             (it.trial, it.strict, it.keep) = (true, self.strict, self.keep);
             it.pick = if self.scene.clips.is_empty() { 0 } else { self.clip.up() };
             it.time = [rl(k.f64()), rl(n.max(1).f64()), fps];
             let mut r = it.run(prog);
+            it.hand(&mut same);
             std::mem::swap(&mut it.assets, &mut self.assets);
             let one = first.as_deref().unwrap_or(&it);
             for (name, m) in &one.scene.parts {
@@ -3256,6 +3264,7 @@ impl Interp {
             }
             let_go(it);
         }
+        let_go(same);
         Ok(first.unwrap())
     }
 
