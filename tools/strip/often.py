@@ -22,7 +22,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parents[1] / "examples"
 # An instruction runs often if that is more than this part of all that ran, in any of the jobs.
-OFTEN = 3e-5
+OFTEN = 2e-4
 # A small job is over before much runs often: what it takes is to read the code. All that one of these runs is in the list.
 SMALL = "bolt vent_panel shelled_box washer"
 # Cases for what is done when the first way does not work out.

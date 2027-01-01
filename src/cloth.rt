@@ -549,7 +549,7 @@ impl Tumble {
             for k in 0..self.movers.len() {
                 let b = last.plus(k);
                 // What holds it lets it alone.
-                if k > 0 && (b == hold || self.bodies.at(b).real == hold) {
+                if k > 0 && (b == hold || hold < last && self.bodies.at(b).real == hold) {
                     continue;
                 }
                 some.clear();

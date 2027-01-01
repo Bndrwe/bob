@@ -174,6 +174,12 @@ class Shows(unittest.TestCase):
         out = json.loads(bob(TABLE + SHEET % "", timeout=120).stdout)
         self.assertRegex(" ".join(out["log"]), "at rest after .*lies still")
 
+    def test_what_the_script_moves_pushes_it(self):
+        line = "render(frames=61, fps=30)\na = sphere(0.2, at=(-1,0,1)) | move(1.6*t,0,0)\n%ss = plane(1,1,t=0) | rot(90,0,90) | move(0,0,1) | cloth(pin=\"z\", every=0.05)\n"
+        far = [max(p[0] for f in cloths(line % x)[0]["s"][1] for p in f) for x in ("push(a)\n", "")]
+        self.assertGreater(far[0], 0.5)
+        self.assertLess(far[1], 0.05)
+
     def test_small_cloths_and_all_units_lie_still(self):
         for unit, k, size in (("m", 1, 1), ("cm", 100, 1), ("mm", 1000, 1), ("cm", 100, 0.08)):
             r = size * k / 2
