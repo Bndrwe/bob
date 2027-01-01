@@ -1814,7 +1814,7 @@ fn terrain_h(x: f64x4, y: f64x4, z: Real, oct: usize, ridged: Real) -> f64x4 {
     let (mut s, mut a, mut w, mut gx, mut gy) = (o, all(0.5), one, o, o);
     let (mut px, mut py, z, ridged) = (x, y, all(z.0), all(ridged.0));
     for _ in 0..oct {
-        let [n, dx, dy, _] = noises(&[px, py, z], true);
+        let [n, dx, dy, _] = noises(&[px, py, z]);
         let m = two * n - one;
         let r = one - m.simd_gt(o).select(m, -m);
         let r = r * r * w;

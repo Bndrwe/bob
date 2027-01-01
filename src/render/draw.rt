@@ -212,7 +212,9 @@ impl Sheet<'_> {
     fn fill(&mut self, l: &[V3; 4], lo: V3, hi: V3, id: u32, clip_eye: bool) {
         let (x0, x1) = (int(lo.x, self.w), int(hi.x + 1.0, self.w));
         let (mut y, y1) = (int(lo.y, self.y1).max(self.y0), int(hi.y + 1.0, self.y1));
-        let step = 8 / self.per.max(1);
+        // How many pixels are looked at at once, 1 or 8, and what takes a place back to the first of them.
+        let step = if self.per == PER { 1 } else { 8 };
+        let back = 0usize.wrapping_sub(step);
         let (ox, oy) = if step == 1 {
             (f32x8::from_array(ACROSS), f32x8::from_array(DOWN))
         } else {
@@ -226,7 +228,9 @@ impl Sheet<'_> {
         // a row on.
         let (u, w) = if step == 1 { (rl(0.0), rl(1.0)) } else { (rl(0.5), rl(0.5)) };
         let mut ends = [(rl(0.0), rl(0.0), true); 3];
-        for (k, e) in ends.iter_mut().enumerate() {
+        // For what is not wide that takes longer than to look at all of it.
+        let narrow = x1.wrapping_sub(x0 & back) <= step;
+        for (k, e) in ends.iter_mut().enumerate().take(if narrow { 0 } else { 3 }) {
             let l = l[k % 4];
             let (s, left) = (-1.0 / l.x, l.x >= rl(0.0));
             *e = ((l.z + fmax(l.y * u, l.y * w)) * s + if left { 0.999 - w } else { 1.001 - u }, l.y * s, left);
@@ -235,21 +239,21 @@ impl Sheet<'_> {
             let v = rl(y.f());
             let row = y.wrapping_sub(self.y0).wrapping_mul(self.w);
             // Where the row starts and ends.
-            let (mut a, mut b) = (rl(x0.f()), rl(x1.f()));
-            for (e, by, left) in ends {
-                let e = e + by * v;
-                if left {
-                    a = fmax(a, e);
-                } else {
-                    b = fmin(b, e);
+            let (mut x, mut end) = (x0, x1);
+            if !narrow {
+                let (mut a, mut b) = (rl(x0.f()), rl(x1.f()));
+                for (e, by, left) in ends {
+                    let e = e + by * v;
+                    if left {
+                        a = fmax(a, e);
+                    } else {
+                        b = fmin(b, e);
+                    }
                 }
+                (x, end) = if a >= b { (0, 0) } else { (int(a, x1), int(b, x1)) };
             }
             y = y.wrapping_add(1);
-            if a >= b {
-                continue;
-            }
-            let (mut x, end) = (int(a, x1), int(b, x1));
-            x = x.wrapping_sub(x % step.max(1));
+            x &= back;
             let at = l.map(|l| l.y * v + l.z);
             while x < end {
                 let i = row.wrapping_add(x).wrapping_mul(self.per);
@@ -268,9 +272,11 @@ impl Sheet<'_> {
                     if self.holes != NONE && m.any() {
                         m = m & self.sift(m.to_bitmask(), e(0), e(1), e(2), id).simd_gt(zero);
                     }
-                    store(&mut self.d, i, m.select(d, old));
-                    let was = load(&self.id, i);
-                    store(&mut self.id, i, m.select(what, was));
+                    if m.any() {
+                        store(&mut self.d, i, m.select(d, old));
+                        let was = load(&self.id, i);
+                        store(&mut self.id, i, m.select(what, was));
+                    }
                 }
                 x = x.wrapping_add(step);
             }
@@ -334,17 +340,22 @@ impl Sheet<'_> {
 #[inline(never)]
 fn small(d: &Vec<f32>, w: usize) -> Vec<f32> {
     let n = w / 4;
-    let mut out = blank(if n < 32 { 0 } else { n.wrapping_mul(n) });
-    for (i, e) in out.iter_mut().enumerate() {
-        let from = (i / n.max(1)).wrapping_mul(w).wrapping_add(i % n.max(1)).wrapping_mul(4);
-        let mut m = f32x4::splat(0.0);
-        for k in 0..few(4) {
-            calm();
-            let q = get(d, from.wrapping_add(k.wrapping_mul(w)));
-            m = q.simd_gt(m).select(q, m);
-        }
-        for q in m.to_array() {
-            *e = e.max(q);
+    let n = if n < 32 { 0 } else { n };
+    let mut out = blank(n.wrapping_mul(n));
+    for (y, row) in out.chunks_exact_mut(n.max(1)).enumerate() {
+        calm();
+        let from = y.wrapping_mul(w).wrapping_mul(4);
+        for (x, two) in row.chunks_exact_mut(2).enumerate() {
+            let mut m = f32x8::splat(0.0);
+            for k in 0..4 {
+                let q = load(d, from.wrapping_add(w.wrapping_mul(k)).wrapping_add(x.wrapping_mul(8)));
+                m = q.simd_gt(m).select(q, m);
+            }
+            let [a, b, c, d, e, f, g, h] = m.to_array();
+            let m = f32x4::from_array([a, c, e, g]);
+            let q = f32x4::from_array([b, d, f, h]);
+            let [a, b, c, d] = q.simd_gt(m).select(q, m).to_array();
+            two.copy_from_slice(&[if b > a { b } else { a }, if d > c { d } else { c }]);
         }
     }
     out
@@ -412,6 +423,7 @@ const SIDE: usize = 16;
 /// the light of the sky, how much of what is about is things, how much is sky, and for how many ways that isn't
 /// known; how much gets there of each of `dirs` and of the lamps.
 type Near = [f32; 64];
+static NOTHING: Near = [0.0; 64];
 const AT: usize = 4;
 const SKY: usize = 8;
 const SHUT: usize = 12;
@@ -670,8 +682,15 @@ impl<'a> Stage<'a> {
     /// Part 0, the depth, or 1, the id, of point k of the pixel (x, y), or of the last one there is.
     #[inline(never)]
     fn point(&self, of: &Rows, part: usize, x: usize, y: usize, k: usize) -> f32 {
-        let (x, y) = (x.min(self.v.w.wrapping_sub(1)), y.min(self.v.h.wrapping_sub(1)));
-        *of.at((y / BAND).wrapping_mul(2).wrapping_add(part)).at((y % BAND).wrapping_mul(self.v.w.wrapping_add(7) / 8 * 8).wrapping_add(x).wrapping_mul(PER).wrapping_add(k))
+        *self.line(of, part, y.min(self.v.h.wrapping_sub(1))).at(x.min(self.v.w.wrapping_sub(1)).wrapping_mul(PER).wrapping_add(k))
+    }
+
+    /// That of all points of row y.
+    #[inline(never)]
+    fn line<'b>(&self, of: &'b Rows, part: usize, y: usize) -> &'b [f32] {
+        let n = self.v.w.wrapping_add(7) / 8 * 8 * PER;
+        let from = (y % BAND).wrapping_mul(n);
+        of.at((y / BAND).wrapping_mul(2).wrapping_add(part)).get(from..from.wrapping_add(n)).unwrap_or(&[])
     }
 
     fn id(&self, of: &Rows, x: usize, y: usize, k: usize) -> u32 {
@@ -836,38 +855,38 @@ impl<'a> Stage<'a> {
         let (x, y) = (x.floor() * k, y.floor() * k);
         let (i, j) = (x.to_usize(), y.to_usize());
         // Of what is not there all is 0.
-        let none: &[f32] = &[];
-        let mut of = [(none, 0); 4];
+        let mut of = [&NOTHING; 4];
         let mut w = [rl(0.0); 4];
         let mut sum = rl(1e-9);
+        // Near an edge the lamps are looked at again.
+        let mut edge = f32x8::splat(0.0);
         for k in 0..few(4) {
             let from = i.wrapping_add(k % 2).wrapping_mul(step).wrapping_mul(64);
-            let q = self.net.get(j.wrapping_add(k / 2).wrapping_mul(step)).map_or(none, |row| &row[..]);
-            of[k % 4] = (q, from);
+            let q: &Near = self.net.get(j.wrapping_add(k / 2).wrapping_mul(step)).and_then(|row| row.get(from..from.wrapping_add(64))?.try_into().ok()).unwrap_or(&NOTHING);
             let share = |a: usize, b: Real| 1.0 - (a.f() - b).abs();
-            let near = part(1.0 - times(get(q, from.wrapping_add(AT)) - p4, g4).abs() / (d * 0.02));
-            let same = part(times(get(q, from), n4) * 4.0 - 3.0);
+            let near = part(1.0 - times(get(q, AT) - p4, g4).abs() / (d * 0.02));
+            let same = part(times(get(q, 0), n4) * 4.0 - 3.0);
             w[k % 4] = (share(i.wrapping_add(k % 2), x) * share(j.wrapping_add(k / 2), y) + 1e-3) * near * same;
             sum += w[k % 4];
+            if w[k % 4] > rl(0.0) {
+                of[k % 4] = q;
+            } else {
+                edge = f32x8::splat(1e6);
+            }
         }
         let mut ok = sum >= rl(if step > 1 { 0.9 } else { 0.02 });
-        sum = 1.0 / sum;
+        let w = w.map(|w| f32x8::splat((w / sum).to_f32()));
         for b in 1..few(if ok { 8 } else { 1 }) {
             if !shine && b >= FREE / 8 && b < LIT / 8 {
                 continue;
             }
             let mut all = f32x8::splat(0.0);
-            let (mut lo, mut hi) = (f32x8::splat(1.0), all);
-            for k in 0..few(4) {
-                if w[k % 4] > rl(0.0) {
-                    let q = load(of[k % 4].0, of[k % 4].1.wrapping_add(b.wrapping_mul(8)));
-                    all = all + q * f32x8::splat((w[k % 4] * sum).to_f32());
-                    lo = q.simd_lt(lo).select(q, lo);
-                    hi = q.simd_gt(hi).select(q, hi);
-                } else {
-                    // Near an edge the lamps are looked at again.
-                    hi = f32x8::splat(1e6);
-                }
+            let (mut lo, mut hi) = (f32x8::splat(1.0), edge);
+            for k in 0..4 {
+                let q = load(of[k], b % 8 * 8);
+                all = all + q * w[k];
+                lo = q.simd_lt(lo).select(q, lo);
+                hi = q.simd_gt(hi).select(q, hi);
             }
             ok = ok && !(step > 1 && b >= 2 && (hi - lo).simd_gt(f32x8::splat(0.2)).any());
             store(a, b.wrapping_mul(8), (hi - lo).simd_gt(f32x8::splat(if b >= 6 { 0.12 } else { 1e9 })).select(f32x8::splat(-1.0), all));
@@ -1161,7 +1180,8 @@ impl<'a> Stage<'a> {
             b = clamp(b, rl(0.0), 1.0 - a);
         }
         let far = p.sub_far(&o).dot(d);
-        let mut s = c.met(&Hit { t: far, u: a, v: b, tri: i }, &o, &d, hair, far * c.pix * 6.0);
+        let mut s = Surf::none();
+        c.met(&Hit { t: far, u: a, v: b, tri: i }, &o, &d, hair, far * c.pix * 6.0, &mut s);
         s.p = p;
         (d, far, s)
     }
@@ -1218,7 +1238,8 @@ impl<'a> Stage<'a> {
         }
         // A level or a steep way off takes in more of it.
         let wide = t * c.pix / fmax(s.ng.by(d).abs(), rl(0.1));
-        let (mut m, n) = c.material(s.mat, &s.p, &s.n, s.on, d, wide * 2.5, t * c.pix);
+        let mut m = Mat::none();
+        let n = c.material(s.mat, &s.p, &s.n, s.on, d, wide * 2.5, t * c.pix, &mut m);
         let n = if c.air.wet > rl(0.0) { wet(&c.air, &mut m, s.p, n) } else { n };
         // Bumps finer than a pixel would only be noise.
         let raw = c.mats.at(s.mat);
@@ -1280,13 +1301,10 @@ impl<'a> Stage<'a> {
             Some(u) => same(u.1.at(y)),
             None => blank(w.wrapping_mul(if clear { 13 } else { 4 }).wrapping_add(7)),
         };
+        let all_ids = self.line(of, 1, y);
         for x in 0..w {
-            let (mut ids, mut whole) = ([0; PER], true);
-            for k in 0..few(PER) {
-                ids[k % PER] = self.id(of, x, y, k);
-                whole = whole && ids[k % PER] == ids[0];
-            }
-            let whole = whole && self.alike(ids[0], ids[0]);
+            let ids = load(all_ids, x.wrapping_mul(PER)).to_array().map(f32::to_bits);
+            let whole = ids == [ids[0]; PER] && self.alike(ids[0], ids[0]);
             let zero = f32x4::splat(0.0);
             let (mut l, mut cover) = (zero, rl(0.0));
             // Each thing once, in the middle of the points that it has.
@@ -1375,17 +1393,31 @@ impl<'a> Stage<'a> {
             self.dirs.put(w);
             self.gather(w, sum, 1);
         }
-        for i in 0..few(3 * TABLE) {
-            let k = (i / TABLE).wrapping_add(1).f() / rl(4.0);
-            let w = *self.dirs.at((i % TABLE).wrapping_add(3 * WAYS));
-            let (mut sum, mut all4) = (zero, rl(1e-9));
-            for (q, b) in self.dirs.iter().skip(3 * WAYS).zip(&self.table) {
-                let h = (1.0 + times(w, *q)) * 0.5 * (k * k * k * k - 1.0) + 1.0;
-                let e = last(*q) / (h * h * h * h);
-                sum = sum + *b * all(e);
-                all4 += e;
+        // Of each way all three at once.
+        let (one, k) = (f32x4::splat(1.0), f32x4::from_array([0.25, 0.5, 0.75, 0.0]));
+        let k = (k * k * k * k - one) * f32x4::splat(0.5);
+        for _ in 0..few(3 * TABLE) {
+            self.table.put(zero);
+        }
+        for i in 0..TABLE {
+            let w = *self.dirs.at(i.wrapping_add(3 * WAYS));
+            let (mut sum, mut much) = ([zero; 3], f32x4::splat(1e-9));
+            for (q, b) in self.dirs.iter().skip(3 * WAYS).zip(self.table.iter().take(TABLE)) {
+                let [x, y, z, _] = (w * *q).to_array();
+                let h = f32x4::splat(1.0 + x + y + z) * k + one;
+                let [_, _, _, part] = q.to_array();
+                let h = h * h;
+                let e = f32x4::splat(part) / (h * h);
+                much = much + e;
+                let e = e.to_array();
+                for j in 0..3 {
+                    sum[j] = sum[j] + *b * f32x4::splat(e[j]);
+                }
             }
-            self.table.put(sum * all(1.0 / all4));
+            let much = much.to_array();
+            for j in 0..3usize {
+                *self.table.at_mut(i.wrapping_add(TABLE.wrapping_mul(j.wrapping_add(1)))) = sum[j] * f32x4::splat(1.0 / much[j]);
+            }
         }
         for l in &self.lamps {
             calm();
