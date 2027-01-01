@@ -1,16 +1,18 @@
-Bob 1.4
+Bob 2.0
 
-- **Physics:** `drop("brick")` makes parts fall, hit, bounce, stack and roll. A picture shows them at rest; a film or an animated GLB shows the fall. Try [falling_apples](https://github.com/bndrwe/bob/blob/main/examples/falling_apples.pipe), [wrecking_ball](https://github.com/bndrwe/bob/blob/main/examples/wrecking_ball.pipe) and [dominoes](https://github.com/bndrwe/bob/blob/main/examples/dominoes.pipe).
-- **Models keep their pictures:** PNG and JPEG textures in GLB and glTF files now load, with roughness, normal maps and glow.
-- **JPEG everywhere:** `texture=` takes JPEG files as well.
-- **Holes in textures:** the alpha of a PNG cuts leaves, fences and lace, also for light and shadows.
-- **Flat shapes:** `plane()` and `sheet()` can have no thickness, `flip()` turns a face around, and `mesh()` takes UVs.
-- **Films:** what stands still is made once and kept for all frames.
-- **Live preview:** flying starts from the view you are in, and renders keep the shape of the window.
-- **Shader patterns in game engines:** `tools/glb_bake.py` bakes them into a GLB as textures.
-- **Fewer tokens:** after an edit, the MCP server reports only the parts that changed.
-- Many fixes in batch runs, the texture atlas, quick renders and the tools.
+- **Water:** `fluid()` makes a part water or honey that pours, splashes and settles. Try [pour](https://github.com/bndrwe/bob/blob/main/examples/pour.pipe).
+- **Cloth:** `cloth()` drapes tablecloths, hangs curtains and lets flags fly in the wind.
+- **Soft bodies:** `soft()` makes jelly, cushions and rubber balls that squash and spring back.
+- **Joints:** `hinge()`, `slider()`, `push()` and `rope()` make doors, drawers, motors, springs, swings and chains.
+- **Sculpting:** `sculpt()` shapes a solid like clay, stroke by stroke, and it stays closed for printing.
+- **Trees and leaves:** `tree("oak", 6)` grows a whole tree, `leaves()` puts leaves on anything. Bob draws the leaves itself.
+- **Faces:** `morph()` mixes named shapes, so a face can blink, talk and smile, also in a GLB.
+- **CAD:** STEP files keep cones and the bores of gears round, with their real radius.
+- **Camera:** `camera(roll=)` tilts the view.
+- **Fewer tokens:** an AI sends 65 % fewer over 12 test jobs from the command line, 48 % fewer through MCP (estimated count, the conversation sent with each call included). One call now checks a script and shows the picture, and all errors come in one run, each with its fix.
+- **Faster:** measured on the examples against 1.4, STEP files take 26 % less time on average, GLB files 12 %, quick pictures 9 %, ray traced ones 7 %.
+- Many fixes in the tools, the live preview, textures, batch runs and the graphics card program.
 
-Thanks to Adam Hamilton, sivasaiboggu, YichengQiao, tingfeng, sangcodex, jpb1311, amShivRai, Spumiglio, SalmanDEmad, jzeng151, airworlds44, Simon Driescher, SiveAlice and RoamLoop Maintainers.
+Thanks to Adam Hamilton, SalmanDEmad, YichengQiao, jzeng151, SiveAlice, sep-zxy, ochyai, narutoFyy, jpb1311, jasonzFong, Simon Driescher, Shiwang, SIVASAI, Jackzigen and Muhammad Rauf.
 
-The proved program for 64-bit Linux is `bob-linux-x86_64` (1,232,658 bytes). Install: see the [README](https://github.com/bndrwe/bob#readme).
+The proved program for 64-bit Linux is `bob-linux-x86_64` (1,299,010 bytes). Install: see the [README](https://github.com/bndrwe/bob#readme).
