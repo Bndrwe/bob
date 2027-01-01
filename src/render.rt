@@ -1774,30 +1774,25 @@ fn micro_n(smooth: bool, n: V3, wo: V3, a: Real, rng: &mut Rng) -> V3 {
     }
 }
 
-/// Conductor Fresnel from reflectivity r and edge tint g (Gulbrandsen 2014), each channel in a lane: the
-/// complex IOR they map to, then the exact unpolarised Fresnel term.
+/// Conductor Fresnel from reflectivity r and edge tint g (Gulbrandsen 2014): the complex IOR
+/// they map to, then the exact unpolarised Fresnel term.
 #[inline(never)]
-fn fresnel_metal(c: Real, r: V3, g: V3) -> V3 {
-    let all = |x: f64| f64x4::splat(x);
-    let (one, zero, c, r, g) = (all(1.0), all(0.0), all(c.get()), wide(r), wide(g));
-    let over = |x: f64x4, least: f64x4| x.simd_gt(least).select(x, least);
-    let r = over(r, zero);
-    let r = low(r, all(0.99));
+fn fresnel_metal(c: Real, r: Real, g: Real) -> Real {
+    let r = clamp(r, rl(0.0), rl(0.99));
     let sr = r.sqrt();
-    let n = g * (one - r) / (one + r) + (one - g) * (one + sr) / (one - sr);
-    let k2 = over(((n + one) * (n + one) * r - (n - one) * (n - one)) / (one - r), zero);
+    let n = g * (1.0 - r) / (1.0 + r) + (1.0 - g) * (1.0 + sr) / (1.0 - sr);
+    let k2 = fmax(((n + 1.0) * (n + 1.0) * r - (n - 1.0) * (n - 1.0)) / (1.0 - r), rl(0.0));
     let c2 = c * c;
-    let s2 = one - c2;
+    let s2 = 1.0 - c2;
     let t0 = n * n - k2 - s2;
-    let ab = (t0 * t0 + all(4.0) * n * n * k2).sqrt();
-    let a = over(all(0.5) * (ab + t0), zero).sqrt();
+    let ab = (t0 * t0 + 4.0 * n * n * k2).sqrt();
+    let a = fmax(0.5 * (ab + t0), rl(0.0)).sqrt();
     let t1 = ab + c2;
-    let t2 = all(2.0) * a * c;
+    let t2 = 2.0 * a * c;
     let rs = (t1 - t2) / (t1 + t2);
     let t3 = c2 * ab + s2 * s2;
     let t4 = t2 * s2;
-    let [x, y, z, _] = (all(0.5) * rs * (one + (t3 - t4) / (t3 + t4))).to_array();
-    vf(x, y, z)
+    0.5 * rs * (1.0 + (t3 - t4) / (t3 + t4))
 }
 
 /// Brush frame of an anisotropic surface: t, the rough direction, runs around vertical faces
@@ -1907,7 +1902,7 @@ fn eval_opaque(s: &Side, wi: &V3) -> (V3, Real) {
     if m.metallic > rl(0.0) && m.edge.max_comp() > rl(0.0) {
         let b = m.base;
         let f0 = V3::splat(m.f0);
-        f = f0.add(lift(f0, m.metallic).mul(k)).lerp(fresnel_metal(vh, b, m.edge), m.metallic);
+        f = f0.add(lift(f0, m.metallic).mul(k)).lerp(v3(fresnel_metal(vh, b.x, m.edge.x), fresnel_metal(vh, b.y, m.edge.y), fresnel_metal(vh, b.z, m.edge.z)), m.metallic);
     }
     // A lobe of alpha squared a2, with `smith` as `side`: twice its pdf, and all of it but what it mirrors, over cos.
     let cos = 4.0 * nv * nl;

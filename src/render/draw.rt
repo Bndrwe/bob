@@ -22,9 +22,6 @@ pub struct View {
     reach: Real,
     /// See `new`.
     at: [f64x4; 5],
-    /// Pixels to a metre 1 m ahead, and r and -u over their squares.
-    size: Real,
-    flat: [V3; 2],
 }
 
 /// Sums by calls, which are shorter where a few nanoseconds do not matter, and take less than copies.
@@ -113,14 +110,14 @@ impl View {
         let along = |r: Real, u: Real, f: Real| four(r, -u, rl(0.0), rl(0.0)) + ahead * f64x4::splat(f.get());
         let t = 1.0 - t;
         let at = [wide(*o), along(r.x, u.x, f.x), along(r.y, u.y, f.y), along(r.z, u.z, f.z), four(cx * t, cy * t, t, rl(1.0))];
-        View { o: *o, f: *f, r: *r, u: *u, far, w, h, reach: rl(1e300), at, size: r.len(), flat: [r.mul(1.0 / r.len2()), u.mul(-1.0 / u.len2())] }
+        View { o: *o, f: *f, r: *r, u: *u, far, w, h, reach: rl(1e300), at }
     }
 
     /// The ray through a point of the picture, 1 m ahead long.
     #[inline(always)]
     fn ray(&self, x: Real, y: Real) -> (V3, V3) {
         let (cx, cy) = self.mid();
-        let off = self.flat[0].mul(x - cx).add(self.flat[1].mul(y - cy));
+        let off = self.r.mul((x - cx) / self.r.len2()).sub(self.u.mul((y - cy) / self.u.len2()));
         if self.far > rl(0.0) { (self.o.add(off), self.f) } else { (self.o, self.f.add(off)) }
     }
 
@@ -129,7 +126,7 @@ impl View {
     fn plane(&self, p: &V3, n: &V3) -> V3 {
         let k = n.dot(p.sub(self.o));
         let (k, c) = if self.far > rl(0.0) { let q = n.dot(self.f) / self.far; (q, 1.0 - k / q) } else { (k, n.dot(self.f) / k) };
-        let (x, y) = (n.dot(self.flat[0]) / k, n.dot(self.flat[1]) / k);
+        let (x, y) = (n.dot(self.r) / self.r.len2() / k, -n.dot(self.u) / self.u.len2() / k);
         let (cx, cy) = self.mid();
         v3(x, y, c - x * cx - y * cy)
     }
@@ -701,21 +698,15 @@ impl<'a> Stage<'a> {
     fn lit(&self, map: usize, p: &V3, ng: &V3, soft: Real) -> Real {
         let v = self.views.at(map);
         let inside = |x: Real, y: Real, row: Real| fmin(x, y) >= rl(4.5) && fmax(x, y) <= row - 4.5;
+        let z = v.place(p).z;
+        if fmax(z, v.far) <= rl(0.0) {
+            return rl(-1.0);
+        }
         // Pixels to a metre there, and how much deeper a metre on is, for a metre off.
-        let (one, e) = if v.far > rl(0.0) {
-            (rl(1.0), v.far)
-        } else {
-            let z = p.sub(v.o).dot(v.f);
-            if z <= rl(0.0) {
-                return rl(-1.0);
-            }
-            (1.0 / z, 1.0 / z)
-        };
-        let size = v.size;
+        let (one, e) = if v.far > rl(0.0) { (rl(1.0), v.far) } else { (z, z) };
+        let size = v.r.len();
         // From a little off the surface, as a curved one is flat between its corners.
-        let [x, y, w, d] = seen(&v.at, p.on(ng, 1.5 / (size * one))).to_array();
-        let k = 1.0 / rl(w);
-        let a = v3(k * x, k * y, k * d);
+        let a = v.place(&p.on(ng, 1.5 / (size * one)));
         if !(fmax(a.z, v.far) > rl(0.0) && inside(a.x, a.y, rl(v.w.f()))) {
             return rl(-1.0);
         }
@@ -749,7 +740,7 @@ impl<'a> Stage<'a> {
             let ox = f32x8::from_array([0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]);
             let (zero, half) = (f32x8::splat(0.0), f32x8::splat(0.5));
             let base = all(a.z + (x0 - x) * sx + (y0 - y) * sy) + ox * all(sx);
-            let mut from = y0.to_usize_in().wrapping_mul(row).wrapping_add(x0.to_usize_in());
+            let mut from = y0.to_usize().wrapping_mul(row).wrapping_add(x0.to_usize());
             let dx = (all(x - x0) - ox).abs();
             // How wide, in points, the shadow of what is one step of depth off is; and for which that is for this map.
             let (wide, near) = (all(soft * size * c * one / e), all(one));
