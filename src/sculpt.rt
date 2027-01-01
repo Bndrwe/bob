@@ -33,6 +33,9 @@ const NONE: u32 = u32::MAX;
 /// So many parts of the path have a box together.
 const PART: usize = 8;
 
+/// How many edges `short` has room for.
+const SHORT: usize = 1 << 14;
+
 #[derive(Drop)]
 pub struct Clay {
     /// The points and the triangles.
@@ -57,6 +60,8 @@ pub struct Clay {
     /// For each corner that is in the middle of an edge the end with the larger number and the next in the middle of one
     /// from the other end; and for each the first such from it.
     mids: Vec<[u32; 3]>,
+    /// Edges that `halve` found short enough, each where its ends say.
+    short: Vec<u64>,
 }
 
 /// Puts the points `l` behind `out`; before them, with `sides`, the same from the last to the first, on the other side.
@@ -138,7 +143,7 @@ pub fn told(brush: usize, p: &Vec<V3>, r: &Vec<Real>, by: &V3, [high, hard]: [Re
 
 impl Clay {
     pub fn new(m: (Vec<V3>, Vec<[u32; 3]>)) -> Clay {
-        Clay { m, s: Vec::new(), n: 0, lo: V3::zero(), hi: V3::zero(), some: Vec::new(), ns: Vec::new(), ms: Vec::new(), sum: Vec::new(), old: Vec::new(), rims: Vec::new(), mids: Vec::new() }
+        Clay { m, s: Vec::new(), n: 0, lo: V3::zero(), hi: V3::zero(), some: Vec::new(), ns: Vec::new(), ms: Vec::new(), sum: Vec::new(), old: Vec::new(), rims: Vec::new(), mids: Vec::new(), short: Vec::new() }
     }
 
     /// Drops it, in less code than `let_go`.
@@ -148,6 +153,7 @@ impl Clay {
         empty(&mut self.sum);
         empty(&mut self.old);
         empty(&mut self.rims);
+        empty(&mut self.short);
         std::mem::forget(self);
     }
 
@@ -177,13 +183,14 @@ impl Clay {
         // It is not farther than any of its points.
         let mut most = rl(1e300);
         for i in 0..self.rims.len() {
+            calm();
             let (b, r) = self.spot(i.times(PART));
             most = fmin(most, p.to(b) / r);
         }
         let mut k = 0;
         while k < self.n {
             if k % PART == 0 {
-                let (lo, hi, r1) = *self.rims.at(k / PART);
+                let (lo, hi, r1) = *at::At::at(&self.rims, k / PART);
                 // Nothing there is nearer than what it has, but for the rounding.
                 if p.to(p.max(lo).min(hi)) > fmin(out.x, most) * r1 * 1.000001 {
                     k = k.plus(PART);
@@ -200,7 +207,7 @@ impl Clay {
             let x = p.sub(b.sub(d.mul(1.0 - t))).len() / q;
             if x < out.x { out = v3(x, t + k.f64(), q); }
             (a, r) = (b, s);
-            k = k.up();
+            k = k.plus(1);
         }
         out
     }
@@ -406,15 +413,24 @@ impl Clay {
             if o == b { return i; }
             i = next;
         }
+        let key = pkey(a, b);
+        let slot = (a as usize).wrapping_mul(7).wrapping_add(b as usize) % SHORT;
+        if *at::At::at(&self.short, slot) == key { return NONE; }
         let mut m = self.p(b);
         let d = self.p(a).sub_far(&m);
         m.go(&d, rl(0.5));
         let l = d.dot_far(&d).sqrt();
-        if self.away(m) > l * 2.0 + self.s.at(self.n.plus(3)).y { return NONE; }
+        if self.away(m) > l * 2.0 + self.s.at(self.n.plus(3)).y {
+            *at::AtMut::at_mut(&mut self.short, slot) = key;
+            return NONE;
+        }
         let x = self.reach(m);
         // Twice as long at the rim, and more so from there on.
         let t = x.x - l * 0.5 / x.z;
-        if l <= x.z * (self.s.at(2).z * (1.0 + fmax_far(t, rl(0.0))) + fmax_far(t - 1.0, rl(0.0)) * 0.7) { return NONE; }
+        if l <= x.z * (self.s.at(2).z * (1.0 + fmax_far(t, rl(0.0))) + fmax_far(t - 1.0, rl(0.0)) * 0.7) {
+            *at::AtMut::at_mut(&mut self.short, slot) = key;
+            return NONE;
+        }
         let mut n = V3::zero();
         for (o, t) in [(a, 0.125), (b, -0.125)] {
             calm();
@@ -458,6 +474,7 @@ impl Clay {
         self.pick(&w);
         self.feel(rl(0.9));
         renew(&mut self.mids, filled(w.len(), [NONE; 3]));
+        renew(&mut self.short, filled(SHORT, 0));
         free!(w);
         let mut k = 0;
         // Those that are near first, then the new ones. Each round is done with a triangle or adds one or more, and these have numbers of 32 bits: it never takes as
