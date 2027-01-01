@@ -2812,9 +2812,9 @@ fn shadow(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack) -> V3 {
 }
 
 /// Picks an emissive triangle by emitted power and a uniform point on it:
-/// (direction, distance, radiance, solid-angle pdf).
+/// (direction, distance, radiance, solid-angle pdf). None if the way there is not more than `least` along n.
 #[inline(never)]
-fn sample_emitter(c: &Ctx, p: V3, rng: &mut Rng) -> Option<LightSample> {
+fn sample_emitter(c: &Ctx, p: V3, n: V3, least: Real, rng: &mut Rng) -> Option<LightSample> {
     let lo = pick(&c.emit_cdf, &c.emit_near, rng.f());
     let k = (*c.emit_tri.at(lo)) as usize;
     let t = &(*c.bvh.tris.at(k));
@@ -2833,8 +2833,9 @@ fn sample_emitter(c: &Ctx, p: V3, rng: &mut Rng) -> Option<LightSample> {
     let dist = dist2.sqrt();
     let wi = dv.mul(1.0 / dist);
     let cos_l = -ng.dot(wi);
-    if cos_l <= rl(1e-6) {
-        return None; // emitters glow from their front side only
+    // Emitters glow from their front side only.
+    if cos_l <= rl(1e-6) || wi.dot(n) <= least {
+        return None;
     }
     let pdf = le.lum() * dist2 / (c.emit_total * cos_l);
     let plain = mt.ti[0] | mt.ti[5] == 0 && (mt.sk == 0 || (mt.sk != SH_WINDOWS && mt.lit <= rl(0.0)));
@@ -3319,7 +3320,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         }
         // One sample of the emissive triangles, chosen by power.
         if c.emit_total > rl(0.0) {
-            if let Some(ls) = sample_emitter(c, sp, rng) {
+            if let Some(ls) = sample_emitter(c, sp, sng, back, rng) {
                 l = l.add(send(c, &mut here, &ls, rl(1.0), rng, st));
             }
         }
@@ -3480,7 +3481,7 @@ fn halo(c: &Ctx, o: V3, d: V3, tmax: Real, rng: &mut Rng, st: &mut Stack) -> V3 
             c.lights.at(i)
         } else {
             // Things that glow count as one lamp, at a point picked for this ray.
-            let Some(s) = sample_emitter(c, o, rng) else { break };
+            let Some(s) = sample_emitter(c, o, V3::zero(), rl(-1.0), rng) else { break };
             let (z, zero) = (V3::zero(), rl(0.0));
             own = RLight { kind: L_POINT, pos: o.add_far(&s.wi.mul(s.dist)), dir: z, t: z, b: z, color: s.radiance, power: 4.0 * PI * s.dist * s.dist, radius: zero, size: zero, size2: zero, cos_out: zero, cos_in: zero, cos_max: zero, le: z, camera: false, soft: 0 };
             &own
