@@ -532,6 +532,7 @@ pub fn nth(s: &str, k: usize) -> &str {
         let n = starts.count_ones() as usize;
         if k < n {
             while k > 0 {
+                calm();
                 starts &= starts.wrapping_sub(1);
                 k = k.minus(1);
             }

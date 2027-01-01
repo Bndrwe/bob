@@ -660,11 +660,18 @@ impl Grid {
     /// The boxes of triangles.
     #[inline(never)]
     pub fn of(ts: &Vec<(V3, V3, V3)>) -> Box<Grid> {
+        Grid::among(ts, 1)
+    }
+
+    /// The same with `more` times as many cells.
+    #[inline(never)]
+    fn among(ts: &Vec<(V3, V3, V3)>, more: usize) -> Box<Grid> {
         let mut boxes = room(ts.len());
         for (a, b, c) in ts {
-            boxes.put(tri_box(*a, *b, *c));
+            calm();
+            boxes.lay(tri_box(*a, *b, *c));
         }
-        Grid::new(boxes)
+        Grid::sized(boxes, ts.len().times(more))
     }
 
     pub fn new(boxes: Vec<(V3, V3)>) -> Box<Grid> {
@@ -757,12 +764,8 @@ pub fn parts(a: &(V3, V3, V3), p: V3, n: V3, eps: Real) -> bool {
 /// The triangles that pass through one another, but for two of those that `old` has.
 #[inline(never)]
 pub fn crossings(ts: &Vec<(V3, V3, V3)>, old: &Vec<bool>, eps: Real) -> Vec<usize> {
-    let mut boxes = room(ts.len());
-    for (a, b, c) in ts {
-        boxes.lay(tri_box(*a, *b, *c));
-    }
     // With `old` most are small ones, near each other on a surface, and the order is the same to all.
-    let mut g = Grid::sized(boxes, if old.is_empty() { ts.len() } else { ts.len().times(16) });
+    let mut g = Grid::among(ts, if old.is_empty() { 1 } else { 16 });
     let (mut near, mut out) = (Vec::new(), Vec::new());
     let known = |i: usize| old.get(i) == Some(&true);
     for (i, t) in ts.iter().enumerate() {
@@ -4005,6 +4008,7 @@ fn face_region(p: &Poly, crossing: &Vec<&Poly>, keep_outside: bool, keep_same: b
         let dv = s1.sub(s0);
         let mut empty = false;
         for (n, w) in &en {
+            calm();
             let (n, w) = (*n, *w);
             let f0 = n.dot(s0) - w;
             let fd = n.dot(dv);

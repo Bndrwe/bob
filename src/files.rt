@@ -240,6 +240,7 @@ impl<'a> Fill<'a> {
             b'#' => {
                 let mut n = 0usize;
                 while let Some(d) = self.texts.as_bytes().get(i).filter(|d| d.is_ascii_digit()) {
+                    calm();
                     n = n.times(10).plus((*d & 15) as usize);
                     i = i.up();
                 }

@@ -952,11 +952,13 @@ pub fn quad_split(m: &Mesh, f: &Vec<u32>) -> usize {
 fn close_split(p: &[V3; 4], n: V3, off: Real) -> usize {
     let [p0, p1, p2, p3] = *p;
     let (d02, d13) = (p2.sub(p0), p3.sub(p1));
-    let (e0, e1, e2, e3) = (p1.sub(p0), p2.sub(p1), p3.sub(p2), p0.sub(p3));
-    let n = n.norm_in();
-    let (l0, l1, l2, l3) = (e0.len(), e1.len(), e2.len(), e3.len());
-    if bends(e0, e1, n, l0 * l1) || bends(e1, e2, n, l1 * l2) || bends(e2, e3, n, l2 * l3) || bends(e3, e0, n, l3 * l0) {
-        return 0;
+    let n = n.norm();
+    for i in 0..count(4) {
+        calm();
+        let (a, b) = (p[(i + 1) % 4].sub(p[i % 4]), p[(i + 2) % 4].sub(p[(i + 1) % 4]));
+        if bends(a, b, n, a.to(V3::zero()) * b.to(V3::zero())) {
+            return 0;
+        }
     }
     let e = d02.len() + d13.len();
     if off.abs() <= rl(1e-6) * e * e * e {

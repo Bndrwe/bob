@@ -519,7 +519,9 @@ impl Clay {
             if a.sub(a.max(lo).min(hi)).len2() > (l * 9.061 + pad * pad) * 2.001 { continue; }
             if self.close(t) {
                 todo.put(i);
-                for v in t { *w.at_mut(*v as usize) = rl(1.0); }
+                for v in t.iter().take(count(3)) {
+                    *w.at_mut(*v as usize) = rl(1.0);
+                }
             }
         }
         let from = self.m.1.len();

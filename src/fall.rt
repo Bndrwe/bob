@@ -480,7 +480,7 @@ pub fn rows(m: &mut [Lane]) -> &mut [Lane] {
 /// Makes of `d` the first of the `n` points of `ps` farthest along it.
 #[inline(never)]
 fn top(ps: &[Eight], n: usize, d: &mut Lane) {
-    let [a, b, c, _] = d.to_array().map(|x| f32x8::splat(x));
+    let (a, b, c) = (f32x8::splat(d[0]), f32x8::splat(d[1]), f32x8::splat(d[2]));
     // The farthest in each lane, and the eight that it is of.
     let (mut far, mut of) = (f32x8::splat(-1e30), u32x8::splat(u32::MAX));
     let (mut at, one) = (u32x8::splat(0), u32x8::splat(1));

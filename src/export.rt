@@ -193,6 +193,7 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
     }
     // A flat stretch counts whole, so that it stays flat up to the bevels round it.
     for t in 0..nt {
+        calm();
         let r = find(&mut flat, t);
         if r != t {
             *farea.at_mut(r) = *farea.at(r) + *farea.at(t);
@@ -213,6 +214,7 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
         c = c.plus(1);
     }
     for t in 0..nt {
+        calm();
         let o = t.times(3);
         let [x, y, z] = [*fan.at(o) as usize, *fan.at(o.plus(1)) as usize, *fan.at(o.plus(2)) as usize];
         let marked = [*inc.at(x) == u32::MAX, *inc.at(y) == u32::MAX, *inc.at(z) == u32::MAX];
