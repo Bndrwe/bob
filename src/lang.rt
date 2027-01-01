@@ -3206,7 +3206,7 @@ impl Interp {
         if lost {
             return Err(words!(m!("cloth, soft: nothing of '"), name, m!("' is where it is to be held: it goes from "), &lo, w!(" to "), &hi, m!("; pin= takes x, -x, ..., corners or points, else it must touch what holds it")));
         }
-        w.sheet(name, lo.z);
+        w.sheet(name, lo.z, c.beat());
         j.cloth = Some(c);
         Ok(())
     }
@@ -4752,7 +4752,8 @@ impl Interp {
                 })
             }
             /* units unit */ 9 | 10 => {
-                renew(&mut self.scene.units, known_unit(a.word(0, w!("unit"), "m"))?);
+                let known = known_unit(if matches!(a.get(0, w!("unit")), Some(Value::Num(_))) { w!("a number").text() } else { a.word(0, w!("unit"), "m") })?;
+                renew(&mut self.scene.units, known);
                 Ok(Value::None)
             }
             /* load import */ 37 | 38 => {

@@ -190,6 +190,10 @@ impl Cloth {
         let mut mass = small((look.x * 0.45 + 0.05) * each) * u * u;
         let mut shear = dies(look.x, rl(-4.0)) * 0.05;
         let mut fold = dies(look.x, rl(-8.5)) * gap * gap * u * u * 4e3;
+        // In one pass a fold of a fine cloth gives three times as much as its points do, or it would shake itself apart.
+        let dt = low(I / 60.0, beat(gap * u)) / 30.0;
+        let least = dt * dt / mass;
+        (shear, fold) = (high(shear, least), high(fold, least * 3.0));
         let (mut hard, mut full) = (O, O);
         if solid {
             // From jelly to rubber: how fast a wave runs through it, in m/s. What is as thick as that runs in a second swings once.
@@ -270,6 +274,11 @@ impl Cloth {
             free!(ways);
         }
         Some(c)
+    }
+
+    /// The longest step it takes.
+    pub fn beat(&self) -> Small {
+        if self.full > O { I } else { beat(self.gap * self.u) }
     }
 
     /// How far points `a` and `b` are apart.
@@ -410,6 +419,12 @@ impl Cloth {
     }
 }
 
+/// The longest step for points that are `gap` metres apart: what falls gets a tenth of that farther in it than in the one before.
+#[inline(never)]
+fn beat(gap: Small) -> Small {
+    (gap * 0.0102).sqrt()
+}
+
 /// How little is left of 1 at the stiffness `x`.
 #[inline(never)]
 fn dies(x: Real, k: Real) -> Small {
@@ -521,7 +536,7 @@ impl Tumble {
             let mut n = facing(&q);
             let area = len(&n);
             unit(&mut n);
-            let v = gale(&c.air, mid * all(c.u), self.time()) * all(I / c.u) - go;
+            let v = gale(&c.air, mid * all(c.u), self.time()) * way() * all(I / c.u) - go;
             let k = low(len(&v) * c.u * c.u * c.u * area * 0.12 / c.mass, I * 0.08 / self.h);
             let f = (n * all(dot(v, n)) + v * all(0.03)) * all(k);
             give(&mut c.knots, &of, 3, &f, &all(I));

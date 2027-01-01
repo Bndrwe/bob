@@ -986,9 +986,10 @@ impl Tumble {
         }
     }
 
-    /// Adds a cloth: a body that stands for its triangles, one after the other. Its lowest point is at `z`.
+    /// Adds a cloth: a body that stands for its triangles, one after the other. Its lowest point is at `z`, and it takes steps of at most `h`.
     #[inline(never)]
-    pub fn sheet(&mut self, name: &str, z: Real) {
+    pub fn sheet(&mut self, name: &str, z: Real, h: Small) {
+        self.h = low(self.h, h);
         self.floor = low(self.floor, small(z));
         self.who.put(st(name));
     }

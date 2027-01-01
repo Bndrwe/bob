@@ -174,6 +174,19 @@ class Shows(unittest.TestCase):
         out = json.loads(bob(TABLE + SHEET % "", timeout=120).stdout)
         self.assertRegex(" ".join(out["log"]), "at rest after .*lies still")
 
+    def test_small_cloths_and_all_units_lie_still(self):
+        for unit, k, size in (("m", 1, 1), ("cm", 100, 1), ("mm", 1000, 1), ("cm", 100, 0.08)):
+            r = size * k / 2
+            line = 'units("%s")\na = sphere(%g, at=(0,0,%g))\ns = plane(%g,%g,t=0,z0=%g) | cloth()\n' % (unit, r, r, r * 4, r * 4, r * 2.3)
+            out = " ".join(json.loads(bob(line, timeout=60).stdout)["log"])
+            self.assertRegex(out, "stretched by [0-5][.][0-9] % .*lies still", line)
+            self.assertNotIn("goes through", out)
+
+    def test_a_number_is_no_unit(self):
+        r = bob("units(0.05)\na = box(1)")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unknown unit 'a number'", r.stdout + r.stderr)
+
     def test_glb_has_a_shape_for_each_frame(self):
         data, _ = glb("render(frames=10, fps=30)\n" + SHEET % "")
         n = struct.unpack("<I", data[12:16])[0]
