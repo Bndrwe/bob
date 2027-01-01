@@ -24,7 +24,7 @@ pub use crate::render::Lane;
 use crate::text::{is, st};
 use std::num::MaybeNan;
 use std::simd::cmp::{SimdPartialEq, SimdPartialOrd};
-use std::simd::{f32x8, simd_swizzle};
+use std::simd::{f32x8, simd_swizzle, Select};
 
 /// A number that may be none: what is computed with it leaves nothing to prove.
 pub type Small = MaybeNan<f32>;
@@ -479,26 +479,31 @@ pub fn rows(m: &mut [Lane]) -> &mut [Lane] {
 /// Makes of `d` the first of the `n` points of `ps` farthest along it.
 #[inline(never)]
 fn top(ps: &[Eight], n: usize, d: &mut Lane) {
-    // A step that the compiler does not know: this goes often, but is not written out.
-    let (mut i, one) = (0, count(1));
     let [a, b, c, _] = d.to_array().map(|x| f32x8::splat(x));
-    let (mut far, mut best): (f32, Lane) = (-1e30, all(O));
+    // The farthest in each lane, and the eight that it is of.
+    let (mut far, mut of) = (f32x8::splat(-1e30), f32x8::splat(-1.0));
+    let (mut at, one, step) = (f32x8::splat(0.0), f32x8::splat(1.0), count(1));
+    let mut i = 0;
     while let Some([x, y, z]) = ps.get(i) {
         if i.wrapping_mul(8) >= n {
             break;
         }
         let w = a * f32x8::from_array(*x) + b * f32x8::from_array(*y) + c * f32x8::from_array(*z);
-        let mut bits = w.simd_gt(f32x8::splat(far)).to_bitmask();
-        let w = w.to_array();
-        while bits != 0 {
-            let j = bits.trailing_zeros() as usize % 8;
-            if w[j] > far {
-                (far, best) = (w[j], Lane::from_array([x[j], y[j], z[j], 1.0]));
-            }
-            bits &= bits.wrapping_sub(1);
-        }
-        i = i.wrapping_add(one);
+        let more = w.simd_gt(far);
+        (far, of) = (more.select(w, far), more.select(at, of));
+        at += one;
+        // A step that the compiler does not know: this goes often, but is not written out.
+        i = i.wrapping_add(step);
     }
+    let (far, of) = (far.to_array(), of.to_array());
+    let mut j = 0;
+    for k in 1..8 {
+        calm();
+        if far[k] > far[j] || far[k] == far[j] && of[k] < of[j] {
+            j = k;
+        }
+    }
+    let best = ps.get(rl(f64::from(of[j])).to_usize()).filter(|_| of[j] >= 0.0).map_or(all(O), |p| Lane::from_array([p[0][j], p[1][j], p[2][j], 1.0]));
     *d = best;
 }
 
@@ -1411,7 +1416,7 @@ impl Tumble {
                     t.most = o.most;
                     got.put(*o);
                 }
-                i = i.up();
+                i = i.plus(1);
             }
         }
         if got.is_empty() {
