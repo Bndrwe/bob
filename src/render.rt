@@ -4096,7 +4096,7 @@ fn poly<const N: usize>(x: f64x4, c: [f64; N]) -> f64x4 {
 }
 
 /// The natural logarithm of each lane, all above 0, to 12 digits.
-#[inline(never)]
+#[inline(always)]
 fn logs(out: &mut f64x4) {
     let x = *out;
     let whole = |x: u64| u64x4::splat(x);
@@ -5149,7 +5149,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     for r in &rows {
         calm();
         for c in r {
-            let _ = rgb.push_within_capacity(rl(f64::from(*c)).to_usize_in().min(255) as u8);
+            let _ = rgb.push_within_capacity(std::num::casts::FloatCast::cast(*c));
         }
     }
     let stats = cat!(t!("render "), w, 'x', h, if rs.fast { t!(" drawn (--fast)") } else { t!("") }, t!(" spp="), spp, t!(" bounces="), bounces, t!(" tris="), ntris, t!(" lights="), nlights, t!(" threads="), threads, t!(" bvh="), Fixed(t_bvh, 1), t!("ms trace="), Fixed(t_trace - t_bvh, 1), t!("ms denoise="), Fixed(t_dn - t_trace, 1), t!("ms"));
