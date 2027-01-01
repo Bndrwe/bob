@@ -10,6 +10,7 @@ use crate::math::*;
 use crate::merge::Merged;
 use crate::mesh::*;
 use crate::rig::{self, Rig};
+use std::simd::{f64x4, simd_swizzle, StdFloat};
 use crate::text::{fail, Fail, is, nth, same as same_text, lower, Packed, st, trim, Piece, Word, Quoted, Sep, starts};
 
 /// Render-ready triangle soup with crease-aware vertex normals.
@@ -100,8 +101,9 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
         let at = |c: usize| *out.pos.at(t[c % 3] as usize);
         let a = at(0);
         let n = at(1).sub(a).cross(at(2).sub(a));
-        farea.put(n.len());
-        let n = n.norm();
+        let l = n.len();
+        farea.put(l);
+        let n = if l > rl(1e-300) { n.mul(1.0 / l) } else { vf(0.0, 0.0, 1.0) };
         fnorm.put(n);
         for i in t {
             out.nrm.lay(n);
@@ -141,25 +143,23 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
     // Each edge once, from the first of its triangles: the corners of a vertex are in order.
     renew(&mut fill, copied(&start));
     for x in 0..nt {
-        let o = x.times(3);
-        let mut e = 0;
-        while e < 3 {
-            crate::math::calm();
+        let (o, [mut a, mut b, mut c]) = (x.times(3), *ts.at(x));
+        for e in 0..count(3) {
             let p = o.plus(e);
-            e = e.up();
-            let q = o.plus(e % 3);
-            let (a, b) = (*out.idx.at(p) as usize, *out.idx.at(q));
-            let k = fill.at(a).plus(1);
-            *fill.at_mut(a) = k;
-            for r in inc.span(k as usize, *start.at(a.plus(1)) as usize) {
+            let q = if e < 2 { p.plus(1) } else { o };
+            let (v, w) = (a as usize, b);
+            (a, b, c) = (b, c, a);
+            let k = fill.at(v).plus(1);
+            *fill.at_mut(v) = k;
+            for r in inc.span(k as usize, *start.at(v.plus(1)) as usize) {
                 let r = *r as usize;
                 let y = r / 3;
                 let t = ts.at(y);
-                if t[0] != b && t[1] != b && t[2] != b {
+                if t[0] != w && t[1] != w && t[2] != w {
                     continue;
                 }
-                crate::math::calm();
-                let s = if t[0] == b { 0 } else if t[1] == b { 1 } else { 2 };
+                calm();
+                let s = if t[0] == w { 0 } else if t[1] == w { 1 } else { 2 };
                 if y == x {
                     continue;
                 }
@@ -221,12 +221,13 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
         }
         let (p, q, s) = (out.at(o), out.at(o.plus(1)), out.at(o.plus(2)));
         let (n, area) = (*fnorm.at(t), *farea.at(find(&mut flat, t)));
-        for (on, r, p, q, s) in [(marked[0], x, p, q, s), (marked[1], y, q, s, p), (marked[2], z, s, p, q)] {
+        let (across, along) = wedges(p, q, s);
+        for (i, r) in [x, y, z].iter().enumerate() {
             calm();
-            if on {
-                let (e1, e2) = (q.sub(p), s.sub(p));
-                let w = area * e1.cross(e2).len().atan2(e1.dot(e2));
-                *out.nrm.at_mut(r) = out.nrm.at(r).add(n.mul(w));
+            if marked[i] {
+                let w = area * rl(across[i]).atan2(rl(along[i]));
+                let sum = out.nrm.at_mut(*r);
+                *sum = sum.add(n.mul(w));
             }
         }
     }
@@ -238,6 +239,18 @@ pub fn shade(m: &Mesh) -> Box<Shaded> {
     out.fan = fan;
     free!(flat, bent, start, inc);
     out
+}
+
+/// For the corners of a triangle, all at once: how long the cross product of the ways to the other two is, and their dot product.
+#[inline(always)]
+fn wedges(p: V3, q: V3, s: V3) -> ([f64; 4], [f64; 4]) {
+    let ways = |a: Real, b: Real, c: Real| {
+        let at = f64x4::from_array([a.0, b.0, c.0, a.0]);
+        (simd_swizzle!(at, [1, 2, 0, 1]) - at, simd_swizzle!(at, [2, 0, 1, 2]) - at)
+    };
+    let ((ax, bx), (ay, by), (az, bz)) = (ways(p.x, q.x, s.x), ways(p.y, q.y, s.y), ways(p.z, q.z, s.z));
+    let (x, y, z) = (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+    ((x * x + y * y + z * z).sqrt().to_array(), (ax * bx + ay * by + az * bz).to_array())
 }
 
 /// +0 and -0 are the same coordinate; keep +0 so later bit compares match.
