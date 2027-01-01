@@ -365,6 +365,30 @@ pub fn weld(sh: &Shaded, src: &mut Vec<u32>) -> Box<Shaded> {
 
 // ------------------------------------------------------------------ STL / OBJ
 
+/// Appends all of `xs`, by way of room for a few, which is filled without asking for more each time.
+#[inline(always)]
+fn stream<const W: usize>(b: &mut Vec<u8>, xs: impl Iterator<Item = [u8; W]> + Drop) {
+    let (mut some, mut k) = ([0u8; 192], 0usize);
+    for x in xs {
+        if k > 192 - W {
+            add(b, some.get(..k).unwrap_or(&[]));
+            k = 0;
+        }
+        if let Some(s) = some.get_mut(k..k.wrapping_add(W)) {
+            s.copy_from_slice(&x);
+        }
+        k = k.wrapping_add(W);
+    }
+    add(b, some.get(..k).unwrap_or(&[]));
+}
+
+/// Three numbers as they are stored.
+#[inline(always)]
+fn stored(p: V3) -> [u8; 12] {
+    let ([a, c, d, e], [f, g, h, i], [j, k, l, m]) = (p.x.to_f32().to_bits().to_le_bytes(), p.y.to_f32().to_bits().to_le_bytes(), p.z.to_f32().to_bits().to_le_bytes());
+    [a, c, d, e, f, g, h, i, j, k, l, m]
+}
+
 #[inline(never)]
 fn push_u32(b: &mut Vec<u8>, v: u32) {
     add(b, &v.to_le_bytes());
@@ -380,11 +404,7 @@ fn push_f32(b: &mut Vec<u8>, v: Real) {
 /// Points as seen from `from`, Y up.
 #[inline(never)]
 fn push_points(b: &mut Vec<u8>, ps: &Vec<V3>, from: V3) {
-    for p in ps {
-        let q = yup(p.sub(from));
-        let ([a, c, d, e], [f, g, h, i], [j, k, l, m]) = (q.x.to_f32().to_bits().to_le_bytes(), q.y.to_f32().to_bits().to_le_bytes(), q.z.to_f32().to_bits().to_le_bytes());
-        add(b, &[a, c, d, e, f, g, h, i, j, k, l, m]);
-    }
+    stream(b, ps.iter().map(|p| stored(yup(p.sub(from)))));
 }
 
 /// Notes a glTF extension that the file uses, by its place in `EXTENSIONS`, once.
@@ -421,16 +441,7 @@ pub fn stl(parts: &Vec<&Mesh>) -> Vec<u8> {
     push_u32(&mut b, tris.len().u32());
     for (a, bb, c) in tris {
         calm();
-        let n = bb.sub(a).cross(c.sub(a)).norm();
-        push_f32(&mut b, n.x);
-        push_f32(&mut b, n.y);
-        push_f32(&mut b, n.z);
-        for p in [a, bb, c] {
-            calm();
-            push_f32(&mut b, p.x);
-            push_f32(&mut b, p.y);
-            push_f32(&mut b, p.z);
-        }
+        stream(&mut b, [bb.sub(a).cross(c.sub(a)).norm(), a, bb, c].into_iter().map(stored));
         push_u16(&mut b, 0);
     }
     b
@@ -1063,13 +1074,10 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             let at = data.bin.len();
             // 16-bit indices when every vertex fits, as other exporters do.
             let short = sh.pos.len() <= 65535;
-            for i in &sh.idx {
-                if short {
-                    let v = if *i <= 65535 { *i } else { 65535 };
-                    push_u16(&mut data.bin, (v & 65535) as u16);
-                } else {
-                    push_u32(&mut data.bin, *i);
-                }
+            if short {
+                stream(&mut data.bin, sh.idx.iter().map(|i| ((*i & 65535) as u16).to_le_bytes()));
+            } else {
+                stream(&mut data.bin, sh.idx.iter().map(|i| i.to_le_bytes()));
             }
             data.table(at, sh.idx.len(), if short { w!("5123") } else { w!("5125") }, w!(",\"target\":34963"), w!(",\"type\":\"SCALAR\""));
             while data.bin.len() % 4 != 0 {
