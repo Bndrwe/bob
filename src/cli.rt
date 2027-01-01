@@ -1470,8 +1470,8 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         if !o.outs.iter().any(|path| if o.format.is_empty() { kind(path, WRITES) == 2 } else { which(&o.format, WRITES) == 2 }) {
             return Err(words!("bake_ao requires a GLB output (--out model.glb)"));
         }
-        if n != 1 || !sc.clips.is_empty() || sc.parts.iter().any(|p| p.1.mat.bind().is_some()) {
-            return Err(words!("bake_ao supports static, unskinned GLB scenes only"));
+        if n != 1 || !sc.clips.is_empty() || sc.parts.iter().any(|p| p.1.mat.bind().is_some() || p.1.mat.shapes().is_some()) {
+            return Err(words!("bake_ao supports static, unskinned, non-morphing GLB scenes only"));
         }
     }
     // Which parts to export.

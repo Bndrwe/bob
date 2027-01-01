@@ -106,6 +106,18 @@ def main():
                         ['--ao-radius', '0.1', '--ao-bias', '0.1'], ['--bake-ao', '--frames', '2']):
             run(SCENE, *invalid, good=False)
         run(SCENE + '\nbake_ao(samples=1.5)\n', good=False)
+        # Morph targets can move the occluding geometry independently of its rest mesh,
+        # even in single-frame GLB exports without an animation. Reject AO, not morphs.
+        morph = ('receiver = plane(1,1)\n'
+                 'def _cover(lift=0)=box(3,3,.1,at=(0,0,.4+4*lift))\n'
+                 'cover=morph(_cover,lift=1)\n')
+        d_morph, _ = run(morph)
+        cover = next(m for m in d_morph['meshes'] if m['name'] == 'cover')
+        assert cover['weights'] == [1] and not d_morph.get('animations')
+        for fixture, options in ((morph, ['--bake-ao', '--ao-radius', '2']),
+                                 (morph + 'bake_ao(radius=2)\n', [])):
+            rejected = run(fixture, *options, good=False)
+            assert 'non-morphing' in rejected.stdout + rejected.stderr, rejected.stdout + rejected.stderr
         # Create a real two-color alpha mask (not a guessed material mode).
         def chunk(kind, data):
             return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
