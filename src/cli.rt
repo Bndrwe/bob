@@ -493,8 +493,9 @@ fn eval_at(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) 
         renew(&mut it.scene.glb_instances, Some(GlbInstances { groups: 0, placements: Vec::new() }));
     }
     it.time = [f, rl(n.f64()), rl(fps.f64())];
-    // Parts are kept if the script is going to run again: a clip has its frames or names in it.
-    it.keep = (n > 1 || has(src, "frames") || has(src, "clips") || has(src, "shutter")) && !(o.outs.is_empty() && o.renders.is_empty()) && !o.sets.iter().any(|s| has(s, "\n"));
+    // Parts are kept if the script is going to run again: a clip has its frames or names in it, and where
+    // these words are `paths` runs it too.
+    it.keep = (n > 1 || has(src, "frames") || has(src, "clips") || has(src, "shutter") || ["hinge(", "slider(", "rope(", "cloth(", "soft(", "fluid(", "push("].iter().any(|w| has(src, w))) && !(o.outs.is_empty() && o.renders.is_empty()) && !o.sets.iter().any(|s| has(s, "\n"));
     it.set = u32::from(!o.sets.is_empty());
     let mut prog = it.parsed(src, &o.sets)?;
     it.run(&prog)?;

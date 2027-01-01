@@ -38,10 +38,14 @@ pub fn draw(name: &str, im: &mut Img) {
         // Not a list that leaf() has made: there is no such file.
         return;
     }
-    let mut raw = Vec::new();
+    // How wide a leaflet is at its widest.
+    let [_, _, _, most, a, b, _, deep, ..] = v.as_slice() else { return };
+    let (a, b, all) = (*a, *b, *a + *b);
+    let most = if a > rl(0.0) && b > rl(0.0) && *deep >= rl(0.0) { *most * (a / all).powf(a) * (b / all).powf(b) * 1.000001 } else { rl(1e30) };
+    let mut raw = room(SIZE.times(SIZE));
     for i in 0..SIZE.times(SIZE) {
         calm();
-        raw.put(pixel(&v, i));
+        raw.put(pixel(&v, most, i));
     }
     free!(v);
     (im.w, im.h, im.cut, im.raw) = (SIZE, SIZE, 1, raw);
@@ -49,7 +53,7 @@ pub fn draw(name: &str, im: &mut Img) {
 }
 
 #[inline(never)]
-fn pixel(v: &Vec<Real>, i: usize) -> u32 {
+fn pixel(v: &Vec<Real>, most: Real, i: usize) -> u32 {
     let [wide, many, broad, .., end] = v.span(0, 11) else { return 0 };
     let (n, many) = (wide.to_usize().max(1), many.to_usize());
     let (px, py) = (i % SIZE, i / SIZE);
@@ -62,7 +66,7 @@ fn pixel(v: &Vec<Real>, i: usize) -> u32 {
     let mut j = 3;
     while j < many {
         calm();
-        leaflet(v.span(k.wrapping_add(j), v.len()), v, x, y, &mut at);
+        leaflet(v.span(k.wrapping_add(j), v.len()), v, most, x, y, &mut at);
         j = j.wrapping_add(5);
     }
     let mut c = u32::from(level(at[0] + 0.5, false));
@@ -75,14 +79,15 @@ fn pixel(v: &Vec<Real>, i: usize) -> u32 {
 
 /// Puts in `at` how far inside the leaflet `p` the point (x, y) is, if that is more, and how bright it is there.
 #[inline(never)]
-fn leaflet(p: &[Real], v: &Vec<Real>, x: Real, y: Real, at: &mut [Real; 2]) {
+fn leaflet(p: &[Real], v: &Vec<Real>, most: Real, x: Real, y: Real, at: &mut [Real; 2]) {
     let [foot, dx, dy, long, light, ..] = p else { return };
     let [size, _, _, wide, a, b, lobes, deep, sharp, veins, ..] = v.as_slice() else { return };
     let y = y - *foot;
     let (s, q) = ((x * *dx + y * *dy) / *long, ((x * *dy - y * *dx) / *long).abs());
-    if (s - 0.5).abs() < rl(0.5) && at[0] < rl(0.5) {
+    if (s - 0.5).abs() < rl(0.5) && at[0] < rl(0.5) && (most - q) * *long * *size > at[0] - 1e-6 {
         let u = s - 0.5 * q;
-        let wave = (*lobes * u * PI).cos().abs().powf(*sharp) * clamp(q * 30.0 - 2.0, rl(0.0), rl(1.0));
+        let wave = clamp(q * 30.0 - 2.0, rl(0.0), rl(1.0));
+        let wave = if wave * *deep > rl(0.0) { (*lobes * u * PI).cos().abs().powf(*sharp) * wave } else { rl(0.0) };
         let w = *wide * s.powf(*a) * (1.0 - s).powf(*b) * (1.0 - *deep * wave);
         let d = (w - q) * *long * *size;
         if d > at[0] {

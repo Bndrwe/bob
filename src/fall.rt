@@ -24,7 +24,8 @@ pub use crate::render::Lane;
 use crate::text::{is, st};
 use std::num::MaybeNan;
 use std::simd::cmp::{SimdPartialEq, SimdPartialOrd};
-use std::simd::{f32x8, simd_swizzle};
+use std::simd::num::SimdUint;
+use std::simd::{f32x8, simd_swizzle, u32x8, Select};
 
 /// A number that may be none: what is computed with it leaves nothing to prove.
 pub type Small = MaybeNan<f32>;
@@ -479,27 +480,25 @@ pub fn rows(m: &mut [Lane]) -> &mut [Lane] {
 /// Makes of `d` the first of the `n` points of `ps` farthest along it.
 #[inline(never)]
 fn top(ps: &[Eight], n: usize, d: &mut Lane) {
-    // A step that the compiler does not know: this goes often, but is not written out.
-    let (mut i, one) = (0, count(1));
-    let [a, b, c, _] = d.to_array().map(|x| f32x8::splat(x));
-    let (mut far, mut best): (f32, Lane) = (-1e30, all(O));
-    while let Some([x, y, z]) = ps.get(i) {
-        if i.wrapping_mul(8) >= n {
-            break;
-        }
+    let (a, b, c) = (f32x8::splat(d[0]), f32x8::splat(d[1]), f32x8::splat(d[2]));
+    // The farthest in each lane, and the eight that it is of.
+    let (mut far, mut of) = (f32x8::splat(-1e30), u32x8::splat(u32::MAX));
+    let (mut at, one) = (u32x8::splat(0), u32x8::splat(1));
+    for [x, y, z] in ps.iter().take(n.div_ceil(8)) {
         let w = a * f32x8::from_array(*x) + b * f32x8::from_array(*y) + c * f32x8::from_array(*z);
-        let mut bits = w.simd_gt(f32x8::splat(far)).to_bitmask();
-        let w = w.to_array();
-        while bits != 0 {
-            let j = bits.trailing_zeros() as usize % 8;
-            if w[j] > far {
-                (far, best) = (w[j], Lane::from_array([x[j], y[j], z[j], 1.0]));
-            }
-            bits &= bits.wrapping_sub(1);
-        }
-        i = i.wrapping_add(one);
+        let more = w.simd_gt(far);
+        (far, of) = (more.select(w, far), more.select(at, of));
+        at += one;
     }
-    *d = best;
+    // The first of the farthest.
+    let more = |a: f32x8, b: f32x8| a.simd_gt(b).select(a, b);
+    let most = more(far, simd_swizzle!(far, [4, 5, 6, 7, 0, 1, 2, 3]));
+    let most = more(most, simd_swizzle!(most, [2, 3, 0, 1, 6, 7, 4, 5]));
+    let most = far.simd_eq(more(most, simd_swizzle!(most, [1, 0, 3, 2, 5, 4, 7, 6])));
+    let of = most.select(of, u32x8::splat(u32::MAX));
+    let first = of.reduce_min();
+    let j = of.simd_eq(u32x8::splat(first)).to_bitmask().trailing_zeros() as usize % 8;
+    *d = ps.get(first as usize).map_or(all(O), |p| Lane::from_array([p[0][j], p[1][j], p[2][j], 1.0]));
 }
 
 /// Puts `p` after the `n` points of `ps`.
@@ -631,8 +630,15 @@ impl Body {
     /// How far it is from `b` along `n`, which points from there to here, but for the skins, and the way between the points that say so.
     #[inline(never)]
     fn apart(&self, b: &Body, n: &Lane, way: &mut Lane) -> Small {
-        let mut p = *n;
-        b.far(&mut p);
+        *way = *n;
+        b.far(way);
+        self.past(n, way)
+    }
+
+    /// The same from the point `way`, the farthest of the other along `n`.
+    #[inline(never)]
+    fn past(&self, n: &Lane, way: &mut Lane) -> Small {
+        let p = *way;
         *way = all(O) - *n;
         self.far(way);
         *way -= p;
@@ -825,6 +831,11 @@ impl Body {
     /// 1 / the mass that a push at `arm` along `d` moves.
     #[inline(never)]
     pub fn ease(&self, arm: &Lane, d: &Lane) -> Small {
+        self.eased(arm, d)
+    }
+
+    #[inline(always)]
+    fn eased(&self, arm: &Lane, d: &Lane) -> Small {
         let l = cross(*arm, *d);
         let mut c = l;
         bend(&self.easy, &mut c);
@@ -1302,7 +1313,13 @@ impl Tumble {
         // A door is wide and thin: that takes longer. What only falls is left as it always was.
         for _ in 0..if self.drives { 24 } else { 8 } {
             calm();
-            let gap = x.apart(y, &n, &mut e);
+            e = n;
+            y.far(&mut e);
+            // Often the ball around the first says it already.
+            if dot(x.out[3] - e, n) - x.size * 1.01 - skin > reach {
+                return;
+            }
+            let gap = x.past(&n, &mut e);
             if gap - skin > reach {
                 return;
             }
@@ -1411,7 +1428,7 @@ impl Tumble {
                     t.most = o.most;
                     got.put(*o);
                 }
-                i = i.up();
+                i = i.plus(1);
             }
         }
         if got.is_empty() {
@@ -1531,27 +1548,33 @@ impl Tumble {
     fn press(&mut self, t: &mut Touch, h: Small, pass: usize) {
         let last = self.who.len();
         let (x, y) = (self.bodies.at(t.who[0]), self.bodies.at(t.who[1]));
+        // What stands still has no speed.
+        let still = t.who[1] == last;
         // They move only between the third pass and the fourth, which does not ask.
         if pass % 4 == 0 {
-            t.now = t.gap + dot(x.way(&t.arm[0]) - y.way(&t.arm[1]), t.n);
+            t.now = t.gap + dot(if still { x.way(&t.arm[0]) } else { x.way(&t.arm[0]) - y.way(&t.arm[1]) }, t.n);
         }
         let gap = t.now;
         let (mut was, mut d) = (t.j, all(O));
         // Without a push there is no friction.
         if pass % 2 == 0 || some(&was) {
-            let u = x.pace(&t.arm[0]) - y.pace(&t.arm[1]);
+            let mut u = x.pace(&t.arm[0]);
+            if !still {
+                u -= y.pace(&t.arm[1]);
+            }
             let (v, old) = (dot(u, t.n), dot(t.j, t.n));
             // Which way it pushes, across for the friction, and the mass that this moves.
             d = t.n;
             if pass % 2 > 0 {
                 d = less(u, d, v);
-                unit(&mut d);
+                let k = bare(I / high(dot(d, d).sqrt(), 1e-30));
+                d = d * Lane::from_array([k, k, k, 0.0]);
             }
             let mut k = t.mass;
             if pass % 2 > 0 || pass == 0 {
-                k = x.ease(&t.arm[0], &d);
-                if t.who[1] < last {
-                    k += y.ease(&t.arm[1], &d);
+                k = x.eased(&t.arm[0], &d);
+                if !still {
+                    k += y.eased(&t.arm[1], &d);
                 }
                 k = I / k;
                 if pass == 0 {
@@ -1571,7 +1594,7 @@ impl Tumble {
                 // Sliding, up to what the friction can hold.
                 let mut c = less(was, d, dot(u, d) * k);
                 c = less(c, t.n, dot(c, t.n));
-                t.j = mad(t.n * all(old), c, low(old * low(x.rub, y.rub) / high(len(&c), 1e-30), I));
+                t.j = mad(t.n * all(old), c, low(old * low(x.rub, y.rub) / high(dot(c, c).sqrt(), 1e-30), I));
             } else {
                 let mut to = t.back - v;
                 if t.back == O && gap > O {
@@ -1592,7 +1615,7 @@ impl Tumble {
         // What is driven keeps awake what it pushes.
         let awake = t.hit && (x.driven || y.driven);
         self.bodies.at_mut(t.who[0]).push(&t.arm[0], &d, deep, awake);
-        if t.who[1] == last {
+        if still {
             return;
         }
         d = all(O) - d;

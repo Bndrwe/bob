@@ -6,9 +6,11 @@ use crate::at::cold::Far;
 use crate::at::{At, AtMut};
 use crate::math::*;
 use crate::morph::Shapes;
-use crate::render::value_noise;
+use crate::render::noises;
 use crate::rig::Bind;
 use crate::text::{is, st, pick};
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::{f64x4, simd_swizzle, Select};
 use std::sync::Arc;
 
 /// A picture read from a file, top row first.
@@ -756,7 +758,7 @@ impl Mesh {
     fn triangulate(&self, stl: bool, lean: bool) -> (Vec<V3>, Vec<[u32; 3]>) {
         let mut stored = Mesh::new();
         let mut verts = copied(&self.verts);
-        let mut out = Vec::new();
+        let mut out = room(self.faces.len().times(2));
         let ws = splits(self);
         let mut fi = 0;
         for f in &self.faces {
@@ -766,13 +768,13 @@ impl Mesh {
                 continue;
             }
             if f.len() == 3 {
-                out.put([f[0], f[1], f[2]]);
+                out.lay([f[0], f[1], f[2]]);
                 continue;
             }
             if w == 1 || w == 2 || (w == FLAT && !stl) {
                 let (a, b) = quad_halves(f, if w == FLAT { 1 } else { w });
-                out.put(a);
-                out.put(b);
+                out.lay(a);
+                out.lay(b);
                 continue;
             }
             let start = out.len();
@@ -793,7 +795,7 @@ impl Mesh {
             } else if convex && !collinear {
                 let mut i = 1;
                 while i.plus(1) < f.len() {
-                    out.put([(*f.at(0)), (*f.at(i)), (*f.at(i.plus(1)))]);
+                    out.lay([(*f.at(0)), (*f.at(i)), (*f.at(i.plus(1)))]);
                     i = i.plus(1);
                 }
             } else if convex {
@@ -916,17 +918,50 @@ pub fn quad_split(m: &Mesh, f: &Vec<u32>) -> usize {
     let p1 = (*m.verts.at((*f.at(1)) as usize));
     let p2 = (*m.verts.at((*f.at(2)) as usize));
     let p3 = (*m.verts.at((*f.at(3)) as usize));
-    // As convexity finds it, with the points at hand.
-    let term = |a: V3, b: V3| v3((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y));
-    let n = V3::zero().add(term(p0, p1)).add(term(p1, p2)).add(term(p2, p3)).add(term(p3, p0)).norm_in();
-    let (e0, e1, e2, e3) = (p1.sub(p0), p2.sub(p1), p3.sub(p2), p0.sub(p3));
-    let (l0, l1, l2, l3) = (e0.len(), e1.len(), e2.len(), e3.len());
-    if bends(e0, e1, n, l0 * l1) || bends(e1, e2, n, l1 * l2) || bends(e2, e3, n, l2 * l3) || bends(e3, e0, n, l3 * l0) {
-        return 0;
-    }
+    // As convexity finds it, with the points at hand: all four sides at once.
+    let [x, y, z] = [|p: V3| p.x, |p: V3| p.y, |p: V3| p.z].map(|f| f64x4::from_array([f(p0).0, f(p1).0, f(p2).0, f(p3).0]));
+    let next = |v: f64x4| simd_swizzle!(v, [1, 2, 3, 0]);
+    let (i, j, k) = (next(x), next(y), next(z));
+    let sum = |v: f64x4| {
+        let v = v.to_array();
+        rl(0.0) + v[0] + v[1] + v[2] + v[3]
+    };
+    let n = v3(sum((y - j) * (z + k)), sum((z - k) * (x + i)), sum((x - i) * (y + j)));
+    let (x, y, z) = (i - x, j - y, k - z);
+    let (i, j, k) = (next(x), next(y), next(z));
+    let l = x * x + y * y + z * z;
+    let side = (y * k - z * j) * f64x4::splat(n.x.0) + (z * i - x * k) * f64x4::splat(n.y.0) + (x * j - y * i) * f64x4::splat(n.z.0);
     let (d02, d13) = (p2.sub(p0), p3.sub(p1));
+    let off = p1.sub(p0).dot(d02.cross(p3.sub(p0)));
+    // Without roots, by squares, unless it is a close call.
+    if (side.simd_gt(f64x4::splat(0.0)) & (side * side).simd_gt(l * next(l) * f64x4::splat((n.len2() * 1e-17).0))).all() {
+        let all = d02.len2() + d13.len2();
+        let few = all * all * all * 1e-12;
+        if off * off < few * 0.9 {
+            return FLAT;
+        }
+        if off * off > few * 9.0 {
+            return if d13.dot(d13) < d02.dot(d02) { 2 } else { 1 };
+        }
+    }
+    close_split(&[p0, p1, p2, p3], n, off)
+}
+
+/// The same with its roots.
+#[inline(never)]
+fn close_split(p: &[V3; 4], n: V3, off: Real) -> usize {
+    let [p0, p1, p2, p3] = *p;
+    let (d02, d13) = (p2.sub(p0), p3.sub(p1));
+    let n = n.norm();
+    for i in 0..count(4) {
+        calm();
+        let (a, b) = (p[(i + 1) % 4].sub(p[i % 4]), p[(i + 2) % 4].sub(p[(i + 1) % 4]));
+        if bends(a, b, n, a.to(V3::zero()) * b.to(V3::zero())) {
+            return 0;
+        }
+    }
     let e = d02.len() + d13.len();
-    if p1.sub(p0).dot(d02.cross(p3.sub(p0))).abs() <= rl(1e-6) * e * e * e {
+    if off.abs() <= rl(1e-6) * e * e * e {
         return FLAT;
     }
     if d13.dot(d13) < d02.dot(d02) { 2 } else { 1 }
@@ -961,7 +996,7 @@ pub fn splits(m: &Mesh) -> Vec<usize> {
         if w == 1 || w == 2 {
             ks.put(diag_key(f, w));
         }
-        ws.put(w);
+        ws.lay(w);
     }
     if ks.is_empty() {
         return ws;
@@ -1047,27 +1082,31 @@ fn convexity_in(m: &Mesh, f: &Vec<u32>, n: V3) -> (bool, bool) {
     if k < 2 {
         return (true, k == 1);
     }
-    // The corner reached, the side that led there and its length.
+    // The corner reached, the side that led there and the square of its length.
     let mut b = (*m.verts.at((*f.at(1)) as usize));
     let mut e2 = b.sub((*m.verts.at((*f.at(0)) as usize)));
-    let mut l2 = e2.len();
+    let mut l2 = e2.len2();
     let mut i = 0;
     while i < k {
         let (e1, l1) = (e2, l2);
         let j = i.plus(2);
         let c = (*m.verts.at((*f.at(if j < k { j } else { j.minus(k) })) as usize));
         e2 = c.sub(b);
-        l2 = e2.len();
+        l2 = e2.len2();
         b = c;
+        i += 1;
         let cr = e1.cross(e2).dot(n);
-        let scale = l1 * l2;
+        // Without roots unless it is a close call.
+        if cr > rl(0.0) && cr * cr > l1 * l2 * 1e-17 {
+            continue;
+        }
+        let scale = l1.sqrt() * l2.sqrt();
         if cr < rl(-1e-9) * scale {
             return (false, collinear);
         }
         if cr <= rl(1e-9) * scale {
             collinear = true;
         }
-        i += 1;
     }
     (true, collinear)
 }
@@ -1769,20 +1808,25 @@ pub fn make_sphere(r: Real, segs: usize, rings: usize) -> BoxMesh {
 
 /// Heightfield value at (x, y) in noise units: eroded fbm (slopes damp the
 /// finer octaves, as in Quilez's terrain) or a ridged multifractal.
-fn terrain_h(x: Real, y: Real, z: Real, oct: usize, ridged: Real) -> Real {
-    let (mut s, mut a, mut w, mut g) = (rl(0.0), rl(0.5), rl(1.0), V3::zero());
-    let (mut px, mut py) = (x, y);
-    for i in 0..oct {
-        let (n, dn) = value_noise(v3(px, py, z));
-        let r = 1.0 - (2.0 * n - 1.0).abs();
+fn terrain_h(x: f64x4, y: f64x4, z: Real, oct: usize, ridged: Real) -> f64x4 {
+    let all = |x: f64| f64x4::splat(x);
+    let (o, one, two) = (all(0.0), all(1.0), all(2.0));
+    let (mut s, mut a, mut w, mut gx, mut gy) = (o, all(0.5), one, o, o);
+    let (mut px, mut py, z, ridged) = (x, y, all(z.0), all(ridged.0));
+    for _ in 0..oct {
+        let [n, dx, dy, _] = noises(&[px, py, z], true);
+        let m = two * n - one;
+        let r = one - m.simd_gt(o).select(m, -m);
         let r = r * r * w;
-        w = clamp(r * 2.0, rl(0.0), rl(1.0));
-        g = g.add(dn.mul(a));
-        s += a * (ridged * r + (1.0 - ridged) * (2.0 * n - 1.0) / (1.0 + g.x * g.x + g.y * g.y));
-        let qx = px * 1.6 - py * 1.2 + 3.1;
-        py = px * 1.2 + py * 1.6 + 7.7;
+        w = r * two;
+        w = w.simd_gt(one).select(one, w);
+        gx += dx * a;
+        gy += dy * a;
+        s += a * (ridged * r + (one - ridged) * m / (one + gx * gx + gy * gy));
+        let qx = px * all(1.6) - py * all(1.2) + all(3.1);
+        py = px * all(1.2) + py * all(1.6) + all(7.7);
         px = qx;
-        a *= 0.5;
+        a *= all(0.5);
     }
     s
 }
@@ -1808,13 +1852,20 @@ pub fn make_terrain(sx: Real, sy: Real, height: Real, res: usize, seed: Real, oc
     let w = nx.plus(3);
     let mut m = Mesh::new();
     let (mut lo, mut hi) = (rl(1e300), rl(-1e300));
+    let mut four = [0.0; 4];
     let mut k = 0;
     while k < w.times(ny.plus(1)) {
         let i = k.modulo(w);
         let ix = if i > nx { nx.plus(2).minus(i).times(nx) } else { i };
-        let x = sx * (rl(ix.f64()) / nx.f64() - 0.5);
+        let along = |i: usize| sx * (rl(i.f64()) / nx.f64() - 0.5);
+        let x = along(ix);
         let y = sy * (rl(k.over(w).f64()) / ny.f64() - 0.5);
-        let h = if i > nx { zb } else { terrain_h(x / f + 0.37, y / f + 0.61, seed * 3.71 + 0.5, oct, ridged) };
+        if i <= nx && i % 4 == 0 {
+            // This and the next three.
+            let xs = [i, i.plus(1), i.plus(2), i.plus(3)].map(|i| (along(i) / f + 0.37).0);
+            four = terrain_h(f64x4::from_array(xs), f64x4::splat((y / f + 0.61).0), seed * 3.71 + 0.5, oct, ridged).to_array();
+        }
+        let h = if i > nx { zb } else { rl(four[i % 4]) };
         if i <= nx {
             lo = fmin(lo, h);
             hi = fmax(hi, h);
@@ -1898,7 +1949,9 @@ pub fn make_icosphere(r: Real, subdiv: usize) -> BoxMesh {
     }
     let mut s = 0;
     while s < subdiv {
-        let (mut cache, mut made): (Vec<u64>, Vec<u32>) = (Vec::new(), Vec::new());
+        // The middles of the edges from each corner to those after it, at most six: the other end and the middle.
+        let n = verts.len().times(6);
+        let (mut ends, mut made) = (filled32(n, u32::MAX), filled32(n, 0));
         let mut nt = Vec::new();
         for tri in &tris {
             let mut mids = [0u32; 3];
@@ -1907,18 +1960,18 @@ pub fn make_icosphere(r: Real, subdiv: usize) -> BoxMesh {
                 let a = tri[e];
                 let b = tri[(e + 1) % 3];
                 let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                let key = pkey(lo, hi);
-                let mut i = 0;
-                while i < cache.len() && *cache.at(i) != key {
-                    i = i.up();
+                let mut i = (lo as usize).times(6);
+                while *ends.at(i) != hi && *ends.at(i) != u32::MAX {
+                    calm();
+                    i = i.plus(1);
                 }
-                if i == cache.len() {
+                if *ends.at(i) != hi {
                     let p = (*verts.far(lo as usize)).add((*verts.far(hi as usize))).mul(rl(0.5));
+                    *ends.at_mut(i) = hi;
+                    *made.at_mut(i) = verts.len().u32();
                     verts.put(p);
-                    cache.put(key);
-                    made.put((verts.len() - 1).u32());
                 }
-                mids[e] = *made.far(i);
+                mids[e] = *made.at(i);
                 e = e.up();
             }
             nt.put([tri[0], mids[0], mids[2]]);
@@ -1928,7 +1981,7 @@ pub fn make_icosphere(r: Real, subdiv: usize) -> BoxMesh {
         }
         renew(&mut tris, nt);
         s = s.up();
-        free!(cache, made);
+        free!(ends, made);
     }
     let mut m = Mesh::new();
     for p in &verts {
@@ -2610,7 +2663,7 @@ impl PGrid {
         PGrid::cell(p, self.h)
     }
     #[inline(never)]
-    fn cell(p: V3, h: Real) -> (i64, i64, i64) {
+    pub fn cell(p: V3, h: Real) -> (i64, i64, i64) {
         let f = |x: Real| PGrid::along(x, h);
         (f(p.x), f(p.y), f(p.z))
     }
@@ -2673,11 +2726,16 @@ impl PGrid {
     }
     #[inline(always)]
     fn hash(&self, k: (i64, i64, i64)) -> usize {
+        PGrid::bucket(k, self.mask)
+    }
+    /// The bucket of cell k, of one more than `mask`.
+    #[inline(always)]
+    pub fn bucket(k: (i64, i64, i64), mask: usize) -> usize {
         let mut h = k.0.cast_unsigned().wrapping_mul(0x9E3779B97F4A7C15);
         h ^= k.1.cast_unsigned().wrapping_mul(0xC2B2AE3D27D4EB4F);
         h ^= k.2.cast_unsigned().wrapping_mul(0x165667B19E3779F9);
         h ^= h >> 29;
-        h as usize & self.mask
+        h as usize & mask
     }
     /// The first entry of the bucket of cell k, for `next`, or u32::MAX. Points of other cells can
     /// be in it too.

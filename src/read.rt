@@ -148,6 +148,11 @@ impl Loaded {
 /// zeros after the end.
 #[inline(never)]
 fn raw(b: &[u8], i: usize, n: usize, big: bool) -> usize {
+    if n == 4 && !big {
+        if let Some(x) = b.get(i..).and_then(|x| x.first_chunk()) {
+            return u32::from_le_bytes(*x) as usize;
+        }
+    }
     (0..n).fold(0, |v: usize, k| v << 8 | byte(b, i.wrapping_add(if big { k } else { n.wrapping_sub(k).wrapping_sub(1) })))
 }
 

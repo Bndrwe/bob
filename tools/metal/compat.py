@@ -39,6 +39,15 @@ def convert(name: str, source: str) -> str:
             raise ValueError(f"{name}: expected {expected} occurrence(s) of {old!r}, found {count}")
         source = source.replace(old, new)
 
+    if name in ("csg", "export", "fall", "mesh", "ops", "sculpt"):
+        # The renderer's lanes have what the traits give as methods.
+        source = re.sub(r"^use std::simd::(?:cmp|num)::.*;$", "", source, flags=re.M)
+        lanes = re.search(r"^use std::simd::\{?(.*?)\}?;$", source, flags=re.M)
+        types = [x for x in lanes[1].split(", ") if x[-1].isdigit()]
+        edit(lanes[0], "use crate::render::lanes::{%s, swizzle, swizzle_two};" % ", ".join(types))
+        source = re.sub(r"simd_swizzle!\((\w+), \[", r"swizzle(\1, [", source)
+        source = re.sub(r"simd_swizzle!\((\w+), (\w+), ", r"swizzle_two(\1, \2, ", source)
+
     # These attributes and the Drop derive are specific to Rattle. Restrict
     # substitutions to whole attribute lines, leaving strings/comments alone.
     source = re.sub(r"^#\[(?:total|unconfined|derive\(Drop\))\]$", "", source, flags=re.M)
@@ -83,7 +92,7 @@ def convert(name: str, source: str) -> str:
         # Bob 1.0 uses portable SIMD, still unstable in rustc. Keep stable Rust installs working.
         edit("mod draw;", '#[path = "draw.rs"]\nmod draw;')
         edit("use std::simd::cmp::SimdPartialOrd;", "pub(crate) mod lanes;")
-        edit("use std::simd::{f32x4, f32x8, f64x2, f64x4, simd_swizzle, Select};", "use lanes::{f32x4, f32x8, f64x2, f64x4};")
+        edit("use std::simd::{f32x4, f32x8, f64x2, f64x4, u64x4, simd_swizzle, Select};", "use lanes::{f32x4, f32x8, f64x2, f64x4, u64x4};")
         source = re.sub(r"simd_swizzle!\((\w+), ", r"lanes::swizzle(\1, ", source)
         edit("use std::simd::num::SimdFloat;", "")
         edit("use std::simd::StdFloat;", "")
@@ -97,7 +106,7 @@ def convert(name: str, source: str) -> str:
     elif name == "draw":
         edit("use std::simd::f32x4;", "use lanes::f32x4;")
     elif name == "text":
-        edit("use std::simd::cmp::SimdPartialEq;", '#[path = "render/lanes.rs"]\nmod wide;')
+        edit("use std::simd::cmp::{SimdPartialEq, SimdPartialOrd};", '#[path = "render/lanes.rs"]\nmod wide;')
         edit("use std::simd::u8x32;", "use wide::u8x32;")
     elif name == "math":
         edit("use std::simd::u32x8;", '#[path = "render/lanes.rs"]\nmod lanes;\nuse lanes::u32x8;')
@@ -107,13 +116,15 @@ def convert(name: str, source: str) -> str:
         edit("    ghost with_last: { Self → T → Self };\n\n", "")
         edit("    ghost with_last = { λ old x. old ++ [ x ] };\n\n", "")
         edit("x: T)\n        ensures { self.new ≡ with_last self.old x };", "x: T);")
+        # Unstable in rustc: the same but for speed.
+        edit("if let Err(x) = self.push_within_capacity(x) {\n            self.put(x);\n        }", "self.push(x);")
+    elif name == "export":
+        edit("impl Iterator<Item = [u8; W]> + Drop)", "impl Iterator<Item = [u8; W]>)")
+    elif name == "files":
+        edit("self.texts.span(", "self.texts.as_str().span(")
     elif name == "fall":
         edit("use std::num::MaybeNan;", "")
         edit("MaybeNan<f32>", "f32")
-        edit("use std::simd::cmp::{SimdPartialEq, SimdPartialOrd};", "")
-        edit("use std::simd::{f32x8, simd_swizzle};", "use crate::render::lanes::{f32x8, swizzle, swizzle_two};")
-        source = re.sub(r"simd_swizzle!\((\w+), \[", r"swizzle(\1, [", source)
-        source = re.sub(r"simd_swizzle!\((\w+), (\w+), ", r"swizzle_two(\1, \2, ", source)
         source = source.replace("MaybeNan::<f32>::new(", "f32::from(")
     elif name == "fluid":
         edit("use std::simd::cmp::SimdPartialOrd;", "")

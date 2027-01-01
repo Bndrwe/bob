@@ -84,27 +84,34 @@ pub fn facing(w: &Four) -> Lane {
 /// The place of the point of triangle `w` nearest to `p`, as parts of its corners, and a 1 if it is over the inside.
 #[inline(never)]
 fn closest(p: &Lane, w: &Four) -> Lane {
-    let mut one = *w;
-    basis(&mut one);
     let n = facing(w);
     let k = I / high(dot(n, n), 1e-30);
-    let (mut on, mut rim, mut best) = (all(I) - way(), all(O), I * 1e30);
-    let mut inside = true;
+    let (mut on, mut inside) = ([O; 4], true);
+    on[3] = I;
     for i in 0..count(3) {
         calm();
-        let (j, a) = ((i + 1) % 3, w[i % 4]);
-        let (e, d) = (w[j % 4] - a, *p - a);
-        let x = dot(cross(e, d), n) * k;
-        on = mad(on, one[i.plus(2) % 3], x);
+        let a = w[i % 4];
+        let x = dot(cross(w[if i < 2 { i.wrapping_add(1) % 4 } else { 0 }] - a, *p - a), n) * k;
+        on[if i > 0 { i.wrapping_sub(1) % 4 } else { 2 }] = x + O;
         inside = inside && x >= O;
-        let x = low(high(dot(d, e) / high(dot(e, e), 1e-30), O), I);
-        let d = less(d, e, x);
-        if dot(d, d) < best {
-            best = dot(d, d);
-            rim = mad(one[i % 4], one[j % 4] - one[i % 4], x);
+    }
+    if !inside {
+        let mut best = I * 1e30;
+        for i in 0..count(3) {
+            calm();
+            let (j, a) = (if i < 2 { i.wrapping_add(1) % 4 } else { 0 }, w[i % 4]);
+            let (e, d) = (w[j] - a, *p - a);
+            let x = low(high(dot(d, e) / high(dot(e, e), 1e-30), O), I);
+            let d = less(d, e, x);
+            let far = dot(d, d);
+            if far < best {
+                best = far;
+                on = [O; 4];
+                (on[i % 4], on[j]) = (I - x, x + O);
+            }
         }
     }
-    if inside { on } else { rim }
+    Lane::from_array(on.map(bare))
 }
 
 /// Whether triangle `q` is farther than `far` from `w`, whose normal is `n`, beyond its plane or an edge.
@@ -134,9 +141,8 @@ pub fn onto(p: &Lane, w: &Four, to: &mut Lane) -> bool {
 #[inline(never)]
 fn sum(knots: &Vec<Four>, t: &[u32], k: usize, by: &Lane) -> Lane {
     let mut p = all(O);
-    for i in 0..t.len() {
-        calm();
-        p = mad(p, knots.at(*t.at(i) as usize)[k % 4], parts(*by)[i % 4]);
+    for (i, x) in t.iter().zip(parts(*by)) {
+        p = mad(p, knots.at(*i as usize)[k % 4], x);
     }
     p
 }
@@ -144,10 +150,10 @@ fn sum(knots: &Vec<Four>, t: &[u32], k: usize, by: &Lane) -> Lane {
 /// Adds `d` to what the corners `t` have at `k` in `knots`, each times a lane of `by` and, if nothing holds it, of how light the corner is.
 #[inline(never)]
 fn give(knots: &mut Vec<Four>, t: &[u32], k: usize, d: &Lane, by: &Lane) {
-    for i in 0..t.len() {
-        let knot = knots.at_mut(*t.at(i) as usize);
+    for (i, x) in t.iter().zip(parts(*by)) {
+        let knot = knots.at_mut(*i as usize);
         let light = parts(knot[0])[3];
-        knot[k % 4] = mad(knot[k % 4], *d, parts(*by)[i % 4] * if light > O { light } else { I });
+        knot[k % 4] = mad(knot[k % 4], *d, x * if light > O { light } else { I });
     }
 }
 
@@ -311,13 +317,13 @@ impl Cloth {
             let ([p, was, ..], [q, from, ..]) = (*self.knots.at(a), *self.knots.at(b));
             let (x, y) = (parts(p)[3], parts(q)[3]);
             let mut d = q - p;
-            let l = len(&d);
+            let l = dot(d, d).sqrt();
             if t.soft < O && l < t.long {
                 continue;
             }
             // What this pass has added counts twice: else it swings back and forth.
-            unit(&mut d);
-            d *= all((l * 2.0 - t.long - len(&(from - was))) / high((x + y) * 2.0 + high(t.soft, O) * m, 1e-6));
+            let old = from - was;
+            d = d * (way() * all(I / high(l, 1e-30))) * all((l * 2.0 - t.long - dot(old, old).sqrt()) / high((x + y) * 2.0 + high(t.soft, O) * m, 1e-6));
             let k = self.knots.at_mut(a);
             k[0] = mad(k[0], d, x);
             k[2] += d;
