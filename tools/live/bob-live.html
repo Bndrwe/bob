@@ -424,7 +424,7 @@ function build(buf, hints) {
     n.prims.forEach((p, k) => {
       if (n.skin !== undefined && p.joints) { s.batches.push({p, items: [n], skin: g.skins[n.skin], inv: g.skins[n.skin].inverseBindMatrices === undefined ? null : g.read(g.skins[n.skin].inverseBindMatrices)}); return; }
       const id = n.mesh + '_' + k; let b = by.get(id);
-      if (!b) { by.set(id, b = {p, items: []}); s.batches.push(b); }
+      if (!b) { by.set(id, b = {p, slot: k, items: []}); s.batches.push(b); }
       b.items.push(n);
     });
   }
@@ -569,38 +569,92 @@ function lights(s, h) {
 }
 
 // ---- GPU side of a scene
-function vbo(data, target = gl.ARRAY_BUFFER, use = gl.STATIC_DRAW) { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, use); return b; }
-function upload(s) {
-  s.bufs = []; s.vaos = []; s.texs = []; s.maps = {}; const keep = b => (s.bufs.push(b), b), done = new Map();
+// The part highlight hash includes the material, omits UVs and can collide.
+function sameData(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.constructor !== b.constructor || a.byteLength !== b.byteLength) return false;
+  const T = (a.byteOffset | b.byteOffset | a.byteLength) & 3 ? Uint8Array : Uint32Array, n = a.byteLength / T.BYTES_PER_ELEMENT;
+  const x = new T(a.buffer, a.byteOffset, n), y = new T(b.buffer, b.byteOffset, n);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+function vbo(data, target = gl.ARRAY_BUFFER, use = gl.STATIC_DRAW) {
+  const b = gl.createBuffer();
+  try { gl.bindBuffer(target, b); gl.bufferData(target, data, use); return b; }
+  catch (e) { gl.deleteBuffer(b); throw e; }
+}
+function upload(s, old) {
+  // On context restoration there is no old scene to borrow GPU objects from.
+  const replace = old && s.env.some((face, i) => !sameData(face, old.env[i]));
+  const cube = replace ? gl.createTexture() : envTex;
+  s.bufs = []; s.vaos = []; s.texs = []; s.maps = {};
+  try {
+    uploadGeometry(s, old);
+    if (!old || replace) uploadSky(s, cube);
+  } catch (e) {
+    if (replace) gl.deleteTexture(cube);
+    free(s, old); throw e;
+  }
+  if (replace) { gl.deleteTexture(envTex); envTex = cube; }
+  motion = null; s.dirty = true;
+}
+function vertexArray(s, b, index) {
+  const [bp, bn, bt] = b.attrs, p = b.p;
+  const v = gl.createVertexArray(); s.vaos.push(v); gl.bindVertexArray(v);
+  for (const [i, q] of [[0, bp], [1, bn]]) { gl.bindBuffer(gl.ARRAY_BUFFER, q); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 0, 0); }
+  if (bt) { gl.bindBuffer(gl.ARRAY_BUFFER, bt); gl.enableVertexAttribArray(8); gl.vertexAttribPointer(8, 2, p.uv instanceof Float32Array ? gl.FLOAT : p.uv instanceof Uint8Array ? gl.UNSIGNED_BYTE : gl.UNSIGNED_SHORT, true, 0, 0); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.inst);
+  for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(2 + i); gl.vertexAttribPointer(2 + i, i < 3 ? 4 : 2, gl.FLOAT, false, 56, i * 16); gl.vertexAttribDivisor(2 + i, 1); }
+  if (b.skin) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.bj); gl.enableVertexAttribArray(6); gl.vertexAttribIPointer(6, 4, p.joints instanceof Uint8Array ? gl.UNSIGNED_BYTE : gl.UNSIGNED_SHORT, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.bw); gl.enableVertexAttribArray(7); gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 0, 0);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index); gl.bindVertexArray(null); return v;
+}
+function uploadGeometry(s, old) {
+  const keep = b => (s.bufs.push(b), b), done = new Map(), prior = new Map();
+  const single = b => !b.skin && b.items.length === 1 && !b.items[0].copies;
+  const key = b => b.items[0].path + '#' + b.slot;
+  const fixed = a => !a.g.animations?.length && !a.g.skins?.length;
+  if (old && fixed(s) && fixed(old)) for (const b of old.batches) if (single(b)) prior.set(key(b), b);
   for (const b of s.batches) {
-    const p = b.p; if (!done.has(p)) done.set(p, [keep(vbo(p.pos)), keep(vbo(p.nor)), p.uv && keep(vbo(p.uv))]);
-    const [bp, bn, bt] = done.get(p); b.maps = p.uv ? p.mat.maps.map((t, k) => picture(s, t, k !== 1)) : []; b.inst = keep(gl.createBuffer());
-    const vao = index => {
-      const v = gl.createVertexArray(); s.vaos.push(v); gl.bindVertexArray(v);
-      for (const [i, q] of [[0, bp], [1, bn]]) { gl.bindBuffer(gl.ARRAY_BUFFER, q); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 0, 0); }
-      if (bt) { gl.bindBuffer(gl.ARRAY_BUFFER, bt); gl.enableVertexAttribArray(8); gl.vertexAttribPointer(8, 2, p.uv instanceof Float32Array ? gl.FLOAT : p.uv instanceof Uint8Array ? gl.UNSIGNED_BYTE : gl.UNSIGNED_SHORT, true, 0, 0); }
-      gl.bindBuffer(gl.ARRAY_BUFFER, b.inst);
-      for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(2 + i); gl.vertexAttribPointer(2 + i, i < 3 ? 4 : 2, gl.FLOAT, false, 56, i * 16); gl.vertexAttribDivisor(2 + i, 1); }
-      if (b.skin) {
-        b.bj ||= keep(vbo(p.joints)); b.bw ||= keep(vbo(p.weights));
-        gl.bindBuffer(gl.ARRAY_BUFFER, b.bj); gl.enableVertexAttribArray(6); gl.vertexAttribIPointer(6, 4, p.joints instanceof Uint8Array ? gl.UNSIGNED_BYTE : gl.UNSIGNED_SHORT, 0, 0);
-        gl.bindBuffer(gl.ARRAY_BUFFER, b.bw); gl.enableVertexAttribArray(7); gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 0, 0);
+    const p = b.p, k = prior.size && single(b) ? key(b) : null, prev = prior.get(k);
+    const reuse = prev && sameData(p.pos, prev.p.pos) && sameData(p.nor, prev.p.nor)
+      && sameData(p.idx, prev.p.idx) && sameData(p.uv, prev.p.uv);
+    if (reuse) {
+      prior.delete(k); // Duplicate names must never share a writable instance buffer.
+      b.attrs = prev.attrs.map(a => a && keep(a));
+    } else {
+      if (!done.has(p)) done.set(p, [keep(vbo(p.pos)), keep(vbo(p.nor)), p.uv && keep(vbo(p.uv))]);
+      b.attrs = done.get(p);
+    }
+    b.maps = p.uv ? p.mat.maps.map((t, k) => picture(s, t, k !== 1)) : [];
+    b.inst = keep(reuse ? prev.inst : gl.createBuffer());
+    if (b.skin) { b.bj = keep(vbo(p.joints)); b.bw = keep(vbo(p.weights)); }
+    if (reuse) {
+      b.index = keep(prev.index); b.tri = prev.tri; s.vaos.push(b.tri);
+      if (prev.edges) {
+        b.edgeBuffer = keep(prev.edgeBuffer); b.edges = prev.edges; b.nedges = prev.nedges; s.vaos.push(b.edges);
       }
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index); gl.bindVertexArray(null); return v;
-    };
-    b.vao = vao; gl.bindVertexArray(null);
-    b.tri = vao(keep(vbo(p.idx, gl.ELEMENT_ARRAY_BUFFER))); b.type = p.idx instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+      b.lastInstance = prev.lastInstance;
+    } else {
+      gl.bindVertexArray(null);
+      b.index = keep(vbo(p.idx, gl.ELEMENT_ARRAY_BUFFER)); b.tri = vertexArray(s, b, b.index);
+      b.edges = b.lastInstance = b.edgeBuffer = null;
+    }
+    b.type = p.idx instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     if (b.skin) { b.tex = gl.createTexture(); s.texs.push(b.tex); }
     b.center = mulv(add(p.lo, p.hi), .5);
   }
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_CUBE_MAP, envTex);
+}
+function uploadSky(s, cube) {
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
   let faces = s.env;
   for (let n = 32, lv = 0; ; n >>= 1, lv++) {
     faces.forEach((f, i) => gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, lv, gl.RGBA16F, n, n, 0, gl.RGBA, gl.FLOAT, f)); if (n === 1) break;
     faces = faces.map(f => { const h = n >> 1, o = new Float32Array(h * h * 4); for (let i = 0; i < h * h; i++) { const q = ((i / h | 0) * n + i % h) * 8; for (let c = 0; c < 4; c++) o[i * 4 + c] = (f[q + c] + f[q + c + 4] + f[q + c + n * 4] + f[q + c + n * 4 + 4]) / 4; } return o; });
   }
   gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  s.dirty = true;
 }
 // The texture i of the file, white until its picture is there.
 function picture(s, i, colour) {
@@ -617,7 +671,13 @@ function picture(s, i, colour) {
   createImageBitmap(s.g.picture(source), {premultiplyAlpha: 'none', colorSpaceConversion: 'none'}).then(im => { if (s.texs.includes(t)) { fill(im); s.dirty = true; draw(); } }, () => {});
   return t;
 }
-function free(s) { s.bufs.forEach(b => gl.deleteBuffer(b)); s.vaos.forEach(b => gl.deleteVertexArray(b)); s.texs.forEach(b => gl.deleteTexture(b)); s.texs = []; }
+function free(s, keep) {
+  // A successful swap keeps the new handles. A failed upload keeps the old ones.
+  const bufs = new Set(keep?.bufs), vaos = new Set(keep?.vaos);
+  for (const b of s.bufs) if (!bufs.has(b)) gl.deleteBuffer(b);
+  for (const v of s.vaos) if (!vaos.has(v)) gl.deleteVertexArray(v);
+  s.texs.forEach(b => gl.deleteTexture(b)); s.texs = [];
+}
 function instances(s) { // after anything moved, was hidden, picked or changed
   for (const b of s.batches) {
     const d = []; b.n = 0;
@@ -625,7 +685,10 @@ function instances(s) { // after anything moved, was hidden, picked or changed
       const m = c ? mul(n.world, c) : n.world;
       d.push(m[0], m[4], m[8], m[12], m[1], m[5], m[9], m[13], m[2], m[6], m[10], m[14], n.fresh ? 1 : 0, n === picked ? 1 : 0); b.n++;
     }
+    const cache = !b.skin && !s.clips.length && b.items.length === 1 && !b.items[0].copies;
+    if (cache && b.lastInstance?.length === d.length && d.every((x, i) => x === b.lastInstance[i])) continue;
     gl.bindBuffer(gl.ARRAY_BUFFER, b.inst); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d), gl.DYNAMIC_DRAW);
+    b.lastInstance = cache ? d : null;
     if (b.skin) {
       const m = jointMats(s, b).flat(), h = Math.ceil(m.length / 4096), a = new Float32Array(4096 * h); a.set(m);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, b.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, h, 0, gl.RGBA, gl.FLOAT, a);
@@ -640,7 +703,8 @@ function drawBatch(p, b, lines) {
   if (lines && !b.edges) {
     const i = b.p.idx, seen = new Set(), e = [], nv = b.p.pos.length / 3;
     for (let k = 0; k < i.length; k++) { const a = i[k], c = i[k % 3 === 2 ? k - 2 : k + 1], q = Math.min(a, c) * nv + Math.max(a, c); if (i.length > 9e5 || !seen.has(q)) { if (i.length <= 9e5) seen.add(q); e.push(a, c); } }
-    const x = vbo(new Uint32Array(e), gl.ELEMENT_ARRAY_BUFFER); scene.bufs.push(x); b.edges = b.vao(x); b.nedges = e.length;
+    gl.bindVertexArray(null); // Do not overwrite the triangle VAO's element buffer.
+    const x = b.edgeBuffer = vbo(new Uint32Array(e), gl.ELEMENT_ARRAY_BUFFER); scene.bufs.push(x); b.edges = vertexArray(scene, b, x); b.nedges = e.length;
   }
   gl.bindVertexArray(lines ? b.edges : b.tri);
   gl.drawElementsInstanced(lines ? gl.LINES : gl.TRIANGLES, lines ? b.nedges : b.p.idx.length, lines ? gl.UNSIGNED_INT : b.type, 0, b.n);
@@ -706,10 +770,60 @@ function sizeCanvas(scale) {
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
 }
+// Lower resolution only during a slow drag or zoom. Even a stationary held
+// pointer or a single wheel event must leave a full-resolution frame.
+let motion = null, motionUntil = 0, motionTimer;
+function endMotion() {
+  clearTimeout(motionTimer); motionUntil = 0;
+  if (motion) motion.last = null;
+  if (motion?.level) draw();
+}
+function moving() {
+  motionUntil = performance.now() + 140;
+  clearTimeout(motionTimer); motionTimer = setTimeout(endMotion, 150);
+}
+function viewScale(now, w, h, dpr) {
+  let s = motion;
+  if (now >= motionUntil || wire) {
+    if (s) s.last = null;
+    return dpr;
+  }
+  const floor = Math.min(dpr, 840 / Math.max(w, h, 1));
+  if (!s || s.w !== w || s.h !== h || s.dpr !== dpr || now - s.seen > 15000) {
+    const limit = Math.max(0, Math.round(Math.log(floor / dpr) / Math.log(.82)));
+    s = motion = {w, h, dpr, limit, level: 0, scale: dpr, last: null, raised: -Infinity, retry: 0};
+  }
+  const dt = now - s.last; s.seen = now;
+  if (s.last === null || dt > 250) {
+    s.last = now; s.n = s.sum = s.slow = s.stable = s.pause = 0; s.fast = Infinity;
+    return s.scale;
+  }
+  if (dt <= 0) return s.scale;
+  s.last = now;
+  if (s.pause) { s.pause--; return s.scale; }
+  // Trim the fastest and slowest frame. Shorten the window on slow devices.
+  s.sum += dt; s.fast = Math.min(s.fast, dt); s.slow = Math.max(s.slow, dt);
+  if (++s.n < 4 || (s.n < 8 && s.sum < 125)) return s.scale;
+  const ms = (s.sum - s.fast - s.slow) / (s.n - 2);
+  s.stable = ms <= 17.8 ? s.stable + ms * s.n : 0;
+  s.n = s.sum = s.slow = 0; s.fast = Infinity;
+  let level = s.level;
+  if (ms > 20.5 && level < s.limit) {
+    level = Math.min(s.limit, level + (ms >= 45 ? 4 : ms >= 36 ? 3 : ms >= 27 ? 2 : 1));
+    if (now - s.raised < 750) s.retry = now + 4000;
+  } else if (level && now >= s.retry && s.stable >= (ms < 14 ? 250 : 700)) {
+    level--; s.raised = now;
+  }
+  if (level !== s.level) {
+    s.level = level; s.scale = level === s.limit ? floor : dpr * .82 ** level;
+    s.stable = 0; s.pause = 2; // Ignore resize costs and queued frames.
+  }
+  return s.scale;
+}
 function frame(now) {
   need = false; if (!gl || gl.isContextLost()) return;
   const dt = Math.min((now - last) / 1000, .1); last = now;
-  sizeCanvas(Math.min(devicePixelRatio || 1, 2));
+  sizeCanvas(viewScale(now, canvas.clientWidth, canvas.clientHeight, Math.min(devicePixelRatio || 1, 2)));
   const W = canvas.width, H = canvas.height;
   const s = scene, bg = css('--bg'), ink = css('--ink');
   gl.viewport(0, 0, W, H); gl.clearColor(...bg, 1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -808,10 +922,11 @@ canvas.addEventListener('pointermove', e => {
     const o = [...ptr].find(([i]) => i !== e.pointerId)[1], a = Math.hypot(p[0] - o[0], p[1] - o[1]), b = Math.hypot(e.clientX - o[0], e.clientY - o[1]);
     if (a > 1 && b > 1) zoom(Math.log(a / b)); pan(dx / 2, dy / 2);
   }
-  ptr.set(e.pointerId, [e.clientX, e.clientY]); moved = true; draw();
+  ptr.set(e.pointerId, [e.clientX, e.clientY]); moving(); moved = true; draw();
 });
 const drop = e => {
   if (!ptr.delete(e.pointerId) || !scene) return;
+  if (!ptr.size) endMotion();
   if (e.type === 'pointerup' && tap && e.timeStamp - tap.t < 500) {
     const h = pick(e.clientX, e.clientY);
     if (lastTap && e.timeStamp - lastTap.t < 350 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 30) { h ? focusPart(h.n) : fit(scene.lo, scene.hi); moved = true; lastTap = null; }
@@ -821,7 +936,7 @@ const drop = e => {
 };
 canvas.addEventListener('pointerup', drop); canvas.addEventListener('pointercancel', drop);
 canvas.addEventListener('contextmenu', e => e.preventDefault());
-canvas.addEventListener('wheel', e => { e.preventDefault(); if (!scene) return; zoom(Math.max(-80, Math.min(80, e.deltaY * (e.deltaMode ? 24 : 1))) * (e.ctrlKey ? .01 : .0016)); moved = true; draw(); }, {passive: false});
+canvas.addEventListener('wheel', e => { e.preventDefault(); if (!scene) return; moving(); zoom(Math.max(-80, Math.min(80, e.deltaY * (e.deltaMode ? 24 : 1))) * (e.ctrlKey ? .01 : .0016)); moved = true; draw(); }, {passive: false});
 addEventListener('gesturestart', e => e.preventDefault()); // Safari's page zoom
 function focusPart(n) { if (picked !== n) select(n); fit(n.lo, n.hi); moved = true; }
 
@@ -917,7 +1032,7 @@ function clips(s, old) {
 let state = {}, shownRev = 0, loading = null, busySince = 0, lost = 0;
 window.bobLive = {frames: 0, rev: 0, at: 0, fresh: [], get cam() { return goal; }, get scene() { return scene; }, snap, draw};
 function show(buf, rev) {
-  const old = scene, s = build(buf, state.hints || {}), first = !old; if (gl && !gl.isContextLost()) upload(s);
+  const old = scene, s = build(buf, state.hints || {}), first = !old; if (gl && !gl.isContextLost()) upload(s, old);
   s.cell = 10 ** Math.floor(Math.log10(s.rad * .5)); s.fresh = false; const names = new Map(), fresh = [];
   for (const n of s.parts) { // keyed by path; equal names count up
     let k = n.path; for (let i = 2; names.has(k); i++) k = n.path + '#' + i; names.set(k, n); n.key = k;
@@ -926,7 +1041,7 @@ function show(buf, rev) {
   if (old) {
     const was = new Map(old.parts.map(n => [n.key, n]));
     for (const n of s.parts) { const o = was.get(n.key); if (!o || o.sum !== n.sum) { n.fresh = s.fresh = true; fresh.push(n.name); } if (o) n.show = o.show; }
-    picked = picked && names.get(picked.key) || null; if (gl && !gl.isContextLost()) free(old);
+    picked = picked && names.get(picked.key) || null; if (gl && !gl.isContextLost()) free(old, s);
   }
   scene = s; $('fly').disabled = false; if (s.fresh) pulseAt = performance.now();
   clips(s, old);
@@ -1010,7 +1125,7 @@ function connect() {
 if (gl) {
   setup(); requestAnimationFrame(frame); new ResizeObserver(draw).observe(canvas); matchMedia('(prefers-color-scheme:dark)').addEventListener('change', draw);
   canvas.addEventListener('webglcontextlost', e => e.preventDefault()); // phones drop it in the background
-  canvas.addEventListener('webglcontextrestored', () => { setup(); if (scene) { scene.batches.forEach(b => { b.edges = b.bj = b.bw = null; }); upload(scene); } draw(); });
+  canvas.addEventListener('webglcontextrestored', () => { setup(); if (scene) upload(scene); draw(); });
 }
 if (saved) openSaved();
 </script>
