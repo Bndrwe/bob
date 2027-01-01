@@ -728,16 +728,11 @@ impl<'a> Stage<'a> {
         }
         // The depth that the surface itself has at each point round about.
         let s = v.plane(p, ng);
-        let all = |x: Real| f32x8::splat(x.to_f32());
-        let low = |a: f32x8, b: f32x8| a.simd_lt(b).select(a, b);
-        let high = |a: f32x8, b: f32x8| a.simd_gt(b).select(a, b);
-        let (zero, half) = (f32x8::splat(0.0), f32x8::splat(0.5));
-        const AHEAD: [f32; 8] = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5];
-        let ox = f32x8::from_array(AHEAD);
         let (mut dark, mut had) = (rl(0.0), false);
         // From the coarsest on. `had` is whether a coarser one had what has a wide shadow.
-        for n in [2, 1, 0usize] {
-            let last = n == 0;
+        for n in 0..few(3) {
+            let last = n == 2;
+            let n = 2usize.wrapping_sub(n);
             let m = self.maps.at(map.wrapping_mul(3).wrapping_add(n));
             let m = &m[..];
             if m.is_empty() {
@@ -751,41 +746,42 @@ impl<'a> Stage<'a> {
                 continue;
             }
             let k = 0.7 / (size * c) * e;
-            let (sx, sy) = (clamp(s.x / c, k * -40.0, k * 40.0), clamp(s.y / c, k * -40.0, k * 40.0));
-            let k = all(if last { k * 0.5 } else { k + (sx.abs() + sy.abs()) * 0.6 });
+            let turn = |x: Real| clamp(x / c, k * -40.0, k * 40.0);
+            let (sx, sy) = (turn(s.x), turn(s.y));
+            let k = if last { k * 0.5 } else { k + (sx.abs() + sy.abs()) * 0.6 };
             let (x0, y0) = ((x - 3.5).floor(), (y - 3.5).floor());
-            let (base, step) = (all(a.z + (x0 - x) * sx + (y0 - y) * sy) + ox * all(sx), all(sy));
-            let from = y0.to_usize_in().wrapping_mul(row).wrapping_add(x0.to_usize_in());
+            let all = |x: Real| f32x8::splat(x.to_f32());
+            let low = |a: f32x8, b: f32x8| a.simd_lt(b).select(a, b);
+            let high = |a: f32x8, b: f32x8| a.simd_gt(b).select(a, b);
+            let ox = f32x8::from_array([0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]);
+            let (zero, half) = (f32x8::splat(0.0), f32x8::splat(0.5));
+            let base = all(a.z + (x0 - x) * sx + (y0 - y) * sy) + ox * all(sx);
+            let mut from = y0.to_usize_in().wrapping_mul(row).wrapping_add(x0.to_usize_in());
+            let dx = (all(x - x0) - ox).abs();
+            // How wide, in points, the shadow of what is one step of depth off is; and for which that is for this map.
+            let (wide, near) = (all(soft * size * c * one / e), all(one));
+            let (least, most) = (all(rl(if last { 0.0 } else { 1.6 })), all(rl(if had { 7.5 } else { 1e9 })));
             // What only stands before the surface as that goes on into the ground, casts no shadow on it.
             let floor = all(if last { fmax(a.z, rl(0.0)) } else { rl(0.0) });
-            let (mut any, mut hits) = (zero, false);
-            let mut lines = [(zero, zero); 8];
-            for (i, l) in lines.iter_mut().enumerate() {
-                let d = load(m, from.wrapping_add(row.wrapping_mul(i)));
-                let over = d - high(base + step * f32x8::splat(AHEAD[i % 8]), floor);
+            let (mut sum, mut any) = (zero, zero);
+            let mut i = rl(0.5);
+            while i < rl(8.0) {
+                let d = load(m, from);
+                from = from.wrapping_add(row);
+                let over = d - high(base + all(sy * i), floor);
                 any = high(any, over);
-                hits = hits | over.simd_gt(k).any();
-                *l = (d, over);
+                let w = over * wide / high(d, near);
+                let hit = over.simd_gt(all(k)) & w.simd_ge(least) & w.simd_lt(most);
+                if hit.any() {
+                    let h = low(high(w, f32x8::splat(1.5)), f32x8::splat(7.0)) * half;
+                    let share = |d: f32x8| high(low(h + half - d, f32x8::splat(1.0)), zero) / (h + h);
+                    sum = sum + hit.select(share(dx) * share(all((y - y0 - i).abs())), zero);
+                }
+                i += 1.0;
             }
-            if hits {
-                let dx = (all(x - x0) - ox).abs();
-                // How wide, in points, the shadow of what is one step of depth off is; and for which that is for this map.
-                let (wide, near) = (all(soft * size * c * one / e), all(one));
-                let (least, most) = (all(rl(if last { 0.0 } else { 1.6 })), all(rl(if had { 7.5 } else { 1e9 })));
-                let mut sum = zero;
-                for (i, (d, over)) in lines.iter().enumerate() {
-                    let w = *over * wide / high(*d, near);
-                    let hit = over.simd_gt(k) & w.simd_ge(least) & w.simd_lt(most);
-                    if hit.any() {
-                        let h = low(high(w, f32x8::splat(1.5)), f32x8::splat(7.0)) * half;
-                        let share = |d: f32x8| high(low(h + half - d, f32x8::splat(1.0)), zero) / (h + h);
-                        sum = sum + hit.select(share(dx) * share((all(y - y0) - f32x8::splat(AHEAD[i % 8])).abs()), zero);
-                    }
-                }
-                dark += f64::from(sum.reduce_sum());
-                if dark >= rl(0.999) {
-                    return rl(0.0);
-                }
+            dark += f64::from(sum.reduce_sum());
+            if dark >= rl(0.999) {
+                return rl(0.0);
             }
             if !any.simd_gt(zero).any() {
                 break;
