@@ -215,9 +215,7 @@ impl Sheet<'_> {
     fn fill(&mut self, l: &[V3; 4], lo: V3, hi: V3, id: u32, clip_eye: bool) {
         let (x0, x1) = (int(lo.x, self.w), int(hi.x + 1.0, self.w));
         let (mut y, y1) = (int(lo.y, self.y1).max(self.y0), int(hi.y + 1.0, self.y1));
-        // How many pixels are looked at at once, 1 or 8, and what takes a place back to the first of them.
-        let step = if self.per == PER { 1 } else { 8 };
-        let back = 0usize.wrapping_sub(step);
+        let step = 8 / self.per.max(1);
         let (ox, oy) = if step == 1 {
             (f32x8::from_array(ACROSS), f32x8::from_array(DOWN))
         } else {
@@ -225,16 +223,13 @@ impl Sheet<'_> {
         };
         let all = |x: Real| f32x8::splat(x.to_f32());
         let add = l.map(|l| all(l.x) * ox + all(l.y) * oy);
-        let [lx, ly, lz] = [l.map(|l| l.x.get()), l.map(|l| l.y.get()), l.map(|l| l.z.get())].map(f64x4::from_array);
         let zero = f32x8::splat(0.0);
         let what = f32x8::splat(f32::from_bits(id));
         // Where a side is on row 0, the first and the last point of a pixel that may be inside, and how far on it is
         // a row on.
         let (u, w) = if step == 1 { (rl(0.0), rl(1.0)) } else { (rl(0.5), rl(0.5)) };
         let mut ends = [(rl(0.0), rl(0.0), true); 3];
-        // For what is not wide that takes longer than to look at all of it.
-        let narrow = x1.wrapping_sub(x0 & back) <= step;
-        for (k, e) in ends.iter_mut().enumerate().take(if narrow { 0 } else { 3 }) {
+        for (k, e) in ends.iter_mut().enumerate() {
             let l = l[k % 4];
             let (s, left) = (-1.0 / l.x, l.x >= rl(0.0));
             *e = ((l.z + fmax(l.y * u, l.y * w)) * s + if left { 0.999 - w } else { 1.001 - u }, l.y * s, left);
@@ -243,27 +238,27 @@ impl Sheet<'_> {
             let v = rl(y.f());
             let row = y.wrapping_sub(self.y0).wrapping_mul(self.w);
             // Where the row starts and ends.
-            let (mut x, mut end) = (x0, x1);
-            if !narrow {
-                let (mut a, mut b) = (rl(x0.f()), rl(x1.f()));
-                for (e, by, left) in ends {
-                    let e = e + by * v;
-                    if left {
-                        a = fmax(a, e);
-                    } else {
-                        b = fmin(b, e);
-                    }
+            let (mut a, mut b) = (rl(x0.f()), rl(x1.f()));
+            for (e, by, left) in ends {
+                let e = e + by * v;
+                if left {
+                    a = fmax(a, e);
+                } else {
+                    b = fmin(b, e);
                 }
-                (x, end) = if a >= b { (0, 0) } else { (int(a, x1), int(b, x1)) };
             }
             y = y.wrapping_add(1);
-            x &= back;
-            let at = ly * f64x4::splat(v.get()) + lz;
+            if a >= b {
+                continue;
+            }
+            let (mut x, end) = (int(a, x1), int(b, x1));
+            x = x.wrapping_sub(x % step.max(1));
+            let at = l.map(|l| l.y * v + l.z);
             while x < end {
                 let i = row.wrapping_add(x).wrapping_mul(self.per);
-                let here = (lx * f64x4::splat(x.f()) + at).to_array();
-                let e = |k: usize| all(rl(here[k])) + add[k];
-                let depth = rl(here[3]);
+                let xx = rl(x.f());
+                let e = |k: usize| all(l[k].x * xx + at[k]) + add[k];
+                let depth = l[3].x * xx + at[3];
                 let d = all(depth) + add[3];
                 let old = load(&self.d, i);
                 let d = if self.limit.is_empty() { d } else { d.simd_lt(load(self.limit, i) * f32x8::splat(0.99999)).select(d, zero) };
@@ -276,11 +271,9 @@ impl Sheet<'_> {
                     if self.holes != NONE && m.any() {
                         m = m & self.sift(m.to_bitmask(), e(0), e(1), e(2), id).simd_gt(zero);
                     }
-                    if m.any() {
-                        store(&mut self.d, i, m.select(d, old));
-                        let was = load(&self.id, i);
-                        store(&mut self.id, i, m.select(what, was));
-                    }
+                    store(&mut self.d, i, m.select(d, old));
+                    let was = load(&self.id, i);
+                    store(&mut self.id, i, m.select(what, was));
                 }
                 x = x.wrapping_add(step);
             }
@@ -1099,14 +1092,9 @@ impl<'a> Stage<'a> {
             let hid = if round { rl(1.0) } else { part((c + wrap) / (2.0 * wrap + 0.02)) };
             let c = if round { rl(1.0) } else if c < wrap { fmax(c + wrap, rl(0.0)) * (c + wrap) / (4.0 * wrap) } else { c };
             if much * color.max_comp() >= self.dim && c > rl(0.0) {
+                let f = mix(dull * all(c / PI), four(&eval_opaque(&side, &wi).0), if round { rl(1.0) } else if back { rl(0.0) } else { sharp });
                 let free = if back { self.free(k, &s.p, &s.ng.neg(), lt) } else { self.lamp(a, k, &s.p, &if round { wi } else { s.ng }, lt) };
-                let much = much * (1.0 - (1.0 - free) * hid);
-                if much > rl(0.0) {
-                    let t = if round { rl(1.0) } else if back { rl(0.0) } else { sharp };
-                    let f = dull * all(c / PI);
-                    let f = if t > rl(0.0) { mix(f, four(&eval_opaque(&side, &wi).0), t) } else { f };
-                    l = l + f * four(&color) * all(much);
-                }
+                l = l + f * four(&color) * all(much * (1.0 - (1.0 - free) * hid));
             }
         }
         l
