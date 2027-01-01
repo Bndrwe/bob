@@ -34,6 +34,9 @@ const STICK: Small = 0.25;
 /// How much farther than the drops feel each other the skin looks.
 const WIDE: Small = 0.68;
 
+/// The places of samples in a row.
+const ROW: [f32; 12] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0];
+
 /// How many cells there are.
 const CELLS: usize = 1 << 15;
 
@@ -690,21 +693,22 @@ impl Fluid {
                 let [qx, qy, qz, _] = parts(q).map(all);
                 for o in 0..count(144) {
                     let (b, c) = (o % 12, o / 12);
-                    let (wy, wz) = (qy - all(num(b)), qz - all(num(c)));
+                    let (wy, wz) = (qy - Lane::splat(ROW[b % 12]), qz - Lane::splat(ROW[c % 12]));
                     let row = first.wrapping_add(b.wrapping_mul(x)).wrapping_add(c.wrapping_mul(step[2]));
-                    for a in [0usize, 4, 8] {
-                        let wx = qx - (all(num(a)) + lane(O, I, I * 2.0, I * 3.0));
+                    for a in 0..count(3) {
+                        let a = a.wrapping_mul(4);
+                        let wx = qx - (Lane::splat(ROW[a % 12]) + lane(O, I, I * 2.0, I * 3.0));
                         let r2 = (wx * wx + wy * wy + wz * wz) * all(WIDE * WIDE * 0.25);
                         if !r2.simd_lt(all(I * 4.0)).any() {
                             continue;
                         }
                         let (r2, wx) = (parts(r2), parts(wx));
-                        for e in 0..4usize {
+                        for e in 0..count(4) {
                             let i = row.wrapping_add(a).wrapping_add(e);
-                            let r2 = r2[e];
+                            let r2 = r2[e % 4];
                             if let (true, Some(m)) = (r2 < 4.0, mids.get_mut(i)) {
                                 let t = I - r2.sqrt() * 0.5;
-                                let way = lane(wx[e], parts(wy)[0], parts(wz)[0], O);
+                                let way = lane(wx[e % 4], parts(wy)[0], parts(wz)[0], O);
                                 *m += with(way * all(I * 0.5), I) * all(t * t * t * t * (I - t * 0.8) * 2.0889);
                                 if r2 < most && real(r2) < *dist.at(i) {
                                     *dist.at_mut(i) = real(r2);
