@@ -375,7 +375,8 @@ impl Clay {
     fn pick(&mut self, w: &Vec<Real>) {
         self.some.clear();
         for t in &self.m.1 {
-            if at::At::at(w, t[0] as usize).max(*at::At::at(w, t[1] as usize)).max(*at::At::at(w, t[2] as usize)) > rl(0.0) { self.some.put(*t); }
+            // None is less than 0.
+            if *at::At::at(w, t[0] as usize) + *at::At::at(w, t[1] as usize) + *at::At::at(w, t[2] as usize) > rl(0.0) { self.some.put(*t); }
         }
         while self.sum.len() < w.len() { self.sum.put(rl(0.0)); }
         while self.ns.len() < w.len() { self.ns.put(V3::zero()); }
@@ -507,7 +508,13 @@ impl Clay {
     #[inline(never)]
     fn refine(&mut self) {
         let (mut w, mut todo) = (filled(self.m.0.len(), rl(0.0)), Vec::new());
+        let (lo, hi) = (self.lo, self.hi);
+        let pad = self.s.at(self.n.plus(3)).y * 1.01;
         for (i, t) in self.m.1.iter().enumerate() {
+            // As `close` says, but for those that are surely too far: (x + y) squared is not more than twice x x + y y.
+            let (a, b, c) = (*at::At::at(&self.m.0, t[0] as usize), *at::At::at(&self.m.0, t[1] as usize), *at::At::at(&self.m.0, t[2] as usize));
+            let l = fmax(fmax(a.sub(b).len2(), b.sub(c).len2()), c.sub(a).len2());
+            if a.sub(a.max(lo).min(hi)).len2() > (l * 9.061 + pad * pad) * 2.001 { continue; }
             if self.close(t) {
                 todo.put(i);
                 for v in t { *w.at_mut(*v as usize) = rl(1.0); }
@@ -579,6 +586,7 @@ impl Clay {
             for i in 0..on.len() {
                 calm();
                 let p = *at::At::at(&self.m.0, i);
+                if p.sub(p.max(self.lo).min(self.hi)).len2() > big * big * 1.001 { continue; }
                 if self.away(p) < big {
                     let x = self.reach(p);
                     if x.x < rl(1.0) {
