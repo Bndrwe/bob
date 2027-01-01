@@ -271,6 +271,15 @@ def test_tools(c, d):
     frames = [os.path.join(d, "spin_%04d.png" % i) for i in range(3)]
     check(all(os.path.isfile(f) for f in frames) and len(images(r)) == 1, "render: PNG frames written, first shown")
 
+    both = os.path.join(d, "both.pipe")
+    r = c.call("render", {"path": both, "script": SCENE, "out": "both.png", "preview": True, "spp": 1, "cwd": d})["result"]
+    check(not r.get("isError") and "WT=ok" in r["content"][0]["text"] and r["content"][1]["type"] == "image", "a preview checks too: %s" % r["content"][0])
+    r = c.call("render", {"path": both, "out": "last.png", "models": ["last.glb", "last.stl"], "scene": True, "size": "32x32", "spp": 1, "cwd": d})["result"]
+    said = r["content"][0]["text"]
+    check(all(os.path.isfile(os.path.join(d, f)) and f in said for f in ("last.png", "last.glb", "last.stl")) and len(r["content"]) == 2,
+          "one render writes the picture and the models: %s" % said)
+    r = c.call("spec", {"topic": "core gear"})["result"]
+    check("Shapes are centred" in r["content"][0]["text"] and "module" in r["content"][0]["text"], "core and a name in one call")
     r = c.call("render", {"script": SCENE, "out": "clip.gif", "size": "32x32", "spp": 1, "frames": 2, "cwd": d})
     check(os.path.isfile(os.path.join(d, "clip.gif")) and not images(r), "render: GIF written, path only")
 

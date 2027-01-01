@@ -536,7 +536,12 @@ mod heat {
         fn halve(&mut self, rig: &Rig) {
             let n = rig.bones.len();
             let mut i = 0;
-            while i < n {
+            loop {
+                // The next bone that it has.
+                i = self.b.iter().map(|b| *b as usize).filter(|b| *b >= i).min().unwrap_or(n);
+                if i >= n {
+                    break;
+                }
                 let (j, k) = (self.slot(i), self.slot(rig.get(i).up));
                 if j < 4 && k < 4 {
                     let (lo, hi) = if self.w[j] <= self.w[k] { (j, k) } else { (k, j) };
@@ -657,9 +662,10 @@ mod heat {
         fn bent(&self, rig: &Rig, to: &mut V3, own: bool) {
             let p = if own { *to } else { self.p };
             let mut o = p;
-            for (k, w) in self.s.some().iter().enumerate() {
+            for (b, w) in self.s.b.iter().zip(&self.s.w) {
+                calm();
                 if *w > rl(0.0) {
-                    o = o.add(rig.bones.at(self.s.b[k % 4] as usize).motion.moved(p).sub(p).mul(*w));
+                    o = o.add(rig.bones.at(*b as usize).motion.moved(p).sub(p).mul(*w));
                 }
             }
             *to = o;
@@ -773,8 +779,12 @@ mod heat {
         for (j, a) in near {
             let o = &v.at(*j as usize).s;
             for z in [0, 1, 2, 3] {
-                let b = o.b[z % 4];
-                heat[b as usize % 128] += o.w[z % 4] * *a;
+                // The largest come first.
+                let (b, w) = (o.b[z % 4], o.w[z % 4]);
+                if w == rl(0.0) {
+                    break;
+                }
+                heat[b as usize % 128] += w * *a;
                 some |= 1u64 << b.min(63);
             }
         }

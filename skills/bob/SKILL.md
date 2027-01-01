@@ -3,11 +3,14 @@ name: bob
 description: Model 3D parts and scenes with Bob, a headless modeler and path tracer. Use to make solid parts for printing, GLB models for three.js or Blender, or rendered product shots, from a short script.
 ---
 
-Run `bob spec` first: the language, the commands and an example. Then only the names (`bob spec gear thread`) or topics
-(`bob spec rig`: figures that move) that you need. (MCP: the tools `spec`, `eval`, `render`.)
+Every call sends the whole conversation again, so put into one what goes together (MCP: the tools `spec` and `render`):
 
-`bob eval s.pipe` takes milliseconds, so check there before any picture: no warning left, the pieces and holes `g` you meant
-(a mug has 1), boxes that meet where parts touch. Look once with `--preview`, then make the final files.
+1. Read once, all you need: `bob spec; bob spec gear thread`. The names are operations, or the topics `materials`, `nature`,
+   `scene`, `anim`, `physics`, `rig` (figures that move) and `game`.
+2. Write the script, check it and look, in one command: `cat > s.pipe <<'E'` ... `E`, then
+   `bob eval --preview --render s.png s.pipe`. Mend everything it says in one go: no warning left, the pieces and holes `g`
+   you meant (a mug has 1), boxes that meet where parts touch. A script with an error costs no picture.
+3. All files at the end: `bob eval -q --render f.png --out f.glb s.pipe`.
 
 Only for game kits, water, trees of your own or realistic outdoor scenes: read `scenes.md`, in this folder.
 Blender: `tools/blender/bob_import.py` imports a `--scene` GLB or a `.pipe` with Bob's shaders as node materials.

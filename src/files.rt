@@ -10,7 +10,7 @@ use crate::math::*;
 use crate::mesh::*;
 // The patterns of files.txt, by the names they have there. Those from PLY to USDA are in the order of `cli::WRITES`.
 use crate::packed::{ABOUT, ARC, DATA, DRAWING, EDGE, END, FACE, HOLLOW, LOOP, MEASURE, MF3, OVAL, PART, PART_END, PLANE, PLY, POINT, SHELL, SIDE, SOLID, STARTS, STEP, STYLED, VERTEX, VIEW, VOIDS, WAY, WHOLE, WITHIN};
-use crate::text::{is, Fail, Piece, Quoted, Sep};
+use crate::text::{is, until, Fail, Piece, Quoted, Sep};
 use crate::uv::inflate;
 
 // The lists in `Fill::known`. For each side of the triangles, 3 to one: the side that runs back along it, or
@@ -32,7 +32,7 @@ const STRIP: usize = 4;
 #[derive(Drop)]
 struct Fill<'a> {
     /// All the packed texts.
-    texts: Vec<u8>,
+    texts: String,
     out: String,
     parts: &'a Vec<(&'a str, &'a Mesh)>,
     /// The part, and the vector whose numbers come next.
@@ -75,6 +75,8 @@ struct Fill<'a> {
     /// How far off a point may be, and the round sides that the part may have.
     tol: Real,
     walls: Vec<Wall>,
+    /// The square of how large the part is.
+    span: Real,
 }
 
 /// A text in quotes for STEP: letters outside ASCII are written by their numbers.
@@ -108,9 +110,9 @@ struct Dot(Real, Real, bool);
 impl Piece for Dot {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        let at = out.len();
-        put!(*out, (self.0 * self.1).round() / self.1 + 0.0);
-        if self.2 && crate::text::find(out, ".", at).is_none() {
+        let x = (self.0 * self.1).round() / self.1 + 0.0;
+        put!(*out, x);
+        if self.2 && !((x - x.trunc()).abs() > rl(0.0)) {
             put!(*out, '.');
         }
     }
@@ -121,7 +123,14 @@ impl<'a> Fill<'a> {
     fn new(parts: &'a Vec<(&'a str, &'a Mesh)>, to: usize) -> Box<Fill<'a>> {
         // The texts are unpacked from the first on, and that of 3MF is the first.
         let end = if to == 3 { MF3.plus(1) } else { STARTS.len().minus(1) };
-        Box::new(Fill { texts: inflate(DATA, text_start(end)), out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: Shaded::none(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9), tol: rl(0.0), walls: Vec::new() })
+        let mut texts = String::new();
+        put!(texts, kernel::text(&inflate(DATA, text_start(end))).unwrap_or(""));
+        Box::new(Fill { texts, out: String::new(), parts, part: 0, at: V3::zero(), lists: [String::new(), String::new()], base: 0, ids: [0; 3], list: Vec::new(), word: "", label: String::new(), work: 0, along: V3::zero(), sh: Shaded::none(), from: 0, known: Vec::new(), wide: 0, lots: Vec::new(), all: [0; 2], start: true, kind: 0, size: rl(1.0), mid: V3::zero(), fine: rl(1e9), tol: rl(0.0), walls: Vec::new(), span: rl(0.0) })
+    }
+
+    #[inline(never)]
+    fn byte(&self, i: usize) -> u8 {
+        self.texts.as_bytes().get(i).copied().unwrap_or(0)
     }
 
     /// Adds pattern `k`.
@@ -135,19 +144,19 @@ impl<'a> Fill<'a> {
     fn fill(&mut self, i: usize, end: usize) -> usize {
         let mut i = i;
         while i < end {
-            let c = *self.texts.at(i);
-            i = i.up();
-            if c == b'~' {
-                let c = *self.texts.at(i);
+            let to = until(self.texts.as_bytes(), i, end, b'~');
+            if to > i {
+                put!(self.out, self.texts.span(i, to));
+                i = to;
+            } else {
+                i = i.up();
+                let c = self.byte(i);
                 i = i.up();
                 if c == b')' {
                     return i;
                 }
                 i = if let b'p' | b'v' | b'n' | b't' = c { self.rounds(c, i, end) } else { self.one(c, i) };
-            } else {
-                put!(self.out, c as char);
             }
-            calm();
         }
         i
     }
@@ -202,7 +211,8 @@ impl<'a> Fill<'a> {
                 put!(self.out, '#', self.base, '=');
             }
             b'-' => {
-                put!(self.out, '#', self.base.minus((*self.texts.at(i) & 15) as usize));
+                let k = self.base.minus((self.byte(i) & 15) as usize);
+                put!(self.out, '#', k);
                 i = i.up();
             }
             b',' if self.start => {}
@@ -229,7 +239,8 @@ impl<'a> Fill<'a> {
             b'B' => put!(self.out, &self.lists[1]),
             b'#' => {
                 let mut n = 0usize;
-                while let Some(d) = self.texts.get(i).filter(|d| d.is_ascii_digit()) {
+                while let Some(d) = self.texts.as_bytes().get(i).filter(|d| d.is_ascii_digit()) {
+                    calm();
                     n = n.times(10).plus((*d & 15) as usize);
                     i = i.up();
                 }
@@ -278,9 +289,9 @@ impl<'a> Fill<'a> {
         // To the end of the loop.
         let (mut i, mut deep) = (i, 1usize);
         while deep > 0 && i < end {
-            if *self.texts.at(i) == b'~' {
+            if self.byte(i) == b'~' {
                 i = i.plus(1);
-                match *self.texts.at(i) {
+                match self.byte(i) {
                     b')' => deep = deep.minus(1),
                     b'p' | b'v' | b'n' | b't' => deep = deep.plus(1),
                     _ => {}
@@ -352,10 +363,187 @@ fn srgb4(x: Real) -> Real {
     (clamp_far(crate::render::srgb(x), rl(0.0), rl(1.0)) * 1e4).round() / 1e4
 }
 
+/// Whether the way over a point, as far from both ends of an edge as the roots of `x` and `y` say, is not much longer
+/// than the edge.
+#[inline(never)]
+fn goes_over(x: Real, y: Real, long: Real, far: Real) -> bool {
+    let (x, y, long) = (x.sqrt(), y.sqrt(), long.sqrt());
+    (x + y - long) * (x + y + long) < x * y * far
+}
+
+/// What is asked most often.
+mod often {
+    use super::*;
+    use crate::at::{At, AtMut};
+
+    impl<'a> Fill<'a> {
+        /// Number `s` of list `k`, or `usize::MAX` for that of nothing.
+        #[inline(never)]
+        pub fn of(&self, k: usize, s: usize) -> usize {
+            self.ask(k, s)
+        }
+
+        /// The same in line.
+        #[inline(always)]
+        fn ask(&self, k: usize, s: usize) -> usize {
+            if s == usize::MAX { s } else { *self.known.at(k.times(self.wide).plus(s)) }
+        }
+
+        /// Whether side `s` is on the outline of its group.
+        #[inline(never)]
+        pub fn rim(&self, s: usize) -> bool {
+            self.ask(FLAT, self.ask(TWIN, s)) != self.ask(FLAT, s)
+        }
+
+        #[inline(never)]
+        pub fn set(&mut self, k: usize, s: usize, to: usize) {
+            *self.known.at_mut(k.times(self.wide).plus(s)) = to;
+        }
+
+        /// The vertex that side `s` starts from.
+        #[inline(always)]
+        pub fn start(&self, s: usize) -> usize {
+            *self.sh.idx.at(s) as usize
+        }
+
+        #[inline(never)]
+        pub fn corner(&self, s: usize) -> &V3 {
+            self.sh.pos.at(self.start(s))
+        }
+
+        /// The way along side `s`.
+        #[inline(never)]
+        pub fn way(&self, s: usize) -> V3 {
+            self.sh.pos.at(self.start(after(s))).sub(*self.sh.pos.at(self.start(s)))
+        }
+
+        /// The normal of the triangle of side `s`, as long as twice its area.
+        #[inline(never)]
+        pub fn across(&self, s: usize) -> V3 {
+            self.way(s).cross(self.way(after(s)))
+        }
+
+        /// The round side that the face with side `s` is on.
+        #[inline(never)]
+        pub fn wall(&self, s: usize) -> Option<&Wall> {
+            self.walls.get(self.part_of(s)).filter(|w| w.r > rl(0.0))
+        }
+
+        /// Which that is.
+        #[inline(always)]
+        pub fn part_of(&self, s: usize) -> usize {
+            self.ask(STRIP, self.ask(FLAT, s))
+        }
+
+        #[inline(never)]
+        pub fn normal(&self, s: usize) -> &V3 {
+            self.sh.nrm.at(self.ask(FLAT, s))
+        }
+
+        /// Whether the vertex that side `s` starts from is on face `g`.
+        #[inline(never)]
+        fn touches(&self, s: usize, g: usize) -> bool {
+            let mut t = s;
+            loop {
+                if self.ask(FLAT, t) == g {
+                    return true;
+                }
+                t = after(self.ask(TWIN, t));
+                if t == s {
+                    return false;
+                }
+            }
+        }
+
+        /// Whether edge `e` is between the strip that the triangle of side `s` is of and its round side `w`.
+        #[inline(never)]
+        fn blocks(&self, e: usize, s: usize, w: &Wall) -> bool {
+            let (f, o) = (self.ask(FLAT, s), after(e));
+            // An edge of that face is not.
+            if self.ask(FLAT, e) == f || self.ask(FLAT, self.ask(TWIN, e)) == f {
+                return false;
+            }
+            let round = self.wall(e);
+            let more = self.tol + w.sag() + round.map_or(rl(0.0), |o| o.sag());
+            // Where the edge is closest, unless all that is left of it is far.
+            let (mut p, mut d) = (*self.sh.pos.at(self.start(e)), self.way(e));
+            let (mut a, mut b) = (false, false);
+            for i in 0..count(30) {
+                d = d.mul(rl(0.5));
+                let q = p.add(d);
+                if w.beside(&q).abs() > more + d.len() * (1.0 - w.k) {
+                    return false;
+                }
+                if i == 0 {
+                    a = self.touches(e, f);
+                    b = self.touches(o, f);
+                    if a && b {
+                        return false;
+                    }
+                }
+                if w.way(&q).dot(d) < rl(0.0) {
+                    p = q;
+                }
+            }
+            let gap = w.beside(&p);
+            if a == b {
+                return true;
+            }
+            // It starts on the round side: not one that goes in and comes out again, or goes on as wide.
+            let free = w.beside(self.corner(if a { o } else { e }));
+            free > -self.tol && (gap < -self.tol || free < self.tol && round.is_some())
+        }
+
+        /// Whether one of the edges `near` and side `s` are in the way of an arc over the other: the start of one is
+        /// between the other and that, as the way over it is not much longer. Or the edge blocks the strip of `s`.
+        #[inline(never)]
+        pub fn crowded(&self, s: usize, w: &Wall, far: Real, near: &Vec<u32>, edges: &Vec<usize>) -> bool {
+            // With less than a right angle between the ways from a point to both ends the way over it is much longer. That
+            // spares nearly all of the roots.
+            let (ia, ib) = (self.start(s), self.start(after(s)));
+            let (a, b) = (*self.sh.pos.at(ia), *self.sh.pos.at(ib));
+            let long = a.sub(b).len2();
+            let least = if far <= rl(1.0) { self.span * 1e-12 } else { rl(f64::INFINITY) };
+            near.iter().any(|t| {
+                let e = *edges.at(*t as usize);
+                let (i, k) = (self.start(e), self.start(after(e)));
+                let p = *self.sh.pos.at(i);
+                let (u, v) = (p.sub(a), p.sub(b));
+                // No way goes over its own end.
+                let (on_a, on_b) = (i == ia || k == ia, i == ib || k == ib);
+                if !(u.dot(v) > least) && i != ia && i != ib && goes_over(u.len2(), v.len2(), long, far) {
+                    return true;
+                }
+                // The edges are there both ways round, once is enough.
+                if i < k {
+                    let q = *self.sh.pos.at(k);
+                    let (x, y) = (q.sub(a), q.sub(b));
+                    if !(on_a || u.dot(x) > least) && goes_over(u.len2(), x.len2(), p.sub(q).len2(), far) || !(on_b || v.dot(y) > least) && goes_over(v.len2(), y.len2(), p.sub(q).len2(), far) {
+                        return true;
+                    }
+                }
+                s % 3 == 0 && self.blocks(e, s, w)
+            })
+        }
+    }
+
+    impl Wall {
+        /// Whether a face with corner `p` and normal `n` can be a strip of it, by `tol`.
+        #[inline(never)]
+        pub fn fits(&self, p: V3, n: V3, tol: Real) -> bool {
+            let c = n.dot(self.up);
+            let q = p.sub(self.at);
+            let up = q.dot(self.up);
+            let (off, wide) = (q.sub(self.up.mul(up)), self.r + self.k * up);
+            (off.dot(n) / (1.0 - c * c).sqrt() - self.flat * wide).abs() < tol && off.len() - wide < tol
+        }
+    }
+}
+
 // ------------------------------------------------------------------ flat faces
 
 /// The side after `s` in its triangle.
-#[inline(never)]
+#[inline(always)]
 fn after(s: usize) -> usize {
     if s % 3 == 2 { s.minus(2) } else { s.up() }
 }
@@ -374,17 +562,6 @@ fn lower(a: &mut V3, b: V3) {
 
 /// The triangles of the mesh by their sides: side `s` is of triangle `s / 3`.
 impl<'a> Fill<'a> {
-    /// Number `s` of list `k`, or `usize::MAX` for that of nothing.
-    #[inline(never)]
-    fn of(&self, k: usize, s: usize) -> usize {
-        if s == usize::MAX { s } else { *self.known.at(k.times(self.wide).plus(s)) }
-    }
-
-    #[inline(never)]
-    fn set(&mut self, k: usize, s: usize, to: usize) {
-        *self.known.at_mut(k.times(self.wide).plus(s)) = to;
-    }
-
     /// Finds which triangles lie in one plane, and for each side the one that runs back along it.
     #[inline(never)]
     fn flats(&mut self) {
@@ -415,6 +592,7 @@ impl<'a> Fill<'a> {
         let (lo, hi) = extent(&self.sh.pos);
         let tol = hi.sub_far(&lo).len() * 2e-8;
         self.tol = tol;
+        self.span = hi.sub_far(&lo).len2();
         self.sh.nrm.clear();
         for t in &sort_order(&keys) {
             let s = t.times(3);
@@ -451,35 +629,6 @@ impl<'a> Fill<'a> {
         let wide = a.len() > tol * self.way(s).len();
         self.of(FLAT, s) == usize::MAX && self.corner(after(after(s))).sub(self.at).dot_far(&self.along).abs() <= tol && !(wide && a.dot_far(&self.along) <= rl(0.0))
     }
-
-    /// The vertex that side `s` starts from.
-    #[inline(never)]
-    fn start(&self, s: usize) -> usize {
-        *self.sh.idx.at(s) as usize
-    }
-
-    #[inline(never)]
-    fn corner(&self, s: usize) -> &V3 {
-        self.sh.pos.at(self.start(s))
-    }
-
-    /// The way along side `s`.
-    #[inline(never)]
-    fn way(&self, s: usize) -> V3 {
-        self.corner(after(s)).sub_far(self.corner(s))
-    }
-
-    /// The normal of the triangle of side `s`, as long as twice its area.
-    #[inline(never)]
-    fn across(&self, s: usize) -> V3 {
-        self.way(s).cross_far(&self.way(after(s)))
-    }
-
-    /// Whether side `s` is on the outline of its group.
-    #[inline(never)]
-    fn rim(&self, s: usize) -> bool {
-        self.of(FLAT, self.of(TWIN, s)) != self.of(FLAT, s)
-    }
 }
 
 // ------------------------------------------------------------------ round sides
@@ -505,8 +654,8 @@ impl Wall {
     /// The way from the axis to `p`.
     #[inline(never)]
     fn off(&self, p: &V3) -> V3 {
-        let q = p.sub_far(&self.at);
-        q.sub_far(&self.up.mul_far(q.dot_far(&self.up)))
+        let q = p.sub(self.at);
+        q.sub(self.up.mul(q.dot(self.up)))
     }
 
     /// How far `p` is outside, across the axis.
@@ -518,13 +667,13 @@ impl Wall {
     /// The radius beside `p`.
     #[inline(never)]
     fn wide(&self, p: &V3) -> Real {
-        self.r + self.k * p.sub_far(&self.at).dot_far(&self.up)
+        self.r + self.k * p.sub(self.at).dot(self.up)
     }
 
     /// The way out at `p`.
     #[inline(never)]
     fn way(&self, p: &V3) -> V3 {
-        self.off(p).norm().sub_far(&self.up.mul_far(self.k))
+        self.off(p).norm().sub(self.up.mul(self.k))
     }
 
     /// How far the middle of a strip is from it.
@@ -535,31 +684,6 @@ impl Wall {
 }
 
 impl<'a> Fill<'a> {
-    /// The round side that the face with side `s` is on.
-    #[inline(never)]
-    fn wall(&self, s: usize) -> Option<&Wall> {
-        self.walls.get(self.part_of(s)).filter(|w| w.r > rl(0.0))
-    }
-
-    /// Which that is.
-    #[inline(never)]
-    fn part_of(&self, s: usize) -> usize {
-        self.of(STRIP, self.of(FLAT, s))
-    }
-
-    #[inline(never)]
-    fn normal(&self, s: usize) -> &V3 {
-        self.sh.nrm.at(self.of(FLAT, s))
-    }
-
-    /// Whether the face with side `s` can be a strip of `w`, by that corner of it.
-    #[inline(never)]
-    fn fits(&self, s: usize, w: &Wall) -> bool {
-        let (p, n) = (self.corner(s), self.normal(s));
-        let c = n.dot_far(&w.up);
-        (w.off(p).dot_far(n) / (1.0 - c * c).sqrt() - w.flat * w.wide(p)).abs() < self.tol && w.beside(p) < self.tol
-    }
-
     /// How the faces on both sides of `s` meet: 0 in a line, 1 in a circle or an ellipse, 2 in neither.
     #[inline(never)]
     fn meet(&self, s: usize) -> usize {
@@ -583,21 +707,6 @@ impl<'a> Fill<'a> {
             e = o;
         }
         0
-    }
-
-    /// Whether the vertex that side `s` starts from is on face `g`.
-    #[inline(never)]
-    fn touches(&self, s: usize, g: usize) -> bool {
-        let mut t = s;
-        loop {
-            if self.of(FLAT, t) == g {
-                return true;
-            }
-            t = after(self.of(TWIN, t));
-            if t == s {
-                return false;
-            }
-        }
     }
 
     /// Puts the vertex that side `s` starts from, which was at `from`, where it is on all its faces.
@@ -631,53 +740,12 @@ impl<'a> Fill<'a> {
         }
     }
 
-    /// Whether edge `e` is between the strip that the triangle of side `s` is of and its round side.
-    #[inline(never)]
-    fn blocks(&self, e: usize, s: usize) -> bool {
-        let Some(w) = self.wall(s) else { return false };
-        let (f, o) = (self.of(FLAT, s), after(e));
-        let (a, b) = (self.touches(e, f), self.touches(o, f));
-        if a && b {
-            return false;
-        }
-        let round = self.wall(e);
-        let more = self.tol + w.sag() + round.map_or(rl(0.0), |o| o.sag());
-        // Where the edge is closest, unless all that is left of it is far.
-        let (mut p, mut d) = (*self.corner(e), self.way(e));
-        for _ in 0..count(30) {
-            d = d.mul_far(rl(0.5));
-            let q = p.add_far(&d);
-            if w.beside(&q).abs() > more + d.len() * (1.0 - w.k) {
-                return false;
-            }
-            if w.way(&q).dot_far(&d) < rl(0.0) {
-                p = q;
-            }
-        }
-        let gap = w.beside(&p);
-        if a == b {
-            return true;
-        }
-        // It starts on the round side: not one that goes in and comes out again, or goes on as wide.
-        let free = w.beside(self.corner(if a { o } else { e }));
-        free > -self.tol && (gap < -self.tol || free < self.tol && round.is_some())
-    }
-
     /// The middle of side `s`.
     #[inline(never)]
     fn mid(&self, s: usize) -> V3 {
         self.corner(s).add_far(&self.way(s).mul_far(rl(0.5)))
     }
 
-    /// Whether the start of edge `e` is between edge `s` and an arc over it: the way over it is not much
-    /// longer than the edge.
-    #[inline(never)]
-    fn crowds(&self, e: usize, s: usize, far: Real) -> bool {
-        let (p, a, b) = (self.start(e), self.start(s), self.start(after(s)));
-        let ps = &self.sh.pos;
-        let (x, y, long) = (apart(ps, p, a), apart(ps, p, b), apart(ps, a, b));
-        (x + y - long) * (x + y + long) < x * y * far
-    }
 
     /// The round face with side `s` goes back to strips, and with it the other side of a pipe: with one round
     /// and the other not, a thin wall would be much too thick or too thin.
@@ -731,21 +799,31 @@ impl<'a> Fill<'a> {
         // What each group is a strip of, all its corners asked.
         let (none, ns) = (self.walls.len(), self.sh.idx.len());
         let mut grid = Grid::new(boxes);
-        let mut near = Vec::new();
+        let (mut near, mut last) = (Vec::new(), usize::MAX);
         for nth in 0..count(2) {
             for s in 0..ns {
                 let g = self.of(FLAT, s);
                 let k = self.of(STRIP, g);
                 let mut k = if k > none { 0 } else { k };
-                let fits = |j: usize| self.walls.get(j).is_some_and(|w| self.fits(s, w));
+                let (p, n) = (*self.corner(s), *self.normal(s));
+                let fits = |j: usize| self.walls.get(j).is_some_and(|w| w.fits(p, n, self.tol));
                 if k < none && !fits(k) {
-                    near.clear();
-                    if nth == 0 {
+                    if nth > 0 {
+                        near.clear();
+                    } else if s / 3 != last {
+                        last = s / 3;
                         let (lo, hi) = self.around(s, 3);
                         grid.candidates(lo, hi, self.tol, &mut near);
                     }
                     // The first of the later ones that it fits.
-                    k = near.iter().map(|j| *j as usize).filter(|j| *j > k && fits(*j)).min().unwrap_or(none);
+                    let (after, mut best) = (k, none);
+                    for j in &near {
+                        let j = *j as usize;
+                        if j > after && j < best && fits(j) {
+                            best = j;
+                        }
+                    }
+                    k = best;
                 }
                 self.set(STRIP, g, k);
                 self.set(LEAVE, s, g);
@@ -820,6 +898,7 @@ impl<'a> Fill<'a> {
             }
             if self.work == 0 {
                 // Nothing may be between a strip and its round side.
+                let mut last = usize::MAX;
                 for s in &act {
                     let s = *s;
                     let Some(w) = self.wall(s) else { continue };
@@ -827,13 +906,14 @@ impl<'a> Fill<'a> {
                     let far = if self.rim(s) { w.beside(&self.mid(s)) / self.way(s).len() } else { rl(0.0) };
                     let far = far * far * 144.0;
                     let most = w.sag() * 3.0 + self.tol;
-                    let (lo, hi) = self.around(s, 3);
-                    grid.candidates(lo, hi, most, &mut near);
-                    for t in &near {
-                        let e = *edges.at(*t as usize);
-                        if self.crowds(e, s, far) || self.crowds(s, e, far) || self.crowds(after(s), e, far) || s % 3 == 0 && self.blocks(e, s) {
-                            self.fails(s);
-                        }
+                    // All three sides of a triangle have the same edges near.
+                    if s / 3 != last {
+                        last = s / 3;
+                        let (lo, hi) = self.around(s, 3);
+                        grid.candidates(lo, hi, most, &mut near);
+                    }
+                    if self.crowded(s, w, far, &near, &edges) {
+                        self.fails(s);
                     }
                 }
             }

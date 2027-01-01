@@ -3,10 +3,11 @@
 
 use crate::at::cold::{At, AtMut, Span, StrSpan};
 use crate::conv::Strict;
+use crate::math::calm;
 use crate::packed::{POOL, TIGHT};
 use crate::real::Real;
 use crate::num::{put_digits, put_f64, put_fixed};
-use std::simd::cmp::SimdPartialEq;
+use std::simd::cmp::{SimdPartialEq, SimdPartialOrd};
 use std::simd::u8x32;
 
 /// A piece is taken by value, so a literal is passed in registers rather than through a static
@@ -497,15 +498,23 @@ pub fn ends(s: &str, p: &str) -> bool {
     s.len() >= p.len() && stands(p.as_bytes(), s.as_bytes(), s.len().minus(p.len()))
 }
 
-/// The next word of `s` from byte `i` on, which then is the one after it: "" at the end.
+/// Which of 32 bytes are in a word: a bit for each.
+#[inline(always)]
+fn solid(v: u8x32) -> u32 {
+    !((v.simd_eq(u8x32::splat(b' ')) | (v - u8x32::splat(9)).simd_lt(u8x32::splat(5))).to_bitmask() as u32)
+}
+
+/// The next word of `s` from byte `i` on, which then is where that ends: "" at the end.
 #[inline(never)]
 pub fn word<'a>(s: &'a str, i: &mut usize) -> &'a str {
-    let gap = |i: usize| crate::math::by(&|| matches!(s.as_bytes().get(i), Some(9..=13 | 32)));
-    while gap(*i) {
-        *i = i.up();
+    let l = s.as_bytes();
+    while matches!(l.get(*i), Some(9..=13 | 32)) {
+        calm();
+        *i = i.plus(1);
     }
     let from = *i;
-    while *i < s.len() && !gap(*i) {
+    while !matches!(l.get(*i), None | Some(9..=13 | 32)) {
+        calm();
         *i = i.plus(1);
     }
     s.get(from..*i).unwrap_or("")
@@ -514,11 +523,32 @@ pub fn word<'a>(s: &'a str, i: &mut usize) -> &'a str {
 /// Word `k` of `s`, "" if it has none.
 #[inline(never)]
 pub fn nth(s: &str, k: usize) -> &str {
-    let mut i = 0;
-    for _ in 0..k {
-        word(s, &mut i);
+    // 32 bytes at a time: where words start, until the k-th does.
+    let (l, mut k, mut at, mut inside) = (s.as_bytes(), k, 0usize, 0u32);
+    while at < l.len() {
+        let full = solid(lanes(l, at));
+        let mut starts = full & !(full << 1 | inside);
+        inside = full >> 31;
+        let n = starts.count_ones() as usize;
+        if k < n {
+            while k > 0 {
+                calm();
+                starts &= starts.wrapping_sub(1);
+                k = k.minus(1);
+            }
+            let from = starts.trailing_zeros();
+            let end = (!full >> (from & 31)).trailing_zeros();
+            let from = at.plus(from as usize);
+            if end < 32 {
+                return s.get(from..from.plus(end as usize)).unwrap_or("");
+            }
+            let mut i = from;
+            return word(s, &mut i);
+        }
+        k = k.minus(n);
+        at = at.plus(32);
     }
-    word(s, &mut i)
+    ""
 }
 
 /// `s` without the space around it, if it is one word.
@@ -544,17 +574,38 @@ fn stands(p: &[u8], h: &[u8], i: usize) -> bool {
 }
 
 /// The 32 bytes from `at` of `l`, with spaces after its end.
-#[inline(never)]
+#[inline(always)]
 fn lanes(l: &[u8], at: usize) -> u8x32 {
+    match l.get(at..at.plus(32)) {
+        Some(b) => u8x32::from_slice(b),
+        None => last(l, at),
+    }
+}
+
+/// The same for the last of them.
+#[inline(never)]
+fn last(l: &[u8], at: usize) -> u8x32 {
     let mut a = [b' '; 32];
-    if let Some(b) = l.get(at..at.plus(32)) {
-        a.copy_from_slice(b);
-    } else if let Some(b) = l.get(at..) {
+    if let Some(b) = l.get(at..) {
         if let Some(a) = a.get_mut(..b.len()) {
             a.copy_from_slice(b);
         }
     }
     u8x32::from_array(a)
+}
+
+/// Where byte `c` is next in `l` from `at` on, or `end`.
+#[inline(never)]
+pub fn until(l: &[u8], at: usize, end: usize, c: u8) -> usize {
+    let mut at = at;
+    while at < end {
+        let some = lanes(l, at).simd_eq(u8x32::splat(c)).to_bitmask() as u32;
+        if some != 0 {
+            return end.min(at.plus(some.trailing_zeros() as usize));
+        }
+        at = at.plus(32);
+    }
+    end
 }
 
 /// Where `pat` first occurs in `hay` at or after byte `from`, by the same plain scan.

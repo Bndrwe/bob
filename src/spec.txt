@@ -17,8 +17,8 @@ Look: mat("preset",color=(r,g,b)|"#hex",metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) (10 W at 0.5 m, 300 at 2.5 m) camera(at,look,fov=40) render(size=(w,h),spp=32)
  Defaults: studio lights, a camera framing the parts, ground. Outdoors: world(physical=2,sun=(-0.5,-1,0.4)). photo() makes a photograph
-Check: bob eval f.pipe: errors, warnings (mend all), then per part its box in x y z (from:to or +-half), pieces if not 1, g= holes through it, vol. WT=ok watertight, NO leaks near open_at; layer: open on purpose. F faces
- Look once: bob eval -q --preview --render f.png f.pipe. Final: -q --render f.png --out f.glb|.stl|.obj|.3mf (the last part; --scene: all)
+Check and look: bob eval --preview --render s.png f.pipe: errors (no picture then), warnings (mend all), then per part its box in x y z (from:to or +-half), pieces if not 1, g= holes through it, vol. WT=ok watertight, NO leaks near open_at; layer: open on purpose. F faces
+ Final, in one run: bob eval -q --render f.png --out f.glb|.stl|.obj|.3mf (the last part; --scene: all)
  Several: --out-dir DIR a.pipe b.pipe, or --variant 'w=1.6;top="steel"' for each size (sets w = ...). bob-live f.pipe: live view
  --fast (drawn, not ray traced): a quick look or a draft of a video, never the final or photoreal one; tell the user
 Pitfalls: a cutter must pass right through or a skin is left; solids that touch only along an edge leak: overlap them; cut a hollow body's cavity after adding its handle

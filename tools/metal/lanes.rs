@@ -2,7 +2,7 @@
 //! Keep lane order, comparisons (including NaNs) and mask bits identical to std::simd.
 #![allow(non_camel_case_types)]
 use std::array::from_fn;
-use std::ops::{Add, AddAssign, BitAnd, BitOr, BitXor, BitXorAssign, Div, Mul, MulAssign, Neg, Not, Shl, Shr, Sub, SubAssign};
+use std::ops::{Add, AddAssign, BitAnd, BitOr, BitXor, BitXorAssign, Div, Index, Mul, MulAssign, Neg, Not, Shl, Shr, Sub, SubAssign};
 
 pub(crate) type f32x4 = Lanes<4, f32>;
 pub(crate) type f32x8 = Lanes<8, f32>;
@@ -23,6 +23,8 @@ impl<const N: usize> Lanes<N> {
     pub(crate) fn abs(self) -> Self { Self(self.0.map(f64::abs)) }
     pub(crate) fn sqrt(self) -> Self { Self(self.0.map(f64::sqrt)) }
     pub(crate) fn floor(self) -> Self { Self(self.0.map(f64::floor)) }
+    pub(crate) fn simd_min(self, b: Self) -> Self { Self(from_fn(|i| self.0[i].min(b.0[i]))) }
+    pub(crate) fn simd_max(self, b: Self) -> Self { Self(from_fn(|i| self.0[i].max(b.0[i]))) }
 }
 
 impl<const N: usize, T: Copy + Default> Default for Lanes<N, T> {
@@ -38,6 +40,7 @@ impl<const N: usize> Lanes<N, f32> {
 impl<const N: usize, T: Copy + PartialOrd> Lanes<N, T> {
     pub(crate) fn splat(x: T) -> Self { Self([x; N]) }
     pub(crate) fn from_array(xs: [T; N]) -> Self { Self(xs) }
+    pub(crate) fn from_slice(xs: &[T]) -> Self { Self(from_fn(|i| xs[i])) }
     pub(crate) fn to_array(self) -> [T; N] { self.0 }
     pub(crate) fn as_mut_array(&mut self) -> &mut [T; N] { &mut self.0 }
     pub(crate) fn simd_eq(self, b: Self) -> Mask<N> { Mask(from_fn(|i| self.0[i] == b.0[i])) }
@@ -48,8 +51,18 @@ impl<const N: usize, T: Copy + PartialOrd> Lanes<N, T> {
     pub(crate) fn simd_ge(self, b: Self) -> Mask<N> { b.simd_le(self) }
 }
 
+impl<const N: usize> Lanes<N, u32> {
+    pub(crate) fn reduce_min(self) -> u32 { self.0.iter().fold(u32::MAX, |least, x| least.min(*x)) }
+}
+
+impl<const N: usize, T> Index<usize> for Lanes<N, T> {
+    type Output = T;
+    fn index(&self, i: usize) -> &T { &self.0[i] }
+}
+
 impl<const N: usize> Mask<N> {
     pub(crate) fn any(self) -> bool { self.0.contains(&true) }
+    pub(crate) fn all(self) -> bool { !self.0.contains(&false) }
     pub(crate) fn to_bitmask(self) -> u64 {
         self.0.iter().enumerate().fold(0, |bits, (i, &v)| bits | ((v as u64) << i))
     }
@@ -110,6 +123,11 @@ assign!(BitXorAssign, bitxor_assign, BitXor, ^);
 impl<const N: usize> BitAnd for Mask<N> {
     type Output = Self;
     fn bitand(self, b: Self) -> Self { Self(from_fn(|i| self.0[i] & b.0[i])) }
+}
+
+impl<const N: usize> BitOr for Mask<N> {
+    type Output = Self;
+    fn bitor(self, b: Self) -> Self { Self(from_fn(|i| self.0[i] | b.0[i])) }
 }
 
 impl<const N: usize, T: Neg<Output = T>> Neg for Lanes<N, T> {

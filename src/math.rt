@@ -511,6 +511,20 @@ impl<T> Put<T> for Vec<T> {
     }
 }
 
+/// `put` with its quick part in line, for the busiest loops.
+pub trait Lay<T> {
+    fn lay(&mut self, x: T);
+}
+
+impl<T> Lay<T> for Vec<T> {
+    #[inline(always)]
+    fn lay(&mut self, x: T) {
+        if let Err(x) = self.push_within_capacity(x) {
+            self.put(x);
+        }
+    }
+}
+
 /// `v.remove(i)`, by single steps: what copies any length at once takes 500 bytes.
 pub fn cut_out<T>(v: &mut Vec<T>, i: usize) -> Option<T> {
     for i in i.up()..v.len() {
@@ -625,7 +639,8 @@ pub fn add_up<T: Copy + Strict>(v: &mut Vec<T>) {
 pub fn iota32(n: u32) -> Vec<u32> {
     let mut v = room(n as usize);
     for i in 0..n {
-        v.put(i);
+        calm();
+        v.lay(i);
     }
     v
 }
