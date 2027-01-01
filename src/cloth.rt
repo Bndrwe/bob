@@ -89,6 +89,7 @@ fn closest(p: &Lane, w: &Four) -> Lane {
     let (mut on, mut inside) = ([O; 4], true);
     on[3] = I;
     for i in 0..count(3) {
+        calm();
         let a = w[i % 4];
         let x = dot(cross(w[if i < 2 { i.wrapping_add(1) % 4 } else { 0 }] - a, *p - a), n) * k;
         on[if i > 0 { i.wrapping_sub(1) % 4 } else { 2 }] = x + O;
@@ -97,6 +98,7 @@ fn closest(p: &Lane, w: &Four) -> Lane {
     if !inside {
         let mut best = I * 1e30;
         for i in 0..count(3) {
+            calm();
             let (j, a) = (if i < 2 { i.wrapping_add(1) % 4 } else { 0 }, w[i % 4]);
             let (e, d) = (w[j] - a, *p - a);
             let x = low(high(dot(d, e) / high(dot(e, e), 1e-30), O), I);

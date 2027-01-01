@@ -3235,16 +3235,16 @@ impl Interp {
     /// first, as only there all is where it is modelled, with what the joints are told in each.
     #[inline(never)]
     fn paths(&mut self, prog: &Vec<Stmt>, n: usize, fps: Real, poses: &mut Vec<fall::Four>) -> Result<Box<Interp>, Fail> {
-        let (mut first, mut same): (Option<Box<Interp>>, _) = (None, Interp::boxed());
+        let mut first: Option<Box<Interp>> = None;
         for k in 0..n.max(1) {
             let mut it = Interp::boxed();
-            it.hand(&mut same);
+            it.hand(self);
             std::mem::swap(&mut it.assets, &mut self.assets);
             (it.trial, it.strict, it.keep) = (true, self.strict, self.keep);
             it.pick = if self.scene.clips.is_empty() { 0 } else { self.clip.up() };
             it.time = [rl(k.f64()), rl(n.max(1).f64()), fps];
             let mut r = it.run(prog);
-            it.hand(&mut same);
+            it.hand(self);
             std::mem::swap(&mut it.assets, &mut self.assets);
             let one = first.as_deref().unwrap_or(&it);
             for (name, m) in &one.scene.parts {
@@ -3264,7 +3264,6 @@ impl Interp {
             }
             let_go(it);
         }
-        let_go(same);
         Ok(first.unwrap())
     }
 
