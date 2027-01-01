@@ -1083,44 +1083,49 @@ pub fn fbm(p: V3, oct: usize) -> Real {
     fbm_d(p, oct, rl(0.0)).0
 }
 
-/// Wood in [0, 1] at up to four points, seen with the footprint `fp`: from afar its fibres are not told apart, and it
-/// takes their mean.
+/// Wood in [0, 1], seen with the footprint `fp`: from afar its fibres are not told apart, and it takes their mean. With
+/// `n` 4, not 1, its slope too.
 #[inline(never)]
-fn wood(p: &[V3], scale: Real, fp: Real, out: &mut [Real; 4]) {
+fn wood(p: V3, scale: Real, fp: Real, n: usize) -> (Real, V3) {
+    let e = 0.5 / fmax(scale, rl(1e-3)) * 0.05;
+    let some = [p, v3(p.x + e, p.y, p.z), v3(p.x, p.y + e, p.z), v3(p.x, p.y, p.z + e)].map(|p| p.mul(scale).add(V3::splat(rl(1.234e-4))));
+    let mut out = [rl(0.0); 4];
     let far = fp > rl(0.08);
     // Of each point the noise that bends the rings, in three octaves, and that of two fibres and of the pores.
     let each = crate::math::count(if far { 3 } else { 6 });
-    let mut at = [[[0.0; 4]; 3]; 6];
-    let mut n = 0usize;
-    for p in p {
-        let q = p.mul(scale).add(V3::splat(rl(1.234e-4)));
+    let mut at = [[f64x4::splat(0.0); 3]; 6];
+    for (i, q) in some.iter().enumerate().take(n) {
         let mut o = q.hadamard(vf(0.35, 0.7, 0.7));
         for k in 0..each {
+            let n = i.times(each).plus(k);
             if k > 2 {
                 let (x, y) = [(0.8, 24.0), (2.0, 80.0), (7.0, 130.0)][k % 3];
                 o = q.hadamard(vf(x, y, y));
             }
-            let a = &mut at[n / 4 % 6];
-            (a[0][n % 4], a[1][n % 4], a[2][n % 4]) = (o.x.get(), o.y.get(), o.z.get());
+            for (a, x) in at[n / 4 % 6].iter_mut().zip([o.x, o.y, o.z]) {
+                a.as_mut_array()[n % 4] = x.get();
+            }
             o = o.mul(rl(2.03)).add(vf(1.7, 9.2, 3.1));
-            n = n.up();
         }
     }
-    let mut v = [[0.0; 4]; 6];
-    for i in 0..crate::math::count(n.plus(3) / 4) {
-        v[i % 6] = noises(&at[i % 6].map(f64x4::from_array))[0].to_array();
+    let mut v = [f64x4::splat(0.0); 6];
+    for i in 0..crate::math::count(n.times(each).plus(3) / 4) {
+        v[i % 6] = noises(&at[i % 6])[0];
     }
-    n = 0;
-    for (p, out) in p.iter().zip(out) {
-        let of = |k: usize| rl(v[n.plus(k) / 4 % 6][n.plus(k) % 4]);
-        // What is too fine to be seen counts as its mean.
+    for (i, q) in some.iter().enumerate().take(n) {
+        let mut of = [rl(0.0); 6];
         let (mut s, mut a, mut f) = (rl(0.0), rl(0.5), fp * 0.7);
-        for k in 0..crate::math::count(3) {
-            s += a * if f > rl(2.0) { rl(0.5) } else { of(k) };
-            a *= 0.5;
-            f *= 2.03;
+        for k in 0..each {
+            let n = i.times(each).plus(k);
+            let v = rl(v[n / 4 % 6].to_array()[n % 4]);
+            of[k % 6] = v;
+            if k < 3 {
+                // What is too fine to be seen counts as its mean.
+                s += a * if f > rl(2.0) { rl(0.5) } else { v };
+                a *= 0.5;
+                f *= 2.03;
+            }
         }
-        let q = p.mul(scale).add(V3::splat(rl(1.234e-4)));
         // Rings around an axis along x, offset from the part: boards show long flat-sawn grain
         // instead of a target pattern. The rings wander slowly, which draws the pointed arches.
         let r = ((q.y + 3.7) * (q.y + 3.7) + (q.z * 1.6 + 2.3) * (q.z * 1.6 + 2.3)).sqrt() + 0.8 * (s * (1.0 / 0.875));
@@ -1129,14 +1134,15 @@ fn wood(p: &[V3], scale: Real, fp: Real, out: &mut [Real; 4]) {
         // Wood darkens toward the end of each ring and starts pale again; no two rings are the
         // same. Along the grain run fibres and short dark pores.
         let late = ring * ring * ring * smooth_step(rl(1.0), rl(0.9), ring) * (0.4 + 0.6 * hash(f.floor().to_i64(), 5, 9));
-        *out = if each < 6 {
+        out[i % 4] = if each < 6 {
             0.75 * late + 0.16
         } else {
-            let fibre = of(3) * 0.6 + of(4) * 0.4;
-            clamp(0.75 * late + 0.55 * (fibre - 0.25) + 0.3 * smooth_step(rl(0.7), rl(0.85), of(5)), rl(0.0), rl(1.0))
+            let fibre = of[3] * 0.6 + of[4] * 0.4;
+            clamp(0.75 * late + 0.55 * (fibre - 0.25) + 0.3 * smooth_step(rl(0.7), rl(0.85), of[5]), rl(0.0), rl(1.0))
         };
-        n = n.plus(each);
     }
+    let [s, x, y, z] = out;
+    (s, v3((x - s) / e, (y - s) / e, (z - s) / e))
 }
 
 fn voronoi(p: V3) -> Real {
@@ -1302,7 +1308,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
         }
         // Noise, and the stone inside bricks, come with exact gradients for the bump below.
         let q = pattern_at(p, m.shader_scale, *n, k == SH_BRICK);
-        let (mut iv, mut near) = (rl(0.0), [rl(0.0); 4]);
+        let mut iv = rl(0.0);
         let (s, gn) = if k == SH_GRADIENT {
             (clamp(0.5 + 0.5 * p.z / fmax(tex.1, rl(1e-9)), rl(0.0), rl(1.0)), V3::zero())
         } else if k == SH_NOISE || k == SH_ALPINE {
@@ -1325,12 +1331,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
             iv = 0.15 * v;
             (if mortar(q) { rl(1.0) } else { iv }, g.mul(rl(0.45)))
         } else if k == SH_WOOD {
-            // With those that tell its slope below.
-            let e = 0.5 / fmax(m.shader_scale, rl(1e-3)) * 0.05;
-            let some = [p, v3(p.x + e, p.y, p.z), v3(p.x, p.y + e, p.z), v3(p.x, p.y, p.z + e)];
-            let some = if m.bump > rl(0.0) && fp * m.shader_scale < rl(0.2) { &some[..] } else { &some[..1] };
-            wood(some, m.shader_scale, fp * m.shader_scale, &mut near);
-            (near[0], V3::zero())
+            wood(p, m.shader_scale, fp * m.shader_scale, if m.bump > rl(0.0) && fp * m.shader_scale < rl(0.2) { 4 } else { 1 })
         } else {
             (pattern(k, p, m.shader_scale, fp), V3::zero())
         };
@@ -1383,7 +1384,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
                 };
                 v3(at(vf(1.0, 0.0, 0.0)), at(vf(0.0, 1.0, 0.0)), at(vf(0.0, 0.0, 1.0)))
             } else if k == SH_WOOD {
-                v3((near[1] - s) / e, (near[2] - s) / e, (near[3] - s) / e)
+                gn
             } else {
                 v3(
                     (pattern(k, p.add(v3(e, rl(0.0), rl(0.0))), m.shader_scale, fp) - s) / e,
