@@ -931,6 +931,15 @@ struct Surf {
     on: (usize, Real, Real),
 }
 
+impl Surf {
+    /// None yet: what finds one writes it here, as the processor waits where a copy is made at once of what was
+    /// written in smaller pieces.
+    #[inline(always)]
+    fn none() -> Surf {
+        Surf { p: V3::zero(), n: V3::zero(), ng: V3::zero(), front: false, mat: 0, on: (0, rl(0.0), rl(0.0)) }
+    }
+}
+
 #[inline(never)]
 fn hash3(x: i64, y: i64, z: i64) -> Real {
     let [x, y, z] = spread(x, y, z);
@@ -1146,6 +1155,15 @@ struct Mat {
     lam: u8, // 1: plain Lambert (where a subsurface walk leaves the surface), 2: a strand (see `strand`), 3: a flake or a drop
 }
 
+impl Mat {
+    /// For `eval_material` to fill.
+    #[inline(always)]
+    fn none() -> Mat {
+        let (o, z) = (rl(0.0), V3::zero());
+        Mat { base: z, metallic: o, rough: o, transmission: o, ior: o, f0: o, clearcoat: o, sheen: o, emit: z, cc_a: o, edge: z, asp: o, bt: z, lam: 0 }
+    }
+}
+
 /// Floor boards `w` wide along x, 7 times as long, rows staggered: each board shifts the grain
 /// (returned point) and its tone; joints are thin dark lines blended over the pixel footprint. With
 /// `w` below 0 the boards are glued to one piece: as long as that, hardly a joint, and closer in tone.
@@ -1173,7 +1191,7 @@ fn grain(x: V3, up: V3) -> [V3; 3] {
 
 /// `tex` = (part centre, half height): patterns live in object space so
 /// they stick to the part, and the gradient spans the part's height.
-fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, imgs: &Vec<Arc<Img>>, uv: &[V3; 4]) -> (Mat, V3) {
+fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, imgs: &Vec<Arc<Img>>, uv: &[V3; 4], out: &mut Mat) -> V3 {
     let mut base = m.color;
     let mut rough = m.roughness;
     let mut metallic = m.metallic;
@@ -1295,30 +1313,28 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
     if m.ti != [0; 6] {
         (base, rough, nn, coat) = photo(m, imgs, *pw, nn, base, rough, uv, &mut emit, &mut metallic);
     }
-    (
-        Mat {
-            base,
-            metallic: clamp(metallic, rl(0.0), rl(1.0)),
-            rough: clamp(rough, rl(0.02), rl(1.0)),
-            transmission: clamp(m.transmission, rl(0.0), rl(1.0)),
-            ior: fmax(m.ior, rl(1.0001)),
-            // Coated glass mirrors more than plain, by how light it is.
-            f0: head_on(m.ior) + gloss * 0.6 * m.color2.lum(),
-            clearcoat: clamp(coat, rl(0.0), rl(1.0)),
-            sheen: clamp(m.sheen, rl(0.0), rl(1.0)),
-            emit,
-            cc_a: rl(0.0025),
-            edge: m.edge,
-            asp: if m.aniso <= rl(0.0) { rl(1.0) } else { (1.0 - 0.9 * clamp(m.aniso, rl(0.0), rl(1.0))).sqrt() },
-            // Spun (grooves round the part's vertical axis) or sunburst (grooves out from it).
-            bt: {
-                let r = v3(pw.x - tex.0.x, pw.y - tex.0.y, rl(0.0));
-                if m.brush == 1 { r } else if m.brush == 2 { vf(0.0, 0.0, 1.0).cross(r) } else { V3::zero() }
-            },
-            lam: 0,
+    *out = Mat {
+        base,
+        metallic: clamp(metallic, rl(0.0), rl(1.0)),
+        rough: clamp(rough, rl(0.02), rl(1.0)),
+        transmission: clamp(m.transmission, rl(0.0), rl(1.0)),
+        ior: fmax(m.ior, rl(1.0001)),
+        // Coated glass mirrors more than plain, by how light it is.
+        f0: head_on(m.ior) + gloss * 0.6 * m.color2.lum(),
+        clearcoat: clamp(coat, rl(0.0), rl(1.0)),
+        sheen: clamp(m.sheen, rl(0.0), rl(1.0)),
+        emit,
+        cc_a: rl(0.0025),
+        edge: m.edge,
+        asp: if m.aniso <= rl(0.0) { rl(1.0) } else { (1.0 - 0.9 * clamp(m.aniso, rl(0.0), rl(1.0))).sqrt() },
+        // Spun (grooves round the part's vertical axis) or sunburst (grooves out from it).
+        bt: {
+            let r = v3(pw.x - tex.0.x, pw.y - tex.0.y, rl(0.0));
+            if m.brush == 1 { r } else if m.brush == 2 { vf(0.0, 0.0, 1.0).cross(r) } else { V3::zero() }
         },
-        nn,
-    )
+        lam: 0,
+    };
+    nn
 }
 
 /// Another number from 0 to 1 out of the one that `hash` gave.
@@ -1660,25 +1676,30 @@ fn micro_n(smooth: bool, n: V3, wo: V3, a: Real, rng: &mut Rng) -> V3 {
     }
 }
 
-/// Conductor Fresnel from reflectivity r and edge tint g (Gulbrandsen 2014): the complex IOR
-/// they map to, then the exact unpolarised Fresnel term.
+/// Conductor Fresnel from reflectivity r and edge tint g (Gulbrandsen 2014), each channel in a lane: the
+/// complex IOR they map to, then the exact unpolarised Fresnel term.
 #[inline(never)]
-fn fresnel_metal(c: Real, r: Real, g: Real) -> Real {
-    let r = clamp(r, rl(0.0), rl(0.99));
+fn fresnel_metal(c: Real, r: V3, g: V3) -> V3 {
+    let all = |x: f64| f64x4::splat(x);
+    let (one, zero, c, r, g) = (all(1.0), all(0.0), all(c.get()), wide(r), wide(g));
+    let over = |x: f64x4, least: f64x4| x.simd_gt(least).select(x, least);
+    let r = over(r, zero);
+    let r = low(r, all(0.99));
     let sr = r.sqrt();
-    let n = g * (1.0 - r) / (1.0 + r) + (1.0 - g) * (1.0 + sr) / (1.0 - sr);
-    let k2 = fmax(((n + 1.0) * (n + 1.0) * r - (n - 1.0) * (n - 1.0)) / (1.0 - r), rl(0.0));
+    let n = g * (one - r) / (one + r) + (one - g) * (one + sr) / (one - sr);
+    let k2 = over(((n + one) * (n + one) * r - (n - one) * (n - one)) / (one - r), zero);
     let c2 = c * c;
-    let s2 = 1.0 - c2;
+    let s2 = one - c2;
     let t0 = n * n - k2 - s2;
-    let ab = (t0 * t0 + 4.0 * n * n * k2).sqrt();
-    let a = fmax(0.5 * (ab + t0), rl(0.0)).sqrt();
+    let ab = (t0 * t0 + all(4.0) * n * n * k2).sqrt();
+    let a = over(all(0.5) * (ab + t0), zero).sqrt();
     let t1 = ab + c2;
-    let t2 = 2.0 * a * c;
+    let t2 = all(2.0) * a * c;
     let rs = (t1 - t2) / (t1 + t2);
     let t3 = c2 * ab + s2 * s2;
     let t4 = t2 * s2;
-    0.5 * rs * (1.0 + (t3 - t4) / (t3 + t4))
+    let [x, y, z, _] = (all(0.5) * rs * (one + (t3 - t4) / (t3 + t4))).to_array();
+    vf(x, y, z)
 }
 
 /// Brush frame of an anisotropic surface: t, the rough direction, runs around vertical faces
@@ -1788,7 +1809,7 @@ fn eval_opaque(s: &Side, wi: &V3) -> (V3, Real) {
     if m.metallic > rl(0.0) && m.edge.max_comp() > rl(0.0) {
         let b = m.base;
         let f0 = V3::splat(m.f0);
-        f = f0.add(lift(f0, m.metallic).mul(k)).lerp(v3(fresnel_metal(vh, b.x, m.edge.x), fresnel_metal(vh, b.y, m.edge.y), fresnel_metal(vh, b.z, m.edge.z)), m.metallic);
+        f = f0.add(lift(f0, m.metallic).mul(k)).lerp(fresnel_metal(vh, b, m.edge), m.metallic);
     }
     // A lobe of alpha squared a2, with `smith` as `side`: twice its pdf, and all of it but what it mirrors, over cos.
     let cos = 4.0 * nv * nl;
@@ -2153,13 +2174,13 @@ fn share(l: &RLight, at: &Side, p: V3) -> Real {
 
 /// Ray against an area light or sun disk: (distance, radiance, solid-angle pdf).
 #[inline(never)]
-fn hit_light(l: &RLight, o: V3, d: V3, tmax: Real, seg_t: Real) -> Option<(Real, V3, Real)> {
+fn hit_light(l: &RLight, o: &V3, d: &V3, tmax: Real, seg_t: Real) -> Option<(Real, V3, Real)> {
     if l.kind == L_AREA {
         let dn = d.dot(l.dir);
         if dn >= rl(-1e-9) {
             return None; // back side or parallel
         }
-        let t = l.pos.sub(o).dot(l.dir) / dn;
+        let t = l.pos.sub(*o).dot(l.dir) / dn;
         if t <= rl(1e-6) || t >= tmax {
             return None;
         }
@@ -2490,13 +2511,13 @@ impl<'a> Ctx<'a> {
     /// bind() bent has it as it was before the bend, so that patterns and pictures stay on it: all
     /// directions turn with the triangle, there and back.
     #[inline(never)]
-    fn material(&self, mat: usize, p: &V3, n: &V3, on: (usize, Real, Real), d: &V3, fp: Real, pix: Real) -> (Mat, V3) {
+    fn material(&self, mat: usize, p: &V3, n: &V3, on: (usize, Real, Real), d: &V3, fp: Real, pix: Real, out: &mut Mat) -> V3 {
         let (m, tex, mut uv) = (self.mats.at(mat), self.tex.at(mat), self.uv(mat, on, pix));
         if uv[0].z <= rl(0.0) && fp > pix * 2.0 {
             uv[0].z = rl(-1.0);
         }
         if m.rest == 0 {
-            return eval_material(m, p, n, tex, d, fp, self.imgs, &uv);
+            return eval_material(m, p, n, tex, d, fp, self.imgs, &uv, out);
         }
         let t = self.bvh.tris.at(on.0);
         let [q, e1, e2] = self.rest(m, on);
@@ -2506,22 +2527,23 @@ impl<'a> Ctx<'a> {
             *x = turned(*x, &from, &to);
         }
         (uv[1], uv[2]) = (v[2], v[3]);
-        let (mut x, n) = eval_material(m, &q, &v[0], tex, &v[1], fp, self.imgs, &uv);
-        x.bt = turned(x.bt, &to, &from);
-        (x, turned(n, &to, &from))
+        let n = eval_material(m, &q, &v[0], tex, &v[1], fp, self.imgs, &uv, out);
+        out.bt = turned(out.bt, &to, &from);
+        turned(n, &to, &from)
     }
 }
 
 impl<'a> Ctx<'a> {
     /// The surface that a ray from o along d met at h, or the strand.
     #[inline(never)]
-    fn met(&self, h: &Hit, o: &V3, d: &V3, strand: bool, fine: Real) -> Surf {
+    fn met(&self, h: &Hit, o: &V3, d: &V3, strand: bool, fine: Real, out: &mut Surf) {
         let c = self;
         if strand {
             // The way of the strand is the normal ng, and n faces the ray.
             let (t, at) = (c.hair.tris.at(h.tri), c.hair.attrs.at(h.tri));
             let ng = large(&at.n0).lerp(large(&at.n1), h.u).norm();
-            return Surf { p: t.p0.add(t.e1.mul(h.u)), n: ng.mul(ng.dot(*d)).sub(*d).norm_in(), ng, front: false, mat: at.mat as usize, on: (h.tri.plus(STRAND), h.u, h.v) };
+            *out = Surf { p: t.p0.add(t.e1.mul(h.u)), n: ng.mul(ng.dot(*d)).sub(*d).norm_in(), ng, front: false, mat: at.mat as usize, on: (h.tri.plus(STRAND), h.u, h.v) };
+            return;
         }
         let t = &(*c.bvh.tris.at(h.tri));
         let at = &(*c.bvh.attrs.at(h.tri));
@@ -2578,7 +2600,7 @@ impl<'a> Ctx<'a> {
         if cv < rl(0.02) {
             n = n.sub(d.mul(0.02 - cv)).norm_in();
         }
-        Surf { p, n, ng: ngf, front, mat: at.mat as usize, on: (h.tri, h.u, h.v) }
+        *out = Surf { p, n, ng: ngf, front, mat: at.mat as usize, on: (h.tri, h.u, h.v) };
     }
 
     /// What the strand hit at `s` is made of.
@@ -2626,14 +2648,14 @@ pub fn turned(v: V3, from: &[V3; 3], to: &[V3; 3]) -> V3 {
 }
 
 #[inline(never)]
-fn intersect_scene(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack) -> Option<(Real, Surf)> {
+fn intersect_scene(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack, out: &mut Surf) -> Option<Real> {
     if st[STACK - 1].0 == FLAKE {
         let t = rl(f64::from_bits(u64::from(st[STACK - 2].0) << 32 | u64::from(st[STACK - 3].0)));
         st[STACK - 1].0 = 0;
-        return Some((t, Surf { p: o.add(d.mul(t)), n: d.neg(), ng: d.neg(), front: false, mat: c.mats.len().minus(1), on: (AIR, rl(if c.air.rain { 0.85 } else { 0.45 }), rl(0.0)) }));
+        *out = Surf { p: o.add(d.mul(t)), n: d.neg(), ng: d.neg(), front: false, mat: c.mats.len().minus(1), on: (AIR, rl(if c.air.rain { 0.85 } else { 0.45 }), rl(0.0)) };
+        return Some(t);
     }
     let mut best_t = tmax;
-    let mut surf: Option<Surf> = None;
     let mut dummy = V3::zero();
     // Strands hide most of what is under them.
     let mut hit = if c.hair.tris.is_empty() { None } else { c.hair.strands(o, d, tmax, false, &mut dummy, st) };
@@ -2648,27 +2670,24 @@ fn intersect_scene(c: &Ctx, o: &V3, d: &V3, tmax: Real, st: &mut Stack) -> Optio
         (hit, fur) = (Some(h), false);
     }
     if let Some(h) = &hit {
-        surf = Some(c.met(h, o, d, fur, rl(0.0)));
+        c.met(h, o, d, fur, rl(0.0), out);
     }
     if let Some((gz, gm)) = c.ground {
         if d.z.abs() > rl(1e-12) {
             let t = (gz - o.z) / d.z;
             // A part that lies on the ground hides it. But a part standing on it (water in a basin, a
             // glass) is in contact: a ray inside it reaches the ground instead of leaving below it.
-            let on = surf.as_ref().is_some_and(|s| s.front);
+            let on = hit.is_some() && out.front;
             if t > rl(1e-7) && t < best_t * if on { 1.0 - 1e-7 } else { 1.0 + 1e-7 } {
                 let p = o.add(d.mul(t));
                 let up = d.z < rl(0.0);
                 let nn = if up { vf(0.0, 0.0, 1.0) } else { vf(0.0, 0.0, -1.0) };
-                best_t = t;
-                surf = Some(Surf { p, n: nn, ng: nn, front: up, mat: gm, on: (0, rl(0.0), rl(0.0)) });
+                *out = Surf { p, n: nn, ng: nn, front: up, mat: gm, on: (0, rl(0.0), rl(0.0)) };
+                return Some(t);
             }
         }
     }
-    match surf {
-        Some(s) => Some((best_t, s)),
-        None => None,
-    }
+    if hit.is_some() { Some(best_t) } else { None }
 }
 
 /// Light that could add no more than `l` to the picture is looked for at random where that is hardly visible,
@@ -2739,7 +2758,11 @@ fn sample_emitter(c: &Ctx, p: V3, rng: &mut Rng) -> Option<LightSample> {
     }
     let pdf = le.lum() * dist2 / (c.emit_total * cos_l);
     let plain = mt.ti[0] | mt.ti[5] == 0 && (mt.sk == 0 || (mt.sk != SH_WINDOWS && mt.lit <= rl(0.0)));
-    let le = if plain { le } else { c.material(mi, &q, &ng, (k, r1 * (1.0 - r2), r1 * r2), &wi, rl(1e3), rl(0.0)).0.emit.mul(if mt.cut > rl(0.0) { c.there(mi, (k, r1 * (1.0 - r2), r1 * r2)) } else { rl(1.0) }) };
+    let le = if plain { le } else {
+        let mut m = Mat::none();
+        c.material(mi, &q, &ng, (k, r1 * (1.0 - r2), r1 * r2), &wi, rl(1e3), rl(0.0), &mut m);
+        m.emit.mul(if mt.cut > rl(0.0) { c.there(mi, (k, r1 * (1.0 - r2), r1 * r2)) } else { rl(1.0) })
+    };
     Some(LightSample { wi, dist: dist * (1.0 - 1e-5), radiance: le.mul(1.0 / pdf), pdf })
 }
 
@@ -2787,9 +2810,10 @@ fn walk(c: &Ctx, raw: &Material, alb: V3, p: V3, ng: V3, n: V3, wo: V3, ior: Rea
     for i in 0..256 {
         let k = (rng.f() * 3.0).to_usize().min(2);
         let t = -(1.0 - rng.f()).ln() / sig_t.axis(k);
-        let hit = intersect_scene(c, &o, &d, t, st);
-        let tr = vexp(sig_t.mul(-(match &hit { Some((th, _)) => *th, None => t })));
-        if let Some((_, s)) = hit {
+        let mut s = Surf::none();
+        let hit = intersect_scene(c, &o, &d, t, st, &mut s);
+        let tr = vexp(sig_t.mul(-hit.unwrap_or(t)));
+        if hit.is_some() {
             return Some((s.p, s.ng.neg(), s.n.neg(), w.hadamard(tr).mul(3.0 / (tr.x + tr.y + tr.z))));
         }
         let pd = sig_t.hadamard(tr);
@@ -2868,17 +2892,15 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
     let mut np = 0usize;
     let mut splits = 0usize;
     let mut far = rl(-1.0);
+    let (mut s, mut m) = (Surf::none(), Mat::none());
     let mut note = None; // the spot that this path tells of, the light before it and what is left of what comes from it
     loop {
     let mut passes = 0usize;
     let mut seg_t = rl(0.0);
     loop {
         let (from, to) = (o, d);
-        let hit = intersect_scene(c, &from, &to, rl(1e30), st);
-        let tmax = match &hit {
-            Some((t, _)) => *t,
-            None => rl(1e30),
-        };
+        let hit = intersect_scene(c, &from, &to, rl(1e30), st, &mut s);
+        let tmax = hit.unwrap_or(rl(1e30));
         if sig.1 > rl(0.0) {
             beta = beta.hadamard(absorb(sig, tmax));
         }
@@ -2899,9 +2921,9 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
                 break;
             }
         }
-        if let (Some((t, s)), true) = (&hit, wd.sweep.z > rl(0.0)) {
+        if let (Some(t), true) = (hit, wd.sweep.z > rl(0.0)) {
             if c.ground.is_some_and(|g| g.1 == s.mat) {
-                let (glow, k) = backdrop(wd, o.add(d.mul(*t)));
+                let (glow, k) = backdrop(wd, o.add(d.mul(t)));
                 // The part is lit by the lamps: it sees less of the backdrop than the camera does.
                 let k2 = if blur > rl(0.0) { 0.5 * k } else { k };
                 l = l.add(beta.hadamard(glow).mul(k2 * wd.strength));
@@ -2921,12 +2943,12 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             if prev_pdf == rl(0.0) && after_opaque {
                 continue;
             }
-            if let Some((_, le, lpdf)) = hit_light(lt, o, d, tmax, seg_t) {
+            if let Some((_, le, lpdf)) = hit_light(lt, &from, &to, tmax, seg_t) {
                 let w = if prev_pdf > rl(0.0) { power_heuristic(prev_pdf, lpdf) } else { rl(1.0) };
                 l = acc(l, beta.hadamard(le).mul(w), bounce >= 2, c.clamp);
             }
         }
-        let (th, s) = match hit {
+        let th = match hit {
             None => {
                 // Only the first segment has bounce 0 (split branches start at 1).
                 if bounce == 0 {
@@ -2977,7 +2999,12 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         if bounce == 0 {
             far = travel;
         }
-        let (mut m, n) = if s.on.0 < STRAND { let to = d; c.material(s.mat, &s.p, &s.n, s.on, &to, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix) } else { (c.hair(&s), s.n) };
+        let n = if s.on.0 < STRAND {
+            c.material(s.mat, &s.p, &s.n, s.on, &to, travel * c.pix * (1.0 + 300.0 * blur), travel * c.pix, &mut m)
+        } else {
+            m = c.hair(&s);
+            s.n
+        };
         let n = if c.air.wet > rl(0.0) && m.lam == 0 { wet(&c.air, &mut m, s.p, n) } else { n };
         // Light reaches a strand from all round.
         let back = if m.lam > 1 { rl(-2.0) } else { rl(0.0) };
@@ -3006,7 +3033,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
             // Dirt settles where the surface is hemmed in: one short occlusion ray (half the
             // part's half-height, 5 mm to 20 cm) darkens and dulls crevices and corners.
             let r = clamp((*c.tex.at(s.mat)).1 * 0.5, rl(0.005), rl(0.2));
-            if let Some((t, _)) = intersect_scene(c, &s.p.add(s.ng.mul(eps)), &cosine_sample(n, rng.f(), rng.f()), r, st) {
+            if let Some(t) = intersect_scene(c, &s.p.add(s.ng.mul(eps)), &cosine_sample(n, rng.f(), rng.f()), r, st, &mut Surf::none()) {
                 let k = fmin(raw.fx.z * 2.0 * (1.0 - t / r), rl(1.0));
                 m.base = m.base.lerp(m.base.hadamard(vf(0.3, 0.26, 0.2)), k);
                 m.rough += (1.0 - m.rough) * k;
@@ -4487,7 +4514,11 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair, pass
                 if last > some {
                     continue;
                 }
-                let skin = if f.color.x < rl(0.0) { c.material(at.mat as usize, &root, &up, (i, u, v), &up.neg(), rl(0.0), rl(0.0)).0.base } else { f.color };
+                let skin = if f.color.x < rl(0.0) {
+                    let mut m = Mat::none();
+                    c.material(at.mat as usize, &root, &up, (i, u, v), &up.neg(), rl(0.0), rl(0.0), &mut m);
+                    m.base
+                } else { f.color };
                 let tip = if f.tip.x < rl(0.0) { skin } else { f.tip };
                 // Those about to go get thinner first.
                 let r = 0.5 * thick / some * if some < rl(1.0) { fmin(5.5 * (1.0 - last / some), rl(1.1)) } else { rl(1.0) };
