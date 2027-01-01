@@ -1,0 +1,146 @@
+# Builds Bob, and proves it, with a published release of Rattle on every push and pull request.
+# `//:bob` is the release build with proofs skipped; `//:bob_proved` proves every operator, index
+# and float operation safe and the kernel's contracts true.
+#
+# To use the next preview of Rattle, change RATTLE_RELEASE and RATTLE_PACKAGE_SHA256 below (the
+# release page lists the sum of rattle-x86_64-linux.tar.xz). Everything else comes from the package.
+name: rattle
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rattle-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RATTLE_RELEASE: 0.1.0-preview.2
+  RATTLE_PACKAGE_SHA256: 66f6d9ab1eab50afab4fb327db193996cc01487e0e582042742ddf9201189d79
+  # Bazel is the one in .bazelversion, taken from its release page and checked.
+  BAZEL_VERSION: 9.3.1
+  BAZEL_SHA256: 7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: //:bob
+            product: bob
+            minutes: 30
+          - target: //:bob_proved
+            product: bob_proved
+            minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the compiler
+        id: compiler
+        run: |
+          package="$RUNNER_TEMP/rattle-x86_64-linux.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 \
+            --output "$package" \
+            "https://github.com/rattle-foundation/rattle/releases/download/v$RATTLE_RELEASE/rattle-x86_64-linux.tar.xz"
+          got=$(sha256sum "$package" | cut -d' ' -f1)
+          if [ "$got" != "$RATTLE_PACKAGE_SHA256" ]; then
+            echo "::error title=Wrong Rattle package::rattle-x86_64-linux.tar.xz of $RATTLE_RELEASE has the sha256 $got, and this workflow expects $RATTLE_PACKAGE_SHA256."
+            exit 1
+          fi
+          # Only the compiler and what names its sources are needed from the 3.4 GB package.
+          tar -xf "$package" -C "$RUNNER_TEMP" --strip-components=1 \
+            rattle-x86_64-linux/rattle rattle-x86_64-linux/VERSION rattle-x86_64-linux/BUILD-INFO.md
+          commit=$(sed -n 's/^commit \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/VERSION")
+          tree=$(sed -n 's/^| Source | commit .[0-9a-f]\{40\}. of .*git tree .\([0-9a-f]\{40\}\)..*/\1/p' "$RUNNER_TEMP/BUILD-INFO.md")
+          if [ -z "$commit" ] || [ -z "$tree" ]; then
+            echo "::error title=Unexpected package::VERSION or BUILD-INFO.md of the package does not name the commit and tree of its sources."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "Rattle $RATTLE_RELEASE, sources at $commit"
+
+      - name: Get the sources that Bob's MODULE.bazel names
+        env:
+          COMMIT: ${{ steps.compiler.outputs.commit }}
+          TREE: ${{ steps.compiler.outputs.tree }}
+        run: |
+          # third_party/rattle holds a checkout of Rattle, with its compiler at rattle/build/rattle (see README.md).
+          git init --quiet third_party/rattle
+          cd third_party/rattle
+          git remote add origin https://github.com/rattle-foundation/rattle.git
+          git sparse-checkout set --no-cone '/rattle/' '/antt/' '!/antt/mathlib/' '/x86-model/'
+          git fetch --quiet --depth 1 --filter=blob:none origin "$COMMIT"
+          git checkout --quiet FETCH_HEAD
+          if [ "$(git rev-parse HEAD)" != "$COMMIT" ] || [ "$(git rev-parse 'HEAD^{tree}')" != "$TREE" ]; then
+            echo "::error title=Wrong sources::The checkout is not the commit and tree that the package names."
+            exit 1
+          fi
+          rm -rf .git
+          install -D -m 755 "$RUNNER_TEMP/rattle" rattle/build/rattle
+
+      - name: Get Bazel
+        run: |
+          if [ "$(cat .bazelversion)" != "$BAZEL_VERSION" ]; then
+            echo "::error title=Bazel version::.bazelversion says $(cat .bazelversion), and this workflow installs $BAZEL_VERSION. Change BAZEL_VERSION and BAZEL_SHA256 together."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/bazel"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 \
+            --output "$RUNNER_TEMP/bazel/bazel" \
+            "https://github.com/bazelbuild/bazel/releases/download/$BAZEL_VERSION/bazel-$BAZEL_VERSION-linux-x86_64"
+          got=$(sha256sum "$RUNNER_TEMP/bazel/bazel" | cut -d' ' -f1)
+          if [ "$got" != "$BAZEL_SHA256" ]; then
+            echo "::error title=Wrong Bazel::bazel-$BAZEL_VERSION-linux-x86_64 has the sha256 $got, and this workflow expects $BAZEL_SHA256."
+            exit 1
+          fi
+          chmod +x "$RUNNER_TEMP/bazel/bazel"
+          echo "$RUNNER_TEMP/bazel" >> "$GITHUB_PATH"
+
+      - name: Build ${{ matrix.target }}
+        id: build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          start=$SECONDS
+          # The runner has 4 processors and 16 GB. The proof peaks at about 10 GB.
+          status=0
+          bazel build --color=no --curses=no --noshow_progress --jobs=4 \
+            --local_resources=cpu=4 --local_resources=memory=13000 "$TARGET" 2>&1 | tee "$RUNNER_TEMP/bazel.log" || status=$?
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "### $TARGET did not build"
+              echo
+              echo "Bazel stopped with status $status. For \`//:bob_proved\` the usual reason is a proof that no longer holds: the line that names the function and the goal is in the log, near the end."
+              echo
+              echo '```'
+              tail -n 40 "$RUNNER_TEMP/bazel.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=$TARGET did not build::Bazel stopped with status $status. The end of its log is in the summary."
+            exit "$status"
+          fi
+          echo "took=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
+
+      - name: Try what was built
+        env:
+          TARGET: ${{ matrix.target }}
+          PRODUCT: ${{ matrix.product }}
+          TOOK: ${{ steps.build.outputs.took }}
+        run: |
+          bin="bazel-bin/$PRODUCT"
+          ./"$bin" version
+          answer=$(echo 'b = box(1, 1, 1)' | ./"$bin" eval --json -)
+          grep -q '"watertight":true' <<< "$answer"
+          {
+            echo "### $TARGET"
+            echo
+            echo "Built${TOOK:+ in $TOOK s}, $(stat -c %s "$bin") bytes, sha256 \`$(sha256sum "$bin" | cut -d' ' -f1)\`, with Rattle $RATTLE_RELEASE."
+            if [ "$PRODUCT" = bob_proved ]; then echo "The proofs of every operator, index and float operation, and of the kernel's contracts, hold."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
