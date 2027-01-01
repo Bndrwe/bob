@@ -464,13 +464,55 @@ fn stamps(paths: &[PathBuf]) -> Vec<(Option<SystemTime>, u64)> {
     paths.iter().map(|p| std::fs::metadata(p).map_or((None, 0), |m| (m.modified().ok(), m.len()))).collect()
 }
 
+const WATCHED_EXTS: &[&str] = &[".stl", ".obj", ".ply", ".off", ".3mf", ".glb", ".gltf", ".hdr", ".png", ".pipe"];
+
+fn scan_strings(src: &str, mut visit: impl FnMut(&str)) -> bool {
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            q @ (b'"' | b'\'') => {
+                let start = i + 1;
+                i = start;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    return false;
+                }
+                visit(&src[start..i]);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
+fn add_input(v: &mut Vec<PathBuf>, s: &str) {
+    if !s.contains(['\n', '\r'])
+        && WATCHED_EXTS.iter().any(|x| s.len() > x.len() && s.as_bytes()[s.len() - x.len()..].eq_ignore_ascii_case(x.as_bytes()))
+    {
+        let p = PathBuf::from(s);
+        if !v.contains(&p) {
+            v.push(p);
+        }
+    }
+}
+
 /// Image and mesh files the script names in quotes: editing one reloads the scene too.
 fn inputs(src: &str) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    for s in src.split('"').skip(1).step_by(2) {
-        let l = s.to_ascii_lowercase();
-        if [".hdr", ".obj", ".stl"].iter().any(|x| l.ends_with(x)) {
-            v.push(PathBuf::from(s));
+    if !scan_strings(src, |s| add_input(&mut v, s)) {
+        // Malformed source with an unterminated quote: recover line-by-line.
+        v.clear();
+        for line in src.lines() {
+            let _ = scan_strings(line, |s| add_input(&mut v, s));
         }
     }
     v
@@ -547,12 +589,18 @@ fn status(text: &str, error: bool) {
     unsafe { view_status(c.as_ptr(), error as i32) };
 }
 
-fn load(path: &Path, o: &Opts) -> Result<(Interp, String), Fail> {
-    let src = read_script(&path.to_string_lossy(), &[String::new(), String::new()])?;
+fn eval_script(src: &str, o: &Opts) -> Result<Interp, Fail> {
     let mut it = Interp::new();
-    eval_loaded(&mut it, &src, o, Real(0.0), 1, 30)?;
-    prepare_frame(&mut it, &src, o, Real(0.0), 1, 30, false)?;
-    Ok((it, src))
+    eval_loaded(&mut it, src, o, Real(0.0), 1, 30)?;
+    prepare_frame(&mut it, src, o, Real(0.0), 1, 30, false)?;
+    Ok(it)
+}
+
+fn watch_from(path: &Path, src: &str, script_stamp: (Option<SystemTime>, u64)) -> (Vec<PathBuf>, Vec<(Option<SystemTime>, u64)>) {
+    let watched: Vec<PathBuf> = std::iter::once(path.to_path_buf()).chain(inputs(src)).collect();
+    let mut seen = stamps(&watched);
+    seen[0] = script_stamp;
+    (watched, seen)
 }
 
 /// Frame budget while the camera moves (30 fps), and the length of each refining pass once it
@@ -648,13 +696,16 @@ fn render_loop(path: PathBuf, o: Opts) {
             }
             let now = stamps(&watched);
             if forced || now != seen {
+                let script_stamp = now[0];
                 seen = now;
                 let t0 = Instant::now();
-                match load(&path, &o) {
-                    Ok((it, src)) => {
+                let loaded = read_script(&path.to_string_lossy(), &[String::new(), String::new()]).and_then(|src| {
+                    (watched, seen) = watch_from(&path, &src, script_stamp);
+                    eval_script(&src, &o)
+                });
+                match loaded {
+                    Ok(it) => {
                         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        watched = std::iter::once(path.clone()).chain(inputs(&src)).collect();
-                        seen = stamps(&watched);
                         script_spp = it.scene.render.spp.max(1);
                         let mut st = s.state.lock().unwrap();
                         let (script_cam, framed, ground) = cameras(&it, st.height as f64 / st.width.max(1) as f64);
@@ -760,4 +811,86 @@ pub(super) fn run(args: &Vec<String>) -> Result<(), Fail> {
     // SAFETY: view_main runs the AppKit event loop on this, the main, thread and never returns.
     unsafe { view_main(title.as_ptr()) };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_watches_all_loaded_formats_quotes_and_ignores_comments() {
+        let src = r#"
+a = load("mesh#1.glb")
+b = load('alt.GLTF')
+c = load("part.3mf")
+d = load("scan.ply")
+e = load("shape.off")
+f = load("old.obj")
+g = load("print.stl")
+h = box(1) | mat(texture="albedo.png", bump_tex='bump.HDR')
+i = load("mesh#1.glb", part="lid")  # duplicate and comment with "ignored.glb" and 'apostrophe'
+j = "shared.pipe"
+# don't watch "commented.glb" or 'commented.png'
+k = ".glb"
+note = "readme.md"
+multi = "line 1
+# not a comment, don't reset
+line 2"; l = load("after_multiline.glb")
+multi2 = 'single
+line'; m = load('after_single_multiline.obj')
+"#;
+        let got: Vec<String> = inputs(src).into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            got,
+            vec![
+                "mesh#1.glb",
+                "alt.GLTF",
+                "part.3mf",
+                "scan.ply",
+                "shape.off",
+                "old.obj",
+                "print.stl",
+                "albedo.png",
+                "bump.HDR",
+                "shared.pipe",
+                "after_multiline.glb",
+                "after_single_multiline.obj",
+            ]
+        );
+    }
+
+    #[test]
+    fn inputs_recovers_line_by_line_on_unterminated_quote() {
+        let src = "broken = \"unclosed.glb\nl = load(\"after_unclosed.png\")\n";
+        assert_eq!(inputs(src), vec![PathBuf::from("after_unclosed.png")]);
+    }
+
+    #[test]
+    fn inputs_watches_long_paths_without_truncation() {
+        let long_path = format!("{}mesh.obj", "nested_dir/".repeat(42));
+        assert!(long_path.len() > 450);
+        let src = format!("a = load(\"{long_path}\")\n");
+        assert_eq!(inputs(&src), vec![PathBuf::from(long_path)]);
+    }
+
+    #[test]
+    fn watch_from_preserves_pre_read_script_stamp_and_watches_missing_assets() {
+        let dir = std::env::temp_dir().join(format!("bob-view-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("missing_asset.pipe");
+        let old_src = "m = load(\"not_there_yet.glb\")\n";
+        std::fs::write(&script, old_src).unwrap();
+        let before = stamps(&[script.clone()])[0];
+        let o = parse_opts(&vec!["bob".to_owned(), "eval".to_owned(), script.to_string_lossy().into_owned()], 2).unwrap();
+        let (watched, seen) = watch_from(&script, old_src, before);
+        let res = eval_script(old_src, &o);
+        // Simulate a newer save landing while the old evaluation was running and failed.
+        std::fs::write(&script, "m = box(1)\n# longer updated script\n").unwrap();
+        let after = stamps(&watched);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err());
+        assert_eq!(watched, vec![script, PathBuf::from("not_there_yet.glb")]);
+        assert_eq!(seen[0], before);
+        assert_ne!(after, seen);
+    }
 }
