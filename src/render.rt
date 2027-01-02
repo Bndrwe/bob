@@ -783,6 +783,31 @@ impl Bvh {
         }
     }
 
+    /// Opaque, finite-distance any-hit query for vertex AO. No shading, materials or hit sorting.
+    #[inline(never)]
+    fn ao_hit(&self, o: &V3, d: &V3, radius: Real, stack: &mut Stack) -> bool {
+        let mut ray = Ray::new(o, d, radius);
+        stack[0] = (0, -1.0);
+        let mut at = [f64x4::splat(0.0); 4];
+        loop {
+            let c = self.leaf(&mut ray, stack);
+            if c == 0 {
+                return false;
+            }
+            let (mut g, mut left) = ((c >> 5) as usize, (c & 31) as usize);
+            while left > 0 {
+                if meet(self.quads.at(g), o, d, radius, &mut at) != 0 {
+                    return true;
+                }
+                left = left.saturating_sub(4);
+                g = g.plus(1);
+            }
+            if ray.sp == 0 {
+                return false;
+            }
+        }
+    }
+
     /// Whether triangle `a` is of a later part than `b`, or `first` when they are of the same.
     fn above(&self, a: usize, b: usize, first: bool) -> bool {
         let (a, b) = (self.place(a), self.place(b));
@@ -6129,4 +6154,65 @@ pub fn crew(threads: usize, f: &(dyn Fn(usize) -> bool + Sync + Unconditional)) 
             scope.spawn_with_stack(1 << 23, move || while f(next.fetch_add(1, Ordering::Relaxed)) {});
         }
     });
+}
+
+/// Deterministic cosine-weighted hemisphere AO on the exact final exported
+/// positions/normals and indexed triangles, before converting to glTF Y-up.
+/// All exported primitives contribute to one multithreaded BVH. Each vertex
+/// is independent; batch scheduling therefore cannot change its result.
+#[inline(never)]
+pub fn vertex_ao(points: &Vec<(V3, V3)>, indices: &Vec<[usize; 3]>, settings: AoSettings, threads: usize) -> Vec<f32> {
+    let n = points.len();
+    if indices.is_empty() || n == 0 {
+        return filled(n, 1.0f32);
+    }
+    let threads = threads.max(1).min(256).min(n.plus(127) / 128);
+    let mut tris: Vec<Tri> = Vec::with_capacity(indices.len());
+    let mut attrs: Vec<TriAttr> = Vec::with_capacity(indices.len());
+    for t in indices {
+        let p0 = points.at(t[0]).0;
+        let p1 = points.at(t[1]).0;
+        let p2 = points.at(t[2]).0;
+        tris.put(Tri { p0, e1: p1.sub(p0), e2: p2.sub(p0) });
+        attrs.put(TriAttr { n0: [0.0; 3], n1: [0.0; 3], n2: [0.0; 3], mat: 0, edge: u32::MAX });
+    }
+    let mut bvh = Bvh::new(tris, attrs);
+    bvh.build(0, false, threads);
+    let out = Mutex::new(filled(n, 1.0f32));
+    crew(threads, &|chunk: usize| {
+        let start = chunk.times(128);
+        if start >= n {
+            return false;
+        }
+        let end = start.plus(128).min(n);
+        let mut stack: Stack = [(0, 0.0); STACK];
+        let mut block = Vec::with_capacity(end.minus(start));
+        let mut i = start;
+        while i < end {
+            let (p, normal) = *points.at(i);
+            let normal = normal.norm_in();
+            let origin = p.add(normal.mul(settings.bias));
+            let mut clear = 0usize;
+            for j in 0..settings.samples {
+                // Golden-angle stratified azimuth and radial coordinate.
+                // The same position/normal on adjacent primitives receives the same estimate.
+                let u = rl(j.f64()) * 0.6180339887498949;
+                let v = (rl(j.f64()) + 0.5) / settings.samples.f64();
+                let d = cosine_sample(normal, u - u.floor(), v);
+                if !bvh.ao_hit(&origin, &d, settings.radius, &mut stack) {
+                    clear = clear.plus(1);
+                }
+            }
+            block.put((rl(clear.f64()) / settings.samples.f64()).to_f32());
+            i = i.plus(1);
+        }
+        let mut out = out.lock();
+        let mut i = start;
+        for ao in block {
+            *out.at_mut(i) = ao;
+            i = i.plus(1);
+        }
+        true
+    });
+    out.into_inner()
 }

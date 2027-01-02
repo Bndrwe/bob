@@ -58,6 +58,9 @@ rain(amount=1, size=1, wind=, gust=, fog=, wet=0..1) also wets what faces up, wi
 fog(amount=0.02, height=m, wind=, gust=): with halos and beams of the lights; 0.02 hides what is 200 m off. wind((x,y,z), gust=0.4): the wind for snow, rain, fog and fur. Render on the CPU
 terrain(sx,sy,height,res=128,seed=0,octaves=6,ridged=false,falloff=0..0.5,scale=feature size,flat=(x,y,r) lake basin): solid heightfield, flat ground at z=0
 @scene
+bake_ao(samples=64, radius=0.18, bias=0.001): static GLB vertex ambient occlusion; finite source-unit radius > bias >= 0, integer samples 1..4096.
+ Each exported primitive has _AO float32 SCALAR per POSITION (openness 0..1, 1=open); masked, blended and transmissive parts do not occlude. No renders, textures or vertex colours are modified.
+ AO uses each instance placement separately; sharing geometry is disabled for AO exports. Not for animation, skeletal meshes or morph targets.
 light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend=, size=m|(w,h)) sun(dir, strength=); camera(at, look, fov=40, aperture=, focus=, roll=deg, ortho=false)
  a sun shines along dir=, power=3; others need 10 W at 0.5 m, 40 at 1 m, 1000 at 5 m, outside of solids
 world(top=, horizon=, bottom=, color=, strength=, sun=(x,y,z), sun_strength=, sun_color=, sun_size=deg, fog=density, fog_color=, fog_height=m, glow=(r,g,b), glow_height=0.12)
@@ -187,6 +190,7 @@ bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant "a=1;b=2"]... 
  swing_clear(a,b,origin=,axis=z,deg=90,steps=24) slide_clear(a,b,dir=x,dist=1): the least gap while a moves, 0 if it hits b
  Without: OK, how many parts and faces (F), a line per part (WT=NO leaks: NM, B count bad edges, open_at is one); numbered ones with the same checks are one, leaf_0..93, with the box of all (sizes vary: not mere copies); after 40 only what leaks. -q: only errors and warnings of the script
  --out writes the last part or all bound to a skeleton, --scene all (GLB keeps lights, camera). --preview: 400 px, 8 spp
+ --bake-ao [--ao-samples N] [--ao-radius R] [--ao-bias B]: GLB vertex AO; any AO flag enables the bake and overrides script settings with CLI settings. --scene includes every exported part.
  --merge: --scene, but a GLB is one mesh of one material, its colours a small picture (for games). A warning names the rest
  convert reads what load() does and takes the other options. --from: the unit of IN (else what a 3MF says, m for GLB, mm); --to: scales to this unit
  3MF, STEP, AMF: watertight parts only, in mm (from units()), each with its name and colour. STEP keeps cones between circles and cylinders round, of two that cross only one

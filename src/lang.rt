@@ -1053,6 +1053,24 @@ pub struct RenderSettings {
     pub fast: bool,
 }
 
+/// Opt-in glTF vertex AO in script/world units. Openness is stored in _AO.
+#[derive(Clone, Copy, Debug)]
+pub struct AoSettings {
+    pub samples: usize,
+    pub radius: Real,
+    pub bias: Real,
+}
+impl AoSettings {
+    pub fn standard() -> AoSettings {
+        AoSettings { samples: 64, radius: rl(0.18), bias: rl(0.001) }
+    }
+    pub fn valid(self) -> bool {
+        self.samples >= 1 && self.samples <= 4096 &&
+        self.radius.is_finite() && self.radius > rl(0.0) &&
+        self.bias.is_finite() && self.bias >= rl(0.0) && self.bias < self.radius
+    }
+}
+
 /// Only collected for scene GLBs. Each placement follows the same slot in parts,
 /// including replacement and deletion. Other exporters keep the world-space meshes.
 #[derive(Drop)]
@@ -1079,6 +1097,7 @@ pub struct Scene {
     pub camera: Camera,
     pub world: World,
     pub air: Air,
+    pub bake_ao: Option<AoSettings>,
     pub render: RenderSettings,
     pub units: String,
     pub log: Vec<String>,
@@ -1183,6 +1202,7 @@ impl Scene {
                 dusk: V3::zero(),
             },
             air: Air { much: rl(0.0), size: rl(1.0), rain: false, wind: V3::zero(), gust: rl(0.4), lit: false, low: rl(0.0), wet: rl(0.0), t: rl(0.0), fps: rl(0.0), unit: rl(1.0) },
+            bake_ao: None,
             render: RenderSettings {
                 width: 640,
                 height: 480,
@@ -4650,6 +4670,22 @@ impl Interp {
     }
 
     fn op(&mut self, name: &str, a: &mut Args) -> Result<Value, Fail> {
+        if is(name, "bake_ao") {
+            let samples = a.num(0, w!("samples"), rl(64.0));
+            if !samples.is_finite() || samples < rl(1.0) || samples > rl(4096.0) || samples != samples.floor() {
+                return Err(words!("bake_ao: samples must be an integer in 1..4096"));
+            }
+            let settings = AoSettings {
+                samples: samples.to_usize(),
+                radius: a.num(1, w!("radius"), rl(0.18)),
+                bias: a.num(2, w!("bias"), rl(0.001)),
+            };
+            if !settings.valid() {
+                return Err(words!("bake_ao: samples must be an integer in 1..4096; radius > bias >= 0 (finite)"));
+            }
+            self.scene.bake_ao = Some(settings);
+            return Ok(Value::None);
+        }
         if self.inst && matches!(a.pos.first(), Some(Value::Num(_))) {
             return Err(words!(name, m!(": inst() makes the parts and gives their count; apply "), name, m!(" to the part inside: inst(part | "), name, t!("(...), at=...)")));
         }

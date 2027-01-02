@@ -916,9 +916,16 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
     let mut nodes = String::new();
     let mut node_ids = String::new();
     let mut pi = 0;
+    // AO is evaluated on the final world-space vertices, so per-placement
+    // mesh sharing is off while it is enabled.
+    let ao_settings = scene.and_then(|s| s.bake_ao);
+    let ao_on = ao_settings.is_some();
+    let mut ao_points: Vec<(V3, V3)> = Vec::new();
+    let mut ao_indices: Vec<[usize; 3]> = Vec::new();
+    let mut ao_offsets: Vec<usize> = Vec::new();
     let groups = match scene {
-        Some(sc) => sc.glb_instances.as_ref(),
-        None => None,
+        Some(sc) if !ao_on => sc.glb_instances.as_ref(),
+        _ => None,
     };
     // The mesh of each group of copies; usize::MAX until it is written.
     let mut emitted = filled(groups.map_or(0, |g| g.groups), usize::MAX);
@@ -1016,7 +1023,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
-        let still = take.is_none() && shapes.is_none() && m.mat.uv().is_empty();
+        let still = !ao_on && take.is_none() && shapes.is_none() && m.mat.uv().is_empty();
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
         let own_sh;
         let soup = if let Some(a) = one {
@@ -1095,6 +1102,30 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             push_uvs(&mut data.bin, &sh.uv);
             data.table(at, sh.uv.len(), w!("5126,\"type\":\"VEC2\""), w!(",\"target\":34962"), w!(""));
         }
+        let ao_access = data.n;
+        if ao_on {
+            let base = ao_points.len();
+            let offset = data.bin.len();
+            for (p, normal) in sh.pos.iter().zip(sh.nrm.iter()) {
+                ao_points.put((*p, *normal));
+                ao_offsets.put(data.bin.len());
+                push_u32(&mut data.bin, 0);
+            }
+            // The renderer resolves image alpha; this cheap geometry-only AO pass
+            // conservatively ignores masked, blended and transmissive occluders.
+            let (alpha, cut) = scene.map_or((m.mat.alpha, rl(0.0)), |s| s.cut(&m.mat));
+            let opaque = alpha >= rl(1.0) && cut <= rl(0.0) && m.mat.transmission <= rl(0.0);
+            let mut i = 0;
+            while opaque && i.plus(2) < sh.idx.len() {
+                ao_indices.put([
+                    base.plus(*sh.idx.at(i) as usize),
+                    base.plus(*sh.idx.at(i.plus(1)) as usize),
+                    base.plus(*sh.idx.at(i.plus(2)) as usize),
+                ]);
+                i = i.plus(3);
+            }
+            data.table(offset, sh.pos.len(), w!("5126"), w!(",\"target\":34962"), w!(",\"type\":\"SCALAR\""));
+        }
         let mat = material(&m.mat, m.mat.thin > 0 && (one.is_some() || is_open(m)), one.is_some(), scene, &mut pics, &mut ext_used);
         // Parts share one glTF material when its name and all its values are equal.
         let mat_i = mat_keys.iter().position(|k| is(k, &mat)).unwrap_or(mat_keys.len());
@@ -1108,6 +1139,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         }
         if !sh.uv.is_empty() {
             put!(meshes, p!(",\"TEXCOORD_0\":"), n_uv);
+        }
+        if ao_on {
+            put!(meshes, p!(",\"_AO\":"), ao_access);
         }
         put!(meshes, p!("},\"indices\":"), n_nrm.plus(1), p!(",\"material\":"), mat_i);
         if let Some(s) = shapes {
@@ -1134,6 +1168,18 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         put!(meshes, '}');
         free!(src);
     }
+    // One BVH and one worker pool for all primitives, after their final
+    // indices and normals have been decided. Fill reserved scalar accessors.
+    if let Some(settings) = ao_settings {
+        let values = crate::render::vertex_ao(&ao_points, &ao_indices, settings, scene.map_or(1, |s| s.render.threads));
+        for (value, offset) in values.iter().zip(ao_offsets.iter()) {
+            let bytes = value.to_le_bytes();
+            for i in 0..4 {
+                *data.bin.at_mut(offset.plus(i)) = bytes[i];
+            }
+        }
+    }
+    free!(ao_points, ao_indices, ao_offsets);
     // Lights and camera.
     let mut lights_json = String::new();
     let mut cams = String::new();
