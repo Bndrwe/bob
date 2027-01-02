@@ -193,6 +193,20 @@ class TextureTests(unittest.TestCase):
                 self.assertEqual(body, bytes((2, 2, 128, 129)) + bytes(4 * (2 * w - 2))
                                  + bytes((128, 0, 0, 129)))
 
+    def test_invalid_options_are_usage_errors(self):
+        script = os.path.abspath(os.path.join(os.path.dirname(__file__), "totex.py"))
+        with tempfile.TemporaryDirectory() as d:
+            Image.new("L", (2, 2)).save(os.path.join(d, "in.png"))
+            for args in (["out.hdr", "--max"], ["out.hdr", "--max", "bad"],
+                         ["--linear"], ["out.hdr", "--liner"]):
+                with self.subTest(args=args):
+                    result = subprocess.run([sys.executable, script, "in.png", *args],
+                                            cwd=d, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("usage:", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(os.listdir(d), ["in.png"])
+
     def test_bob_minimum_dimensions(self):
         im = Image.new("RGB", (4, 1), "white")
         self.assertEqual(self.convert(im), (4, 2, bytes((128, 128, 128, 129)) * 8))
