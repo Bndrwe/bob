@@ -920,6 +920,16 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         Some(sc) => sc.glb_instances.as_ref(),
         None => None,
     };
+    // Do not change instance sharing, animated/rigged/morph scenes, or strand primitives.
+    let optimized = scene.map_or(false, |s| s.optimize_static) && whole.is_none()
+        && groups.map_or(true, |g| g.groups == 0)
+        && spans.iter().all(|s| s.n <= 1 && s.name.is_empty())
+        && takes.iter().all(|t| t.poses.is_empty() && t.path.is_empty() && t.shapes == 0)
+        && parts.iter().all(|(_, m)| m.mat.bind().is_none() && m.mat.rest == 0 && m.mat.fur().is_none() && m.mat.shapes().is_none());
+    let opt_unit = scene.map_or(rl(1.0), |s| unit_mm(&s.units) * 0.001);
+    let opt_eps = rl(1e-9) / fmax(opt_unit, rl(1e-12));
+    let opt_q = rl(1e-6) / fmax(opt_unit, rl(1e-12));
+    let opt_boxes = if optimized { Some(crate::optimize_static::collect(parts, takes, opt_eps)) } else { None };
     // The mesh of each group of copies; usize::MAX until it is written.
     let mut emitted = filled(groups.map_or(0, |g| g.groups), usize::MAX);
     let mut ext_used: Vec<usize> = Vec::new();
@@ -927,6 +937,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
     // its normals: a copy of it set down elsewhere has only the points of its own.
     let mut known: Vec<&Mesh> = Vec::new();
     let mut kept: Vec<(Vec<u32>, usize)> = Vec::new();
+    // Static culling can leave different faces on otherwise identical parts.
+    // Remember the byte ranges and accessor of a few finished layouts instead.
+    let mut layouts: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut mi = 0;
     // A grouped part's node and mesh have their origin at its group's: (group, node).
     let none: Vec<(String, String, V3)> = Vec::new();
@@ -1016,13 +1029,17 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
-        let still = take.is_none() && shapes.is_none() && m.mat.uv().is_empty();
+        let opt_part = optimized && !coat && grp.is_none() && take.is_none() && path.is_none() && shapes.is_none() && crate::optimize_static::opaque_static(m);
+        let still = !opt_part && take.is_none() && shapes.is_none() && m.mat.uv().is_empty();
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
         let own_sh;
         let soup = if let Some(a) = one {
             &a.soup
         } else {
-            own_sh = if as_one.is_none() { shade(m) } else { Shaded::none() };
+            own_sh = if as_one.is_none() {
+                let sh = shade(m);
+                if let (true, Some(grid)) = (opt_part, &opt_boxes) { crate::optimize_static::filter(&sh, grid, opt_eps) } else { sh }
+            } else { Shaded::none() };
             &own_sh
         };
         if as_one.is_none() && soup.idx.is_empty() {
@@ -1050,30 +1067,18 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             mi = mi.plus(1);
         }
         let mut src = if take.is_some() || shapes.is_some() { copied(&soup.idx) } else { Vec::new() };
-        let mut sh = weld(soup, &mut src);
-        let mut from: Vec<u32> = Vec::new();
-        let mut n_nrm = data.n.plus(1);
-        if let Some(i) = as_one {
-            n_nrm = kept.at(i).1;
-            for v in &kept.at(i).0 {
-                sh.pos.put(canon(*m.verts.at(*v as usize)));
-            }
-        } else if still {
-            // New ones are in the order of their first corners.
-            for (c, v) in sh.idx.iter().zip(soup.idx.iter()) {
-                if *c as usize == from.len() {
-                    from.put(*v);
-                }
-            }
-            // Not one with points that only its triangles have.
-            if !from.iter().any(|v| *v as usize >= m.verts.len()) {
-                known.put(m);
-                kept.push((from, n_nrm));
-            }
-        }
-        let n_pos = data.points(&sh.pos, &sh.nrm, pv);
-        if as_one.is_none() {
-            let at = data.bin.len();
+        let mut sh = if opt_part { crate::optimize_static::weld_static(soup, opt_q) } else { weld(soup, &mut src) };
+        if opt_part { crate::optimize_static::finish(&mut sh); }
+        let n_pos;
+        let mut n_nrm;
+        if opt_part {
+            let mut no_nrm: Vec<V3> = Vec::new();
+            n_pos = data.points(&sh.pos, &no_nrm, pv);
+            free!(no_nrm);
+            let off_n = data.bin.len();
+            push_points(&mut data.bin, &sh.nrm, V3::zero());
+            let len_n = data.bin.len().minus(off_n);
+            let off_i = data.bin.len();
             // 16-bit indices when every vertex fits, as other exporters do.
             let short = sh.pos.len() <= 65535;
             if short {
@@ -1081,9 +1086,65 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             } else {
                 stream(&mut data.bin, sh.idx.iter().map(|i| i.to_le_bytes()));
             }
-            data.table(at, sh.idx.len(), if short { w!("5123") } else { w!("5125") }, w!(",\"target\":34963"), w!(",\"type\":\"SCALAR\""));
+            let len_i = data.bin.len().minus(off_i);
+            n_nrm = data.n;
+            let mut own = true;
+            // One normal per position, so matching normal counts also imply the same index width.
+            for (at, normals, indices, acc) in &layouts {
+                calm();
+                if *normals == len_n && *indices == len_i
+                    && data.bin.span(*at, at.plus(len_n).plus(len_i)) == data.bin.span(off_n, data.bin.len()) {
+                    n_nrm = *acc;
+                    own = false;
+                    data.bin.truncate(off_n);
+                    break;
+                }
+            }
+            if own {
+                data.table_len(off_n, len_n, sh.nrm.len(), w!("5126"), w!(",\"target\":34962"), w!(",\"type\":\"VEC3\""));
+                data.table_len(off_i, len_i, sh.idx.len(), if short { w!("5123") } else { w!("5125") }, w!(",\"target\":34963"), w!(",\"type\":\"SCALAR\""));
+                if layouts.len() < 32 {
+                    layouts.put((off_n, len_n, len_i, n_nrm));
+                }
+            }
             while data.bin.len() % 4 != 0 {
                 data.bin.put(0);
+            }
+        } else {
+            let mut from: Vec<u32> = Vec::new();
+            n_nrm = data.n.plus(1);
+            if let Some(i) = as_one {
+                n_nrm = kept.at(i).1;
+                for v in &kept.at(i).0 {
+                    sh.pos.put(canon(*m.verts.at(*v as usize)));
+                }
+            } else if still {
+                // New ones are in the order of their first corners.
+                for (c, v) in sh.idx.iter().zip(soup.idx.iter()) {
+                    if *c as usize == from.len() {
+                        from.put(*v);
+                    }
+                }
+                // Not one with points that only its triangles have.
+                if !from.iter().any(|v| *v as usize >= m.verts.len()) {
+                    known.put(m);
+                    kept.push((from, n_nrm));
+                }
+            }
+            n_pos = data.points(&sh.pos, &sh.nrm, pv);
+            if as_one.is_none() {
+                let at = data.bin.len();
+                // 16-bit indices when every vertex fits, as other exporters do.
+                let short = sh.pos.len() <= 65535;
+                if short {
+                    stream(&mut data.bin, sh.idx.iter().map(|i| ((*i & 65535) as u16).to_le_bytes()));
+                } else {
+                    stream(&mut data.bin, sh.idx.iter().map(|i| i.to_le_bytes()));
+                }
+                data.table(at, sh.idx.len(), if short { w!("5123") } else { w!("5125") }, w!(",\"target\":34963"), w!(",\"type\":\"SCALAR\""));
+                while data.bin.len() % 4 != 0 {
+                    data.bin.put(0);
+                }
             }
         }
         if let Some(t) = take {
@@ -1268,7 +1329,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
     free!(ext_list);
     discard(emitted);
     discard(images);
-    free!(pics, skins, node_ids, nodes, lights_json, known, ext_used, materials, views, accessors, meshes);
+    free!(pics, skins, node_ids, nodes, lights_json, known, layouts, ext_used, materials, views, accessors, meshes);
     free!(paths);
     free!(mat_keys);
     glb_container(json.into_bytes(), bin)
@@ -1349,15 +1410,23 @@ struct Data {
 }
 
 impl Data {
+    /// A view of `len` bytes from byte `at` on and its accessor, of `count` items of `kind`; `more` and `last` stand at
+    /// the end of the two. Gives their number.
+    #[inline(never)]
+    fn table_len(&mut self, at: usize, len: usize, count: usize, kind: Word, more: Word, last: Word) -> usize {
+        let k = self.n;
+        put!(self.views, Sep, t!("{\"buffer\":0,\"byteOffset\":"), at, p!(",\"byteLength\":"), len, more, '}');
+        put!(self.accessors, Sep, p!("{\"bufferView\":"), k, p!(",\"componentType\""), ':', kind, p!(",\"count\":"), count, last, '}');
+        self.n = k.up();
+        k
+    }
+
     /// A view of all from byte `at` on and its accessor, of `count` items of `kind`; `more` and `last` stand at
     /// the end of the two. Gives their number.
     #[inline(never)]
     fn table(&mut self, at: usize, count: usize, kind: Word, more: Word, last: Word) -> usize {
-        let k = self.n;
-        put!(self.views, Sep, t!("{\"buffer\":0,\"byteOffset\":"), at, p!(",\"byteLength\":"), self.bin.len().minus(at), more, '}');
-        put!(self.accessors, Sep, p!("{\"bufferView\":"), k, p!(",\"componentType\""), ':', kind, p!(",\"count\":"), count, last, '}');
-        self.n = k.up();
-        k
+        let len = self.bin.len().minus(at);
+        self.table_len(at, len, count, kind, more, last)
     }
 
     /// Places as seen from `from`, with the box round them, and then normals if there are any. Y up.
