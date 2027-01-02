@@ -111,6 +111,27 @@ const [url, script, skin, shots] = process.argv.slice(2);
     fs.writeFileSync(script, src);
     await rev(v + 1);
   }
+  // The same positive tilt along U and V. Swap the axes, then mirror U under a light on the right.
+  const hdr = Buffer.from('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 8 +X 8\n');
+  fs.writeFileSync(require('path').join(script, '..', 'tilt.hdr'), Buffer.concat([hdr, Buffer.alloc(256, Buffer.from([188, 188, 224, 128]))]));
+  const sample = async (uv, bump = 1) => {
+    const v = await page.evaluate(() => bobLive.rev);
+    fs.writeFileSync(script, 'panel = mesh([(-1,0,0),(1,0,0),(1,0,2),(-1,0,2)],[(0,1,2,3)],uvs=[' + uv + '])' +
+      ' | mat(color="#eeeeee",roughness=1,normal_tex="tilt.hdr",bump=' + bump + ')\n' +
+      'light("area",at=(3,-1.7,1),look=(0,0,1),size=1,power=45)\nworld(strength=.05)\ncamera((0,-3,1),(0,0,1))\n');
+    await rev(v + 1);
+    await page.waitForFunction(() => scene.batches[0].normal?.ready, null, {timeout: 5000});
+    return page.evaluate(() => {
+      scriptCamera(); snap(); pulseAt = -1e9; frame(performance.now());
+      const pixel = new Uint8Array(4);
+      gl.readPixels(canvas.width >> 1, canvas.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return pixel[0];
+    });
+  };
+  const uv = '(0,0),(1,0),(1,1),(0,1)', right = await sample(uv), half = await sample(uv, .5);
+  const up = await sample('(0,0),(0,1),(1,1),(1,0)'), left = await sample('(1,0),(0,0),(0,1),(1,1)');
+  const flat = await sample('(0,0),(0,0),(0,0),(0,0)');
+  assert(Math.abs(right - up) <= 2 && right > half && half > flat && flat > left + 5, [right, up, half, flat, left]);
   // Skins, node animation and instancing.
   const b64 = fs.readFileSync(skin).toString('base64');
   await page.evaluate(b => { state.hints = {}; moved = false; show(Uint8Array.from(atob(b), c => c.charCodeAt(0)).buffer, 999); play(false); }, b64);
