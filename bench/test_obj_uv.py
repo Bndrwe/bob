@@ -175,6 +175,12 @@ camera((0,0,3.2),(0,0,0),fov=42)
 render(size=({WIDTH},{HEIGHT}),spp=8,bounces=1,seed=11,threads=1,denoise=false,ground=false)
 """
 
+    def test_uv_enabled_when_the_shutter_opens(self):
+        write_quadrant_hdr(self.dir / "large.hdr", 128, 128)
+        # Keep both versions on the same shutter schedule when the UVs change.
+        scene = self.quad_scene('texture="large.hdr",uv=true', extra_ops=" | move(10*t,0,0)") + "render(shutter=1,spp=4)\n"
+        self.assertEqual(self.render_y4m(scene), self.render_y4m(scene.replace("uv=true", "uv=t>0")))
+
     def test_padding_either_texture_axis_keeps_the_same_detail(self):
         def render_checker(w, h):
             # Show the same 64 x 64 texels on the same quad, regardless of the padding.

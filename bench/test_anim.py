@@ -405,17 +405,28 @@ camera((0,-4,0), (0,0,0), fov=40)
         return [list(f[24 * 96:25 * 96]) for f in w]
 
     def test_one_picture_while_the_shutter_is_open(self):
-        # What changes then stays as at its start: the size, the samples, the clear background, whether it snows.
+        # Keep the same renderer and pixel layout across shutter samples.
         with TemporaryDirectory() as d:
-            for now, still in (("size=(16,12) if t < 0.05 else (12,16)", "size=(16,12)"), ("transparent=t < 0.05", "transparent=true"), ("spp=4 if t < 0.05 else 12", "spp=4")):
+            for now, still in [
+                ("size=(16,12) if t < 0.05 else (8192,8192)", "size=(16,12)"),
+                ("transparent=t < 0.05", "transparent=true"),
+                ("spp=4 if t < 0.05 else 65537", "spp=4"),
+                ("fast=t > 0.05", "fast=false"),
+            ]:
                 pictures = []
                 for how in (now, still):
                     run("p = box(1)\nrender(size=(16,12), spp=4, shutter=1, fps=10)\nrender(%s)\n" % how, "--render", Path(d) / "a.png")
                     pictures.append((Path(d) / "a.png").read_bytes())
                 self.assertEqual(*pictures)
-            for when in ("t < 0.05", "t > 0.05"):
-                for what in ("snow", "rain"):
-                    run(f"p = box(1)\ns = {what}() if {when} else 0\nrender(size=(16,12), spp=8, shutter=1, fps=10)\n", "--render", Path(d) / "a.png")
+            for what in ("snow", "rain"):
+                pictures = []
+                for when in ("false", "true", "t < 0.05", "t > 0.05"):
+                    run(f"p = box(1)\n{what}(0.5 if {when} else 0, size=4, drift=0, fog=0)\n"
+                        "camera((0,-4,2),(0,0,0),fov=32)\nrender(size=(24,16), spp=8, shutter=1, fps=10, ground=false)\n",
+                        "--render", Path(d) / "a.png")
+                    pictures.append((Path(d) / "a.png").read_bytes())
+                for image in pictures[2:]:
+                    self.assertNotIn(image, pictures[:2], what)
 
     def test_only_what_moves_takes_more_moments(self):
         with TemporaryDirectory() as d:
@@ -427,11 +438,23 @@ camera((0,-4,0), (0,0,0), fov=40)
 
     def test_what_changes_at_once_is_mixed(self):
         # Nothing moves, but a colour, a lamp, the sky or how clear a part is differs from one moment to the next.
-        for look, light in (("color=(%s,0.1,0.1)", ""), ("color=(0,0,0), alpha=%s", ""), ("color=(0,0,0), emissive=(0.5,0.5,0.5), emission=%s", ""), ("", 'light("area", at=(0,-4,1), look=(0,0,0), size=1, power=60, color=(%s,0.1,0.1))'), ("", "world(color=(%s,0.1,0.1))")):
+        for look, light in [
+            ("color=(%s,0.1,0.1)", ""),
+            ("color=(0,0,0), alpha=%s", ""),
+            ("color=(0,0,0), emissive=(0.5,0.5,0.5), emission=%s", ""),
+            ("", 'light("area", at=(0,-4,1), look=(0,0,0), size=1, power=60, color=(%s,0.1,0.1))'),
+            ("", "world(color=(%s,0.1,0.1))"),
+            ("color=(1,1,1)", "world(top=(0,0,0), horizon=(0,0,0), bottom=(%s,0,0), strength=1)"),
+            ('color=1 if %s > 0.1 else 0, color2=0 if %s > 0.1 else 1, shader="checker"', ""),
+            ("color=(1,1,1), metallic=%s", 'light("point",at=(0,-3,0),power=60)'),
+            ('color=(1,1,1), color2=(0,0,0), shader=("checker" if %s > 0.1 else "plain")', ""),
+            ("color=(0,0,0)", 'light("point",at=(0,-3,0),power=500,radius=%s)'),
+            ("color=(0,0,0)", "world(fog=%s,fog_color=(1,1,1))"),
+        ]:
             red = []
             for k in ("0.05", "0.9", "(0.9 if t > 0.02 else 0.05)"):
                 with TemporaryDirectory() as d:
-                    fill = lambda s: s % k if s else s
+                    fill = lambda s: s.replace("%s", k)
                     run("p = box(1) | mat(%s)\nworld(color=(0.4,0.2,0.2))\n%s\ncamera((0,-4,0), (0,0,0))\nrender(size=(16,16), spp=32, fps=10, frames=2, shutter=0.5, ground=false, tonemap=none, threads=1)\n" % (fill(look), fill(light)), "--render", Path(d) / "a.y4m")
                     red.append((Path(d) / "a.y4m").read_bytes().split(b"FRAME\n")[1][8 * 16 + 8])
             low, high = sorted(red[:2])

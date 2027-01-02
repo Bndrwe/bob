@@ -904,11 +904,11 @@ unsafe fn frame(blobs: &[&[u8]; 12], settings: [f32; 4], denoise: bool, rgba: *m
     let mut falls = [0, 0, 0, previous.unwrap_or(0)];
     let flakes = if set == AIR { blobs[11].len() / 64 } else { 0 };
     if set == AIR {
-        let at = blobs[10].len() - 4;
-        let depths = u32::from_ne_bytes([blobs[10][at], blobs[10][at + 1], blobs[10][at + 2], blobs[10][at + 3]]) as usize;
         job.air = memory.put(blobs[10], "the weather")?;
-        job.depth = memory.room(count * 4 * depths, "the depths of the samples")?;
         if flakes > 0 {
+            let at = blobs[10].len() - 4;
+            let depths = u32::from_ne_bytes(blobs[10][at..].try_into().unwrap()) as usize;
+            job.depth = memory.room(count * 4 * depths, "the depths of the samples")?;
             let (first, list) = tiles(&vectors(blobs[11]), w as usize, h as usize);
             let sum = match previous {
                 Some(p) => p,
