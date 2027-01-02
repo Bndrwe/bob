@@ -20,8 +20,8 @@
  }
  
  fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
--    let mut o = Box::new(Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
-+    let mut o = Box::new(Opts { metal: true, json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
+-    let mut o = Box::new(Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), views: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
++    let mut o = Box::new(Opts { metal: true, json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), views: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
      let mut i = start;
      while i < args.len() {
          calm();
@@ -43,7 +43,7 @@
 +            i += 1;
 +            continue;
 +        }
-         let k = pick(a, w!("--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge"));
+         let k = pick(a, w!("--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge --view"));
          // From --out on they have a value.
          let mut v = String::new();
 @@ -698,7 +717,7 @@
@@ -60,7 +60,7 @@
      }
      let start = std::time::Instant::now();
 -    let img = render::render(sc, &all, clock(), start, sum, moment, last, held, &mut Vec::new());
-+    let img = render::render(sc, &all, o.metal, clock(), start, sum, moment, last, held, &mut Vec::new()).map_err(fail)?;
++    let img = render::render(sc, &all, o.metal && !held.static_views, clock(), start, sum, moment, last, held, &mut Vec::new()).map_err(fail)?;
      if empty {
          // An empty first moment does not set the camera or the exposure for a part that enters later.
          (held.hi, held.view, held.gain) = (V3::splat(rl(-1e300)), V3::zero(), rl(0.0));
@@ -128,7 +128,7 @@
      let rs = &sc.render;
      let w = if rs.width < 8 { 8 } else { rs.width };
      let h = if rs.height < 8 { 8 } else { rs.height };
-@@ -4492,7 +4497,13 @@
+@@ -4492,11 +4497,17 @@
      let t_start = clock();
      let unit = unit_mm(&sc.units) * 0.001;
      // What the last picture of a film was made from does for this one too, but for the parts that are not the same.
@@ -140,8 +140,12 @@
 +            gpu::check_bounds(lo, hi)?;
 +        }
 +    }
-     let mut made = sum.1.take().unwrap_or_else(|| Box::new(Made::new()));
-     let first = made.meet(parts, film, sc, unit);
+     let reuse = held.static_views;
+     let keep = film || reuse;
+     let was_made = sum.1.take();
+     let reused = reuse && was_made.is_some();
+     let mut made = was_made.unwrap_or_else(|| Box::new(Made::new()));
+     let first = if reused { 2 } else { made.meet(parts, film, sc, unit) };
      let mut lo = V3::splat(rl(1e300));
 @@ -4500,7 +4511,10 @@
      // Those that stand still, then those that move.
@@ -154,7 +158,7 @@
 +        }
          made.settle(pass);
      }
-     let mut mats = made.looks(film);
+     let mut mats = made.looks(keep);
 @@ -4643,6 +4657,11 @@
          held.gain = clamp((clamp(lev, rl(low), rl(top)) / fmax(lev, rl(1e-9))).powf(rl(0.75)), rl(0.01), rl(2.5));
      }

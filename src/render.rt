@@ -4794,8 +4794,12 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     let unit = unit_mm(&sc.units) * 0.001;
     // What the last picture of a film was made from does for this one too, but for the parts that are not the same.
     let film = rs.frames > rl(1.0) || !(last && moment == 0);
-    let mut made = sum.1.take().unwrap_or_else(|| Box::new(Made::new()));
-    let first = made.meet(parts, film, sc, unit);
+    let reuse = held.static_views;
+    let keep = film || reuse;
+    let was_made = sum.1.take();
+    let reused = reuse && was_made.is_some();
+    let mut made = was_made.unwrap_or_else(|| Box::new(Made::new()));
+    let first = if reused { 2 } else { made.meet(parts, film, sc, unit) };
     let mut lo = V3::splat(rl(1e300));
     let mut hi = V3::splat(rl(-1e300));
     // Those that stand still, then those that move.
@@ -4804,7 +4808,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
         made.bvh.build(made.still[2], false, if rs.fast { 0 } else { threads });
         made.settle(pass);
     }
-    let mut mats = made.looks(film);
+    let mut mats = made.looks(keep);
     differ(&mut mats, &made.like, &made.bvh.rank);
     if made.bvh.tris.is_empty() {
         lo = V3::splat(rl(-1.0));
@@ -4990,7 +4994,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     if !last {
         std::mem::swap(&mut sum.0, &mut rows);
     }
-    if film {
+    if keep {
         made.hair = std::mem::replace(&mut ctx.hair, Bvh::none());
         (made.sight, made.grown) = seen;
         sum.1 = Some(made);
@@ -5067,6 +5071,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
         }
     }
     let stats = cat!(t!("render "), w, 'x', h, if rs.fast { t!(" drawn (--fast)") } else { t!("") }, t!(" spp="), spp, t!(" bounces="), bounces, t!(" tris="), ntris, t!(" lights="), nlights, t!(" threads="), threads, t!(" bvh="), Fixed(t_bvh, 1), t!("ms trace="), Fixed(t_trace - t_bvh, 1), t!("ms denoise="), Fixed(t_dn - t_trace, 1), t!("ms"));
+    let stats = if reuse { cat!(stats, " bvh_reused=", if reused { "true" } else { "false" }) } else { stats };
     discard(rows);
     free!(color);
     held.shared = (t_dn - t_bvh) * 0.001;

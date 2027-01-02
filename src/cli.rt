@@ -41,6 +41,7 @@ struct Opts {
     /// `--format glb|stl|obj`: the type written by `--out`, whatever its name ends in.
     format: String,
     renders: Vec<String>,
+    views: Vec<NamedView>,
     script: String,
     /// Every script named; more than one, `--out-dir`, `--ext` or `--variant` runs a batch.
     scripts: Vec<String>,
@@ -53,6 +54,63 @@ struct Opts {
     /// `--from UNIT`, `--to UNIT`: what the numbers of a mesh file given as a script are in, and
     /// what they become; "" for what the file says, and for no change.
     units: [String; 2],
+}
+
+/// A static view overrides only the camera and (optionally) image extent.
+#[derive(Drop)]
+struct NamedView {
+    name: String,
+    path: String,
+    lighting: String,
+    pos: V3,
+    target: V3,
+    fov: Real,
+    size: (usize, usize),
+}
+
+fn view_vec(s: &str) -> Result<V3, Fail> {
+    let mut x = s.split(',');
+    let mut read = || -> Result<Real, Fail> {
+        let v = x.next().and_then(parse_f64).ok_or_else(|| words!("--view expects comma-separated xyz coordinates"))?;
+        if !rl(v).is_finite() || rl(v).abs() > rl(1e12) {
+            return Err(words!("--view coordinate is not finite or out of range"));
+        }
+        Ok(rl(v))
+    };
+    let v = v3(read()?, read()?, read()?);
+    if x.next().is_some() {
+        return Err(words!("--view expects exactly three xyz coordinates"));
+    }
+    Ok(v)
+}
+
+fn parse_view(s: &str) -> Result<NamedView, Fail> {
+    let bad = || words!("--view needs NAME;FILE.png;PX,PY,PZ;TX,TY,TZ;FOV[;WIDTHxHEIGHT[;LIGHTING.pipe]]");
+    let mut fields = s.split(';');
+    let name = st(fields.next().ok_or_else(bad)?);
+    let path = st(fields.next().ok_or_else(bad)?);
+    if name.is_empty() || kind(&path, "png") != 0 {
+        return Err(bad());
+    }
+    let pos = view_vec(fields.next().ok_or_else(bad)?)?;
+    let target = view_vec(fields.next().ok_or_else(bad)?)?;
+    let fov = rl(fields.next().and_then(parse_f64).ok_or_else(bad)?);
+    if !(fov > rl(0.0) && fov < rl(180.0)) || pos.sub(target).len2() <= rl(1e-20) {
+        return Err(words!("--view needs distinct camera and target, and a field of view between 0 and 180"));
+    }
+    let mut size = (0, 0);
+    if let Some(wh) = fields.next() {
+        let x = find(wh, "x", 0).ok_or_else(bad)?;
+        size = (parse_usize(wh.span(0, x)).ok_or_else(bad)?, parse_usize(wh.span(x.up(), wh.len())).ok_or_else(bad)?);
+        if size.0 == 0 || size.1 == 0 || size.0.max(8).saturating_mul(size.1.max(8)) > 1 << 25 {
+            return Err(words!("--view image size must be positive and at most 8192x4096 pixels in all"));
+        }
+    }
+    let lighting = fields.next().map(st).unwrap_or_default();
+    if fields.next().is_some() {
+        return Err(bad());
+    }
+    Ok(NamedView { name, path, lighting, pos, target, fov, size })
 }
 
 /// The formats that Bob reads, those that only load() has first, and writes.
@@ -137,15 +195,15 @@ fn usage() -> String {
 }
 
 fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
-    let mut o = Box::new(Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
+    let mut o = Box::new(Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), views: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] });
     let mut i = start;
     while i < args.len() {
         calm();
         let a = args[i].as_str();
-        let k = pick(a, w!("--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge"));
+        let k = pick(a, w!("--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge --view"));
         // From --out on they have a value.
         let mut v = String::new();
-        if (10..25).contains(&k) {
+        if (10..25).contains(&k) || k == 26 {
             i = i.up();
             v = st(args.get(i).ok_or_else(|| words!(a, t!(" needs a value")))?);
         }
@@ -198,6 +256,13 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Box<Opts>, Fail> {
                 o.size = (w, if at < v.len() { n(v.as_str().span(at.up(), v.len()))? } else { w });
             }
             /* --merge */ 25 => (o.scene, o.merge) = (true, true),
+            /* --view */ 26 => {
+                let view = parse_view(&v)?;
+                if o.views.iter().any(|one| is(&one.name, &view.name)) {
+                    return Err(words!("duplicate --view name ", view.name));
+                }
+                o.views.put(view);
+            }
             _ => {
                 if starts(a, "--") {
                     return Err(words!(t!("unknown option "), a));
@@ -1020,7 +1085,13 @@ fn render_frames(it: &mut Interp, src: &str, o: &Opts, n: usize, fps: usize, col
 #[unconfined]
 #[inline(never)]
 fn write_frame(img: render::Image, o: &Opts, k: usize, n: usize, fps: usize, written: &mut Vec<String>) -> Result<String, Fail> {
-    for path in &o.renders {
+    write_frame_paths(img, &o.renders, o.quiet || o.json, k, n, fps, written)
+}
+
+#[unconfined]
+#[inline(never)]
+fn write_frame_paths(img: render::Image, paths: &[String], quiet: bool, k: usize, n: usize, fps: usize, written: &mut Vec<String>) -> Result<String, Fail> {
+    for path in paths {
         let (w, h, px) = (img.w, img.h, &img.rgb);
         let mut f = st(path);
         let to = kind(path, PICTURES);
@@ -1059,7 +1130,7 @@ fn write_frame(img: render::Image, o: &Opts, k: usize, n: usize, fps: usize, wri
             written.put(f);
         }
     }
-    if n > 1 && !o.quiet && !o.json {
+    if n > 1 && !quiet {
         say_s(words!(w!("frame "), k.up(), '/', n, '\n'));
     }
     Ok(st(&img.stats))
@@ -1069,6 +1140,93 @@ fn write_frame(img: render::Image, o: &Opts, k: usize, n: usize, fps: usize, wri
 #[inline(never)]
 fn plain(m: &Mesh) -> &[V3] {
     m.shapes().map_or(&m.verts, |s| &s.all).span(0, m.verts.len())
+}
+
+/// A lighting preset contains only direct world()/sky()/light()/sun() calls with literal
+/// arguments; no geometry, nested calls, scripting or asset evaluation is allowed.
+fn lighting_value(e: &Expr) -> bool {
+    match e {
+        Expr::Num(_) | Expr::Str(_) | Expr::Name(_) => true,
+        Expr::Neg(x) => lighting_value(x),
+        Expr::List(xs) => xs.iter().all(lighting_value),
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn view_lighting(sc: &Scene, path: &str) -> Result<Box<Interp>, Fail> {
+    // Like appending lighting directives to the original script, preserve the existing world
+    // and lights; new world() fields override and light() calls append. No geometry is copied.
+    let mut over = Box::new(Interp::new());
+    over.scene.world = World { hdri: st(&sc.world.hdri), ..sc.world };
+    over.scene.lights = sc.lights.clone();
+    let mut src = utf8(path, read_bytes("reading ", path)?)?;
+    let mut prog = over.parsed(&src, &Vec::new())?;
+    for statement in prog.iter() {
+        let ok = match statement {
+            Stmt::Expr(Expr::Call(call, _, _), _) => among(&call.0, "world sky light sun") && call.1.iter().all(lighting_value) && call.2.iter().all(|a| lighting_value(&a.2)),
+            _ => false,
+        };
+        if !ok {
+            return Err(words!("--view lighting accepts only literal world(), sky(), light(), and sun() calls: ", path));
+        }
+    }
+    over.run(&prog)?;
+    if !is(&over.scene.world.hdri, &sc.world.hdri) {
+        return Err(words!("--view lighting cannot change the HDRI image; put it in the base script"));
+    }
+    free!(src, prog);
+    Ok(over)
+}
+
+/// Render several independent stills with one evaluated scene and one mesh BVH.
+#[unconfined]
+#[inline(never)]
+fn render_views(it: &mut Interp, src: &str, o: &Opts, fps: usize, written: &mut Vec<String>, presets: &mut Vec<Option<Box<Interp>>>) -> Result<String, Fail> {
+    prepare_frame(it, src, o, rl(0.0), 1, fps, false)?;
+    let camera = it.scene.camera.clone();
+    let size = (it.scene.render.width, it.scene.render.height);
+    if size.0.max(8).saturating_mul(size.1.max(8)) > 1 << 25 {
+        return Err(words!("--view image size is at most 8192x4096 pixels in all"));
+    }
+    let mut sum = (Vec::new(), None);
+    let mut held = Held::new();
+    held.static_views = true;
+    let mut stats = String::new();
+    // Optional legacy --render is the script camera. Named views follow in CLI order.
+    if !o.renders.is_empty() {
+        let img = render_image(&it.scene, o, &mut sum, 0, true, &mut held)?;
+        stats = write_frame_paths(img, &o.renders, true, 0, 1, fps, written)?;
+    }
+    for (view, preset) in o.views.iter().zip(presets.iter_mut()) {
+        let sc = &mut it.scene;
+        if let Some(p) = preset {
+            std::mem::swap(&mut sc.world, &mut p.scene.world);
+            std::mem::swap(&mut sc.lights, &mut p.scene.lights);
+        }
+        sc.camera.pos = view.pos;
+        sc.camera.target = view.target;
+        sc.camera.fov = view.fov;
+        sc.camera.set = true;
+        (sc.render.width, sc.render.height) = if view.size.0 > 0 { view.size } else { size };
+        // Keep bounds for the cached geometry, but meter and orient this view independently.
+        held.gain = rl(0.0);
+        held.view = V3::zero();
+        let img = render_image(&it.scene, o, &mut sum, 0, true, &mut held);
+        if let Some(p) = preset {
+            std::mem::swap(&mut it.scene.world, &mut p.scene.world);
+            std::mem::swap(&mut it.scene.lights, &mut p.scene.lights);
+        }
+        let mut paths = Vec::new();
+        paths.put(st(&view.path));
+        let s = write_frame_paths(img?, &paths, true, 0, 1, fps, written)?;
+        if !stats.is_empty() { put!(stats, "; "); }
+        put!(stats, &view.name, ": ", s);
+    }
+    it.scene.camera = camera;
+    (it.scene.render.width, it.scene.render.height) = size;
+    free!(sum);
+    Ok(stats)
 }
 
 /// Runs the script for each of the `n` frames, and for the one after them, where a loop starts over.
@@ -1344,12 +1502,48 @@ fn path_key(path: &str, all: bool) -> u64 {
     name.iter().fold(5381, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29))
 }
 
+/// The file identity catches links to existing files; the parent identity and filename
+/// also catch aliases such as "out.png" and "./out.png" before either is written.
+#[unconfined]
+fn view_output_key(path: &str) -> (u64, u64, String) {
+    let name = base(path);
+    let at = path.len().minus(name.len());
+    let parent = if at == 0 { "." } else { path.span(0, at) };
+    // Reject case-only aliases conservatively, including on case-insensitive volumes.
+    (path_key(path, false), path_key(parent, false), lower(name))
+}
+
+fn same_view_path(a: &(u64, u64, String), b: &(u64, u64, String)) -> bool {
+    a.0 == b.0 || a.1 == b.1 && is(&a.2, &b.2)
+}
+
 /// Stops a script with too many frames, and one that would write a file twice or overwrite one
 /// that has its key in `past`: a frame can have the name of another script's picture.
 #[unconfined]
 fn allowed(o: &Opts, n: usize, fps: usize, past: &Vec<u64>) -> Result<(), Fail> {
     if n < 1 || n > 10000 || fps < 1 || fps > 1000 {
         return Err(m!("frames must be 1 to 10000 and fps 1 to 1000").fail());
+    }
+    if !o.views.is_empty() {
+        if n != 1 {
+            return Err(words!("--view supports static scenes only (frames=1)"));
+        }
+        let mut inputs = Vec::new();
+        if !is(&o.script, "-") { inputs.put(view_output_key(&o.script)); }
+        for view in &o.views {
+            if !view.lighting.is_empty() { inputs.put(view_output_key(&view.lighting)); }
+        }
+        let mut paths = Vec::new();
+        for path in o.outs.iter().chain(o.renders.iter()).chain(o.views.iter().map(|v| &v.path)) {
+            let key = view_output_key(path);
+            if inputs.iter().any(|p| same_view_path(p, &key)) {
+                return Err(words!("--view output would overwrite an input ", path));
+            }
+            if paths.iter().any(|p| same_view_path(p, &key)) || past.iter().any(|p| *p == key.0) {
+                return Err(words!("duplicate --view output path ", path));
+            }
+            paths.put(key);
+        }
     }
     let m = o.outs.len();
     if past.is_empty() && m.plus(o.renders.len()) <= 1 && (n == 1 || o.renders.is_empty()) {
@@ -1439,6 +1633,14 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         n = sc.clips.iter().map(|c| c.frames(rl(fps.f64())).to_usize()).sum();
     }
     allowed(o, n, fps, past)?;
+    if !o.views.is_empty() && (!sc.clips.is_empty() || sc.render.shutter > rl(0.0) && !sc.render.fast) {
+        return Err(words!("--view cannot be used with animation or motion blur; set shutter=0 or --fast"));
+    }
+    // Validate every preset against the unchanged base scene before writing any output.
+    let mut presets = Vec::new();
+    for v in &o.views {
+        presets.put(if v.lighting.is_empty() { None } else { Some(view_lighting(sc, &v.lighting)?) });
+    }
     // Which parts to export.
     // The parts bound to a skeleton go out together, body, eyes and clothes, in place of the last part.
     let bound = sc.parts.iter().any(|p| p.1.mat.bind().is_some() && sc.shown(&p.0));
@@ -1511,7 +1713,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         warns.put(cat!(m!("only a GLB has the leaves")));
     }
     let r = &sc.render;
-    if r.fast && !o.renders.is_empty() && (r.shutter > rl(0.0) || sc.air.much > rl(0.0) || sc.camera.aperture > rl(0.0)) {
+    if r.fast && (!o.renders.is_empty() || !o.views.is_empty()) && (r.shutter > rl(0.0) || sc.air.much > rl(0.0) || sc.camera.aperture > rl(0.0)) {
         warns.put(cat!(m!("--fast draws no motion blur, lens blur, snow or rain")));
     }
     let mut pj = String::new();
@@ -1571,11 +1773,13 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         }
         it.held = held;
     }
-    let r = if o.renders.is_empty() { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
+    let r = if !o.views.is_empty() {
+        render_views(&mut it, &src, o, fps, &mut written, &mut presets)
+    } else if o.renders.is_empty() { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
     let total = (spent + rl(t1.elapsed().as_secs_f64())) * 1000.0;
     let r = r.map(|stats| tell(o, &it.scene, tag, t_eval, total, [&warns, &log, &*written], &pj, &lines, stats));
     // Here, and not at each of the places where `tell` returns.
-    free!(pj, log, warns);
+    free!(pj, log, warns, presets);
     r
 }
 
@@ -1960,6 +2164,9 @@ fn cmd_run(mut o: Box<Opts>) -> Result<(), Fail> {
 #[unconfined]
 fn run_all(o: &mut Opts) -> Result<(), Fail> {
     let batch = o.scripts.len() > 1 || !(o.out_dir.is_empty() && o.exts.is_empty() && o.variants.is_empty());
+    if batch && !o.views.is_empty() {
+        return Err(words!("--view does not support batch runs"));
+    }
     if batch && !(o.outs.is_empty() && o.renders.is_empty()) {
         return Err(m!("a batch takes --out-dir DIR and --ext, not --out").fail());
     }
@@ -2071,6 +2278,7 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
             let mut given = parse_opts(args, 2)?;
             let o = &mut *given;
             if w!("convert").is(&args[1]) {
+                if !o.views.is_empty() { return Err(words!("--view requires eval or render")); }
                 // The first file to the others.
                 o.scene = true;
                 for s in o.scripts.iter_mut().skip(1) {
@@ -2081,7 +2289,7 @@ fn real_main(args: &Vec<String>) -> Result<(), Fail> {
                     return Err(m!("convert needs a file to read and one to write").fail());
                 }
             }
-            if w!("render").is(&args[1]) && o.renders.is_empty() && o.exts.is_empty() {
+            if w!("render").is(&args[1]) && o.renders.is_empty() && o.exts.is_empty() && o.views.is_empty() {
                 return Err(m!("render needs --out FILE.png").fail());
             }
             cmd_run(given)

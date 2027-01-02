@@ -932,12 +932,14 @@ pub struct Held {
     pub threads: usize,
     /// If not 0, how many strands to a unit of area are made for a file, in place of a picture.
     pub strands: Real,
+    /// Independent stills of identical geometry reuse the mesh BVH only.
+    pub static_views: bool,
 }
 
 impl Held {
     #[inline(never)]
     pub fn new() -> Held {
-        Held { lo: V3::splat(rl(1e300)), hi: V3::splat(rl(-1e300)), gain: rl(0.0), view: V3::zero(), shared: rl(0.0), alone: rl(0.0), threads: 0, strands: rl(0.0) }
+        Held { lo: V3::splat(rl(1e300)), hi: V3::splat(rl(-1e300)), gain: rl(0.0), view: V3::zero(), shared: rl(0.0), alone: rl(0.0), threads: 0, strands: rl(0.0), static_views: false }
     }
 }
 

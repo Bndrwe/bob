@@ -28,15 +28,15 @@ def prepare(work):
     # Without --gpu, what Metal can't do is rendered on the CPU (auto.rs).
     cli = (work / "cli.rs").read_text(encoding="utf-8")
     cli, n = re.subn(r'(?:    if o\.metal && [^\n]+\{\n        return Err\(fail\(st\("Metal does not support[^\n]+\n    \}\n)+',
-                     "    if o.metal {\n        auto::check(sc)?;\n    }\n", cli)
+                     "    if o.metal && o.views.is_empty() {\n        auto::check(sc)?;\n    }\n", cli)
     edits = [("mod frames;\n", "mod auto;\nmod frames;\n"),
              ("render::device()?));", 'render::device().map_or_else(|e| e, |d| d + " (ray tracing)")));'),
              ('metal  {} (ray tracing)', 'metal  {}'),
              ('"--gpu" => o.metal = true,', '"--gpu" => o.metal = auto::ask(),'),
              ('"metal" | "gpu" => true,', '"metal" | "gpu" => auto::ask(),'),
-             ("    let img = render::render(sc, &all, o.metal, clock(), start, sum, moment, last, held, &mut Vec::new()).map_err(fail)?;\n",
+             ("    let img = render::render(sc, &all, o.metal && !held.static_views, clock(), start, sum, moment, last, held, &mut Vec::new()).map_err(fail)?;\n",
+              "    let metal = o.metal && !held.static_views && auto::metal(sc);\n"
               "    let mut on = |metal| render::render(sc, &all, metal, clock(), start, sum, moment, last, held, &mut Vec::new()).map_err(fail);\n"
-              "    let metal = o.metal && auto::metal(sc);\n"
               "    let img = match on(metal) {\n        Err(e) if metal && auto::instead(&e) => on(false)?,\n        image => image?,\n    };\n")]
     for old, new in edits:
         if n != 1 or cli.count(old) != 1:

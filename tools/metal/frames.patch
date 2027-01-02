@@ -1,6 +1,6 @@
 --- cli.rs
 +++ cli.rs
-@@ -662,11 +662,14 @@
+@@ -822,11 +822,14 @@
      }
  }
  
@@ -16,25 +16,25 @@
          eval_loaded(it, src, o, at, n, fps).map_err(|e| words!(w!("frame "), at.to_usize(), w!(": "), e))?;
      }
      let sc = &mut it.scene;
-@@ -686,6 +689,12 @@
+@@ -842,6 +845,12 @@
+     }
      if sc.render.spp > 1 << 16 {
          return Err(m!("render: spp is at most 65536").fail());
-     }
-+    if o.metal && sc.furry() {
++    }
++    if o.metal && o.views.is_empty() && sc.furry() {
 +        return Err(fail(st("Metal does not support fur; use --cpu")));
 +    }
-+    if o.metal && sc.air.fps > rl(0.0) {
++    if o.metal && o.views.is_empty() && sc.air.fps > rl(0.0) {
 +        return Err(fail(st("Metal does not support snow, rain, lit fog and wind; use --cpu")));
-+    }
+     }
      load_images(sc, &mut it.assets)
  }
- 
-@@ -1232,7 +1241,7 @@
-         }
-         it.held = held;
+@@ -1649,7 +1658,7 @@
      }
--    let r = if o.renders.is_empty() { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
-+    let r = if o.renders.is_empty() { Ok(String::new()) } else { frames::run(&mut it, &src, o, n, fps, spent, &mut written) };
+     let r = if !o.views.is_empty() {
+         render_views(&mut it, &src, o, fps, &mut written, &mut presets)
+-    } else if o.renders.is_empty() { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
++    } else if o.renders.is_empty() { Ok(String::new()) } else { frames::run(&mut it, &src, o, n, fps, spent, &mut written) };
      let total = (spent + rl(t1.elapsed().as_secs_f64())) * 1000.0;
      let r = r.map(|stats| tell(o, &it.scene, tag, t_eval, total, [&warns, &log, &*written], &pj, &lines, stats));
      // Here, and not at each of the places where `tell` returns.
