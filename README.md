@@ -1,54 +1,69 @@
-<h1>
+<div align="center">
+
+<p>
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
-<img src="docs/logo.svg" alt="Bob" width="230">
+<img src="docs/logo.svg" alt="Bob" width="300">
 </picture>
-</h1>
+</p>
 
-**A 3D modeling, lighting and rendering engine for AI agents.** One small file, no dependencies.
+<p>
+<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Buy me a coffee" width="400"></a>
+</p>
 
-> **Bob is built for AI agents.** You tell your agent what you want; it writes a short Bob script,
-> reads the checks Bob sends back, fixes its own mistakes and hands you the model, picture or video.
-> To edit by hand, open Bob's files in Blender or any 3D tool.
+<sub>Bob is free. If you like it, a coffee keeps the work going.</sub>
 
-**[Download the latest release](https://github.com/bndrwe/bob/releases/latest)** or [install in one
-line](#how-to-use-it). If you want to support future work on Bob,
-[buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
-A short [tutorial and prompting guide](docs/tutorial.md) is there too.
+<h3>A 3D modeling, lighting and rendering engine for AI agents</h3>
 
-- **Small:** one static binary of 1,299,010 bytes, no dependencies.
-- **Fast:** on Bob's 31-part benchmark set, up to 576x faster than Blender (245x on average) and
-  up to 3.2x faster than Sculta 0.6.0 (2.0x on average) ([numbers and limits](#benchmarks)). Long scripts
-  stay fast: a plate with 160 cuts, one after another, builds in about 0.05 s.
-- **Photoreal:** a CPU path tracer with HDRI and physical skies, real metals, glass, subsurface
-  scattering, photo textures, depth of field and lens effects. One line, `photo()`, puts the subject
-  in a room with window light and a camera lens.
-- **Or fast:** ask your agent to "render fast" and Bob draws the picture instead of ray tracing it (`--fast`), for
-  drafts, quick looks and long videos.
-- **Fur, weather and buildings:** `fur()` grows hair, grass or plush on any part, `snow()`, `rain()`,
-  `fog()` and `wind()` fill the air, and
-  `mat("windows")` puts lit rooms behind the glass of a whole street of houses.
-- **Things that fall:** `drop("brick")` and a wall of bricks comes down. Bob works out every hit, bounce and roll,
-  so nobody animates it by hand. `hinge()`, `slider()` and `push()` make doors, drawers, motors, springs and pistons,
-  `rope()` makes ropes and chains, `cloth()` tablecloths, flags and curtains, and `soft()` jelly, cushions and rubber balls.
-- **Moving characters:** skeletons, walk cycles, hair and straps that swing, and GLB files with
-  named clips for game engines.
-- **Made for agents:** the core language fits on one screen (`bob spec`, about 1,200 tokens), the
-  rest comes a name or a topic at a time (`bob spec gear rig`), and every part comes back with compact checks an agent can read (closed solid, holes, volume, size,
-  parts that almost touch), so it can see and fix its own mistakes. All errors of a script come in one run, each with the line, the
-  column and the fix, and `--preview` checks a scene without a full render. Through MCP a
-  script is sent once and after that only its changes. Batch runs build many models or variants in one call: 20 variants
-  of one part cost less than half the tokens per model of 20 calls with the whole script ([bench/tokens.py](bench/tokens.py)). Works from the shell or as an
-  [MCP server](tools/mcp/README.md).
+One small file. No dependencies.
+
+**[Download](https://github.com/bndrwe/bob/releases/latest)** &nbsp;·&nbsp;
+**[Get started](#how-to-use-it)** &nbsp;·&nbsp;
+**[What it does](#what-it-does)** &nbsp;·&nbsp;
+**[Benchmarks](#benchmarks)** &nbsp;·&nbsp;
+**[Tutorial](docs/tutorial.md)** &nbsp;·&nbsp;
+**[FAQ](docs/FAQ.md)**
+
+</div>
+
+---
+
+**You tell your agent what you want.** It writes a short Bob script, reads the checks Bob sends back, fixes its own
+mistakes and hands you the model, picture or video. To edit by hand, open Bob's files in Blender or any 3D tool.
+
+## Why Bob
+
+| | What you get |
+|---|---|
+| **Small** | One static binary of 1,299,010 bytes, no dependencies. |
+| **Fast** | On Bob's 31-part benchmark set, up to 576x faster than Blender (245x on average) and up to 3.2x faster than Sculta 0.6.0 (2.0x on average) ([numbers and limits](#benchmarks)). A plate with 160 cuts, one after another, builds in about 0.05 s. |
+| **Photoreal** | A CPU path tracer with HDRI and physical skies, real metals, glass, subsurface scattering, photo textures, depth of field and lens effects. One line, `photo()`, puts the subject in a room with window light and a camera lens. |
+| **Quick drafts** | Ask your agent to "render fast" and Bob draws the picture instead of ray tracing it (`--fast`), for drafts, quick looks and long videos. |
+| **Fur, weather, buildings** | `fur()` grows hair, grass or plush on any part, `snow()`, `rain()`, `fog()` and `wind()` fill the air, and `mat("windows")` puts lit rooms behind the glass of a whole street of houses. |
+| **Real physics** | `drop("brick")` and a wall of bricks comes down: Bob works out every hit, bounce and roll. Also doors, drawers, motors, springs, pistons, ropes, chains, cloth, flags, jelly and rubber balls. |
+| **Moving characters** | Skeletons, walk cycles, hair and straps that swing, and GLB files with named clips for game engines. |
 
 ![Bob against Sculta and Blender](bench/results/figures/summary.png)
+
+### Made for agents
+
+- **Few tokens to learn:** the core language fits on one screen (`bob spec`, about 1,200 tokens). The rest comes a name
+  or a topic at a time (`bob spec gear rig`).
+- **It sees its own mistakes:** every part comes back with compact checks (closed solid, holes, volume, size, parts that
+  almost touch), and `--preview` checks a scene without a full render.
+- **All errors in one run:** each with the line, the column and the fix.
+- **Only the changes:** through [MCP](tools/mcp/README.md) a script is sent once and after that only what changed.
+- **Many at once:** 20 variants of one part in one call cost less than half the tokens per model of 20 calls with the
+  whole script ([bench/tokens.py](bench/tokens.py)).
 
 ## How to use it
 
 You don't need to learn Bob. Your agent does. The [tutorial and prompting guide](docs/tutorial.md)
 has the same loop in one place, including how to ask with a reference image.
 
-**1. Install it.** Paste this to your coding agent (Claude Code, Codex, Cursor, or any agent with a
+### 1. Install it
+
+Paste this to your coding agent (Claude Code, Codex, Cursor, or any agent with a
 shell):
 
 ```
@@ -60,7 +75,7 @@ It runs on Linux and in cloud agents, on Windows and on macOS, as one small prog
 or another MCP app? The installer also sets up Bob's [MCP server](tools/mcp/README.md) and prints
 the line to add.
 
-**2. Ask for what you want, in plain words.**
+### 2. Ask for what you want, in plain words
 
 > A white ceramic coffee mug on a walnut table, soft morning light from a window. Render it at
 > 1080p and give me a GLB I can open in Blender.
@@ -69,7 +84,9 @@ the line to add.
 
 > A 5 second camera orbit around a brass desk lamp, as a looping GIF.
 
-**3. Your agent builds it with Bob.** It writes a few lines of Bob script and runs it. Bob builds
+### 3. Your agent builds it with Bob
+
+It writes a few lines of Bob script and runs it. Bob builds
 each part, usually in milliseconds, and reports back on each one: is it a closed solid, how many pieces,
 how many holes, its volume and size, and whether two parts almost touch without being joined.
 That last one catches mistakes a person would only notice in the picture:
@@ -90,7 +107,9 @@ mug -.4:.635 +-.4 0:1 g=1 vol=.115
 
 One solid part with one hole through it (`g=1`, the handle loop). Then Bob renders the scene.
 
-**4. Get your files.** Pictures as PNG, animations as GIF or video, and models as GLB, STL, OBJ,
+### 4. Get your files
+
+Pictures as PNG, animations as GIF or video, and models as GLB, STL, OBJ,
 3MF, STEP or USDZ for Blender, a 3D printer, CAD, a game engine, an iPhone or a web page.
 
 **See it live.** `bob-live scene.pipe` opens the scene in a live window on Windows, Linux and macOS
@@ -99,7 +118,9 @@ and updates it on every save;
 `bob-live scene.pipe --page scene.html` writes the view as one file you can send to anyone; it opens
 in any browser, with nothing to install.
 
-**5. Change it by asking.** "Make the mug blue and the handle thicker." The agent edits the script
+### 5. Change it by asking
+
+"Make the mug blue and the handle thicker." The agent edits the script
 and Bob rebuilds it, usually in well under a second. To edit by hand, open the GLB in Blender; Bob's add-on
 brings in its materials, camera and lights ([details](#using-bobs-files-in-other-tools)).
 
@@ -198,6 +219,11 @@ More scenes are in [examples/](examples).
 
 ## What it does
 
+Click a line to open it.
+
+<details>
+<summary><b>Modeling: shapes, cuts, sculpting, plants, buildings</b></summary>
+
 - **Modeling:** boxes, cylinders, cones, spheres, tori, revolve, extrude, tubes, terrain,
   involute spur gears and screw threads, with sweeps along 3D paths, lofts through cross-sections,
   thickened sheets and spline and Bezier curves (with `resample` for even spacing) for organic parts, bend, twist, taper, curve and
@@ -207,12 +233,25 @@ More scenes are in [examples/](examples).
   cut and intersect with exact local booleans and a BSP
   fallback; a cut that touches a few faces of a large part redoes only those faces, and
   `cut([parts])` or `cut(part, at=[points])` subtracts overlapping tools correctly. Bevel, shell, solidify, subdivision surface, mirror, array and radial copies.
+- **Sketches and blends:** flat shapes with rounded corners, holes and offsets (`rect2d`, `circle2d`, `fillet2d`,
+  `cut2d` and more) to extrude or sweep, and `smooth_add`, `smooth_cut` and `smooth_intersect` for shapes that flow
+  into each other ([sketch_hinge.pipe](examples/sketch_hinge.pipe)).
+- **Sculpting:** `sculpt([("dig", point, radius, height), ...], mirror=x)` makes brush strokes on a solid: draw, clay, dig,
+  crease, ridge, pinch, pull, inflate, flatten, fill and smooth, at a point or along a path. Triangles are added where a
+  stroke needs them, and the part stays closed ([sculpted_bust.pipe](examples/sculpted_bust.pipe),
+  [sculpted_dragon.pipe](examples/sculpted_dragon.pipe)).
 - **Foliage:** `oak = tree("oak", 6)` is a tree with bark and leaves, `bush = tree("box", 1.4, stems=9)` a bush, and
   `soil = soil | leaves("monstera", size=0.5, count=16)` a potted plant. Bob draws the twelve kinds of leaf itself, so there is
   no picture to find: they let light through in a render and are cut-out cards in a GLB.
-- **Checks:** every part reports watertightness, non-manifold and boundary edges, shell count,
-  genus, volume and bounding box, and where a leak or a stray piece is, so an agent can see
-  its own mistakes and fix them. `--full` adds vertex and triangle counts and surface area.
+- **Buildings:** `mat("windows")` puts rooms and lamps behind the glass, and `grime=` ages brick and concrete.
+  [buildings.pipe](examples/buildings.pipe) has a `building()` function to copy, which makes a whole house as separate parts.
+- **UVs:** `unwrap()` lays a part flat for picture textures; the GLB carries the UVs.
+
+</details>
+
+<details>
+<summary><b>Looks: materials, light, fur, weather, rendering</b></summary>
+
 - **Materials:** colours are sRGB, as in CSS: `(0.8, 0.1, 0.1)` or `"#cc2222"`. A Principled-style BSDF (metal, roughness, glass, clearcoat, sheen, emission) with
   energy-conserving rough metals, measured metal edge tints, brushed metal (straight, spun or
   sunburst), uneven gloss for smudges and prints (`rough_var=`) and subsurface scattering for
@@ -222,27 +261,6 @@ More scenes are in [examples/](examples).
   and photo textures, HDR, PNG or JPEG: colour, roughness, normal and bump maps on a loaded OBJ by its own
   UVs, through cuts, joins and poses and into the GLB, or boxed onto any mesh with none
   (`tools/totex.py` converts photos).
-- **Sketches and blends:** flat shapes with rounded corners, holes and offsets (`rect2d`, `circle2d`, `fillet2d`,
-  `cut2d` and more) to extrude or sweep, and `smooth_add`, `smooth_cut` and `smooth_intersect` for shapes that flow
-  into each other ([sketch_hinge.pipe](examples/sketch_hinge.pipe)).
-- **Sculpting:** `sculpt([("dig", point, radius, height), ...], mirror=x)` makes brush strokes on a solid: draw, clay, dig,
-  crease, ridge, pinch, pull, inflate, flatten, fill and smooth, at a point or along a path. Triangles are added where a
-  stroke needs them, and the part stays closed ([sculpted_bust.pipe](examples/sculpted_bust.pipe),
-  [sculpted_dragon.pipe](examples/sculpted_dragon.pipe)).
-- **Checks in the script:** `assert clearance(lid, box) >= 0.2` stops with a message when parts do not fit; also
-  `connected`, `grounded`, `swing_clear`, `slide_clear` and sizes, volumes and sections.
-- **UVs:** `unwrap()` lays a part flat for picture textures; the GLB carries the UVs.
-- **Fur and grass:** `part | fur(length=, density=, curl=)` grows strands when the picture is made: coats, grass,
-  carpet or plush. They follow poses and bend in the `wind()`. Files have the bare part, unless `fur(export=true)`
-  puts about 20,000 of the strands in (`export=N` for another number), thicker, as closed tubes in up to eight colours:
-  6 to 7 MB in a GLB. In a GLB they are part of the mesh and move with its bones. For a print they are mostly too thin.
-- **Weather:** `snow()`, `rain()` (it wets what faces up, with puddles) and `fog()` in real sizes and speeds,
-  lit by the lamps and the sun of the scene, with halos and beams. Fur and weather render on the CPU.
-- **Buildings:** `mat("windows")` puts rooms and lamps behind the glass, and `grime=` ages brick and concrete.
-  [buildings.pipe](examples/buildings.pipe) has a `building()` function to copy, which makes a whole house as separate parts.
-- **Photo look:** `photo()` sets a room with a window, a lens focused on the subject and film tone.
-  Wood grain follows each piece, copies differ a little, and edges are slightly rounded
-  ([breakfast_photo.pipe](examples/breakfast_photo.pipe)); `round=0`, `wear=0` and `vary=0` turn these off.
 - **Light and rendering:** point, spot, round or rectangular area and sun lights, rows of lights
   from one call (`light(at=[...])`), HDRI and physical skies. A path tracer
   with a BVH and denoiser on every core, depth of field, bloom, lens effects and AgX or ACES tone
@@ -254,6 +272,21 @@ More scenes are in [examples/](examples).
   backdrop, while the sky still lights the model. There are GPU builds: [bob-gpu](tools/gpu/README.md), a
   separate download for NVIDIA and AMD cards on Linux and Windows (AMD is experimental). Also experimental: [Metal](tools/metal/README.md) for Apple Silicon and
   [CUDA/OptiX](tools/optix/README.md) for NVIDIA cards on Windows.
+- **Photo look:** `photo()` sets a room with a window, a lens focused on the subject and film tone.
+  Wood grain follows each piece, copies differ a little, and edges are slightly rounded
+  ([breakfast_photo.pipe](examples/breakfast_photo.pipe)); `round=0`, `wear=0` and `vary=0` turn these off.
+- **Fur and grass:** `part | fur(length=, density=, curl=)` grows strands when the picture is made: coats, grass,
+  carpet or plush. They follow poses and bend in the `wind()`. Files have the bare part, unless `fur(export=true)`
+  puts about 20,000 of the strands in (`export=N` for another number), thicker, as closed tubes in up to eight colours:
+  6 to 7 MB in a GLB. In a GLB they are part of the mesh and move with its bones. For a print they are mostly too thin.
+- **Weather:** `snow()`, `rain()` (it wets what faces up, with puddles) and `fog()` in real sizes and speeds,
+  lit by the lamps and the sun of the scene, with halos and beams. Fur and weather render on the CPU.
+
+</details>
+
+<details>
+<summary><b>Motion: physics, animation, characters</b></summary>
+
 - **Physics:** `drop()` lets parts fall, hit each other, bounce, stack and roll. Name them, give a speed if they are
   thrown, and Bob works out the motion: a picture shows them at rest, a film or an animated GLB shows the fall. Up to
   1,000 parts, each solid and rigid; parts that stand still hold the others, a bowl for example
@@ -273,10 +306,23 @@ More scenes are in [examples/](examples).
   [walk_cycle.pipe](examples/walk_cycle.pipe), [game_character.pipe](examples/game_character.pipe)).
   Faces blink, talk and smile with `morph()`, which mixes named shapes of a part
   ([face.pipe](examples/face.pipe)).
+
+</details>
+
+<details>
+<summary><b>Checks and files: what an agent reads, what you get</b></summary>
+
+- **Checks:** every part reports watertightness, non-manifold and boundary edges, shell count,
+  genus, volume and bounding box, and where a leak or a stray piece is, so an agent can see
+  its own mistakes and fix them. `--full` adds vertex and triangle counts and surface area.
+- **Checks in the script:** `assert clearance(lid, box) >= 0.2` stops with a message when parts do not fit; also
+  `connected`, `grounded`, `swing_clear`, `slide_clear` and sizes, volumes and sections.
 - **Export:** compact GLB with PBR materials, lights and camera (corners that share a position and
   normal share one vertex, 16-bit indices when the mesh fits, and photo-texture paths in the
   material extras), binary FBX with rigs, clips and blend shapes ([`bob-fbx`](docs/FBX.md), a separate download),
   plus STL and OBJ. A scene with only a camera and lights still exports a valid GLB.
+
+</details>
 
 The language follows Sculta-Pipe (Sculta was formerly Forma), and Sculta scripts that use only
 operations and options Bob has run unchanged, colours included.
@@ -438,6 +484,14 @@ bazel build //:bob                         # optimized, proofs skipped
 bazel build //:bob_with_symbols            # with function names, for profilers
 bazel build //:bob_proved                  # proves the kernel's contracts and the whole program safe
 ```
+
+## Support Bob
+
+<div align="center">
+
+<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Buy me a coffee" width="260"></a>
+
+</div>
 
 ## License
 
