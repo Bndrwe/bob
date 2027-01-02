@@ -1,5 +1,7 @@
 # Exporting FBX with Bob
 
+For FBX input, build the optional [native reader](FBX-reader.md). The release binaries below are writer builds.
+
 `bob-fbx` is Bob with one more format: it writes FBX 7.4 binary files directly. It is a download of its own, works offline and needs no converter, Autodesk SDK or Blender installation. Run `bob-fbx spec fbx` for a short reference.
 
 ```sh
