@@ -231,7 +231,7 @@ Click a line to open it.
 - **Modeling:** boxes, cylinders, cones, spheres, tori, revolve, extrude, tubes, terrain,
   involute spur gears and screw threads, with sweeps along 3D paths, lofts through cross-sections,
   thickened sheets and spline and Bezier curves (with `resample` for even spacing) for organic parts, bend, twist, taper, curve and
-  lattice deforms, instanced copies and 3D text. `join()` merges meshes without a boolean, and `group("arm/hand", [...], pivot=(x,y,z))` names a hierarchy with joint
+  lattice deforms, cylindrical image displacement (`displace_cyl`), instanced copies and 3D text. `join()` merges meshes without a boolean, and `group("arm/hand", [...], pivot=(x,y,z))` names a hierarchy with joint
   origins, so a character's arm turns at the shoulder in Blender or three.js. Files from other tools load with `load()`
   ([formats](#compatibility)). Union,
   cut and intersect with exact local booleans and a BSP
