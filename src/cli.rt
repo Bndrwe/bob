@@ -586,7 +586,10 @@ fn load_images(sc: &mut Scene, files: &mut Vec<Box<read::Loaded>>) -> Result<(),
         if !f.is_empty() {
             let color = |m: &Material| m.ti[0] as usize == i.up() || m.ti[5] as usize == i.up();
             let color = sc.parts.iter().any(|p| color(&p.1.mat)) || color(&sc.render.ground_mat);
-            wanted.put((st(f), usize::from(small).times(2).plus(usize::from(color)).plus(4)));
+            let bump = |m: &Material| m.ti[2] as usize == i.up() && m.bump != rl(0.0);
+            let slopes = !small && sc.render.bounces > 0 && (sc.parts.iter().any(|p| bump(&p.1.mat)) || bump(&sc.render.ground_mat));
+            let how = if slopes { 8 } else if small { 6 } else { 4 };
+            wanted.put((st(f), usize::from(color).plus(how)));
         }
     }
     // What is left makes room.
@@ -706,7 +709,7 @@ fn read_image(path: &str, how: usize) -> Result<Box<read::Loaded>, Fail> {
     let mut f = Box::new(read::Loaded { path: st(path), how, key, ..Default::default() });
     if im.cut > 0 {
         // Its alpha, as a grey picture.
-        let mut a = Img { w: im.w, h: im.h, raw: room(im.raw.len()), px: Vec::new(), tones: 256, wrap: im.wrap, cut: 0 };
+        let mut a = Img { w: im.w, h: im.h, raw: room(im.raw.len()), px: Vec::new(), tones: 256, wrap: im.wrap, cut: 0, slopes: false };
         for c in &im.raw {
             a.raw.put((c >> 24) * 0x1_0101);
         }
@@ -715,6 +718,8 @@ fn read_image(path: &str, how: usize) -> Result<Box<read::Loaded>, Fail> {
     }
     if how & 2 == 2 {
         shrink(&mut im);
+    } else if how & 8 == 8 {
+        render::bump_mips(&mut im);
     }
     f.im = Some(Arc::new(im));
     Ok(f)
@@ -925,6 +930,7 @@ fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize,
         if most > 1 {
             let at = open * (rl(j.f64()) + 0.5) / count + now;
             prepare_frame(it, src, o, at, n, fps, true)?;
+            it.scene.render.fast = false;
             let sc = &mut it.scene;
             let r = &mut sc.render;
             // What falls crosses the air for its part of the time.
@@ -1036,21 +1042,7 @@ fn write_frame(img: render::Image, o: &Opts, k: usize, n: usize, fps: usize, wri
             if n > 1 {
                 f = numbered(path, k);
             }
-            if img.a.is_empty() {
-                export::png(w, h, 3, px)
-            } else {
-                // Transparent: RGBA with straight (unpremultiplied) alpha.
-                let mut q: Vec<u8> = room(img.a.len().times(4));
-                for i in 0..img.a.len() {
-                    let mut k = 0;
-                    while k < 3 {
-                        q.put((*px.at(i.times(3).plus(k))));
-                        k = k.up();
-                    }
-                    q.put((*img.a.at(i)));
-                }
-                export::png(w, h, 4, &q)
-            }
+            export::png(w, h, px, &img.a)
         };
         // A video grows a frame at a time; a picture is a file of its own.
         let own = !is(&f, path);

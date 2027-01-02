@@ -5,20 +5,21 @@
 struct Flake {
     float4 way;     // in pixels, where it is when the shutter opens and when it closes
     float4 look;    // how wide it and its edge are, how much it hides, how far off it is
-    float4 light;   // where it is, then its light; w how uneven it is, and where
-    float4 more;    // how it gleams, its number
+    float4 light;   // ray direction (orthographic: origin offset), then light; w unevenness
+    float4 more;    // how it gleams, its number as raw bits (can exceed 2^24), ray length, samples (0 for small)
 };
 
 // Finds the light of a flake, with so many paths. One that is small and behind something hides nothing.
-inline void light_flake(const thread Scene &sc, device Flake &f, uint samples, uint2 seed) {
+inline void light_flake(const thread Scene &sc, device Flake &f, uint moment) {
     constant Config &cfg = *sc.cfg;
-    float3 at = f.light.xyz, o = cfg.pos.xyz;
-    if (cfg.forward.w > 0.0f) o = at - cfg.forward.xyz * f.look.w;
-    float3 d = at - o;
-    float far = length(d);
-    d = cfg.forward.w > 0.0f ? cfg.forward.xyz : unit(d);
-    bool small = f.look.x + f.look.y < 3.0f;
-    if (small && cfg.counts.w > 0u) {
+    float3 o = cfg.pos.xyz, d = f.light.xyz;
+    if (cfg.forward.w > 0.0f) {
+        o += d;
+        d = cfg.forward.xyz;
+    }
+    float far = f.more.z;
+    uint samples = uint(f.more.w);
+    if (!samples && cfg.counts.w > 0u) {
         intersector<triangle_data> isect;
         isect.accept_any_intersection(true);
         if (isect.intersect(ray(o, d, 1e-7f, far), sc.geometry).type != intersection_type::none) {
@@ -26,14 +27,14 @@ inline void light_flake(const thread Scene &sc, device Flake &f, uint samples, u
             return;
         }
     }
-    if (small) samples = 1u;
-    uint number = uint(f.more.y);
+    samples = max(samples, 1u);
+    uint number = as_type<uint>(f.more.y);
     Rng rng;
-    rng.init(seed, number, 0u, 0u);
+    rng.init_stream(moment ^ number, number);
     float3 sum = 0.0f;
     for (uint s = 0; s < samples; ++s) {
         rng.start(s);
-        Path path;
+        Path path = {};
         path_start(path, o, d);
         path.flake = far;
         trace_path(sc, path, rng);
@@ -83,18 +84,20 @@ inline float4 strew(const device Flake *flakes, const device uint *list, uint co
         sum += float4(light.xyz * on, on);
         hides += (1.0f - hides) * on;
     }
-    return float4(sum.xyz * (hides / max(sum.w, 1e-9f)), hides);
+    // Bob stores transmittance as a float per moment. Accumulate opacity so dry moments add zero.
+    float through = 1.0f - hides;
+    return float4(min(sum.xyz * (hides / max(sum.w, 1e-9f)), float3(PIXEL_LIMIT)), 1.0f - through);
 }
 
 // Puts it over the finished picture.
-inline float4 fallen(float4 color, float4 fall, bool clear, float samples) {
-    float by = 1.0f - fall.w, whole = 1.0f;
-    if (clear) {
-        // Over nothing it is there on its own.
-        float had = color.w / samples;
-        whole = 1.0f - (1.0f - had) * by;
-        by *= had;
-    }
-    // finish_image() counts what is covered in samples, of which there are 65536 here.
-    return float4((color.xyz * by + fall.xyz) / max(whole, 1e-9f), floor(whole * 65536.0f + 0.5f));
+inline float4 fallen(float4 color, float4 fall) {
+    const float unit = 1.0f / 255.0f;
+    float by = 1.0f - fall.w;
+    float delta = color.w - 255.0f;
+    float alpha = fma(delta, by, 255.0f);
+    // A value just below a half-byte can round up to it. Test the difference directly.
+    float lo = floor(alpha);
+    float rounded = lo + float(fma(delta, by, 254.5f - lo) >= 0.0f);
+    by *= color.w * unit;
+    return float4((color.xyz * by + fall.xyz) / max(alpha * unit, 1e-9f), rounded);
 }

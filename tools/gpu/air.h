@@ -3,12 +3,13 @@
 #pragma once
 
 struct Air {
+    ulong jumps[SOBOL_DIMS + 1][2];
     float4 wind;    // xyz metres a second, w the time
     float low, wet; // how thick what blows along the ground is, and how wet that is
     float unit;     // metres to a unit
     float bright;   // of what falls
     float on;       // the share of the light on a flake that goes on ahead
-    uint lit;       // whether the lights light the fog
+    uint lit;       // 0 for unlit fog, 1 for lit, or the draw count when subsampling
     uint mat;       // the material of what falls
     uint depths;    // samples of a pixel whose depth is kept
 };
@@ -51,44 +52,66 @@ struct Near {
 // nearer to the light. Of more than four lights two are picked, by about how much they give.
 __attribute__((noinline)) float3 halo(const thread Scene &sc, float3 o, float3 d, float tmax, thread Rng &rng) {
     constant World &w = sc.cfg->world;
+    float3 world = o + sc.cfg->origin.xyz;
     const device Air &a = *sc.air;
     float fog = w.bottom.w, end = min(tmax, 6.0f / fog), least = 0.02f / a.unit;
-    uint n = sc.cfg->counts.y, picks = n > 4u ? 2u : n, from = 0u;
+    uint n = sc.cfg->counts.y, picks = n > 4u ? 2u : n, from = 1u;
     float all = 0.0f, passed = 0.0f, mark = 0.0f;
     auto guess = [&](uint i) {
         const device Light &l = sc.lights[i];
         uint kind = uint(l.pos.w);
-        if (kind == 3u) return max3(l.color.xyz) * l.color.w * end;
+        if (kind == 3u) return max3(abs(l.color.xyz)) * l.color.w * end;
         Near at(l.pos.xyz - o, d, end, least);
-        return (kind == 2u ? max3(l.le.xyz) * l.dir.w * l.shape.z : max3(l.color.xyz) * l.color.w / (4.0f * PI))
+        return (kind == 2u ? max3(abs(l.le.xyz)) * l.dir.w * l.shape.z : max3(abs(l.color.xyz)) * l.color.w / (4.0f * PI))
             * (at.to - at.from) / at.h;
     };
+    uint start = rng.dim;
+    ulong state = rng.state;
+    float share = 0.0f;
     if (picks < n) {
-        for (uint i = 0; i < n; ++i) all += guess(i);
+        all = passed = share = guess(0);
+        for (uint i = 1; i < n; ++i) all += guess(i);
         mark = rng.f();
     }
     float3 sum = 0.0f;
-    for (uint i = 0; i < picks + uint(sc.cfg->counts.z > 0u); ++i) {
+    for (uint i = 0; i <= picks; ++i) {
+        bool glow = i == picks;
+        if (glow) {
+            // Resume Bob's stream before sampling emitters or the surface.
+            if (picks < n) {
+                uint resume = start + a.lit;
+                if (resume > SOBOL_DIMS) {
+                    uint left = SOBOL_DIMS - start;
+                    rng.dim = SOBOL_DIMS;
+                    rng.state = state * a.jumps[left][0] + rng.inc * a.jumps[left][1];
+                } else if (resume > rng.dim) {
+                    rng.dim = resume & ~1u;
+                    if (resume & 1u) rng.draw();
+                }
+            }
+            if (!sc.cfg->counts.z) break;
+        }
         // Things that glow count as one light, at a point picked for this ray.
-        bool glow = i >= picks;
         uint j = i;
         float many = 1.0f;
         if (!glow && picks < n) {
-            float want = (float(i) + mark) / float(picks) * all, share = 0.0f;
-            for (; from < n; ++from) {
-                share = guess(from);
-                if (passed + share > want) break;
+            float want = (float(i) + mark) / float(picks) * all;
+            while (passed <= want && passed < all && from < n) {
+                share = guess(from++);
                 passed += share;
             }
-            if (from == n) continue;
-            j = from;
+            if (!(share > 0.0f)) continue;
+            j = from - 1u;
             many = all / (share * float(picks));
         }
         LightSample ls = {};
         bool sun = !glow && uint(sc.lights[j].pos.w) == 3u;
         float3 at = o;
+        uint target = 0xffffffffu;
         if (glow) {
-            ls = emissive_sample(sc, o, rng);
+            Hit source = {};
+            source.p = o;
+            ls = emissive_sample(sc, source, 0.0f, rng, target);
             if (ls.dist <= 0.0f) continue;
             at = o + ls.wi * ls.dist;
         } else if (!sun) at = sc.lights[j].pos.xyz;
@@ -113,11 +136,13 @@ __attribute__((noinline)) float3 halo(const thread Scene &sc, float3 o, float3 d
             if (ls.dist <= 0.0f) continue;
         }
         // It drifts by in banks, which the wind takes along.
-        float3 q = p * a.unit - a.wind.xyz * a.wind.w;
-        float thick = fog * (w.fog.w > 0.0f ? exp(-p.z / w.fog.w) : 1.0f) * (0.4f + 1.2f * mat_noise(q * float3(0.7f, 0.7f, 1.2f)).w);
-        if (a.low > 0.0f) thick += 2.5f * a.low * exp(-p.z * a.unit / AIR_LOW) * streaks(a, p);
-        k *= many * thick * exp(-murk(fog, w.fog.w, o, d, t) - murk(a.low, AIR_LOW / a.unit, o, d, t)) * ahead(dot(ls.wi, d), 0.5f);
-        if (k * max3(ls.radiance) > 0.0f) sum += ls.radiance * k * visibility(sc, p, ls.wi, ls.dist);
+        float3 pos = p + sc.cfg->origin.xyz;
+        float3 q = pos * a.unit - a.wind.xyz * a.wind.w;
+        float thick = fog * (w.fog.w > 0.0f ? exp(-pos.z / w.fog.w) : 1.0f) * (0.4f + 1.2f * mat_noise(q * float3(0.7f, 0.7f, 1.2f)).w);
+        if (a.low > 0.0f) thick += 2.5f * a.low * exp(-pos.z * a.unit / AIR_LOW) * streaks(a, pos);
+        k *= many * thick * exp(-murk(fog, w.fog.w, world, d, t) - murk(a.low, AIR_LOW / a.unit, world, d, t)) * ahead(dot(ls.wi, d), 0.5f);
+        float3 light = ls.radiance * k;
+        if (max3(abs(light)) > 0.0f) sum += light * visibility(sc, p, ls.wi, ls.dist, 0xffffffffu, target);
     }
     return sum;
 }
@@ -126,12 +151,13 @@ __attribute__((noinline)) float3 halo(const thread Scene &sc, float3 o, float3 d
 inline void air_fog(const thread Scene &sc, float3 o, float3 d, float tmax, bool first, thread Rng &rng,
                     thread float3 &radiance, thread float3 &beta) {
     constant World &w = sc.cfg->world;
+    float3 world = o + sc.cfg->origin.xyz;
     const device Air &a = *sc.air;
-    float depth = murk(w.bottom.w, w.fog.w, o, d, tmax);
-    if (a.low > 0.0f) depth += sweep(a, o, d, tmax);
+    float depth = murk(w.bottom.w, w.fog.w, world, d, tmax);
+    if (a.low > 0.0f) depth += sweep(a, world, d, tmax);
     if (a.lit != 0u && first) radiance += beta * halo(sc, o, d, tmax, rng);
     float tr = exp(-clamp(depth, 0.0f, 80.0f));
-    float3 color = w.horizon.w > 0.0f || a.lit != 0u ? sky(w, unit(float3(d.xy, max(d.z, 0.03f)))) : w.fog.xyz * w.top.w;
+    float3 color = w.horizon.w > 0.0f || a.lit != 0u ? sky(w, unit(float3(d.xy, max(d.z, 0.03f)))) : w.fog.xyz;
     radiance += beta * color * (1.0f - tr);
     beta *= tr < 1e-4f ? 0.0f : tr;
 }
