@@ -91,7 +91,9 @@ def hints(src):
     src = re.sub("(%s)|#[^\n]*" % STRING, lambda m: m.group(1) or "", src)
     delimiters = re.compile(STRING + r"|[()]")
     out = {}
-    for m in re.finditer(r"^[ \t]*(world|sky|render|ground|units)[ \t]*\(", src, re.M):
+    for m in re.finditer(r"(%s)|^[ \t]*(world|sky|render|ground|units)[ \t]*\(" % STRING, src, re.M):
+        if m.group(1) is not None:
+            continue
         depth = 1
         for token in delimiters.finditer(src, m.end()):
             depth += (token[0] == "(") - (token[0] == ")")
@@ -99,12 +101,14 @@ def hints(src):
                 break
         else:
             continue
-        body, name = src[m.end() : token.start()], m.group(1)
+        body, name = src[m.end() : token.start()], m.group(2)
         args = {}
-        for k, v in re.findall(r"(\w+)\s*=\s*(\([^()]*\)|%s|[^,()\s]+)" % STRING, body):
-            v = value(v)
+        for am in re.finditer(r"(%s)|(\w+)\s*=\s*(\([^()]*\)|%s|[^,()\s]+)" % (STRING, STRING), body):
+            if am.group(1) is not None:
+                continue
+            v = value(am.group(3))
             if v is not None:
-                args[k] = v
+                args[am.group(2)] = v
         rgb = lambda k: isinstance(args.get(k), list) and len(args[k]) == 3
         num = lambda k: isinstance(args.get(k), float)
         if name in ("world", "sky"):
