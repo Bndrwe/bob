@@ -66,6 +66,10 @@ for h in HOLD:
 
 j = run(PARTS + 'assert volume(a) > 2, "too small"')
 check(not j["ok"] and "too small" in j["error"] and "1 > 2" in j["error"], j)
+j = run(PARTS + "p = box(0.0009)\nassert volume(p) == 0")
+check(not j["ok"] and "assert: it does not hold" in j["error"], "a small part is not zero: %s" % j)
+j = run("assert 0.0000000001 == 0")
+check(not j["ok"] and "assert: it does not hold" in j["error"], "a difference below the old floor is not equal: %s" % j)
 j = run(PARTS + "assert connected(a)\nassert clearance(b, c) == 0")
 check(j["ok"] and set(j["parts"]) == {"a", "b", "c", "ring"}, "what is only measured stays: %s" % j)
 j = run("p = box(0.01, 0.02, 0.03) | move(10000, 10000, 10000)")
