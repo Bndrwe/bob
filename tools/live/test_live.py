@@ -46,6 +46,15 @@ class Hints(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(live.hints("world(hdri=%s, strength=2)" % path), {"world": {"strength": 2}})
 
+    def test_assignments_in_positional_strings_are_ignored(self):
+        self.assertEqual(live.hints('ground("Oak color=(1,0,0)")'), {})
+        self.assertNotIn("strength", live.hints('world("studio strength=5")').get("world", {}))
+        self.assertEqual(live.hints('ground("Oak color=(1,0,0)", color=(0, 1, 0))'), {"ground": [0, 1, 0]})
+
+    def test_calls_inside_multiline_strings_are_ignored(self):
+        src = 'note = "doc\nunits(\'mm\')\nrender(exposure=5)\nworld(strength=9)\nground(color=(1,0,0))\n"\n'
+        self.assertEqual(live.hints(src), {})
+
 
 class Run(unittest.TestCase):
     def test_failed_taskkill_preserves_communication_error(self):
