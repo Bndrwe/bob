@@ -8,7 +8,7 @@
 </p>
 
 <p>
-<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Support Bob on Buy Me a Coffee" width="400"></a>
+<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Support Bob on Buy Me a Coffee" width="340"></a>
 </p>
 
 <sub>Bob is free. If you like it, <a href="https://buymeacoffee.com/bndrw88">buy me a coffee</a> and keep the work going.</sub>
@@ -493,7 +493,7 @@ bazel build //:bob_proved                  # proves the kernel's contracts and t
 
 <div align="center">
 
-<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Support Bob on Buy Me a Coffee" width="260"></a>
+<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Support Bob on Buy Me a Coffee" width="221"></a>
 
 </div>
 
