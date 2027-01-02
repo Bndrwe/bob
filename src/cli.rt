@@ -504,6 +504,9 @@ fn eval_at(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) 
     if o.frames > 0 {
         r.frames = rl(o.frames.f64());
     }
+    if o.fps > 0 {
+        r.fps = rl(o.fps.f64());
+    }
     if o.spp > 0 {
         r.spp = o.spp;
     }
