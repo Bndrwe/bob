@@ -25,6 +25,8 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -170,6 +172,7 @@ class Run:
 
     def __init__(self):
         self.proc, self.stopped, self.lock = None, False, threading.Lock()
+        self.children = ()
 
     def bob(self, argv, cwd, stdin):
         cmd, _ = mcp.find_bob()
@@ -217,8 +220,397 @@ class Run:
     def stop(self):
         with self.lock:
             self.stopped = True
+            children = self.children
             if self.proc and self.proc.poll() is None:
                 mcp.stop(self.proc)
+        stop_children(children)
+
+
+def stop_children(children):
+    for child in children:
+        try:
+            child.stop()
+        except (OSError, subprocess.SubprocessError):
+            # The native process may already have exited. Keep stopping its siblings.
+            with suppress(OSError, subprocess.SubprocessError):
+                if child.proc and child.proc.poll() is None:
+                    child.proc.kill()
+
+
+# ---------------------------------------------------------------------------------------------
+# Optional live builds. Bob still parses, evaluates, checks and exports each group.
+# Accept only a small language of independent parts. Anything else gets the normal single run.
+
+
+def require_static(ok):
+    if not ok:
+        raise ValueError("needs a whole-script build")
+
+
+NUMBER = r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+VECTOR = r"\(\s*%s(?:\s*,\s*%s){1,3}\s*\)" % (NUMBER, NUMBER)
+ARG = re.compile(
+    r"\s*(?:([A-Za-z]\w*)\s*=\s*)?(%s|%s|true|false|%s)\s*([,)])" % (NUMBER, VECTOR, STRING), re.ASCII
+)
+CALL = re.compile(r"\s*([A-Za-z]\w*)\s*\(\s*", re.ASCII)
+LABEL = re.compile(r"([A-Za-z]\w*)\s*=\s*", re.ASCII)
+SHAPES = "box cube cylinder cyl cone sphere icosphere torus pipe plane load".split()
+MODIFIERS = "move rot scale smooth flat bevel fillet chamfer shell mat".split()
+GLOBALS = "camera light world sky render".split()
+
+
+def static_line(line):
+    """Recognize a literal statement without evaluating expressions or reading other parts."""
+    label = LABEL.match(line)
+    name, at = (label[1], label.end()) if label else (None, 0)
+    require_static(not name or not re.fullmatch(r"camera|light_[0-9]+|true|false|x|y|z|pi|t|frame|time", name))
+    allowed = SHAPES if name else GLOBALS
+    files = set()
+    while True:
+        call = CALL.match(line, at)
+        require_static(call and call[1] in allowed)
+        op, at = call[1], call.end()
+        args = []
+        if line[at:at+1] == ")":
+            at += 1
+        else:
+            while True:
+                arg = ARG.match(line, at)
+                require_static(arg)
+                args.append(arg.groups()[:2])
+                at = arg.end()
+                if arg[3] == ")":
+                    break
+        if op == "load":
+            require_static(len(args) == 1 and not args[0][0])
+        for key, val in args:
+            require_static(key not in ("hdri", "frames", "fps", "parts", "seed", "shutter", "clearcoat_tex"))
+            require_static(name or key != "round")
+            if op == "load" or key in ("texture", "normal_tex", "rough_tex", "bump_tex"):
+                ext = (".obj", ".stl", ".ply", ".off") if op == "load" else (".png",)
+                path = val[1:-1]
+                require_static(op in ("load", "mat") and val[0] in "'\"" and path.lower().endswith(ext))
+                require_static(len(path) <= 400 and re.fullmatch(r"[a-zA-Z0-9_. /-]+", path))
+                require_static(all(s not in ("", ".", "..") and s == s.strip() for s in path.split("/")))
+                files.add(path)
+            elif val[0] in "'\"":
+                require_static(re.fullmatch(r"#[0-9a-fA-F]{6}|[A-Za-z0-9_ -]+", val[1:-1]))
+        end = at
+        while at < len(line) and line[at] in " \t":
+            at += 1
+        if at == len(line) or line[at] == "#":
+            return name, line[:end], files
+        require_static(name and line[at] == "|")
+        at, allowed = at + 1, MODIFIERS
+
+
+def static_groups(src, jobs):
+    """Keep scene settings on the first group, shared images together and meshes in script order.
+
+    Only names in SHAPES, MODIFIERS and GLOBALS are independent. Units, physics, rigs,
+    scripts with expressions and new operations go through the regular build.
+    """
+    prefix, suffix, parts, last = [], [], {}, {}
+    require_static(len(src) <= 1 << 20)
+    for line in src.split("\n"):
+        line = line.strip(" \t")
+        if not line or line.startswith("#"):
+            continue
+        require_static(len(line) <= 4096)
+        name, text, files = static_line(line)
+        if not name:
+            (suffix if parts else prefix).append(text)
+            continue
+        require_static(not suffix and name not in parts)
+        parts[name] = (text, files)
+        for path in files:
+            if path.lower().endswith(".png"):
+                last[path] = len(parts)
+    # lang::warnings checks gaps between parts for scenes of eight or fewer.
+    require_static(0 < len(parts) <= 1024 and len(last) < 255)
+    if len(parts) <= 8 or jobs == 1:
+        return [(list(parts), src, set().union(*(files for _, files in parts.values())))]
+    size = (len(parts) + jobs - 1) // jobs
+    groups, names, lines, assets, until = [], [], prefix, set(), 0
+    for i, (name, (line, files)) in enumerate(parts.items(), 1):
+        names.append(name)
+        lines.append(line)
+        assets.update(files)
+        for path in files:
+            until = max(until, last.get(path, 0))
+        if i >= until and (len(names) >= size or i == len(parts)):
+            if not groups:
+                lines.extend(suffix)
+            groups.append((names, "\n".join(lines) + "\n", assets))
+            names, lines, assets = [], [], set()
+    return groups
+
+
+def join_static(groups, rows):
+    """Rebase complete buffers in script order. Never append patches to an older model."""
+    require_static(groups and len(groups) == len(rows))
+    fields = "nodes meshes materials bufferViews accessors images textures".split()
+    merged = {k: [] for k in fields}
+    chunks, length, used, extra, parts = [], 0, {}, [], {}
+    lights = "KHR_lights_punctual"
+    materials = {"KHR_materials_" + k for k in ("emissive_strength", "transmission", "ior", "clearcoat", "sheen")}
+    for i, ((names, _, files), (blob, report)) in enumerate(zip(groups, rows)):
+        require_static(set(names) == report.keys())
+        for name in names:
+            part = report[name]
+            require_static(part.keys() == {"faces", "watertight"} and type(part["faces"]) is int
+                           and type(part["watertight"]) is bool)
+            parts[name] = part
+
+        magic, version, size, n, tag = struct.unpack_from("<4sIII4s", blob)
+        require_static((magic, version, size, tag) == (b"glTF", 2, len(blob), b"JSON"))
+        m, tag = struct.unpack_from("<I4s", blob, 20 + n)
+        require_static(tag == b"BIN\0" and m + n + 28 == size and m % 4 == n % 4 == 0)
+        doc = json.loads(blob[20:20+n])
+        require_static(doc["asset"] == {"generator": "bob", "version": "2.0"})
+        require_static(doc.keys() <= set(fields) | {"asset", "scene", "scenes", "cameras", "buffers",
+                                                   "extensions", "extensionsUsed"})
+        require_static(doc["buffers"] == [{"byteLength": m}] and doc["scene"] == 0)
+        require_static(doc["scenes"] == [{"nodes": list(range(len(doc["nodes"])))}])
+        require_static(doc.get("extensions", {}).keys() <= {lights})
+        require_static(set(doc.get("extensionsUsed", ())) <= materials | {lights})
+        used.update(dict.fromkeys(doc.get("extensionsUsed", ())))
+        if not i:
+            out = dict(doc, **merged)
+            extra = doc["nodes"][len(names):]
+            require_static(all("mesh" not in node and ("camera" in node or lights in node.get("extensions", {}))
+                               and "children" not in node for node in extra))
+        else:
+            require_static(len(doc["nodes"]) == len(names) and not doc.keys() & {"cameras", "extensions"})
+        require_static(len(doc["meshes"]) == len(names))
+        if any(path.lower().endswith(".png") for path in files):
+            require_static(doc.get("images") and doc.get("textures"))
+
+        def index(key, j):
+            require_static(type(j) is int and 0 <= j < len(doc[key]))
+            return j + len(merged[key])
+
+        for j, name in enumerate(names):
+            node, mesh = doc["nodes"][j], doc["meshes"][j]
+            require_static(node.keys() <= {"mesh", "translation", "name"} and node["mesh"] == j)
+            require_static(node["name"] == name == mesh["name"] and mesh.keys() == {"name", "primitives"})
+            node["mesh"] = index("meshes", j)
+            require_static(len(mesh["primitives"]) == 1)
+            p = mesh["primitives"][0]
+            require_static(p.keys() == {"attributes", "material", "indices"})
+            attrs = p["attributes"]
+            require_static({"POSITION", "NORMAL"} <= attrs.keys() <= {"POSITION", "NORMAL", "TEXCOORD_0"})
+            p["attributes"] = {k: index("accessors", v) for k, v in attrs.items()}
+            p["material"] = index("materials", p["material"])
+            p["indices"] = index("accessors", p["indices"])
+        for view in doc["bufferViews"]:
+            require_static(view.keys() <= {"buffer", "byteOffset", "byteLength", "target"})
+            require_static(view["buffer"] == 0 and 0 < view["byteLength"] <= m)
+            require_static(0 <= view.get("byteOffset", 0) <= m - view["byteLength"])
+            view["byteOffset"] = length + view.get("byteOffset", 0)
+        for a in doc["accessors"]:
+            require_static(a.keys() <= {"bufferView", "byteOffset", "componentType", "count", "type", "min", "max"})
+            a["bufferView"] = index("bufferViews", a["bufferView"])
+        for image in doc.get("images", ()):
+            require_static(image.keys() == {"mimeType", "bufferView"} and image["mimeType"] == "image/png")
+            image["bufferView"] = index("bufferViews", image["bufferView"])
+        for texture in doc.get("textures", ()):
+            require_static(texture.keys() == {"source"})
+            texture["source"] = index("images", texture["source"])
+        for mat in doc["materials"]:
+            ext = mat.get("extensions", {})
+            require_static(ext.keys() <= materials)
+            for obj in (mat, mat["pbrMetallicRoughness"], *ext.values()):
+                for key, value in obj.items():
+                    if key.endswith("Texture"):
+                        value["index"] = index("textures", value["index"])
+        for key in fields:
+            merged[key].extend(doc["nodes"][:len(names)] if key == "nodes" else doc.get(key, ()))
+        chunks.append(memoryview(blob)[28+n:])
+        length += m
+    if len(groups) == 1:
+        return blob, {"parts": parts}
+    out["nodes"].extend(extra)
+    out["scenes"] = [{"nodes": list(range(len(out["nodes"])))}]
+    out["buffers"] = [{"byteLength": length}]
+    out["extensionsUsed"] = list(used)
+    for key in ("extensionsUsed", "textures", "images"):
+        if not out[key]:
+            del out[key]
+    text = json.dumps(out, separators=(",", ":"), allow_nan=False).encode()
+    text += b" " * (-len(text) % 4)
+    header = struct.pack("<4sIII4s", b"glTF", 2, len(text) + length + 28, len(text), b"JSON")
+    return b"".join([header, text, struct.pack("<I4s", length, b"BIN\0"), *chunks]), {"parts": parts}
+
+
+# One bounded, disposable snapshot per project. Store only content hashes, public part
+# statistics and self-contained GLBs. Never deserialize Python objects from disk.
+BUILD_LIMIT = 256 << 20
+RECORD = struct.Struct("<32sII")
+
+
+def build_cache(folder, project):
+    if folder:
+        with suppress(OSError):
+            s = os.stat(folder)
+            if stat.S_ISDIR(s.st_mode) and (mcp.WINDOWS or (s.st_uid == os.getuid() and not s.st_mode & 0o077)):
+                return os.path.join(os.path.abspath(folder), "bob-live-%s.bin" % project)
+
+
+def read_build(path):
+    rows = {}
+    if path:
+        with suppress(OSError, ValueError, RecursionError, struct.error):
+            s = os.lstat(path)
+            if stat.S_ISREG(s.st_mode) and s.st_size <= BUILD_LIMIT:
+                with open(path, "rb") as f:
+                    expected = f.read(32)
+                    digest = hashlib.sha256()
+                    for _ in range(8):
+                        head = f.read(RECORD.size)
+                        if not head:
+                            break
+                        key, n, m = RECORD.unpack(head)
+                        require_static(n <= 1 << 20 and f.tell() + n + m <= s.st_size)
+                        meta, blob = f.read(n), f.read(m)
+                        digest.update(head + meta)
+                        digest.update(blob)
+                        rows[key] = blob, json.loads(meta)
+                    if not f.read(1) and digest.digest() == expected:
+                        return rows
+    return {}
+
+
+def save_build(path, rows):
+    f = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False)
+    try:
+        with f:
+            f.write(bytes(32))
+            digest = hashlib.sha256()
+            for key, (blob, report) in rows.items():
+                meta = json.dumps(report, separators=(",", ":")).encode()
+                head = RECORD.pack(key, len(meta), len(blob)) + meta
+                if f.tell() + len(head) + len(blob) > BUILD_LIMIT:
+                    return
+                digest.update(head)
+                digest.update(blob)
+                f.write(head)
+                f.write(blob)
+            f.seek(0)
+            f.write(digest.digest())
+        os.replace(f.name, path)
+    finally:
+        with suppress(OSError):
+            os.remove(f.name)
+
+
+def build_keys(cwd, groups, job):
+    cmd, mode = mcp.find_bob()
+    require_static(mode == "native" and len(cmd) == 1 and os.path.isabs(cmd[0]))
+    root = os.path.realpath(cwd)
+    hashes = {}
+    remaining = BUILD_LIMIT
+    assets = sorted(set().union(*(row[2] for row in groups)))
+    for name in [None] + assets:
+        path = cmd[0] if name is None else os.path.join(cwd, name)
+        if name is not None:
+            require_static(os.path.commonpath((root, os.path.realpath(path))) == root)
+        s = os.stat(path)
+        require_static(stat.S_ISREG(s.st_mode) and 0 < s.st_size <= remaining)
+        remaining -= s.st_size
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            if name is None:
+                magic = f.read(4)
+                require_static(magic.startswith((b"MZ", b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")))
+                f.seek(0)
+            tail = b""
+            while True:
+                if job.stopped:
+                    raise mcp.Cancelled()
+                data = f.read(256 << 10)
+                if not data:
+                    break
+                require_static(f.tell() <= s.st_size)
+                if name and name.lower().endswith(".obj"):
+                    require_static(b"mtllib" not in tail + data)
+                    tail = data[-5:]
+                h.update(data)
+        end = os.stat(path)
+        require_static(os.path.samestat(s, end) and s.st_size == end.st_size and s.st_mtime_ns == end.st_mtime_ns)
+        hashes[name] = h.digest()
+    keys = []
+    for _, text, files in groups:
+        # Increment the schema when changing the assembly or report format.
+        h = hashlib.sha256(b"bob-live/1\0" + hashes[None] + hashlib.sha256(text.encode()).digest())
+        for name in sorted(files):
+            h.update(name.encode() + b"\0" + hashes[name])
+        keys.append(h.digest())
+    return keys
+
+
+class Builds:
+    def __init__(self, jobs, folder, project):
+        self.jobs = jobs
+        self.path = build_cache(folder, project)
+        self.previous = None
+        self.lock = threading.Lock()
+
+    def run(self, preview, job, src):
+        with self.lock:
+            if job.stopped or preview.closing:
+                raise mcp.Cancelled()
+            try:
+                groups = static_groups(src, self.jobs)
+                if len(groups) == 1 and not self.path:
+                    return None
+                keys = build_keys(preview.cwd, groups, job)
+                previous = self.previous if self.previous is not None else read_build(self.path)
+                rows = {k: previous[k] for k in keys if k in previous}
+                missing = [i for i, k in enumerate(keys) if k not in rows]
+                if missing:
+                    self.fill(preview, job, groups, keys, rows, missing)
+                    # Discard the whole batch if a mesh, image or Bob changed while a worker ran.
+                    require_static(build_keys(preview.cwd, groups, job) == keys)
+                result = join_static(groups, [rows[k] for k in keys])
+                if job.stopped or preview.closing:
+                    raise mcp.Cancelled()
+                self.previous = rows
+                if missing and self.path:
+                    with suppress(OSError):
+                        save_build(self.path, rows)
+                return result
+            except (mcp.ToolError, OSError, ValueError, LookupError, TypeError, AttributeError,
+                    RuntimeError, struct.error, OverflowError, MemoryError):
+                # Use one native build for full diagnostics at the original source locations.
+                return None
+
+    def fill(self, preview, job, groups, keys, rows, missing):
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with job.lock:
+            if job.stopped:
+                raise mcp.Cancelled()
+            job.children = children = [Run() for _ in missing]
+        try:
+            with ThreadPoolExecutor(max_workers=self.jobs) as pool:
+                try:
+                    pending = {pool.submit(preview.evaluate, child, groups[i][1]): i
+                               for i, child in zip(missing, children)}
+                    for future in as_completed(pending):
+                        i = pending[future]
+                        blob, report = future.result()
+                        require_static(not report.get("warnings") and report["parts"].keys() == set(groups[i][0]))
+                        parts = {name: {k: p[k] for k in ("faces", "watertight")}
+                                 for name, p in report["parts"].items()}
+                        rows[keys[i]] = blob, parts
+                        require_static(sum(len(row[0]) for row in rows.values()) <= BUILD_LIMIT)
+                except BaseException:
+                    stop_children(children)
+                    raise
+        finally:
+            with job.lock:
+                job.children = ()
 
 
 class Preview:
@@ -233,6 +625,7 @@ class Preview:
         self.model, self.picture = b"", b""
         self.good = ""  # the script behind the model on screen
         self.job = self.shot = None
+        self.builds = None
         self.fast = False
         self.files, self.count = [], 0
         self.state = {"id": self.id, "name": os.path.basename(self.script), "status": "building", "rev": 0, "v": 0}
@@ -313,14 +706,21 @@ class Preview:
         self.put(status="building", src=mcp.script_id(src))
         threading.Thread(target=self.build, args=(job, src), daemon=True).start()
 
-    def build(self, job, src):
-        t = time.monotonic()
+    def evaluate(self, job, src):
+        """Run one complete Bob script and remove its temporary file."""
         arg, full = self.out("glb")
-        new = {}
         try:
             rep = job.bob(["eval", "--json", "--scene", "--out", arg, "-"], self.cwd, src.encode("utf-8"))
             with open(full, "rb") as f:
-                model = f.read()
+                return f.read(), rep
+        finally:
+            self.remove(full)
+
+    def build(self, job, src):
+        t = time.monotonic()
+        try:
+            result = self.builds.run(self, job, src) if self.builds else None
+            model, rep = result or self.evaluate(job, src)
             parts = {
                 k: {a: p[a] for a in ("faces", "watertight") if a in p}
                 for k, p in rep.get("parts", {}).items() if isinstance(p, dict)
@@ -333,8 +733,6 @@ class Preview:
             return
         except (mcp.ToolError, OSError) as e:
             new = {"status": "error", "error": {"message": str(e), "source": excerpt(src, str(e))}}
-        finally:
-            self.remove(full)
         with self.cond:
             if self.job is not job or self.closing:
                 return
@@ -820,6 +1218,9 @@ def main():
     ap.add_argument("script", help="the .pipe file to watch")
     ap.add_argument("--lan", action="store_true", help="let phones and tablets on this network open it, with a key in the link")
     ap.add_argument("--fast", action="store_true", help="draw the pictures as a game does, without ray tracing")
+    ap.add_argument("--jobs", type=int, choices=range(1, 9), default=1,
+                    help="reuse independent static parts and run up to this many builds (live only, default 1)")
+    ap.add_argument("--build-cache", metavar="DIR", help="reuse the last static build in a private folder (live only)")
     ap.add_argument("--port", type=int, help="port to use (default %d, or a free one)" % PORT)
     ap.add_argument("--cwd", default=".", help="folder that relative paths in the script start from (default: this one)")
     ap.add_argument("--no-open", action="store_true", help="do not open a window")
@@ -848,6 +1249,8 @@ def main():
     preview = Preview(a.script, a.cwd)
     preview.fast = a.fast
     try:
+        if not a.page and (a.jobs > 1 or a.build_cache):
+            preview.builds = Builds(a.jobs, a.build_cache, preview.id)
         if a.page:
             try:
                 size = write_page(preview, page, a.page, not a.no_picture, stop)
