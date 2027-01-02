@@ -4830,17 +4830,17 @@ impl Interp {
                 let mut p = a.base(w!("part"))?;
                 let at = match a.get(1, w!("at")).and_then(placements) { Some(x) if !x.is_empty() => x, _ => return Err(bad_at(a.fname)) };
                 let n = at.len();
-                let each = |v: Option<&Value>, d: V3| -> Option<Vec<V3>> {
+                let each = |v: Option<&Value>, d: V3, splat: bool| -> Option<Vec<V3>> {
                     let xs = match v {
                         None => one(d),
-                        Some(Value::Num(s)) => one(V3::splat(*s)),
+                        Some(Value::Num(s)) => one(if splat { V3::splat(*s) } else { v3(*s, rl(0.0), rl(0.0)) }),
                         Some(v) => placements(v)?,
                     };
                     if xs.len() == 1 { Some(vec![*xs.at(0); n]) } else if xs.len() == n { Some(xs) } else { None }
                 };
                 // As in Sculta, a flat triple of unequal scales for 3 copies could mean either form.
                 let flat = matches!(a.get(3, w!("scale")), Some(Value::List(xs)) if xs.len() == 3 && xs.iter().all(|x| matches!(x, Value::Num(_))));
-                let (rot, sc) = match (each(a.get(2, w!("rot")), V3::zero()), each(a.get(3, w!("scale")), V3::splat(rl(1.0)))) {
+                let (rot, sc) = match (each(a.get(2, w!("rot")), V3::zero(), false), each(a.get(3, w!("scale")), V3::splat(rl(1.0)), true)) {
                     (Some(r), Some(s)) if s.iter().all(|s| s.x.min(s.y).min(s.z) > rl(1e-9)) && !(flat && n == 3 && (s.at(0).x != s.at(0).y || s.at(0).y != s.at(0).z)) => (r, s),
                     _ => return Err(m!("inst: rot= and scale= need one value or one for each at= point, scales above 0 (for 3 copies [(sx, sy, sz)] or [(s, s, s), ...])").fail()),
                 };
@@ -7457,7 +7457,13 @@ fn orient_axis(m: &mut Mesh, ax: usize) {
 /// Applies the shared placement keywords of primitives: rot=, z0=, at=.
 fn place(mut m: BoxMesh, a: &Args) -> Result<BoxMesh, Fail> {
     if let Some(r) = a.kw(w!("rot")) {
-        let rv = match to_v3(r) { Some(x) => x, None => return Err(words!(a.fname, m!(": rot= must be (rx, ry, rz)"))) };
+        let rv = match r {
+            Value::Num(n) => v3(*n, rl(0.0), rl(0.0)),
+            _ => match to_v3(r) {
+                Some(x) => x,
+                None => return Err(words!(a.fname, m!(": rot= must be (rx, ry, rz)"))),
+            },
+        };
         m.turn(&Mat::euler_deg(rv));
         let_go(rv);
     }
