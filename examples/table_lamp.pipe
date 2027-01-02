@@ -23,5 +23,5 @@ bulb = sphere(0.04, segs=32, at=(0.2, 0, 0.6)) | mat("glass", emissive=(1, 0.906
 light("area", at=(-1.5,-2,2.5), look=(0.1, 0, 0.36), size=2, power=133.7, color=(1, 0.987, 0.964))
 light("area", at=(3, 1, 2), look=(0.1, 0, 0.36), size=2, power=48.4, color=(0.931, 0.955, 1))
 camera((0.9, -1.0, 0.75), (0.1, 0, 0.36), fov=36)
-render(size=(640, 480), spp=64)
+render(size=(640, 480), spp=32)
 # colours: sRGB (tools/srgb_convert.py)

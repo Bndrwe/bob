@@ -3,7 +3,7 @@
 
 use crate::at::cold::{At, AtMut};
 use crate::conv::{Strict, ToF64};
-use crate::math::Put;
+use crate::math::{calm, Put};
 use crate::real::rl;
 use crate::text::{is, lower, Piece};
 
@@ -134,8 +134,9 @@ fn shortest(x: f64) -> (u64, i32) {
             d = d.wrapping_mul(10).wrapping_add(((r >> s) & 0xffff_ffff_ffff_ffff) as u64);
             r = r & one.wrapping_sub(1);
             let hi = t << 1;
-            let (lo, up) = (if below == 1 { t } else { hi }, r.wrapping_add(hi));
-            let (low, high) = (r < lo || even && r == lo, up > one || even && up == one);
+            // Sums and a shift, for a test of what stays the same would double the loop.
+            let (lo, up) = (hi >> (2 - below), r.wrapping_add(hi));
+            let (low, high) = (r < lo.wrapping_add(even as u128), up.wrapping_add(even as u128) > one);
             if low || high {
                 let near = r.wrapping_add(r) >= one;
                 return (if high && (near || !low) { d.wrapping_add(1) } else { d }, p);
@@ -164,7 +165,7 @@ fn shortest(x: f64) -> (u64, i32) {
         }
         rest.take(&r);
         let h = sign(&hi, &rest, false);
-        let (low, high) = (l < 0 || even && l == 0, h > 0 || even && h == 0);
+        let (low, high) = (l < even as i64, h.wrapping_add(even as i64) > 0);
         if low || high {
             let near = sign(&r, &one, true) >= 0;
             return (if high && (near || !low) { d.wrapping_add(1) } else { d }, p);
@@ -187,8 +188,11 @@ pub fn put_digits(n: u64, width: usize, out: &mut String) {
     let mut buf = [b'0'; 20];
     let (mut v, mut i) = (n, 20usize);
     while v > 0 || 20usize.minus(i) < width && i > 0 {
+        calm();
         i = i.minus(1);
-        (*buf.at_mut(i)) = b'0' + (v % 10) as u8;
+        if let Some(b) = buf.get_mut(i) {
+            *b = b'0' + (v % 10) as u8;
+        }
         v /= 10;
     }
     if let Some(b) = buf.get(i..) {
@@ -205,7 +209,7 @@ pub fn put_f64(x: f64, out: &mut String) {
         put!(*out, t!("NaN"));
         return;
     }
-    if bits != a {
+    if bits != a && (a == 0 || a == 0x7ff0_0000_0000_0000) {
         put!(*out, '-');
     }
     if a == 0x7ff0_0000_0000_0000 {
@@ -218,13 +222,50 @@ pub fn put_f64(x: f64, out: &mut String) {
     }
     // A whole number up to 2^31 is its own digits.
     let whole = rl(x.abs()).to_usize();
-    let (d, p) = if whole < 1 << 31 && whole.f64() == x.abs() { (whole as u64, 0) } else { shortest(f64::from_bits(a)) };
-    if p >= 0 {
-        put_digits(d, 1, out);
+    // Most others have 9 digits after the point or fewer, and 15 in all at most: no two of these give the same number.
+    let n = (rl(x.abs()) * 1e9).round();
+    let (d, p) = if whole < 1 << 31 && whole.f64() == x.abs() {
+        (whole as u64, 0)
+    } else if n.0 < 1e15 && (n / 1e9).0 == x.abs() {
+        let (mut d, mut p) = (n.to_usize() as u64, -9i32);
+        while p < 0 && d % 10 == 0 {
+            calm();
+            d /= 10;
+            p += 1;
+        }
+        (d, p)
+    } else {
+        shortest(f64::from_bits(a))
+    };
+    // All of it at once, from the last place on.
+    let n = p.min(0).unsigned_abs() as usize;
+    let mut buf = [b'0'; 24];
+    let (mut v, mut i, mut k) = (d, 24usize, 0usize);
+    let mut set = |i: usize, c: u8| if let Some(b) = buf.get_mut(i) { *b = c };
+    while (v > 0 || k <= n && k < 20) && i > 2 {
+        calm();
+        if k == n && n > 0 {
+            i = i.minus(1);
+            set(i, b'.');
+        }
+        i = i.minus(1);
+        set(i, b'0' + (v % 10) as u8);
+        v /= 10;
+        k = k.plus(1);
+    }
+    if bits != a {
+        i = i.minus(1);
+        set(i, b'-');
+    }
+    if n < 20 {
+        put!(*out, kernel::text(buf.get(i..).unwrap_or(&[])).unwrap_or(""));
         for i in 0..p {
             put!(*out, '0');
         }
         return;
+    }
+    if bits != a {
+        put!(*out, '-');
     }
     // The places after the point, of which the last 19 at most have digits.
     let n = p.unsigned_abs() as usize;
@@ -243,40 +284,20 @@ pub fn put_f64(x: f64, out: &mut String) {
     put_digits(d.modulo(cut), n.min(19), out);
 }
 
-/// `x` with `prec` digits after the point, up to 19, as `{:.prec}` writes it (ties to even).
+/// `x` with `prec` digits after the point, up to 19, as `{:.prec}` writes it (ties to even). One from 2^53 on is written as
+/// `put_f64` does. With 64 more there is no 0 before the point.
 pub fn put_fixed(x: f64, prec: usize, out: &mut String) {
-    if !x.is_finite() {
+    let (prec, least) = (prec & 63, (prec < 64) as usize);
+    let (m, e) = parts(x.abs());
+    if e > 0 {
+        // Infinite, or a whole number of more than 53 bits.
         return put_f64(x, out);
     }
     if x.is_sign_negative() {
         put!(*out, '-');
     }
-    let (m, e) = parts(x.abs());
-    if e > 0 {
-        // A whole number of more than 53 bits: its digits, from the last.
-        let mut n = Big::new(m, 2, e);
-        let mut digits = Vec::new();
-        while !n.0.is_empty() {
-            crate::math::calm();
-            let mut left = 0u64;
-            for x in n.0.iter_mut().rev() {
-                crate::math::calm();
-                let v = left << 32 | *x as u64;
-                *x = ((v / 10) & 0xffff_ffff) as u32;
-                left = v % 10;
-            }
-            while n.0.last() == Some(&0) {
-                n.0.pop();
-            }
-            digits.put(b'0' + (left & 15) as u8);
-        }
-        for c in digits.iter().rev() {
-            put!(*out, *c as char);
-        }
-        free!(digits);
-    }
     let (mut whole, mut part) = (0u64, 0u64);
-    if e <= 0 && e > -128 {
+    if e > -128 {
         let s = e.unsigned_abs();
         let one = 1u128 << s;
         whole = (((m as u128) >> s) & 0xffff_ffff_ffff_ffff) as u64;
@@ -300,9 +321,7 @@ pub fn put_fixed(x: f64, prec: usize, out: &mut String) {
             }
         }
     }
-    if e <= 0 {
-        put_digits(whole, 1, out);
-    }
+    put_digits(whole, least, out);
     if prec > 0 {
         put!(*out, '.');
         put_digits(part, prec, out);

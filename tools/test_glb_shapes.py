@@ -89,6 +89,19 @@ def glb(parts, sharp=False):
     return doc, binary
 
 
+def quantized(names, right=127):
+    """Triangles with a normalized signed byte per coordinate and one padding byte per vertex."""
+    doc, binary = glb([(name, [(-1, 0, 0), (1, 0, 0), (0, 1, 0)]) for name in names])
+    doc['extensionsUsed'] = doc['extensionsRequired'] = ['KHR_mesh_quantization']
+    for mesh in doc['meshes']:
+        pos = doc['accessors'][mesh['primitives'][0]['attributes']['POSITION']]
+        pos.update(componentType=5120, normalized=True, min=[-128, 0, 0], max=[right, 127, 0])
+        view = doc['bufferViews'][pos['bufferView']]
+        view.update(byteStride=4, byteLength=12)
+        struct.pack_into('<12b', binary, view['byteOffset'], -128, 0, 0, 0, right, 0, 0, 0, 0, 127, 0, 0)
+    return doc, binary
+
+
 def shown(doc, binary, mesh, weights):
     """Where each corner is drawn with the shapes at these weights, and its normal."""
     prim = doc['meshes'][mesh]['primitives'][0]
@@ -142,6 +155,21 @@ class Shapes(unittest.TestCase):
     def near(self, got, want, tol=1e-5):
         self.assertEqual(len(got), len(want))
         self.assertLess(max(math.dist(a, b) for a, b in zip(got, want)), tol)
+
+    def test_normalized_shape_keeps_the_base_and_moves_one_vertex(self):
+        doc, binary = quantized(['a'])
+        add_shapes(doc, binary, [('short', *quantized(['a'], 0))])
+        prim = doc['meshes'][0]['primitives'][0]
+        self.assertEqual(numbers(doc, binary, prim['targets'][0]['POSITION']), [(0, 0, 0), (-1, 0, 0), (0, 0, 0)])
+        pos = doc['accessors'][prim['attributes']['POSITION']]
+        self.assertEqual(doc['bufferViews'][pos['bufferView']]['byteStride'], 4)
+        self.assertEqual(numbers(doc, binary, prim['attributes']['POSITION']), [(-1, 0, 0), (1, 0, 0), (0, 1, 0)])
+
+    def test_packed_normalized_colours(self):
+        doc, binary = quantized(['a'])
+        index = doc['meshes'][0]['primitives'][0]['attributes']['COLOR_0']
+        self.assertEqual(numbers(doc, binary, index)[1], (1 / 255, 0, 7 / 255, 1))
+        self.assertEqual(items(doc, binary, index)[1], bytes((1, 0, 7, 255)))
 
     def test_partners_follow_the_other_diagonal(self):
         (base, grid), (new, other) = sheet(flat), sheet(wave)
@@ -236,6 +264,51 @@ class Shapes(unittest.TestCase):
             self.assertEqual(shown(doc, binary, i, []), rest[i])
             for got, want in zip(shown(doc, binary, i, [1]), shown(*bent, i, [])):
                 self.near(got, want)
+
+    def test_shapes_after_uvs_that_split_differently(self):
+        def scene(first, second, place):
+            doc, binary = glb([('panel', sheet(place, 1)[0])], sharp=True)
+            doc['nodes'] = [
+                {'name': 'p_0', 'mesh': 0, 'translation': list(first)},
+                {'name': 'p_1', 'mesh': 0, 'translation': list(second)},
+            ]
+            doc['scenes'][0]['nodes'] = [0, 1]
+            add_uvs(doc, binary)
+            return doc, binary
+
+        # These box UVs read u = x, v = -y, so sliding a copy along glTF z leaves them alone and
+        # the base's instances share one mesh; the version's second copy also slides along x, and
+        # glb_uv gives it a mesh of its own.
+        doc, binary = scene((0, 0, 0), (0, 0, 5), flat)
+        bent = scene((0, 0, 0), (3, 0, 7), tilt)
+        self.assertEqual(len(doc['meshes']), 1)
+        self.assertEqual(len(bent[0]['meshes']), 2)
+
+        def uvs():
+            result = []
+            for mesh in doc['meshes']:
+                prim = mesh['primitives'][0]
+                uv = numbers(doc, binary, prim['attributes']['TEXCOORD_0'])
+                result.append([uv[i] for i, in numbers(doc, binary, prim['indices'])])
+            return result
+
+        rest = [self.world_shown(doc, binary, i, []) for i in range(2)]
+        before = uvs()
+        self.assertEqual(add_shapes(doc, binary, [('bend', *bent)]), {'panel': ['bend']})
+        # The split copies share the first mesh's UV accessors: no UV moves.
+        self.assertEqual(uvs(), [before[0]] * len(doc['meshes']))
+        for i in range(2):
+            self.assertEqual(self.world_shown(doc, binary, i, []), rest[i])
+            got, want = self.world_shown(doc, binary, i, [1]), self.world_shown(*bent, i, [])
+            self.near(got[0], want[0])
+            self.near(got[1], want[1])
+        for mesh in doc['meshes']:
+            self.assertEqual(mesh['extras']['targetNames'], ['bend'])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, 'split.glb')
+            write_glb(out, doc, binary)
+            run = subprocess.run([sys.executable, CHECK, out], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_refusals(self):
         def error(*versions):

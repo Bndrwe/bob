@@ -1,0 +1,64 @@
+// Leaves out what clears the upper halves of the vector registers, `vzeroupper`, where a function seldom
+// runs. The compiler puts one before each call and each return once it has used a whole register, even
+// if only to save a number. It keeps older processors fast if vector instructions of the first kind
+// follow, which the program does not have where it runs often. It goes if nothing that comes later,
+// in this function or another, reads the upper half of a register before something writes it.
+//
+// What is not known here reads all of them.
+
+use crate::lean::Atom;
+use crate::near::{ANY, NONE, Use};
+
+/// `vzeroupper`.
+pub fn clears(a: &Atom) -> bool {
+    a.n == 3 && a.code[..3] == [0xc5, 0xf8, 0x77]
+}
+
+/// Which upper halves the instruction reads and writes. One that names no whole register writes zeros to that of the one it fills.
+pub fn uses(a: &Atom) -> Use {
+    let Some(s) = a.step().filter(|s| s.n == a.n) else {
+        return if a.guards() { NONE } else { ANY };
+    };
+    if s.op < 0x1000 {
+        // The kind of before, and what has no vector registers.
+        return NONE;
+    }
+    if clears(a) {
+        return Use { reads: 0, writes: 0xffff, fills: 0xffff };
+    }
+    let (Some(at), 0xc4 | 0xc5) = (s.operands, a.code[0]) else {
+        return ANY;
+    };
+    let last = if a.code[0] == 0xc5 { a.code[1] } else { a.code[2] };
+    let whole = last & 4 != 0;
+    let modrm = a.code[at] as usize;
+    let reg = 1 << ((modrm >> 3 & 7) + 8 * (s.wide >> 2 & 1));
+    let rm = if modrm >> 6 == 3 { 1 << ((modrm & 7) + 8 * (s.wide & 1)) } else { 0 };
+    let third = 1 << s.third;
+    // What it reads if it is of the whole kind, and what it fills.
+    let (reads, fills) = match s.op {
+        // andn, blsr, mulx, shlx, rorx
+        0x12f2 | 0x12f3 | 0x12f6 | 0x12f7 | 0x13f0 => return NONE,
+        // Moves, square roots, conversions and shuffles of one register.
+        0x1110 | 0x1128 | 0x116f | 0x1151 | 0x115a | 0x1170 | 0x1258 | 0x1259 | 0x1278 | 0x1300 | 0x1309 => (rm, reg),
+        // movd and movq from another kind of register or memory.
+        0x116e => (0, reg),
+        // The same, with another prefix, the other way.
+        0x117e if last & 3 == 2 => (rm, reg),
+        // Those that go to memory or another kind of register, and comparisons.
+        0x117e | 0x1150 | 0x11d7 | 0x112c | 0x112e => (reg | rm, 0),
+        0x1111 => (reg, rm),
+        // The other half to a register or to memory.
+        0x1339 => (reg, rm),
+        // Shifts by a number.
+        0x1171..=0x1173 => (rm, third),
+        // A sum with a product reads what it fills.
+        0x12b9 => (reg | third | rm, reg),
+        0x112a | 0x1154..=0x1159 | 0x115c..=0x115f | 0x1162 | 0x1166 | 0x116a | 0x116c | 0x116d | 0x1174 | 0x1176 | 0x11c2 => (third | rm, reg),
+        0x11d4 | 0x11f6 | 0x11fc | 0x11fe | 0x1200 | 0x1229 | 0x1237 | 0x123f | 0x1240 | 0x130b | 0x130f | 0x1338 | 0x134c => (third | rm, reg),
+        _ => return ANY,
+    };
+    // `xor` of a register with itself is zero, whatever was in it.
+    let reads = if !whole || s.op == 0x1157 && rm == third { 0 } else { reads };
+    Use { reads, writes: fills, fills }
+}

@@ -1,0 +1,91 @@
+// Shapes: a part that is a mix of versions of one mesh, as a face is of a blink, a smile and an open mouth.
+//
+// morph() runs a function of the script once at rest and once for each shape, and keeps the points of all of
+// them. The part has them mixed; a GLB gets them as morph targets, with the shares as weights. What moves the
+// part as a whole moves the versions too. What changes it in other ways leaves them as they were: then they
+// do not count.
+
+use std::sync::Arc;
+
+use crate::at::cold::{At, Span};
+use crate::conv::Strict;
+use crate::math::*;
+use crate::mesh::*;
+
+/// The points of a part at rest and then in each of its shapes, the names of those as a list for JSON, and how
+/// much of each it has.
+#[derive(Drop, Debug)]
+pub struct Shapes {
+    pub names: String,
+    pub all: Vec<V3>,
+    pub much: Vec<Real>,
+}
+
+impl Shapes {
+    /// Adds the points of `m`, and `much` of their way from those of `rest` to `out`. Gives the longest way, or -1 if they have other faces.
+    #[inline(never)]
+    pub fn far(&mut self, rest: &Mesh, m: &Mesh, out: &mut Mesh, much: Real) -> Real {
+        if m.verts.len() != rest.verts.len() || m.woven(0) != rest.woven(0) {
+            return rl(-1.0);
+        }
+        let mut far = rl(0.0);
+        for (i, o) in out.verts.iter_mut().enumerate() {
+            calm();
+            let p = m.verts.at(i);
+            let d = p.sub(*rest.verts.at(i));
+            self.all.put(*p);
+            far = fmax(far, d.len());
+            *o = o.add(d.mul(much));
+        }
+        far
+    }
+}
+
+impl Mesh {
+    /// `key` mixed with the faces.
+    #[inline(never)]
+    pub fn woven(&self, mut key: u64) -> u64 {
+        for f in &self.faces {
+            for i in f {
+                calm();
+                key = (key ^ *i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            key = key ^ (key >> 29);
+        }
+        key
+    }
+
+    /// The shapes, if the part still is a mix of them, bent by bind() or not.
+    #[inline(never)]
+    pub fn shapes(&self) -> Option<&Arc<Shapes>> {
+        self.mat.shapes().filter(|_| self.mat.more.as_ref().is_some_and(|m| m.mark == crate::rig::mark(&self.verts, 0)))
+    }
+
+    /// Makes the part a mix of the shapes `s`, which its points are.
+    #[inline(never)]
+    pub fn shape(&mut self, s: Shapes) {
+        let mark = crate::rig::mark(&self.verts, 0);
+        if let Some(m) = self.mat.own() {
+            m.mark = mark;
+            m.shapes = Some(Arc::new(s));
+        }
+    }
+
+    /// Has the triangles `ts` for its faces.
+    #[inline(never)]
+    pub fn facets(&mut self, ts: &Vec<[u32; 3]>) {
+        self.faces.clear();
+        for t in ts {
+            self.tri(t[0], t[1], t[2]);
+        }
+    }
+
+    /// Takes the points of version `k` of `s`, for 0 those at rest.
+    #[inline(never)]
+    pub fn version(&mut self, s: &Shapes, k: usize) {
+        self.hold();
+        let n = self.verts.len();
+        renew(&mut self.verts, copied(s.all.span(k.times(n), k.up().times(n))));
+        self.drape(None);
+    }
+}

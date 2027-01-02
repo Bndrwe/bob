@@ -42,12 +42,23 @@ class InspectJson(unittest.TestCase):
                     self.assertEqual(info[k], self.report[k], k)
                 self.assertEqual(info["tris"], 12)
 
-    def test_default_text_is_unchanged(self):
+    def test_weld_counts_are_for_the_file_not_eval(self):
+        self.assertNotIn("before_weld", self.report)
+        info = json.loads(bob("inspect", "--json", self.stl).stdout)["parts"][str(self.stl)]
+        self.assertIn("before_weld", info)
+        self.assertEqual((info["before_weld"]["verts"], info["before_weld"]["faces"]), (36, 12))
+        self.assertEqual((info["verts"], info["faces"]), (8, 12))
+        self.obj.write_text("v 0 0 0\nv 0.0000005 0 0\nv 0 0.1 0\nf 1 2 3\n")
+        info = json.loads(bob("inspect", "--json", self.obj).stdout)["parts"][str(self.obj)]
+        self.assertEqual(info["before_weld"], dict(verts=3, faces=1, tolerance=1e-6))
+        self.assertEqual((info["verts"], info["faces"]), (2, 0))
+
+    def test_text(self):
         proc = bob("inspect", self.stl)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(proc.stderr, "")
-        self.assertEqual(proc.stdout, f"- {self.stl}: V=8 F=12 WT=ok NM=0 B=0 g=0 vol=6 "
-                                      "bbox=[8.50,19.00,29.50]..[11.50,21.00,30.50]\n")
+        self.assertEqual(proc.stdout, "OK 1 parts F=12 WT=ok\n"
+                                      f"{self.stl} 8.5:11.5 19:21 29.5:30.5 V=8 F=12 vol=6\n")
 
     def test_json_errors_keep_one_reply_and_exit_nonzero(self):
         cases = [((Path(__file__),), "unsupported mesh format"), ((self.stl.with_suffix(".missing.stl"),), "reading"),

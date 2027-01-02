@@ -75,7 +75,7 @@ struct Config {
     World world;
 };
 
-struct ImageInfo { uint width, height, offset, length; }; // length with its smaller copies, which follow it
+struct ImageInfo { uint width, height, offset, length; }; // length with its smaller copies, which follow it, and bits for mat_at()
 struct Emitter { uint tri; float cdf; float lum; float pad; };
 // squares accumulates the squared lengths of the colour, albedo and normal. The guide w lanes hold
 // the RNG state between batches, then the inverse hit count and hit count respectively. That of the

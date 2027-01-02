@@ -1,0 +1,4 @@
+rig = skeleton("biped", 1.7)
+p = cycle(rig, "walk", path=[(0, 0, 0), (0, -3, 0)])
+body = tube([(0, 0, 0.85), (0, 0, 1.1), (0, 0, 1.35), (0, 0, 1.5)], [0.14, 0.13, 0.14, 0.05]) | remesh(0.025) | bind(p) | mat("skin") | fur(length=0.04, density=0.5, color=(0.4, 0.2, 0.1), tip=(0.8, 0.6, 0.4), export=8000)
+rug = plane(1, 1, t=0.02, at=(1, 0, 0)) | mat("cloth") | fur(length=0.05, density=0.3, export=8000)

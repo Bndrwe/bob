@@ -1,6 +1,6 @@
 //! Translate the evaluated Bob scene to the packed buffers in shaders/Shared.metal.
 //! No intermediate files or second interpretation of the .pipe language.
-use super::{Cam, Ctx, Image, Material, Place, RLight, Real, RenderSettings, V3};
+use super::{Cam, Ctx, Image, Material, Place, RLight, Real, RenderSettings, V3, large};
 use std::ffi::{c_char, c_void};
 use std::mem::size_of_val;
 use std::slice;
@@ -232,7 +232,7 @@ pub(super) fn render(
     let attrs: Vec<_> = bvh
         .attrs
         .iter()
-        .map(|a| [xyz(a.n0, f32::from_bits(a.mat)), xyz(a.n1, f32::from_bits(a.edge)), xyz(a.n2, 0.0)])
+        .map(|a| [xyz(large(&a.n0), f32::from_bits(a.mat)), xyz(large(&a.n1), f32::from_bits(a.edge)), xyz(large(&a.n2), 0.0)])
         .collect();
     let edges: Vec<_> = ctx.edges.iter().map(|&v| xyz(v, 0.0)).collect();
     let materials: Vec<_> = ctx.mats.iter().zip(ctx.tex).map(|(m, &t)| material(m, t)).collect();
@@ -243,32 +243,51 @@ pub(super) fn render(
         .enumerate()
         .map(|(i, &tri)| Emitter { tri, cdf: ctx.emit_cdf[i].to_f32(), lum: { let m = &ctx.mats[bvh.attrs[tri as usize].mat as usize]; m.emissive.mul(m.emission_strength).lum().to_f32() }, pad: 0.0 })
         .collect();
+    // Pictures with floats, the sky and those of .hdr files, have four a pixel. Those of 8 bits stay as they are, a word a
+    // pixel or a byte if they are grey, and then their smaller copies: roots of 10 bits, or of 16 if they are grey.
+    // mat_at() reads them; the top bits of the length say which kind it is.
     let mut images = Vec::new();
-    let mut pixels = Vec::new();
     let mut hdri = [0; 4];
+    let sky = |i: usize| i + 1 == ctx.imgs.len() && !ctx.env.img.is_none();
+    let small = |i: usize| ctx.imgs[i].tones == 256 && !sky(i);
+    let grey: Vec<bool> = ctx.imgs.iter().enumerate().map(|(i, m)| small(i) && m.raw.iter().all(|c| (c ^ c >> 8) & 0xffff == 0)).collect();
+    let size = |i: usize| {
+        let (n, all) = (ctx.imgs[i].raw.len(), ctx.imgs[i].len());
+        if grey[i] { n.div_ceil(4) + (all - n).div_ceil(2) } else if small(i) { all } else { 4 * if sky(i) { ctx.env.cdf.len() } else { all } }
+    };
+    // Offsets count words, or for pictures with floats four of them.
+    let mut pixels: Vec<u32> = Vec::with_capacity((0..ctx.imgs.len()).map(|i| size(i).next_multiple_of(4)).sum());
     for (i, img) in ctx.imgs.iter().enumerate() {
-        let start = pixels.len();
-        let env = i + 1 == ctx.imgs.len() && !ctx.env.img.is_none();
         let has_alpha = !img.alpha.is_empty();
-        if env && has_alpha {
+        if sky(i) && has_alpha {
             return Err("environment image cannot be used as ink_tex".to_owned());
         }
         if has_alpha && img.alpha.len() != img.len() {
             return Err("incomplete ink texture alpha buffer".to_owned());
         }
         // Pictures on by UVs have smaller copies behind them, and so has the sky then, which needs none.
-        let n = if env { ctx.env.cdf.len() } else { img.len() };
-        if start.saturating_add(n) > u32::MAX as usize {
+        let n = if sky(i) { ctx.env.cdf.len() } else { img.len() };
+        let start = if small(i) { pixels.len() } else { pixels.len() / 4 };
+        if start + n > u32::MAX as usize || small(i) && n >= 1 << 29 {
             return Err("Metal texture index exceeds 32 bits".to_owned());
         }
-        let info = [img.w as u32, img.h as u32, start as u32, n as u32];
+        let kind = u32::from(small(i)) << 31 | u32::from(grey[i]) << 30 | u32::from(small(i) && img.px[128][0] < 0.4) << 29;
+        let info = [img.w as u32, img.h as u32, start as u32, n as u32 | kind];
         images.push(info);
-        if env {
+        if sky(i) {
             hdri = info;
         }
-        pixels.extend((0..n).map(|j| {
-            xyz(img.at(j), if env { ctx.env.cdf[j].to_f32() } else if has_alpha { img.alpha[j] } else { 0.0 })
-        }));
+        let root = |x: &f32, most: f32| (x.clamp(0.0, 1.0).sqrt() * most + 0.5) as u32;
+        if grey[i] {
+            pixels.extend(img.raw.chunks(4).map(|c| c.iter().rev().fold(0, |w, p| w << 8 | p & 255)));
+            pixels.extend(img.px[256..].chunks(2).map(|c| c.iter().rev().fold(0, |w, p| w << 16 | root(&p[0], 65535.0))));
+        } else if small(i) {
+            pixels.extend(&img.raw);
+            pixels.extend(img.px[256..].iter().map(|p| p.iter().rev().fold(0, |w, x| w << 10 | root(x, 1023.0))));
+        } else {
+            pixels.extend((0..n).flat_map(|j| xyz(img.at(j), if sky(i) { ctx.env.cdf[j].to_f32() } else if has_alpha { img.alpha[j] } else { 0.0 }).map(f32::to_bits)));
+        }
+        pixels.resize(pixels.len().next_multiple_of(4), 0);
     }
     if ctx.mats.iter().flat_map(|m| m.ti.into_iter().chain([m.ink])).any(|id| id as usize > images.len()) {
         return Err("missing texture referenced by a material".to_owned());
@@ -291,8 +310,8 @@ pub(super) fn render(
         f(x) | f(y) << 12
     };
     for (t, a) in ctx.hair.tris.iter().zip(&ctx.hair.attrs) {
-        let dark = xyz(a.n2, 0.0).map(|x| (x * 1023.0 + 0.5) as u32);
-        let looks = [way(a.n0) | a.mat << 24, way(a.n1) | (a.mat >> 8) << 24, dark[0] | dark[1] << 10 | dark[2] << 20 | (a.mat >> 16) << 30, a.edge];
+        let dark = xyz(large(&a.n2), 0.0).map(|x| (x * 1023.0 + 0.5) as u32);
+        let looks = [way(large(&a.n0)) | a.mat << 24, way(large(&a.n1)) | (a.mat >> 8) << 24, dark[0] | dark[1] << 10 | dark[2] << 20 | (a.mat >> 16) << 30, a.edge];
         hair.push([xyz(t.p0, t.e2.x.to_f32()), xyz(t.e1, t.e2.y.to_f32()), looks.map(f32::from_bits)]);
     }
     if !hair.is_empty() && materials.len() > 1 << 18 {

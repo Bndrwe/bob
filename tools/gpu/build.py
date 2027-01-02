@@ -204,8 +204,8 @@ def prepare(work, windows):
           "        return Some(f);\n    }\n"
           "    // Hidden, unless something of it may look out past what hides it.\n"),
          # As the tree of the triangles, Bob's own of the strands is only for measuring the light.
-         ("    c.hair.build(0, true, threads);",
-          "    if !c.bvh.quads.is_empty() {\n        c.hair.build(0, true, threads);\n    }"))
+         ("    if !hair.tris.is_empty() { hair.build(from, true, threads); }",
+          "    if !hair.tris.is_empty() && !c.bvh.quads.is_empty() { hair.build(from, true, threads); }"))
     edit(work / "cli.rs",
          ("fn path_key(", "pub(crate) fn path_key("),
          ("    let nset = o.sets.len();\n    let mut r = Ok(());\n",

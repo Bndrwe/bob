@@ -1,0 +1,11 @@
+# A flipper, told when to strike, sends a ball back up a slope.
+render(frames=90, fps=30)
+def up(p) = p | rot(8,0,0)
+table = up(box(0.5,0.9,0.02,z0=-0.02) + box(0.02,0.9,0.05,at=[(-0.24,0,0.025),(0.24,0,0.025)]) + box(0.5,0.02,0.05,at=(0,0.44,0.025))) | mat("green_plastic")
+flipper = up(box(0.13,0.022,0.03,at=(0.065,0,0.017)) + cyl(0.016,0.03,at=(0,0,0.017)) | rot(0,0,-25) | move(-0.1,-0.3,0)) | mat("red_plastic")
+ball = up(sphere(0.02,at=(-0.02,0.1,0.021))) | mat("chrome")
+_axis = (0,-sin(radians(8)),cos(radians(8)))
+_pin = (-0.1,-0.3*cos(radians(8)),-0.3*sin(radians(8)))
+hinge(flipper, table, at=_pin, axis=_axis, limits=(0,50), target=50 if t>1.15 and t<1.5 else 0, speed=1200, force=2)
+drop(ball, density=7800, floor=-0.2)
+camera((0.55,-1.0,0.95), (0,-0.02,0), fov=36)

@@ -1,7 +1,8 @@
 # FAQ
 
 Short answers about Bob. The language is `bob spec` (`bob spec all` for every topic). Setup
-lives in the [README](../README.md) and the [MCP notes](../tools/mcp/README.md).
+lives in the [README](../README.md) and the [MCP notes](../tools/mcp/README.md). For the
+agent loop and prompting, see the [tutorial](tutorial.md).
 
 ## How do I install Bob and connect it to Claude, Codex, Cursor, or an MCP client?
 
@@ -81,9 +82,129 @@ As a still, this is a bowl with apples lying in it. With `render(frames=75, fps=
 `--out f.glb` writes it as an animated GLB. `speed=` and `spin=` throw a part; `bounce=`, `friction=`, `density=` or
 `mass=` and `gravity=` say how it behaves (`bob spec drop`).
 
-Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. There are no hinges, ropes, cloth or
-liquids. Parts moved by the script do not push falling ones. A hollow part that falls counts as closed. Up to 1,000 parts fall;
+Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. For ropes, cloth, soft bodies and
+liquids see below. A hollow part that falls counts as closed. Up to 1,000 parts fall;
 200 boxes take one to two seconds to work out, lumpy shapes longer. Keep lengths in metres, or set `gravity=` to match.
+
+## Can a door swing or a motor turn?
+
+Yes. `hinge()` lets a part turn about a pin and `slider()` lets it slide on a rail, with limits and a motor if you
+want one. `push()` names parts that the script moves and that push what is loose:
+
+```
+render(frames=90, fps=30)
+chest = box(0.4,0.26,0.2,z0=0) | shell(0.015)
+lid = box(0.4,0.26,0.02,z0=0.205)
+hinge(lid, chest, at=(0,0.13,0.205), axis=-x, limits=(0,104), speed=90)
+piston = box(0.3,0.1,0.1,z0=0) | move(-0.9+0.3*t,0,0)
+push(piston)
+ball = sphere(0.05,at=(-0.6,0,0.05)) | drop()
+```
+
+- Angles are in degrees and count from how the part is modelled, sliders go in the units of the scene.
+- `speed=` turns it on and on, `target=` takes it to a place, `force=` is the most that the motor gives. All of it may
+  change with `t`: `target=50 if t>1 else 0`.
+- Without a motor the part swings freely, by its weight and by what hits it.
+- `stiffness=0.4, damping=0.8` makes it a spring that goes back to where the part was modelled, or to `target=`: a door that
+  shuts itself, a car on its suspension, a button. `stiffness=` is how many times a second it would swing, so it need not
+  be tried out for each weight, and `damping=` goes from 0, which swings on and on, to 1, which does not swing at all.
+- `bob eval` tells what happened, a line for each joint: `hinge door to frame: hits frame at 71 degrees (0.8 s), ends at
+  71 degrees`, or `hits its limit at 104 degrees`. So an agent can check a mechanism without a picture.
+
+Loose parts, joined ones too, meet others as if they were wrapped tight. `drop(drawer, hollow=true)` makes one meet them as
+it is, so that a drawer, a tray or a box takes along what lies in it ([drawer.pipe](../examples/drawer.pipe)). Parts that
+overlap where they are modelled pass through each other, and the line says so. Leave a small gap where a part must not rub.
+See `bob spec hinge`.
+
+## Can it do ropes and chains?
+
+Yes. `rope()` makes a part that hangs between two places, or from one with something on its end:
+
+```
+render(frames=90, fps=30)
+beam = box(1,0.08,0.08,at=(0,0,2.2))
+lamp = cone(0.18,0.05,0.2,at=(0,0,1.1)) | mat("brass")
+cord = rope([(0,0,2.16),(0,0,1.2)], beam, lamp, r=0.006) | mat("rubber")
+drop(lamp, speed=(1,0,0))
+line = rope([(-2,1,2),(2,1,2)], length=4.5)
+chain = rope([(0.4,0,2.16),(0.4,0,1.3)], beam, link=torus(0.03,0.007)|scale(1.5,1,1), every=0.0625, free=true)
+```
+
+- The first point is held by the part named first, the last one by the part named second. Without a name it is held by
+  the air, and with `free=true` the last one by nothing. So a rope can hang from what moves, and pull what is loose.
+- `length=` lets it hang through. More than two points say how it lies at the start: over a bar, for example.
+- It does not stretch, however heavy the thing on it is. It bends freely, lies on the ground and on other parts, and does not
+  meet itself. What it lies on should be thicker than one of its 40 pieces is long, else it may slip through.
+- `link=` repeats a part along it, `every=` metres, each second one turned by 90 degrees: a chain. Without it the rope is a
+  smooth tube of the radius `r=`.
+- In a GLB it is a skinned mesh with a row of bones and a clip, as game engines and Blender read it.
+- `bob eval` gives a line for each: `rope cord on beam to lamp: ends at 0.96 of 0.96`, how far apart its ends are and how long it is.
+
+See [swing.pipe](../examples/swing.pipe) and `bob spec rope`.
+
+## Can it do cloth?
+
+Yes. `cloth()` makes a sheet of a flat part, which falls, drapes over what is there and hangs from where it is held:
+
+```
+render(frames=90, fps=30)
+table = cyl(0.4,0.7,z0=0)
+cover = plane(1.4,1.4,t=0,z0=0.9) | mat("fabric", color="#c23b3b") | cloth()
+pole = cyl(0.02,2.4,at=(2,0,1.2))
+flag = plane(1.2,0.8,t=0) | rot(90,0,0) | move(2.6,0,2) | cloth(pole, wind=(6,2,0), gust=0.5)
+```
+
+- `cloth(pole)` holds it where it touches the pole, which may move or be loose. `pin=` holds it in the air: `"corners"`, a side
+  (`"z"` is its upper one, `"-x"` that at the lowest x), a point or a list of points. `pin="z" if t<1 else 0` lets it go.
+- `stiffness=` goes from 0, silk, to 1, canvas. `wind=` is in m/s; `gust=` makes it uneven, in the same way each time.
+- It lies on fixed, pushed and loose parts and holds loose ones up. It passes through itself.
+- It has about 40 by 40 points; `every=` says how far they are apart (finer ones stretch more). Three seconds take one to ten seconds to work out.
+- In a GLB it is a mesh with one morph target for each frame, as skins allow too few bones for it: some 40 KB a frame.
+- `bob eval` gives a line for each: `cloth cover: hits table (0.2 s), 1681 points, 0 held, stretched by 4.5 % (at most 6.1 %), lies still`.
+
+## Can something be soft, like jelly or a cushion?
+
+Yes. `soft()` makes a closed solid squash and spring back:
+
+```
+render(frames=90, fps=30)
+cushion = box(0.6,0.6,0.2,z0=0) | bevel(all,0.05,3) | mat("fabric", color="#3b6bc2") | soft()
+ball = sphere(0.1,z0=0.6) | mat("steel") | drop(density=2000)
+plate = cyl(0.3,0.03,z0=0.1) | move(1,0.2*sin(3*t),0)
+jelly = cone(0.2,0.14,0.18,z0=0.13) | move(1,0.2*sin(3*t),0) | mat("glass", color="#c23b6b") | soft(plate, stiffness=0)
+```
+
+- `stiffness=` goes from 0, jelly, to 1, rubber. `drop(cushion, density=100)` makes it lighter than the usual 600 kg/m3.
+- It keeps its volume, lies on fixed and pushed parts, and carries and pushes loose ones. `soft(plate)` sticks to the plate where they
+  touch; `pin=`, `wind=`, `friction=` and `every=` are those of `cloth()`.
+- What has long thin triangles, as a cylinder or a bevel has, gets a new surface of even squares, a little rounder at its rims.
+- It is a skin with struts through it, not a full solid: a very thin or branched shape gives way more than it should. It passes through
+  itself, other soft parts and cloths.
+- `bob eval` gives a line for each: `soft ball: hits the ground (0.23 s), 1922 points, 0 held, squashed by 6.5 % (at most 17.1 %), lies still`.
+
+## Can it do water?
+
+Yes. `fluid()` lets a closed part run, splash and settle. This is a block of water that falls into a tank:
+
+```
+tank = box(0.24,0.24,0.3,z0=0) | cut(box(0.2,0.2,0.3,z0=0.02)) | mat("glass")
+water = box(0.1,0.19,0.16,z0=0.05) | mat("water")
+fluid(water)
+```
+
+- A picture shows it at rest, a film the splash, with motion blur. `viscosity=10, density=1400` is honey, `flow=2` lets it run
+  out of the front of the part for two seconds, along `speed=`. A jug that the script tips needs `push(jug)`. What falls with
+  `drop()` floats or sinks. `cloth()` and `soft()` parts do not feel it, nor it them: they sink through it, dry, and no
+  report tells.
+- It is made of about 8,000 drops, and `size=` says how far they are apart. A puddle gets no thinner than about one of them, a
+  stream of fewer than five across comes apart, and at rest the water may be half a one lower along a wall. 8,000 drops in a tank take about 12 seconds of one core for each second of film.
+- `bob eval` says what came of it: `water: 8008 drops, size 0.007241, volume 101 %, on the ground 0 %, left the scene 0 %, at rest
+  after 1.50 s`. The volume is that of the skin round the drops: at rest within 3 %, up to a tenth too much if the drops are large for the vessel.
+- STL, OBJ, 3MF and GLB have it as a closed mesh, a still: at rest, or frame 0 of a film. For another moment render a picture.
+- Its drops hold together a little, so a puddle has an edge and a falling stream breaks into beads. There is no foam and no
+  wetting, and very thick liquids that fall far come in lumps, not in a thread.
+
+See [pour.pipe](../examples/pour.pipe) and `bob spec fluid`.
 
 ## Does Bob have rigging and joints?
 
@@ -121,18 +242,22 @@ four weights that add to 1.
   collapsing. The clips move it. A clip from another program does not, so joints bend less smoothly then.
 - Tested in three.js and in Godot 4.5, where a name that ends in `_loop` makes a clip repeat. Not
   tested in Unity or Unreal, which need a glTF importer.
-- For a face that blinks and talks, give the script a value for each shape and save one version of the
-  model for each. `tools/glb_shapes.py` joins them into one GLB with blendshapes (morph targets), and
-  keeps the skeleton and the clips:
+- For a face that blinks and talks, write the head as a function with one parameter for each shape, 0 at
+  rest and 1 in full, and mix it with `morph()`. The GLB then has morph targets with these names, their
+  weights over time and, after `bind()`, the skin too:
 
   ```
-  bob eval --scene --out face.glb face.pipe
-  bob eval --scene --set blink=1 --out blink.glb face.pipe
-  python3 tools/glb_shapes.py face.glb out.glb blink=blink.glb
+  def _face(blink=0, smile=0) = ...
+  face = morph(_face, blink=keys(t, [(0,0),(0.1,1),(0.2,0)]), smile=0.4) | mat("skin") | bind(p, "head")
   ```
 
-  The value may only move points, as in `scale(1, 0.4, 1.25 - 1.15*blink)`. One that changes how many
-  there are, or that a cut or `remesh()` depends on, is reported and nothing is written.
+  A shape may only move points, as in `scale(1, 0.4, 1.25 - 1.15*blink)`. One that changes how many there
+  are, or that a cut or `remesh()` depends on, is an error. [examples/face.pipe](../examples/face.pipe) is a
+  toy creature to start from: it blinks, looks, talks and smiles. Call `morph()` in a line of its own as there,
+  not in a function: then Bob makes the shapes once and not for every frame. Keep the weights from 0 to 1 if
+  the file goes to Blender, which cuts off the rest.
+- `tools/glb_shapes.py` does the same with models from files, one for each shape:
+  `python3 tools/glb_shapes.py face.glb out.glb blink=blink.glb`.
 
 For parts that you want to turn yourself in another program, `group("arm/hand", ["hand"],
 pivot=(x,y,z))` names a hierarchy and puts each group's origin on a joint. A `--scene` GLB then has
@@ -149,14 +274,19 @@ Yes, as polygon meshes. Useful tools:
 - `loft` through cross-sections, `sweep` of a 2D profile along a 3D path, `tube` with a radius list
 - `revolve` of an `(r, z)` outline, `sheet` for cloth or leaves
 - `deform(bend|twist|taper|curve|lattice)` and `subsurf` to smooth a coarse cage
+- `smooth_add` for the big forms and `sculpt` for the details
 - `join` to keep overlapping pieces as one part without a boolean
 
 Characters in the examples are built from those parts: tubes and spheres for limbs, a revolved
 or lofted torso, an icosphere or assembled skull for the head, spheres for eyes.
 [examples/character.pipe](../examples/character.pipe) is low-poly;
 [examples/character_real.pipe](../examples/character_real.pipe) is a lofted vinyl-toy figure with
-skin subsurface scattering. There is no sculpt brush, no blend-shape face rig, and no dedicated
-face topology.
+skin subsurface scattering. [examples/face.pipe](../examples/face.pipe) is a toy creature whose
+eyes, mouth, brows, cheeks and ears move by `morph()`. `sculpt()` makes brush strokes, written as
+text, on such a shape: brows, eye sockets, lips, horns or folds
+([examples/sculpted_bust.pipe](../examples/sculpted_bust.pipe),
+[examples/sculpted_dragon.pipe](../examples/sculpted_dragon.pipe)). There is no ready-made head or
+face rig, and no dedicated face topology: a sculpted face is triangles, small where the strokes were.
 
 ## Does Bob run on Windows and macOS?
 
@@ -181,7 +311,7 @@ models as the Linux program, byte for byte, and passes the other tests. A separa
 
 ## What are the system requirements?
 
-- One program of about 1.23 MB (1,232,658 bytes on Linux), no libraries to install and no extra data files.
+- One program of about 1.30 MB (1,299,010 bytes on Linux), no libraries to install and no extra data files.
 - Any 64-bit processor from Intel or AMD, or Apple Silicon. The usual programs need AVX2, which most processors
   since 2013 have, but not every Pentium, Celeron and Atom. For the others there are programs that end in `-noavx`:
   the same models and pictures, but pictures take about twice as long as on the same machine with AVX2.
@@ -214,8 +344,17 @@ mesh; each level turns every face into one quad per corner (4 per face on a quad
 `icosphere(r, subdiv)` does the same for a sphere.
 
 `bob eval --json` reports `faces` (polygon count) for every part. `--full` adds `verts`, `tris`
-and `surface_area`. The text report prints `V=` (vertices) and `F=` (faces). `bob inspect` on an
-STL counts triangles, because STL stores triangles.
+and `surface_area`. The text report has the faces of all parts, `F=`, and `bob inspect` those of each, with `V=` (vertices).
+
+`bob inspect` checks the mesh as `load()` would use it, without changing the file. If joining
+nearby vertices (welding) removes faces, the text also gives the face count before welding.
+`bob inspect --json` adds `before_weld` to each part. Its `verts` and `faces` count entries
+after decoding and placing that part. Its `tolerance` is the merge distance in the same units
+as the bounds. The outer counts, volume and `watertight` describe the result after welding.
+
+A box in binary STL can have 36 vertex entries but only eight corners. Joining repeated entries
+is normal. Losing faces can mean a small feature collapsed. STL faces are triangles, as are
+GLB strips and fans after decoding. OBJ polygons count as faces, not triangles.
 
 `tris` counts the evaluated part, not necessarily the triangles in the file. For instance, a
 GLB can use fewer triangles on a flat face, or add strands from `fur(export=true)`. Run
@@ -238,6 +377,10 @@ in `bob live` and in a GLB written again. A part has one material, so a file wit
 `texture=`, `rough_tex=` or `shader=`) takes them off. Left out, with one warning: WebP, and JPEG in
 CMYK (save them as PNG first), PNG with less than 8 bits or interlaced, and maps that lie on the part in another way
 than the first map of the material. Occlusion maps are not read.
+
+Leaves need no picture: `leaves("ivy")` on a part and `tree("maple")` draw their own, and
+`mat(texture=leaf("oak"), color="#5b8836")` puts one on a card. In a GLB each kind is one 384 px PNG with alpha (`MASK`, both sides), all leaves of a part
+are one mesh, `leaves-NAME`, beside the part NAME that they grow on. STL, OBJ, STEP and the other formats leave the leaves out and say so.
 
 The alpha of a PNG, one of these or one of `texture=`, cuts holes for the camera, for light and for shadows: leaves,
 fences, lace. If much of it is in between, the picture is see-through there. The GLB gets `MASK` or `BLEND`.
@@ -264,7 +407,11 @@ lights and the camera; `--scene` only makes it carry every part instead of the l
 3D printing. OBJ is the plain mesh. 3MF is for 3D printing too: it keeps each part's name and base
 colour, and its size in millimetres, converted from `units()` (metres unless the script says
 otherwise). Every part in it must be watertight. STEP is for CAD programs, with the same names, colours,
-units and rule: its faces are planes, so a cylinder is a prism with many sides.
+units and rule. The sides of `cyl`, `pipe`, `cone` and `revolve`, the bore of a `gear` and holes cut with them
+are true cylinders and cones there, so a CAD program can measure a hole. A prism stays one: `polygon`, an extruded outline,
+`flat()`, or a `cyl` with 10 segments or fewer. What is curved in another way has many plane faces:
+spheres, rounded edges, a cylinder scaled to an oval, one of two cylinders that cross, and a cone that ends in
+anything but a circle, as with a hole through its side.
 USDZ opens on an iPhone or iPad, USDA is the same as text; they have names, plain materials and metres.
 The rest is for programs that ask for them.
 
@@ -278,25 +425,37 @@ matching UVs to a GLB, and the Blender add-on rebuilds the shaders.
 [`bob-fbx`](FBX.md), a separate download, also writes binary FBX with `--out file.fbx`: UVs, embedded maps,
 hierarchy, rigs and animation. `--shape blink=1` adds a named blend shape for a top-level `blink` parameter.
 
+A GLB can also carry your own data, in the standard `extras` of a part's node and of its material:
+`door | tag(node=[("part_id", 12), ("room", "hall")], material=[("finish", "matte"), ("coats", 2)])`.
+three.js has them as `userData`. Copies keep them, a key given again replaces its old value, and
+`--merge` leaves such parts on their own. The values are numbers or text (`true` is
+1), and keys that start with `bob_` are Bob's.
+
 ## How do I check manifold or watertight meshes and geometry quality?
 
 Every `bob eval` already checks each part. The text line looks like:
 
 ```
-- plate: F=196 WT=ok g=1 vol=2.886 bbox=[-2,-1,-0.2]..[2,1,0.2]
+OK 1 parts F=196 WT=ok
+plate +-2 +-1 +-.2 g=1 vol=2.89
 ```
 
-- `WT=ok` means watertight (closed). `WT=NO` means a leak.
+- After `OK` come the number of parts, their faces and `WT=ok` if all are watertight (closed), else `WT=NO`.
+- A part has its box in x, y and z, each as `from:to`, or `+-half` if its middle is 0, then `vol`, its volume. Digits that
+  do not matter for its size are left out; `--json` has them. Numbered parts with the same checks share a line (`leaf_0..93`).
+- `WT=NO` in the line of a part means a leak.
+- `layer` means that it is open because it was made so: `plane()`, `sheet()` or `loft()` with `t=0`, or leaves.
+  It has its area instead of a volume. An edge that three faces share still gives `WT=NO`.
 - A leaky part adds `NM` (non-manifold edges), `B` (boundary, open edges) and `open_at`, a point on the
   first of them.
 - `pieces` is there when a part is not in one piece, and `g` (genus) when it has holes through it (a mug
   handle is 1).
 - Three or more numbered parts with the same checks are one line: `leaf_0..93`. It ends in
   `sizes vary` when they are not mere copies: turned, or other parts.
-- `vol` and `bbox` are volume and size.
 
 `--json` always includes `watertight`, `volume` and the bounding box. A leaky part also gets
-`boundary_edges`, `non_manifold_edges` and `open_at` (a point on the first bad edge). Warnings
+`boundary_edges`, `non_manifold_edges` and `open_at` (a point on the first bad edge), and a part made as one layer
+`"layer":true` instead of these (`--full` has all). Warnings
 name likely mistakes: a cut that misses, pieces left apart, parts that almost touch, a dropped
 material.
 

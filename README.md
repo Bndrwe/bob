@@ -14,10 +14,11 @@
 **[Download the latest release](https://github.com/bndrwe/bob/releases/latest)** or [install in one
 line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
+A short [tutorial and prompting guide](docs/tutorial.md) is there too.
 
-- **Small:** one static binary of 1,232,658 bytes, no dependencies.
-- **Fast:** on Bob's 31-part benchmark set, up to 629x faster than Blender (252x on average) and
-  up to 2.8x faster than Sculta 0.6.0 (1.9x on average) ([numbers and limits](#benchmarks)). Long scripts
+- **Small:** one static binary of 1,299,010 bytes, no dependencies.
+- **Fast:** on Bob's 31-part benchmark set, up to 576x faster than Blender (245x on average) and
+  up to 3.2x faster than Sculta 0.6.0 (2.0x on average) ([numbers and limits](#benchmarks)). Long scripts
   stay fast: a plate with 160 cuts, one after another, builds in about 0.05 s.
 - **Photoreal:** a CPU path tracer with HDRI and physical skies, real metals, glass, subsurface
   scattering, photo textures, depth of field and lens effects. One line, `photo()`, puts the subject
@@ -28,12 +29,13 @@ line](#how-to-use-it). If you want to support future work on Bob,
   `fog()` and `wind()` fill the air, and
   `mat("windows")` puts lit rooms behind the glass of a whole street of houses.
 - **Things that fall:** `drop("brick")` and a wall of bricks comes down. Bob works out every hit, bounce and roll,
-  so nobody animates it by hand.
+  so nobody animates it by hand. `hinge()`, `slider()` and `push()` make doors, drawers, motors, springs and pistons,
+  `rope()` makes ropes and chains, `cloth()` tablecloths, flags and curtains, and `soft()` jelly, cushions and rubber balls.
 - **Moving characters:** skeletons, walk cycles, hair and straps that swing, and GLB files with
   named clips for game engines.
 - **Made for agents:** the core language fits on one screen (`bob spec`, about 1,200 tokens), the
-  rest comes a name at a time (`bob spec gear`), and every part comes back with compact checks an agent can read (closed solid, holes, volume, size,
-  parts that almost touch), so it can see and fix its own mistakes. Errors give the line, the
+  rest comes a name or a topic at a time (`bob spec gear rig`), and every part comes back with compact checks an agent can read (closed solid, holes, volume, size,
+  parts that almost touch), so it can see and fix its own mistakes. All errors of a script come in one run, each with the line, the
   column and the fix, and `--preview` checks a scene without a full render. Through MCP a
   script is sent once and after that only its changes. Batch runs build many models or variants in one call: 20 variants
   of one part cost less than half the tokens per model of 20 calls with the whole script ([bench/tokens.py](bench/tokens.py)). Works from the shell or as an
@@ -43,7 +45,8 @@ line](#how-to-use-it). If you want to support future work on Bob,
 
 ## How to use it
 
-You don't need to learn Bob. Your agent does.
+You don't need to learn Bob. Your agent does. The [tutorial and prompting guide](docs/tutorial.md)
+has the same loop in one place, including how to ask with a reference image.
 
 **1. Install it.** Paste this to your coding agent (Claude Code, Codex, Cursor, or any agent with a
 shell):
@@ -73,14 +76,16 @@ That last one catches mistakes a person would only notice in the picture:
 
 ```
 warning: parts "mug" and "handle" almost touch (gap 0.0055); join them with add() or move one
-- mug: F=98 WT=ok vol=0.167 bbox=[-0.4,-0.4,0]..[0.4,0.4,1]
-- handle: F=290 WT=ok vol=0.005 bbox=[0.41,-0.05,0.2]..[0.64,0.05,0.8]
+OK 2 parts F=137 WT=ok
+mug +-.4 +-.4 0:1 vol=.111
+handle .4055:.635 +-.035 .215:.835 vol=.00345
 ```
 
 The agent reads that, attaches the handle, and runs it again:
 
 ```
-- mug: F=400 WT=ok g=1 vol=0.172 bbox=[-0.4,-0.4,0]..[0.62,0.4,1]
+OK 1 parts F=158 WT=ok
+mug -.4:.635 +-.4 0:1 g=1 vol=.115
 ```
 
 One solid part with one hole through it (`g=1`, the handle loop). Then Bob renders the scene.
@@ -128,7 +133,7 @@ and needs only the card's driver, or on Linux with an AMD card ROCm's HIP librar
 ([Windows](tools/gpu/README.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.4/bob-gpu-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v2.0/bob-gpu-linux-x86_64
 chmod +x ~/.local/bin/bob-gpu
 bob-gpu devices                             # the cards that it can use
 bob-gpu render --out house.png house.pipe
@@ -142,7 +147,7 @@ For FBX files with rigs, clips and blend shapes there is `bob-fbx`, a program of
 ([Windows and macOS](docs/FBX.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.4/bob-fbx-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v2.0/bob-fbx-linux-x86_64
 chmod +x ~/.local/bin/bob-fbx
 bob-fbx eval --scene --out scene.fbx scene.pipe
 ```
@@ -179,7 +184,7 @@ render(size=(1280,720), spp=64)
 
 ```sh
 bob eval --json --out plate.glb --render plate.png plate.pipe
-bob spec        # the language; bob spec gear for one name, bob spec all for every topic
+bob spec        # the language; bob spec gear text3d for some names, bob spec all for every topic
 ```
 
 `panel = box(1) | inset(top, 0.1, depth=-0.2)` recesses the top face with a 0.1-wide border.
@@ -196,13 +201,15 @@ More scenes are in [examples/](examples).
 - **Modeling:** boxes, cylinders, cones, spheres, tori, revolve, extrude, tubes, terrain,
   involute spur gears and screw threads, with sweeps along 3D paths, lofts through cross-sections,
   thickened sheets and spline and Bezier curves (with `resample` for even spacing) for organic parts, bend, twist, taper, curve and
-  lattice deforms, instanced copies and 3D text. `join()` merges meshes without a boolean (fast for
-  trees and foliage), and `group("arm/hand", [...], pivot=(x,y,z))` names a hierarchy with joint
+  lattice deforms, instanced copies and 3D text. `join()` merges meshes without a boolean, and `group("arm/hand", [...], pivot=(x,y,z))` names a hierarchy with joint
   origins, so a character's arm turns at the shoulder in Blender or three.js. Files from other tools load with `load()`
   ([formats](#compatibility)). Union,
   cut and intersect with exact local booleans and a BSP
   fallback; a cut that touches a few faces of a large part redoes only those faces, and
   `cut([parts])` or `cut(part, at=[points])` subtracts overlapping tools correctly. Bevel, shell, solidify, subdivision surface, mirror, array and radial copies.
+- **Foliage:** `oak = tree("oak", 6)` is a tree with bark and leaves, `bush = tree("box", 1.4, stems=9)` a bush, and
+  `soil = soil | leaves("monstera", size=0.5, count=16)` a potted plant. Bob draws the twelve kinds of leaf itself, so there is
+  no picture to find: they let light through in a render and are cut-out cards in a GLB.
 - **Checks:** every part reports watertightness, non-manifold and boundary edges, shell count,
   genus, volume and bounding box, and where a leak or a stray piece is, so an agent can see
   its own mistakes and fix them. `--full` adds vertex and triangle counts and surface area.
@@ -218,6 +225,10 @@ More scenes are in [examples/](examples).
 - **Sketches and blends:** flat shapes with rounded corners, holes and offsets (`rect2d`, `circle2d`, `fillet2d`,
   `cut2d` and more) to extrude or sweep, and `smooth_add`, `smooth_cut` and `smooth_intersect` for shapes that flow
   into each other ([sketch_hinge.pipe](examples/sketch_hinge.pipe)).
+- **Sculpting:** `sculpt([("dig", point, radius, height), ...], mirror=x)` makes brush strokes on a solid: draw, clay, dig,
+  crease, ridge, pinch, pull, inflate, flatten, fill and smooth, at a point or along a path. Triangles are added where a
+  stroke needs them, and the part stays closed ([sculpted_bust.pipe](examples/sculpted_bust.pipe),
+  [sculpted_dragon.pipe](examples/sculpted_dragon.pipe)).
 - **Checks in the script:** `assert clearance(lid, box) >= 0.2` stops with a message when parts do not fit; also
   `connected`, `grounded`, `swing_clear`, `slide_clear` and sizes, volumes and sections.
 - **UVs:** `unwrap()` lays a part flat for picture textures; the GLB carries the UVs.
@@ -247,7 +258,12 @@ More scenes are in [examples/](examples).
   thrown, and Bob works out the motion: a picture shows them at rest, a film or an animated GLB shows the fall. Up to
   1,000 parts, each solid and rigid; parts that stand still hold the others, a bowl for example
   ([falling_apples.pipe](examples/falling_apples.pipe), [wrecking_ball.pipe](examples/wrecking_ball.pipe),
-  [dominoes.pipe](examples/dominoes.pipe)).
+  [dominoes.pipe](examples/dominoes.pipe)). `hinge()` and `slider()` join parts, with limits and motors, `push()` names
+  what the script moves and what pushes the rest, and a line for each joint says what it hit and where it stopped
+  ([door.pipe](examples/door.pipe), [flipper.pipe](examples/flipper.pipe), [windmill.pipe](examples/windmill.pipe)).
+  A joint can be a spring (`stiffness=`), a drawer takes along what lies in it (`hollow=true`,
+  [drawer.pipe](examples/drawer.pipe)), and `rope()` hangs a lamp, a swing or a chain ([swing.pipe](examples/swing.pipe)).
+  `fluid()` makes a part water, or honey, that pours, splashes and settles ([pour.pipe](examples/pour.pipe)).
 - **Animation:** anything can move, with keyframes, paths and motion blur; Bob writes PNG frames, a
   looping GIF, a Y4M video or an animated GLB
   ([below](#animation)).
@@ -255,6 +271,8 @@ More scenes are in [examples/](examples).
   stay planted, automatic skinning, ready-made motions (walk, run, idle, jump, wave, flap) and
   hair, ears and straps that swing. The GLB has the skin and one or more named clips (`bob spec rig`,
   [walk_cycle.pipe](examples/walk_cycle.pipe), [game_character.pipe](examples/game_character.pipe)).
+  Faces blink, talk and smile with `morph()`, which mixes named shapes of a part
+  ([face.pipe](examples/face.pipe)).
 - **Export:** compact GLB with PBR materials, lights and camera (corners that share a position and
   normal share one vertex, 16-bit indices when the mesh fits, and photo-texture paths in the
   material extras), binary FBX with rigs, clips and blend shapes ([`bob-fbx`](docs/FBX.md), a separate download),
@@ -278,8 +296,8 @@ looping GIF, `clip.y4m` a video (`ffmpeg -i clip.y4m clip.mp4`) and `f.png` numb
   and the camera. In Blender: File > Import > glTF. The GLB has UVs for parts
   with `unwrap()`. Bob boxes other textures on in world space; for an engine that needs UVs there too,
   `python3 tools/glb_uv.py in.glb out.glb` adds them with the same box projection.
-  `python3 tools/glb_shapes.py` makes blendshapes (morph targets), such as a blink or a smile, from
-  versions of one model ([how](docs/FAQ.md)).
+  `morph()` gives a part blend shapes (morph targets) with names, such as a blink or a smile, and their
+  animation; `python3 tools/glb_shapes.py` makes them from versions of one model in files ([how](docs/FAQ.md)).
   `python3 tools/glb_merge.py in.glb out.glb` joins the parts of one material into one mesh, for
   fewer draw calls in a game engine; the parts keep their named nodes.
   `bob eval --merge --out f.glb f.pipe` joins parts of any colours into one mesh with one material, and
@@ -288,8 +306,10 @@ looping GIF, `clip.y4m` a video (`ffmpeg -i clip.y4m clip.mp4`) and `f.png` numb
   part's name and colour and writes millimetres, so set `units("mm")` (the default is metres). Every
   part must be watertight. It holds no printer settings or bed layout. `bob inspect --json part.stl`
   reports a file's bounds, volume and watertightness.
-- **CAD:** STEP. Each part is a solid with its name, colour and size; coplanar triangles are one face,
-  curved sides stay facets.
+- **CAD:** STEP. Each part is a solid with its name, colour and size; coplanar triangles are one face.
+  The sides of `cyl`, `pipe` and `cone`, straight sides of `revolve` and holes cut with them are true cylinders and
+  cones with the radius and axis of the script. Where two of them cross, one keeps its facets, as do a cone that is
+  cut at a slant, spheres, rounded edges and everything else that is curved.
 - **iPhone and iPad, USD tools:** USDZ or USDA, with names and plain materials, in metres.
 - **Everything else:** OBJ, PLY, OFF, AMF, DAE, X3D or WRL.
 - **From one to another:** `bob convert part.glb part.step --from mm`.
@@ -351,16 +371,16 @@ it is not the same job. Every engine starts, builds the part and saves a GLB.
 
 | | Bob | Sculta 0.6.0 | Blender 4.0.2 |
 |---|---|---|---|
-| Whole run (start, build, save GLB) | 2.08 ms | 4.01 ms (1.9x slower) | 523 ms (252x slower) |
-| Modeling step only | 0.81 ms | 1.42 ms (1.7x slower) | 24.4 ms (30x slower) |
-| Peak memory | 1.21 MB | 8.12 MB (6.7x more) | 224 MB (186x more) |
-| Cold start | 0.76 ms | 1.90 ms | 332 ms |
-| Program size | 1.23 MB | 7.57 MB | 149 MB, plus 466 MB of libraries |
+| Whole run (start, build, save GLB) | 1.97 ms | 3.95 ms (2.0x slower) | 482 ms (245x slower) |
+| Modeling step only | 0.65 ms | 1.37 ms (2.1x slower) | 22.7 ms (35x slower) |
+| Peak memory | 1.98 MB | 8.06 MB (4.1x more) | 224 MB (113x more) |
+| Cold start | 0.77 ms | 1.41 ms | 322 ms |
+| Program size | 1.30 MB | 7.57 MB | 149 MB, plus 466 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 
-Bob is faster than Sculta on all 31 parts (1.3x to 2.8x) and faster than Blender on every part's
-whole run (74x to 629x). The machine is shared, so single-part ratios carry some noise. These are
+Bob is faster than Sculta on all 31 parts (1.5x to 3.2x) and faster than Blender on every part's
+whole run (80x to 576x). The machine is shared, so single-part ratios carry some noise. These are
 Bob's own test parts, small and quick to build, so Blender's startup time dominates its numbers.
 
 The same scripts, unchanged, on Bob and on Sculta 0.6.0, from start to saved GLB (geometric mean):

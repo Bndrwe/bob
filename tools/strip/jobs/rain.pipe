@@ -1,0 +1,7 @@
+render(size=(64, 48), spp=4)
+road = plane(8, 8, t=0.05) | mat("asphalt")
+car = box(1, 2, 0.6, z0=0.1) | bevel(all, 0.1) | mat("paint", color=(0.7, 0.1, 0.1))
+lamp = sphere(0.1, at=(1, 0, 2)) | mat("light", emissive=(9, 8, 6))
+rain(amount=2, wet=0.8, fog=0.02)
+world(physical=3, sun=(1, -1, 0.1))
+camera((4, -5, 1.6), (0, 0, 0.5))

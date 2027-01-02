@@ -1,0 +1,10 @@
+# A door in its frame: a ball throws it open, and it swings until its limit stops it.
+render(frames=90, fps=30)
+frame = box(1.1,0.1,2.1,z0=0) | cut(box(0.92,0.2,4.02)) | mat("wood", color="#e9e2d2")
+_knob = sphere(0.03, at=[(0.38,-0.05,1),(0.38,0.05,1)]) | mat("brass")
+door = box(0.9,0.04,2,z0=0.005) | mat("walnut")
+ball = sphere(0.14, at=(0.2,-1.4,1.1)) | mat("rubber", color="#c03a2b")
+hinge(door, frame, at=(-0.45,0.02,0), axis=z, limits=(0,110))
+drop(door, density=500)
+drop(ball, speed=(0,5,1), density=700)
+camera((2.6,-3.6,2.0), (0,0.2,0.9), fov=42)

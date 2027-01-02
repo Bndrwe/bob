@@ -543,6 +543,13 @@ class Reading(unittest.TestCase):
 class Browser(Case):
     """The page in a real browser, with bench/live_view.js."""
 
+    def test_start(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("needs node")
+        r = subprocess.run([node, str(ROOT / "bench" / "live_startup.mjs")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_page(self):
         node = shutil.which("node")
         if not node or subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode:
@@ -553,6 +560,26 @@ class Browser(Case):
         r = subprocess.run([node, str(ROOT / "bench" / "live_view.js"), v.url, v.script, os.path.join(v.dir, "skin.glb"),
                             os.environ.get("LIVE_SHOTS", "")], capture_output=True, text=True, timeout=120)
         print("  " + r.stdout.strip().replace("\n", "\n  "))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_footer_shows_script_units(self):
+        node = shutil.which("node")
+        if not node or subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode:
+            self.skipTest("needs node with Playwright")
+        v = self.live('units("mm")\nblock = box(80,40,30)\n')
+        script = r"""
+const {chromium} = require('playwright');
+(async () => {
+  const browser = await chromium.launch({args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']});
+  const page = await browser.newPage({viewport: {width: 800, height: 560}});
+  await page.goto(process.argv[1]);
+  await page.waitForFunction(() => window.bobLive && bobLive.frames > 0, {timeout: 20000});
+  const info = await page.evaluate(() => document.getElementById('info').textContent);
+  if (info !== '80 x 40 x 30 mm, 6 faces, grid 10 mm') throw new Error(info);
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        r = subprocess.run([node, "-e", script, v.url], capture_output=True, text=True, timeout=40)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 

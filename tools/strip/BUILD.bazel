@@ -1,10 +1,15 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
+# What of Bob runs often, for `strip`: written by often.py.
+exports_files(["often.txt"])
+
 # Copies an executable without its symbol table and section headers, which nothing reads when it
-# runs. The Rattle linker always writes them; Bob ships without them.
+# runs. The Rattle linker always writes them; Bob ships without them. It also makes code that seldom
+# runs shorter, and keeps what is there more than once only once: see src/lean.rt.
 rattle_binary(
     name = "strip",
     srcs = glob(["src/**/*.rt"]),
+    o3 = True,
     proved = False,
     visibility = ["//visibility:public"],
     deps = ["@rattle//library/std"],

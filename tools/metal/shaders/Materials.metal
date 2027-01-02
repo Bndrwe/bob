@@ -204,6 +204,66 @@ inline float mat_windows(const device RawMat &m, float3 p, float3 n, float3 d, f
     return gl;
 }
 
+// What the bytes of a colour are in linear light, as tones() in uv.rt has it.
+constant float mat_srgb[256] = {
+    0.0f, 0.000303526984f, 0.000607053967f, 0.000910580951f, 0.00121410793f, 0.00151763492f, 0.0018211619f,
+    0.00212468888f, 0.00242821587f, 0.00273174285f, 0.00303526984f, 0.00334653576f, 0.00367650732f, 0.00402471702f,
+    0.00439144204f, 0.00477695348f, 0.0051815167f, 0.00560539162f, 0.00604883302f, 0.00651209079f, 0.00699541019f,
+    0.00749903204f, 0.00802319299f, 0.00856812562f, 0.0091340587f, 0.00972121732f, 0.010329823f, 0.010960094f,
+    0.0116122452f, 0.0122864884f, 0.0129830323f, 0.013702083f, 0.0144438436f, 0.0152085144f, 0.0159962934f,
+    0.0168073758f, 0.0176419545f, 0.0185002201f, 0.019382361f, 0.0202885631f, 0.0212190104f, 0.0221738848f,
+    0.0231533662f, 0.0241576324f, 0.0251868596f, 0.0262412219f, 0.0273208916f, 0.0284260395f, 0.0295568344f,
+    0.0307134437f, 0.0318960331f, 0.0331047666f, 0.0343398068f, 0.0356013149f, 0.0368894504f, 0.0382043716f,
+    0.0395462353f, 0.0409151969f, 0.0423114106f, 0.0437350293f, 0.0451862044f, 0.0466650863f, 0.0481718242f,
+    0.049706566f, 0.0512694584f, 0.052860647f, 0.0544802764f, 0.05612849f, 0.0578054302f, 0.0595112382f,
+    0.0612460542f, 0.0630100177f, 0.0648032667f, 0.0666259386f, 0.0684781698f, 0.0703600957f, 0.0722718507f,
+    0.0742135684f, 0.0761853815f, 0.0781874218f, 0.0802198203f, 0.0822827071f, 0.0843762115f, 0.086500462f,
+    0.0886555863f, 0.0908417112f, 0.0930589628f, 0.0953074666f, 0.0975873471f, 0.0998987282f, 0.102241733f,
+    0.104616484f, 0.107023103f, 0.109461711f, 0.111932428f, 0.114435374f, 0.116970668f, 0.119538428f, 0.122138772f,
+    0.124771818f, 0.12743768f, 0.130136477f, 0.132868322f, 0.13563333f, 0.138431615f, 0.141263291f, 0.144128471f,
+    0.147027266f, 0.14995979f, 0.152926152f, 0.155926464f, 0.158960835f, 0.162029376f, 0.165132195f, 0.1682694f,
+    0.171441101f, 0.174647404f, 0.177888416f, 0.181164244f, 0.184474995f, 0.187820772f, 0.191201683f, 0.19461783f,
+    0.19806932f, 0.201556254f, 0.205078736f, 0.20863687f, 0.212230757f, 0.2158605f, 0.2195262f, 0.223227957f,
+    0.226965874f, 0.230740049f, 0.234550582f, 0.238397574f, 0.242281122f, 0.246201327f, 0.250158285f, 0.254152094f,
+    0.258182853f, 0.262250658f, 0.266355605f, 0.270497791f, 0.274677312f, 0.278894263f, 0.28314874f, 0.287440838f,
+    0.29177065f, 0.296138271f, 0.300543794f, 0.304987314f, 0.309468923f, 0.313988713f, 0.318546778f, 0.323143209f,
+    0.327778098f, 0.332451536f, 0.337163615f, 0.341914425f, 0.346704056f, 0.3515326f, 0.356400144f, 0.36130678f,
+    0.366252596f, 0.37123768f, 0.376262123f, 0.381326011f, 0.386429434f, 0.391572478f, 0.396755231f, 0.40197778f,
+    0.407240212f, 0.412542613f, 0.417885071f, 0.42326767f, 0.428690497f, 0.434153636f, 0.439657174f, 0.445201195f,
+    0.450785783f, 0.456411023f, 0.462077f, 0.467783796f, 0.473531496f, 0.479320183f, 0.48514994f, 0.49102085f,
+    0.496932995f, 0.502886458f, 0.508881321f, 0.514917665f, 0.520995573f, 0.527115126f, 0.533276404f, 0.539479489f,
+    0.545724461f, 0.552011402f, 0.55834039f, 0.564711506f, 0.571124829f, 0.57758044f, 0.584078418f, 0.590618841f,
+    0.597201788f, 0.603827339f, 0.610495571f, 0.617206562f, 0.623960392f, 0.630757136f, 0.637596874f, 0.644479682f,
+    0.651405637f, 0.658374817f, 0.665387298f, 0.672443157f, 0.67954247f, 0.686685312f, 0.693871761f, 0.701101892f,
+    0.70837578f, 0.715693501f, 0.723055129f, 0.73046074f, 0.737910409f, 0.74540421f, 0.752942217f, 0.760524505f,
+    0.768151147f, 0.775822218f, 0.783537792f, 0.79129794f, 0.799102738f, 0.806952258f, 0.814846572f, 0.822785754f,
+    0.830769877f, 0.838799012f, 0.846873232f, 0.854992608f, 0.863157213f, 0.871367119f, 0.879622397f, 0.887923118f,
+    0.896269353f, 0.904661174f, 0.913098652f, 0.921581856f, 0.930110858f, 0.938685728f, 0.947306537f, 0.955973353f,
+    0.964686248f, 0.97344529f, 0.98225055f, 0.991102097f, 1.0f};
+
+inline uint mat_length(ImageInfo im) { return im.length & 0x1fffffffu; }
+
+// Pixel i of a picture, whose smaller copies count on from it. gpu.rs says how it lies there.
+inline float3 mat_at(ImageInfo im, const device float4 *pixels, uint i) {
+    if (im.length >> 31 == 0u) return pixels[im.offset + i].xyz;
+    const device uint *words = (const device uint *)pixels + im.offset;
+    bool grey = (im.length >> 30 & 1u) != 0u, srgb = (im.length >> 29 & 1u) != 0u;
+    uint n = im.width * im.height;
+    if (i < n) {
+        uint c = grey ? words[i / 4u] >> (i % 4u * 8u) : words[i];
+        uint3 b = grey ? uint3(c & 255u) : uint3(c & 255u, c >> 8 & 255u, c >> 16 & 255u);
+        return srgb ? float3(mat_srgb[b.x], mat_srgb[b.y], mat_srgb[b.z]) : float3(b) / 255.0f;
+    }
+    i -= n;
+    if (grey) {
+        float x = float(words[(n + 3u) / 4u + i / 2u] >> (i % 2u * 16u) & 65535u) / 65535.0f;
+        return float3(x * x);
+    }
+    uint c = words[n + i];
+    float3 x = float3(float(c & 1023u), float(c >> 10 & 1023u), float(c >> 20 & 1023u)) / 1023.0f;
+    return x * x;
+}
+
 // Bob repeats each photo tile but clamps bilinear taps at that tile's border.
 // ImageInfo.offset is a pixel offset, so a photo and the HDRI can share a buffer.
 inline float3 mat_texel(ImageInfo im, float2 uv, const device float4 *pixels) {
@@ -213,9 +273,9 @@ inline float3 mat_texel(ImageInfo im, float2 uv, const device float4 *pixels) {
     float2 pos = clamp(xy - 0.5f, 0.0f, max(float2(size) - 1.001f, 0.0f));
     uint2 a = min(uint2(pos), size - 1u), b = min(a + 1u, size - 1u);
     float2 t = fract(pos);
-    uint row0 = im.offset + a.y * im.width, row1 = im.offset + b.y * im.width;
-    return mix(mix(pixels[row0 + a.x].xyz, pixels[row0 + b.x].xyz, t.x),
-               mix(pixels[row1 + a.x].xyz, pixels[row1 + b.x].xyz, t.x), t.y);
+    uint row0 = a.y * im.width, row1 = b.y * im.width;
+    return mix(mix(mat_at(im, pixels, row0 + a.x), mat_at(im, pixels, row0 + b.x), t.x),
+               mix(mat_at(im, pixels, row1 + a.x), mat_at(im, pixels, row1 + b.x), t.x), t.y);
 }
 
 inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p,
@@ -231,14 +291,14 @@ inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p,
     return c / max(weight.x + weight.y + weight.z, 1e-12f);
 }
 
-// Where a picture lies on a surface by its UVs, as Ctx::uv in render.rt: at.xy the place, at.z how much
-// of the picture a pixel covers (0 = this surface has none), and the ways u and v run.
-struct Sheet { float3 at, u, v; };
+// Where a picture lies on a surface by its UVs, as Ctx::uv in render.rt: at.xy the place, at.z 1 where
+// the surface has UVs, duv the normalized pixel footprint along u and v, and the ways u and v run.
+struct Sheet { float3 at, u, v; float2 duv; };
 
 inline float3 mat_pixel(ImageInfo im, const device float4 *pixels, uint3 copy, float x, float y) {
     uint i = copy.x + (uint(y) % copy.z) * copy.y + uint(x) % copy.y;
     // Past the smallest copy is the smallest.
-    return pixels[im.offset + min(i, max(im.length, 1u) - 1u)].xyz;
+    return mat_at(im, pixels, min(i, max(mat_length(im), 1u) - 1u));
 }
 
 // Bilinear lookup of a repeating picture. A copy is where it starts, its width and height.
@@ -253,12 +313,12 @@ inline uint3 mat_smaller(uint3 copy) { return uint3(copy.x + copy.y*copy.z, max(
 
 // sheet() in uv.rt: between the two copies whose texels are about as big as what the ray covers.
 inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
-    if (!im.width || !im.height || !im.length) return float3(0.0f);
+    if (!im.width || !im.height || !mat_length(im)) return float3(0.0f);
     float2 uv = sheet.at.xy + float2(dot(offset, sheet.u) / float(im.width), dot(offset, sheet.v) / float(im.height));
     if (!isfinite(uv.x) || !isfinite(uv.y)) return float3(0.0f);
-    float n = sheet.at.z * float(max(im.width, im.height));
+    float n = max(sheet.duv.x * float(im.width), sheet.duv.y * float(im.height));
     uint3 copy = uint3(0u, im.width, im.height);
-    for (; n >= 2.0f && copy.x < im.length; n *= 0.5f) copy = mat_smaller(copy);
+    for (; n >= 2.0f && copy.x < mat_length(im); n *= 0.5f) copy = mat_smaller(copy);
     float3 c = mat_around(im, pixels, copy, uv);
     return n > 1.0f ? mix(c, mat_around(im, pixels, mat_smaller(copy), uv), saturate(n - 1.0f)) : c;
 }
@@ -284,7 +344,7 @@ inline float4 mat_sheet4(ImageInfo im, const device float4 *pixels, thread const
     if (!im.width || !im.height || !im.length) return float4(0.0f);
     float2 uv = sheet.at.xy + float2(dot(offset, sheet.u) / float(im.width), dot(offset, sheet.v) / float(im.height));
     if (!isfinite(uv.x) || !isfinite(uv.y)) return float4(0.0f);
-    float n = sheet.at.z * float(max(im.width, im.height));
+    float n = max(sheet.duv.x * float(im.width), sheet.duv.y * float(im.height));
     uint3 copy = uint3(0u, im.width, im.height);
     for (; n >= 2.0f && copy.x < im.length; n *= 0.5f) copy = mat_smaller(copy);
     float4 c = mat_around4(im, pixels, copy, uv);

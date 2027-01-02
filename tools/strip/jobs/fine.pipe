@@ -1,0 +1,5 @@
+a = sphere(1, segs=64) | cut(box(1, 1, 1, at=(1, 0, 0))) | remesh(0.05)
+b = a | decimate(0.2) | move(0, -3, 0)
+c = a | decimate(0.3) | unwrap() | move(3, 0, 0) | mat("oak")
+d = box(1, 1, 1) | smooth_add(sphere(0.6, at=(0.5, 0.5, 0.5)), 0.1) | move(0, 3, 0)
+e = box(1, 1, 1) | shell(0.1) | bevel(all, 0.02) | move(0, 6, 0) | repair()

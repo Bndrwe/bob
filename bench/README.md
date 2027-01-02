@@ -11,7 +11,8 @@
   Sculta checkout in `SCULTA_SRC`) plus fuzz parts through both engines and prints the share
   that match, grouped by why the rest do not.
 - `BOB=... OLD_BOB=... python3 bench/tokens.py` counts the tokens that an AI agent spends on ten whole jobs with two versions of
-  Bob, from a shell and through MCP. It says how it counts and what it leaves out.
+  Bob, from a shell and through MCP. It says how it counts and what it leaves out. `bench/sessions.py` does so for twelve
+  larger tasks with mistakes in them, and also counts the tries.
 - `bench/tests.sh` runs the regression suite: tasks, handmade cases in `bench/cases` and fuzz seeds.
 - `bench/fp_jitter.patch` makes every float operation 1 to 4 ulp off (see its header), to check that
   the suite still passes when arithmetic comes out slightly differently, as on another CPU or emulator.

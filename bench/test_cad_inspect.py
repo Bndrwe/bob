@@ -2,6 +2,7 @@
 import io
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -121,6 +122,43 @@ class CadInspection(unittest.TestCase):
             self.assertAlmostEqual(report["solids"][0]["volume"], 24)
             self.assertEqual(list(Path(temp).iterdir()), [path])
             self.assertEqual(path.read_bytes(), raw)
+
+
+@unittest.skipUnless(os.environ.get("BOB"), "BOB names no program")
+class RoundParts(unittest.TestCase):
+    """What Bob writes round, read back."""
+
+    def part(self, script, point=None):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "part.step"
+            subprocess.run([os.environ["BOB"], "eval", "--scene", "--out", path, "-"], input='units("mm"); p = ' + script,
+                           text=True, capture_output=True, check=True, timeout=60)
+            data = inspect_step(path.read_bytes(), point=point)
+        solid, = data["solids"]
+        return solid, data
+
+    def test_volume_and_radii(self):
+        pi = math.pi
+        for script, volume, radii in (
+                ("cyl(3,10)", 90 * pi, [3]),
+                ("pipe(5,4,20)", 180 * pi, [4, 5]),
+                ("box(40,30,5) | cut(cyl(3,9), at=[(-10,-5,0),(10,5,0)]) | rot(20,30,40) | move(100,-50,7)", 6000 - 90 * pi, [3, 3]),
+                ("box(20,20,5) | cut(cyl(3,9,at=(10,10,0)))", 2000 - 45 * pi / 4, [3]),
+                ("box(20,20,5) | cut(cyl(3,30) | rot(0,20,0))", 2000 - 45 * pi / math.cos(math.radians(20)), [3]),
+                ("polygon(12,5,10)", 1500 * math.sin(pi / 6), []),
+                ("cyl(5,10,segs=12) | flat()", 1500 * math.sin(pi / 6), [])):
+            solid, _ = self.part(script)
+            self.assertAlmostEqual(solid["volume"] / volume, 1, places=6, msg=script)
+            found = [f["diameter"] / 2 for f in solid["surfaces"] if f["type"] == "Cylinder"]
+            self.assertEqual(sorted(round(r, 9) for r in found), radii, script)
+
+    def test_a_hole_can_be_measured(self):
+        _, data = self.part("box(40,30,5) | cut(cyl(3,9,at=(7,-4,0))) | rot(90,0,0)", (7, 0, -4))
+        surface = data["probe"]["surface"]
+        self.assertEqual(surface["type"], "Cylinder")
+        self.assertAlmostEqual(surface["diameter"], 6, places=9)
+        self.assertAlmostEqual(abs(surface["axis"][1]), 1, places=9)
+        self.assertTrue(surface["internal"])
 
 
 if __name__ == "__main__":

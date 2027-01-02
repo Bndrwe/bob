@@ -1,0 +1,1130 @@
+// Makes the functions of a program shorter, before `pack` finds places for them:
+// - A call of a function that does nothing but trap is the trap itself.
+// - Jumps within a function are as short as they can be.
+// - Where a function seldom runs, some instructions are written in fewer bytes, and what is there
+//   more than once goes into a function of its own, a fragment, which is called or jumped to.
+// What runs often, a list tells (../often.txt): that keeps its instructions.
+//
+// A fragment does to the registers, the flags and the memory what the code did that it is there for:
+// a call and a return change only the stack pointer and the eight bytes below it. So a fragment that
+// is called reads and writes what is on the stack eight bytes higher. It has no instruction that
+// changes the stack pointer. At its end it may leave to any function by a jump, which then finds the
+// stack as before. Elsewhere it calls only functions that are apart: they look at nothing above their
+// own part of the stack. A fragment that ends as a function does, or in a trap, is jumped to and has
+// none of these limits. Functions that write below the stack pointer have no calls of
+// fragments.
+
+use crate::pack::{Function, Step, Way, step};
+use crate::word;
+use std::collections::{BinaryHeap, HashMap};
+
+const FILL: u8 = 0xcc;
+const RETURN: u8 = 0xc3;
+/// A fragment has no more instructions than this.
+const MOST: usize = 120;
+/// The bytes of a call, or of a jump out of a function.
+const CALL: usize = 5;
+
+/// What an instruction's distance leads to.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum To {
+    /// It has none.
+    Nothing,
+    /// An instruction of the same function. For comparing, how many instructions further on that is.
+    Inside(usize),
+    /// The start of this function.
+    Entry(usize),
+    /// An address outside the functions that move.
+    Address(usize),
+    /// Before the constants of this function.
+    Pool(usize),
+    /// This one of the function's tables of jumps.
+    Table(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Plain,
+    /// It may jump within the function, or go on.
+    Branch,
+    /// It always jumps within the function.
+    Jump,
+    /// It calls a function by its distance.
+    Call,
+    /// Nothing goes on behind it, and it does not lead into the function.
+    End,
+    /// It changes or reads the stack pointer, or may leave the function.
+    Stack,
+    /// It stays where it is.
+    Fixed,
+}
+
+/// How often an instruction runs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Runs {
+    /// All may be done to it.
+    Seldom,
+    /// In a small job, but not often: it is not moved away, because reading more of the program takes the time there.
+    Little,
+    /// It keeps its form too.
+    Often,
+}
+
+/// What of a function runs more than seldom: from, to, how often.
+pub type Ranges = Vec<(usize, usize, Runs)>;
+
+/// An instruction, or a pair of them that belong together.
+#[derive(Clone, Copy)]
+pub struct Atom {
+    pub code: [u8; 16],
+    pub n: usize,
+    /// Where its distance is, if `to` is something.
+    field: usize,
+    /// Where the byte is that tells its operands, if it reads or writes at the stack pointer.
+    pub stack: usize,
+    pub kind: Kind,
+    pub to: To,
+    pub runs: Runs,
+}
+
+#[derive(Drop)]
+pub struct Body {
+    pub atoms: Vec<Atom>,
+    /// The instructions that the rows of each table lead to.
+    pub tables: Vec<Vec<usize>>,
+    /// It writes below the stack pointer.
+    below: bool,
+}
+
+/// The bytes of a function, each distance with where it is, from where it counts and where to, and
+/// the function that it ends with a jump to.
+#[derive(Drop)]
+pub struct Laid {
+    pub code: Vec<u8>,
+    pub fars: Vec<(usize, usize, To)>,
+    pub jumps: Option<usize>,
+}
+
+/// The number from -128 to 127 in a byte. By a comparison: a build without `o3` loses the sign that
+/// `as i8` gives.
+pub fn signed(x: u8) -> i64 {
+    if x < 128 { x as i64 } else { x as i64 - 256 }
+}
+
+pub fn atom(bytes: &[u8]) -> Option<Atom> {
+    let mut code = [0; 16];
+    code.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    Some(Atom { code, n: bytes.len(), field: 0, stack: 0, kind: Kind::Plain, to: To::Nothing, runs: Runs::Seldom })
+}
+
+impl Atom {
+    fn bytes(&self) -> &[u8] {
+        &self.code[..self.n]
+    }
+
+    fn is(&self, bytes: &[u8]) -> bool {
+        self.bytes() == bytes
+    }
+
+    /// Whether it is a jump over a trap, and that.
+    pub fn guards(&self) -> bool {
+        let traps: &[u8] = &self.code[2..self.n.max(2)];
+        self.code[0] & 0xf0 == 0x70 && self.code[1] as usize == traps.len() && (*traps == [0xcc] || *traps == [0x0f, 0x0b])
+    }
+
+    /// Whether it calls what a register or a place in memory tells.
+    pub fn calls_by_address(&self) -> bool {
+        self.step().is_some_and(|s| s.op == 0xff && s.operands.is_some_and(|k| self.code[k] >> 3 & 7 == 2))
+    }
+
+    /// How it is decoded.
+    pub fn step(&self) -> Option<Step> {
+        step(&self.code, 0)
+    }
+}
+
+/// Whether an instruction names the stack pointer as a register, or moves it.
+fn moves_stack(b: &[u8], s: &Step) -> bool {
+    let (r, low) = (s.wide >> 2 & 1, s.wide & 1);
+    match s.op {
+        0x50..=0x5f | 0x68 | 0x6a | 0x8f | 0x9c | 0x9d | 0xc8 | 0xc9 => return true,
+        0x90..=0x97 | 0xb0..=0xbf => return s.op & 7 == 4 && low == 0,
+        _ => (),
+    }
+    let Some(at) = s.operands else {
+        return false;
+    };
+    let modrm = b[at] as usize;
+    let (kind, reg, base) = (modrm >> 6, modrm >> 3 & 7, modrm & 7);
+    let named = reg == 4 && r == 0;
+    let direct = kind == 3 && base == 4 && low == 0;
+    match s.op {
+        // The middle bits say more of what it does.
+        0x80..=0x83 | 0xc0 | 0xc1 | 0xc6 | 0xc7 | 0xd0..=0xd3 | 0xd8..=0xdf | 0xf6 | 0xf7 | 0xfe | 0x1ba => direct,
+        0xff => direct || reg == 6,
+        // Vector instructions that name ordinary registers too.
+        0x112a | 0x112c | 0x112d | 0x1150 | 0x116e | 0x117e | 0x11c4 | 0x11c5 | 0x11d7 | 0x12f0..=0x12f7 | 0x1314..=0x1322 | 0x13f0 => {
+            named || direct || s.third == 4
+        }
+        0x1100..=0x13ff => false,
+        _ => named || direct,
+    }
+}
+
+/// Whether it reads or writes at the stack pointer, and if so below it.
+fn at_stack(b: &[u8], s: &Step) -> Option<bool> {
+    let at = s.operands?;
+    let modrm = *b.get(at)?;
+    if modrm >> 6 == 3 || modrm & 7 != 4 || s.wide & 1 != 0 || b.get(at + 1)? & 7 != 4 {
+        return None;
+    }
+    let by = match modrm >> 6 {
+        0 => 0,
+        1 => *b.get(at + 2)?,
+        _ => *b.get(at + 5)?,
+    };
+    Some(by & 0x80 != 0)
+}
+
+/// The function `f` as a list of instructions. `often` has the ranges in it that run more than seldom, `goes`
+/// tells what an address outside it is.
+pub fn body(b: &[u8], f: &Function, often: &Ranges, goes: &dyn Fn(usize) -> To) -> Option<Body> {
+    let end = f.at + f.size;
+    let stop = f.tables.first().map_or(f.at + f.code.min(f.size), |x| x.0);
+    let mut starts = Vec::new();
+    let mut i = f.at;
+    while i < stop {
+        starts.push(i);
+        i += step(b, i)?.n;
+    }
+    if i != stop {
+        return None;
+    }
+    let count = starts.len();
+    let find = |v: usize| if v == end && f.code > f.size { Some(count) } else { starts.binary_search(&v).ok() };
+    let mut out = Body { atoms: Vec::new(), tables: Vec::new(), below: false };
+    for i in starts.iter().copied() {
+        let s = step(b, i)?;
+        let next = i + s.n;
+        let mut a = atom(b.get(i..next)?)?;
+        if a.is(&[FILL]) {
+            a.kind = Kind::Fixed;
+        }
+        let near = |v: usize| if v >= f.at && (v < end || v == end && f.code > f.size) { Some(To::Inside(find(v)?)) } else { Some(goes(v)) };
+        if let Some(place) = s.field {
+            a.field = place - i;
+            let to = word(b, place, 4)?.wrapping_add(next as u64) as usize & 0xffff_ffff;
+            a.to = match s.way {
+                Way::Near | Way::Jump => near(to)?,
+                Way::Lea(_) if to > f.at && to < end => match f.tables.iter().position(|x| x.0 == to) {
+                    Some(k) => To::Table(k),
+                    None => To::Pool(f.at),
+                },
+                _ => goes(to),
+            };
+            a.code[a.field..a.field + 4].copy_from_slice(&[0; 4]);
+        }
+        match s.way {
+            Way::Short(_) => {
+                let by = *b.get(next - 1)? as usize;
+                let to = near(if by < 128 { next + by } else { next + by - 256 })?;
+                a = if s.op == 0xeb { atom(&[0xe9, 0, 0, 0, 0])? } else { atom(&[0x0f, (s.op + 0x10) as u8, 0, 0, 0, 0])? };
+                // Of those that also count there is no longer form.
+                if s.op != 0xeb && !(0x70..0x80).contains(&s.op) {
+                    return None;
+                }
+                a.field = a.n - 4;
+                a.to = to;
+                a.kind = if s.op == 0xeb { Kind::Jump } else { Kind::Branch };
+            }
+            Way::Jump => a.kind = if let To::Inside(_) = a.to { Kind::Jump } else { Kind::End },
+            Way::Near if s.op == 0xe8 => {
+                a.kind = Kind::Call;
+                match a.to {
+                    To::Inside(0) => a.to = goes(f.at),
+                    To::Inside(_) => return None,
+                    _ => (),
+                }
+            }
+            Way::Near => a.kind = if let To::Inside(_) = a.to { Kind::Branch } else { Kind::Stack },
+            Way::Ends => a.kind = Kind::End,
+            // A call by a register, and one of the system.
+            _ if s.op == 0xff && b.get(s.operands?)? >> 3 & 7 == 2 || s.op == 0x105 => a.kind = Kind::Stack,
+            _ => (),
+        }
+        if a.kind == Kind::Plain {
+            let s = a.step()?;
+            if moves_stack(&a.code, &s) {
+                a.kind = Kind::Stack;
+            }
+            if let Some(below) = at_stack(&a.code, &s) {
+                a.stack = s.operands?;
+                out.below |= below && s.op != 0x8d;
+            }
+        }
+        if a.to == To::Table(0) || matches!(a.to, To::Table(_)) {
+            a.kind = Kind::Fixed;
+        }
+        a.runs = often.iter().filter(|x| i - f.at >= x.0 && i - f.at < x.1).map(|x| x.2).max().unwrap_or(Runs::Seldom);
+        out.atoms.push(a);
+    }
+    if f.code > f.size {
+        let mut a = atom(&[FILL])?;
+        a.kind = Kind::Fixed;
+        out.atoms.push(a);
+    }
+    for (table, rows) in f.tables.iter().copied() {
+        let mut list = Vec::new();
+        for k in 0..rows {
+            list.push(find(word(b, table + 4 * k, 4)?.wrapping_add(table as u64) as usize & 0xffff_ffff)?);
+        }
+        out.tables.push(list);
+    }
+    Some(out)
+}
+
+impl Body {
+    /// Which instructions something jumps to.
+    pub fn led(&self) -> Vec<bool> {
+        let mut led = vec![false; self.atoms.len() + 1];
+        for a in &self.atoms {
+            if let To::Inside(t) = a.to {
+                led[t] = true;
+            }
+        }
+        for t in self.tables.iter().flatten() {
+            led[*t] = true;
+        }
+        led
+    }
+
+    /// Without the instructions that are `gone`. What leads to one of them leads to the next one.
+    pub fn without(&mut self, gone: &[bool]) {
+        let (mut now, mut n) = (Vec::new(), 0);
+        for x in gone {
+            now.push(n);
+            n += if *x { 0 } else { 1 };
+        }
+        now.push(n);
+        let mut i = 0;
+        self.atoms.retain(|_| {
+            i += 1;
+            !gone[i - 1]
+        });
+        for a in self.atoms.iter_mut() {
+            if let To::Inside(t) = a.to {
+                a.to = To::Inside(now[t]);
+            }
+        }
+        for t in self.tables.iter_mut().flatten() {
+            *t = now[*t];
+        }
+    }
+
+    /// The functions that it leads to.
+    pub fn leads(&self) -> Vec<usize> {
+        self.atoms.iter().filter_map(|a| if let To::Entry(k) = a.to { Some(k) } else { None }).collect()
+    }
+
+    /// Whether what the flags hold behind the instruction `i` is written before it is read.
+    /// They are where a function returns or calls another, but not where a fragment does that: those from `first`
+    /// on are. `whole`: this is a function.
+    fn flags_are_free(&self, i: usize, whole: bool, first: usize) -> bool {
+        for a in self.atoms.iter().skip(i + 1).take(40) {
+            let Some(s) = a.step() else {
+                return false;
+            };
+            let more = s.operands.map_or(0, |at| a.code[at] as usize >> 3 & 7);
+            match s.op {
+                0x10b => return true,
+                0xc3 => return whole,
+                0xe8 => return !matches!(a.to, To::Entry(k) if k >= first),
+                0xe9 => return a.kind == Kind::End && !matches!(a.to, To::Entry(k) if k >= first),
+                0x10..=0x1f | 0x70..=0x7f | 0x9c | 0x9f | 0x140..=0x14f | 0x180..=0x19f | 0x2f6 | 0xd0..=0xd3 | 0xe0..=0xe3 | 0xf5 => return false,
+                0x00..=0x3f | 0x84 | 0x85 | 0xa8 | 0xa9 | 0x69 | 0x6b | 0x1af | 0x12e | 0x12f | 0x112e | 0x112f => return true,
+                0x80 | 0x81 | 0x83 => return more != 2 && more != 3,
+                0xf6 | 0xf7 if more != 2 => return true,
+                0xc0 | 0xc1 if more >= 4 && a.code[a.n - 1] & 0x3f != 0 => return true,
+                0xc0 | 0xc1 | 0x1a4 | 0x1a5 | 0x1ac | 0x1ad => return false,
+                _ => (),
+            }
+        }
+        false
+    }
+
+    /// Whether it finds nothing above its own part of the stack: no arguments, nor where it goes back
+    /// to but by returning. `of` tells that of others. A fragment is called with its caller's part.
+    fn is_apart(&self, of: &dyn Fn(usize) -> bool) -> bool {
+        // How much of the stack is its own before each instruction, and where rbp is, from its end.
+        let mut own: Vec<Option<i64>> = vec![None; self.atoms.len()];
+        let mut frame: Option<i64> = None;
+        let mut todo = vec![(0, 0)];
+        let mut order = Vec::new();
+        while let Some((i, depth)) = todo.pop() {
+            let (Some(place), Some(a)) = (own.get_mut(i), self.atoms.get(i)) else {
+                continue;
+            };
+            if let Some(x) = *place {
+                if x != depth {
+                    return false;
+                }
+                continue;
+            }
+            *place = Some(depth);
+            order.push((i, depth));
+            let Some(s) = a.step() else {
+                return false;
+            };
+            let short = |at: usize| signed(a.code[at]);
+            let long = |at: usize| i32::from_le_bytes([a.code[at], a.code[at + 1], a.code[at + 2], a.code[at + 3]]) as i64;
+            let mut after = depth;
+            if a.kind == Kind::Stack && a.to == To::Nothing {
+                let modrm = s.operands.map_or(0, |at| a.code[at]);
+                after = match (s.op, modrm) {
+                    (0x50..=0x57 | 0x68 | 0x6a, _) => depth + 8,
+                    (0x58..=0x5f, _) if s.op != 0x5c || s.wide & 1 != 0 => depth - 8,
+                    // lea rsp, [rsp + number]
+                    (0x8d, 0x64) if a.code[3] == 0x24 => depth - short(4),
+                    (0x8d, 0xa4) if a.code[3] == 0x24 => depth - long(4),
+                    // sub, add, cmp
+                    (0x83, 0xec) => depth + short(a.n - 1),
+                    (0x81, 0xec) => depth + long(a.n - 4),
+                    (0x83, 0xc4) => depth - short(a.n - 1),
+                    (0x81, 0xc4) => depth - long(a.n - 4),
+                    (0x3b, 0xe7) if a.code[0] == 0x49 => depth,
+                    // A call by a register.
+                    (0xff, 0xd0..=0xdf) => depth,
+                    _ => return false,
+                };
+            }
+            if let (To::Entry(k), Kind::Stack | Kind::End) = (a.to, a.kind) {
+                if depth != 0 || !of(k) {
+                    return false;
+                }
+            }
+            if s.op == 0x8d && a.stack != 0 && a.code[..2] == [0x48, 0x8d] && a.code[2] >> 3 & 7 == 5 {
+                let by = match a.code[2] >> 6 {
+                    0 => 0,
+                    1 => short(4),
+                    _ => long(4),
+                };
+                if frame.is_some_and(|x| x != by - depth) {
+                    return false;
+                }
+                frame = Some(by - depth);
+            }
+            match (a.kind, a.to) {
+                (Kind::Branch, To::Inside(t)) => todo.extend([(t, after), (i + 1, after)]),
+                (Kind::Jump, To::Inside(t)) => todo.push((t, after)),
+                (Kind::End, To::Nothing) if a.code[0] != 0xc3 && s.op != 0x10b => {
+                    // By a register: one of its tables.
+                    if self.tables.is_empty() {
+                        return false;
+                    }
+                    todo.extend(self.tables.iter().flatten().map(|t| (*t, after)));
+                }
+                (Kind::End, _) => (),
+                _ => todo.push((i + 1, after)),
+            }
+        }
+        for (i, depth) in order {
+            let a = &self.atoms[i];
+            let Some(at) = a.step().and_then(|s| Some((s.operands?, s.wide))).filter(|x| x.1 & 1 == 0).map(|x| x.0) else {
+                continue;
+            };
+            let modrm = a.code[at];
+            let (kind, base) = (modrm >> 6, if modrm & 7 == 4 { a.code[at + 1] & 7 } else { modrm & 7 });
+            let from = match (kind, base) {
+                (3, _) | (0, 5) => continue,
+                (_, 4) if a.stack != 0 => -depth,
+                (_, 5) if frame.is_some() => frame.unwrap_or(0),
+                _ => continue,
+            };
+            let place = at + if modrm & 7 == 4 { 2 } else { 1 };
+            let by = match kind {
+                0 => 0,
+                1 => signed(a.code[place]),
+                _ => i32::from_le_bytes([a.code[place], a.code[place + 1], a.code[place + 2], a.code[place + 3]]) as i64,
+            };
+            let moves = a.kind == Kind::Stack;
+            if from + by >= 0 && !moves {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether it has only an instruction that traps, or calls what has, or only returns: then that
+    /// instruction.
+    pub fn traps(&self, of: &dyn Fn(usize) -> Option<u8>) -> Option<u8> {
+        let atoms = self.atoms.as_slice();
+        let calls = |a: &Atom| if let (Kind::Call, To::Entry(k)) = (a.kind, a.to) { of(k) } else { None };
+        match atoms {
+            [a, b] if a.is(&[FILL]) && b.is(&[0x0f, 0x0b]) => Some(FILL),
+            [a] if a.is(&[0x0f, 0x0b]) => Some(0x0b),
+            [a] if a.is(&[RETURN]) => Some(RETURN),
+            [a, b, c] if is_room(a) && c.is(&[0x0f, 0x0b]) => calls(b).filter(|x| *x != RETURN),
+            _ => None,
+        }
+    }
+
+    /// Leaves out calls of what only returns. Writes a trap in place of the call of what does nothing
+    /// else, of the room that is made for the call, and of the look whether the stack has that.
+    pub fn trap(&mut self, of: &dyn Fn(usize) -> Option<u8>) {
+        let led = self.led();
+        let mut gone = vec![false; self.atoms.len()];
+        for i in 1..self.atoms.len() {
+            let a = self.atoms[i - 1];
+            let (Kind::Call, To::Entry(k)) = (a.kind, a.to) else {
+                continue;
+            };
+            let Some(x) = of(k) else {
+                continue;
+            };
+            if x == RETURN {
+                gone[i - 1] = true;
+                continue;
+            }
+            if led[i] || !self.atoms[i].is(&[0x0f, 0x0b]) {
+                continue;
+            }
+            // The stack has room for nothing: then it traps as well.
+            let mut first = i - 1;
+            if first >= 3 && !led[first] && !led[first - 1] && !led[first - 2] {
+                let over = self.atoms[first - 1];
+                let looks = over.is(&[0x0f, 0x8c, 0, 0, 0, 0]) && matches!(over.to, To::Entry(k) if of(k) == Some(FILL));
+                if looks && self.atoms[first - 2].is(&[0x49, 0x3b, 0xe7]) && is_room(&self.atoms[first - 3]) {
+                    first -= 3;
+                }
+            }
+            for x in &mut gone[first..i] {
+                *x = true;
+            }
+            if x == FILL {
+                gone[i - 1] = false;
+                if let Some(mut a) = atom(&[FILL]) {
+                    a.kind = Kind::Fixed;
+                    self.atoms[i - 1] = a;
+                }
+            }
+        }
+        self.without(&gone);
+    }
+
+    /// Lets a fragment have the look whether the stack has room: eight bytes more do no harm.
+    pub fn look(&mut self, of: &dyn Fn(usize) -> Option<u8>) {
+        for a in self.atoms.iter_mut() {
+            if a.kind == Kind::Stack && (a.is(&[0x49, 0x3b, 0xe7]) || matches!(a.to, To::Entry(k) if of(k) == Some(FILL))) {
+                a.kind = Kind::Plain;
+            }
+        }
+    }
+
+    /// Where it seldom runs, a jump to a trap becomes the opposite one over a trap of its own: that is
+    /// shorter, and the same wherever it is. Then leaves out what nothing leads to any more.
+    pub fn hop(&mut self, of: &dyn Fn(usize) -> Option<u8>) {
+        for i in 0..self.atoms.len() {
+            let a = self.atoms[i];
+            if a.runs == Runs::Often || a.n != 6 || a.code[0] != 0x0f || a.code[1] & 0xf0 != 0x80 {
+                continue;
+            }
+            let over = a.code[1] ^ 0xf1;
+            let trap = match a.to {
+                To::Entry(k) => of(k),
+                To::Inside(t) => self.atoms.get(t).and_then(|x| if x.is(&[FILL]) { Some(FILL) } else if x.is(&[0x0f, 0x0b]) { Some(0x0f) } else { None }),
+                _ => None,
+            };
+            let new = match trap {
+                Some(FILL) => atom(&[over, 1, FILL]),
+                Some(0x0f) => atom(&[over, 2, 0x0f, 0x0b]),
+                _ => None,
+            };
+            if let Some(mut x) = new {
+                x.runs = a.runs;
+                self.atoms[i] = x;
+            }
+        }
+        let mut found = vec![false; self.atoms.len()];
+        let mut todo: Vec<usize> = self.tables.iter().flatten().copied().collect();
+        todo.push(0);
+        while let Some(i) = todo.pop() {
+            if found.get(i) != Some(&false) {
+                continue;
+            }
+            found[i] = true;
+            let a = &self.atoms[i];
+            if let To::Inside(t) = a.to {
+                todo.push(t);
+            }
+            if a.kind != Kind::End && a.kind != Kind::Jump {
+                todo.push(i + 1);
+            }
+        }
+        let gone: Vec<bool> = self.atoms.iter().zip(&found).map(|(a, x)| !x && (a.is(&[0x0f, 0x0b]) || a.is(&[FILL]))).collect();
+        self.without(&gone);
+    }
+
+    /// Writes some instructions in fewer bytes. Most of these are slower, and only for what seldom runs.
+    pub fn shorten(&mut self) {
+        for i in 0..self.atoms.len() {
+            let a = self.atoms[i];
+            if a.kind != Kind::Plain || a.to != To::Nothing {
+                continue;
+            }
+            if let Some(s) = a.step() {
+                if let Some(mut x) = shorter(&a, &s, a.runs != Runs::Often && !self.below, a.runs != Runs::Often, self.flags_are_free(i, true, usize::MAX)) {
+                    if x.n < a.n {
+                        x.runs = a.runs;
+                        self.atoms[i] = x;
+                    }
+                }
+            }
+        }
+    }
+
+    /// What is left to shorten after `share`: before it, places that are the same would not be so any more.
+    /// `first` is the number of the first fragment, `me` that of this function. Leaves out what loads a register
+    /// from where it was just stored, and takes the stack pointer itself where its address was taken.
+    pub fn finish(&mut self, me: usize, first: usize) {
+        let led = self.led();
+        let mut gone = vec![false; self.atoms.len()];
+        for i in 1..self.atoms.len() {
+            let (a, b) = (&self.atoms[i - 1], &self.atoms[i]);
+            // The same places, by which one is written.
+            let turns = matches!((a.step().map(|s| (s.op, s.wide & 8)), b.step().map(|s| (s.op, s.wide & 8))), (Some((0x89, 8)), Some((0x8b, 8))));
+            let same = turns && a.n == b.n && a.stack == b.stack && a.code.iter().zip(&b.code).filter(|x| x.0 != x.1).count() == 1;
+            gone[i] = same && !gone[i - 1] && !led[i] && b.runs != Runs::Often && a.to == To::Nothing && b.to == To::Nothing && b.kind == Kind::Plain && a.kind == Kind::Plain;
+        }
+        self.without(&gone);
+        let push = me < first && !self.below;
+        for i in 0..self.atoms.len() {
+            let a = self.atoms[i];
+            if a.runs == Runs::Often || a.kind != Kind::Plain || a.to != To::Nothing {
+                continue;
+            }
+            // lea register, [rsp]
+            let new = if a.n == 4 && a.code[0] & 0xfb == 0x48 && a.code[1] == 0x8d && a.code[2] & 0xc7 == 4 && a.code[3] == 0x24 {
+                atom(&[0x48 | a.code[0] >> 2 & 1, 0x89, 0xe0 | a.code[2] >> 3 & 7])
+            } else {
+                a.step().filter(|s| s.n == a.n).and_then(|s| number(&a, &s, push, self.flags_are_free(i, me < first, first)))
+            };
+            if let Some(x) = new {
+                if x.n < a.n {
+                    self.atoms[i] = x;
+                }
+            }
+        }
+    }
+
+    /// The bytes, with the shortest jumps that do.
+    pub fn lay(&self) -> Option<Laid> {
+        let count = self.atoms.len();
+        let mut near = vec![false; count];
+        let mut places = vec![0; count + 1];
+        loop {
+            let mut at = 0;
+            for (i, a) in self.atoms.iter().enumerate() {
+                places[i] = at;
+                at += if matches!(a.to, To::Inside(_)) && !near[i] { 2 } else { a.n };
+            }
+            places[count] = at;
+            let mut changed = false;
+            for (i, a) in self.atoms.iter().enumerate() {
+                if let (To::Inside(t), false) = (a.to, near[i]) {
+                    let (from, to) = (places[i] + 2, places[t]);
+                    if to > from + 127 || from > to + 128 {
+                        near[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut tables = Vec::new();
+        let mut end = places[count];
+        for t in &self.tables {
+            tables.push(end);
+            end += 4 * t.len();
+        }
+        let mut out = Laid { code: Vec::new(), fars: Vec::new(), jumps: None };
+        let distance = |to: usize, from: usize| ((to.wrapping_sub(from) & 0xffff_ffff) as u32).to_le_bytes();
+        for (i, a) in self.atoms.iter().enumerate() {
+            let at = places[i];
+            let mut a = *a;
+            match a.to {
+                To::Nothing => (),
+                To::Inside(t) if !near[i] => {
+                    let by = (places[t].wrapping_sub(at + 2) & 0xff) as u8;
+                    out.code.extend_from_slice(&[if a.kind == Kind::Jump { 0xeb } else { a.code[1] - 0x10 }, by]);
+                    continue;
+                }
+                To::Inside(t) => a.code[a.field..a.field + 4].copy_from_slice(&distance(places[t], at + a.n)),
+                To::Table(k) => a.code[a.field..a.field + 4].copy_from_slice(&distance(*tables.get(k)?, at + a.n)),
+                _ => out.fars.push((at + a.field, at + a.n, a.to)),
+            }
+            out.code.extend_from_slice(a.bytes());
+        }
+        for (rows, table) in self.tables.iter().zip(&tables) {
+            for t in rows {
+                out.code.extend_from_slice(&distance(places[*t], *table));
+            }
+        }
+        if let (Some(a), true) = (self.atoms.last(), self.tables.is_empty()) {
+            if let (To::Entry(k), 0xe9) = (a.to, a.code[0]) {
+                out.jumps = Some(k);
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Whether it makes room on the stack for a call.
+fn is_room(a: &Atom) -> bool {
+    a.is(&[0x48, 0x8d, 0x64, 0x24, 0xf8]) || a.is(&[0x48, 0x83, 0xec, 8])
+}
+
+/// `shorter` for a sum or a comparison with some numbers, for some of 64 bits, and for an address that is a
+/// register's.
+fn number(a: &Atom, s: &Step, push: bool, free: bool) -> Option<Atom> {
+    let c = &a.code;
+    let (low, high) = ((s.wide & 1) as u8, (s.wide & 8) as u8);
+    if (0xb8..0xc0).contains(&s.op) && c[0] != 0x66 {
+        let r = (s.op & 7) as u8;
+        // or register, -1
+        if high == 0 {
+            let ones = free && c[a.n - 4..a.n] == [0xff; 4];
+            return if !ones { None } else if low == 1 { atom(&[0x41, 0x83, 0xc8 + r, 0xff]) } else { atom(&[0x83, 0xc8 + r, 0xff]) };
+        }
+        let v = word(c, a.n - 8, 8)?;
+        if a.n != 10 || !free || v == 0 {
+            return None;
+        }
+        // The number that is left without its last zeros, or all ones, then moved to its place.
+        let zeros = v.trailing_zeros();
+        let (rest, by, left) = if v & (v + 1) == 0 { (-1, v.leading_zeros(), false) } else { ((v as i64) >> zeros, zeros, true) };
+        let mut out = Vec::new();
+        if push && (-128..128).contains(&rest) {
+            out.extend_from_slice(&[0x6a, (rest & 0xff) as u8]);
+            if low == 1 {
+                out.push(0x41);
+            }
+            out.push(0x58 + r);
+        } else if (0..1i64 << 32).contains(&rest) {
+            if low == 1 {
+                out.push(0x41);
+            }
+            out.push(0xb8 + r);
+            out.extend_from_slice(&(rest as u32).to_le_bytes());
+        } else {
+            return None;
+        }
+        if by != 0 {
+            out.extend_from_slice(&[0x48 + low, if by == 1 { 0xd1 } else { 0xc1 }, if left { 0xe0 } else { 0xe8 } + r]);
+            if by != 1 {
+                out.push(by as u8);
+            }
+        }
+        return atom(&out);
+    }
+    let at = s.operands?;
+    let (modrm, kind) = (c[at], c[at] >> 6);
+    let (more, rm) = (modrm >> 3 & 7, modrm & 7);
+    if c[0] == 0x66 {
+        return None;
+    }
+    let last = c[a.n - 1];
+    let mut out = c[..at - 1].to_vec();
+    match s.op {
+        // cmp register, 0: test register, register
+        0x80 | 0x83 if more == 7 && kind == 3 && last == 0 => {
+            if low == 1 {
+                *out.last_mut()? |= 4;
+            }
+            out.extend_from_slice(&[if s.op == 0x80 { 0x84 } else { 0x85 }, 0xc0 + 9 * rm]);
+        }
+        // add and sub of 1: inc and dec
+        0x83 if free && (more == 0 || more == 5) && last == 1 => {
+            out.extend_from_slice(&[0xff, modrm & 0xc7 | if more == 0 { 0 } else { 8 }]);
+            out.extend_from_slice(&c[at + 1..a.n - 1]);
+        }
+        // of 128: the other one of -128
+        0x81 if free && (more == 0 || more == 5) && c[a.n - 4..a.n] == [0x80, 0, 0, 0] => {
+            out.extend_from_slice(&[0x83, modrm ^ 5 << 3]);
+            out.extend_from_slice(&c[at + 1..a.n - 4]);
+            out.push(0x80);
+        }
+        // lea register, [other + 0]
+        0x8d if high != 0 && (kind == 1 && rm != 4 && c[at + 1] == 0) => {
+            // The two change places, and so do their bits.
+            *out.last_mut()? = 0x48 | (s.wide >> 2 & 1) as u8 | low << 2;
+            out.extend_from_slice(&[0x89, 0xc0 | rm << 3 | more]);
+        }
+        _ => return None,
+    }
+    let mut x = atom(&out)?;
+    x.stack = if a.stack != 0 { at } else { 0 };
+    Some(x)
+}
+
+/// A shorter form of the instruction `a`. `push`: it may write below the stack pointer. `free`:
+/// nothing needs the flags.
+fn shorter(a: &Atom, s: &Step, push: bool, seldom: bool, free: bool) -> Option<Atom> {
+    let c = &a.code;
+    let small = |x: &[u8]| {
+        let v = i32::from_le_bytes([x[0], x[1], x[2], x[3]]);
+        if (-128..128).contains(&v) { Some(v) } else { None }
+    };
+    let low = (s.wide & 1) as u8;
+    let is_wide = s.wide & 8 != 0;
+    let pop = |r: u8, v: i32| {
+        let v = (v & 0xff) as u8;
+        if low == 1 { atom(&[0x6a, v, 0x41, 0x58 + r]) } else { atom(&[0x6a, v, 0x58 + r]) }
+    };
+    let clear = |r: u8| if low == 1 { atom(&[0x45, 0x31, 0xc0 + 9 * r]) } else { atom(&[0x31, 0xc0 + 9 * r]) };
+    // mov register, number of 32 bits, which makes the upper half 0
+    if (0xb8..0xc0).contains(&s.op) && !is_wide && (a.n == 5 || a.n == 6) && c[0] != 0x66 {
+        let r = (s.op & 7) as u8;
+        return match small(&c[a.n - 4..a.n])? {
+            0 if free => clear(r),
+            v if v > 0 && push => pop(r, v),
+            _ => None,
+        };
+    }
+    if s.op != 0xc7 || c[0] == 0x66 {
+        return None;
+    }
+    let at = s.operands?;
+    let modrm = c[at];
+    let v = small(&c[a.n - 4..a.n])?;
+    if modrm >> 6 == 3 {
+        return match v {
+            0 if free => clear(modrm & 7),
+            _ if is_wide && push || v > 0 && push => pop(modrm & 7, v),
+            _ => None,
+        };
+    }
+    if !seldom {
+        return None;
+    }
+    let mut out = Vec::new();
+    let rest = c.get(at + 1..a.n - 4)?;
+    let mut stack = at;
+    if free && (v == 0 || v == -1) {
+        // and place, 0; or place, -1
+        out.extend_from_slice(&c[..at - 1]);
+        out.extend_from_slice(&[0x83, modrm | if v == 0 { 0x20 } else { 0x08 }]);
+        out.extend_from_slice(rest);
+        out.push((v & 0xff) as u8);
+    } else if is_wide && push {
+        out.extend_from_slice(&[0x6a, (v & 0xff) as u8]);
+        if s.wide & 3 != 0 {
+            out.push(0x40 + (s.wide & 3) as u8);
+        }
+        stack = out.len() + 1;
+        out.extend_from_slice(&[0x8f, modrm]);
+        out.extend_from_slice(rest);
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let mut x = atom(&out)?;
+    x.stack = if a.stack != 0 { stack } else { 0 };
+    Some(x)
+}
+
+/// The same instruction with the stack pointer eight bytes lower.
+fn lower(a: &Atom) -> Option<Atom> {
+    if a.stack == 0 {
+        return Some(*a);
+    }
+    let (at, modrm) = (a.stack, a.code[a.stack]);
+    let by = match modrm >> 6 {
+        0 => 0,
+        1 => signed(a.code[at + 2]) as i32,
+        _ => i32::from_le_bytes([a.code[at + 2], a.code[at + 3], a.code[at + 4], a.code[at + 5]]),
+    } + 8;
+    let rest = at + 2 + match modrm >> 6 {
+        0 => 0,
+        1 => 1,
+        _ => 4,
+    };
+    let mut out = a.code[..at].to_vec();
+    let short = (-128..128).contains(&by);
+    out.extend_from_slice(&[modrm & 0x3f | if short { 0x40 } else { 0x80 }, a.code[at + 1]]);
+    let number = by.to_le_bytes();
+    out.extend_from_slice(&number[..if short { 1 } else { 4 }]);
+    out.extend_from_slice(&a.code[rest..a.n]);
+    let mut x = atom(&out)?;
+    x.stack = at;
+    x.kind = a.kind;
+    x.to = a.to;
+    Some(x)
+}
+
+/// How a fragment takes the place of some instructions.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    /// It is jumped to, and never comes back.
+    Tail,
+    /// It is called, and jumps to what the last instruction called.
+    Last,
+    /// It is called, and returns.
+    Whole,
+}
+
+/// The instructions of all functions that are looked at, one after the other, with a gap between two.
+#[derive(Drop)]
+struct Row {
+    /// A number for each kind of instruction; the same for the same. 0 where nothing may be taken.
+    names: Vec<u32>,
+    /// How many bytes there are before each.
+    before: Vec<usize>,
+    /// Its function, and where it is in that.
+    owner: Vec<(usize, usize)>,
+    /// The first and the last one that lead to each.
+    first: Vec<usize>,
+    last: Vec<usize>,
+}
+
+fn row(bodies: &[Option<Body>]) -> Row {
+    let mut out = Row { names: Vec::new(), before: vec![0], owner: Vec::new(), first: Vec::new(), last: Vec::new() };
+    let mut known: HashMap<([u8; 16], To), u32> = HashMap::new();
+    let mut bytes = 0;
+    for (k, body) in bodies.iter().enumerate() {
+        let Some(body) = body else {
+            continue;
+        };
+        let from = out.names.len();
+        for (i, a) in body.atoms.iter().enumerate() {
+            let to = if let To::Inside(t) = a.to { To::Inside(t.wrapping_sub(i)) } else { a.to };
+            let next = known.len() as u32 + 1;
+            let name = if a.kind == Kind::Fixed || a.runs != Runs::Seldom { 0 } else { *known.entry((a.code, to)).or_insert(next) };
+            out.names.push(name);
+            // Most jumps are short in the end.
+            let far = if let To::Inside(t) = a.to { t.abs_diff(i) > 30 } else { true };
+            bytes += if far { a.n } else { 2 };
+            out.before.push(bytes);
+            out.owner.push((k, i));
+        }
+        out.names.push(0);
+        out.before.push(bytes);
+        out.owner.push((k, usize::MAX));
+        out.first.resize(out.names.len(), usize::MAX);
+        out.last.resize(out.names.len(), 0);
+        for (i, a) in body.atoms.iter().enumerate() {
+            if let To::Inside(t) = a.to {
+                out.first[from + t] = out.first[from + t].min(from + i);
+                out.last[from + t] = out.last[from + t].max(from + i);
+            }
+        }
+        // Tables may lead there from anywhere.
+        for t in body.tables.iter().flatten() {
+            out.first[from + t] = 0;
+            out.last[from + t] = usize::MAX;
+        }
+    }
+    out
+}
+
+impl Row {
+    fn atom<'a>(&self, bodies: &'a [Option<Body>], p: usize) -> Option<&'a Atom> {
+        let (k, i) = self.owner[p];
+        bodies[k].as_ref()?.atoms.get(i)
+    }
+
+    /// How the `n` instructions from `p` on may be a fragment, and the bytes of that.
+    fn suits(&self, bodies: &[Option<Body>], apart: &[bool], p: usize, n: usize) -> Option<(Use, usize)> {
+        let end = p + n;
+        // Whatever leads into it comes from it, and whatever leads out of it leads right behind it.
+        if (p + 1..end).any(|i| self.first[i] != usize::MAX && (self.first[i] < p || self.last[i] >= end)) {
+            return None;
+        }
+        let below = bodies[self.owner[p].0].as_ref()?.below;
+        let (mut behind, mut plain, mut calls, mut higher) = (false, !below, 0, 0);
+        for i in p..end {
+            let a = self.atom(bodies, i)?;
+            if let To::Inside(t) = a.to {
+                let to = (i + t).checked_sub(self.owner[i].1)?;
+                if to < p || to > end {
+                    return None;
+                }
+                behind |= to == end;
+            }
+            plain &= a.kind != Kind::Stack && a.kind != Kind::End;
+            calls += if a.kind == Kind::Call && i + 1 < end && !matches!(a.to, To::Entry(k) if apart[k]) { 1 } else { 0 };
+            higher += if a.stack != 0 { 1 } else { 0 };
+        }
+        let bytes = self.before[end] - self.before[p];
+        let last = self.atom(bodies, end - 1)?;
+        if !behind && (last.kind == Kind::End || last.kind == Kind::Jump) {
+            return Some((Use::Tail, bytes));
+        }
+        if !plain {
+            return None;
+        }
+        if calls > 0 {
+            return None;
+        }
+        if last.kind == Kind::Call && !behind {
+            return Some((Use::Last, bytes + higher));
+        }
+        if last.kind == Kind::Call && !matches!(last.to, To::Entry(k) if apart[k]) {
+            return None;
+        }
+        Some((Use::Whole, bytes + 1 + higher))
+    }
+}
+
+/// For each function whether it `is_apart`.
+pub fn apart(bodies: &[Option<Body>]) -> Vec<bool> {
+    let mut out = vec![true; bodies.len()];
+    loop {
+        let next: Vec<bool> = bodies.iter().enumerate().map(|(i, x)| out[i] && x.as_ref().is_some_and(|x| x.is_apart(&|k| out[k]))).collect();
+        if next == out {
+            return out;
+        }
+        out = next;
+    }
+}
+
+/// Puts what is there more than once and seldom runs into fragments, which are new
+/// functions at the end of `bodies`. `apart` tells which ones do the same wherever the stack pointer is.
+/// Tells whether there were any.
+pub fn share(bodies: &mut Vec<Option<Body>>, apart: &mut Vec<bool>) -> Option<bool> {
+    let row = row(bodies);
+    let count = row.names.len();
+    // For each length, the places where the same instructions are, if that may be worth it.
+    let mut heap: BinaryHeap<(usize, usize, usize, usize)> = BinaryHeap::new();
+    let mut groups: Vec<Vec<u32>> = Vec::new();
+    let mut class: Vec<u32> = row.names.clone();
+    let mut places: Vec<u32> = (0..count as u32).filter(|p| row.names[*p as usize] != 0).collect();
+    for n in 1..=MOST {
+        let mut keys: Vec<(u64, u32)> = Vec::new();
+        for p in &places {
+            let last = row.names[*p as usize + n - 1];
+            if last != 0 {
+                keys.push(((class[*p as usize] as u64) << 32 | last as u64, *p));
+            }
+        }
+        keys.sort_unstable();
+        places.clear();
+        let (mut i, mut classes) = (0, 0);
+        while i < keys.len() {
+            let mut j = i + 1;
+            while j < keys.len() && keys[j].0 == keys[i].0 {
+                j += 1;
+            }
+            if j - i > 1 {
+                classes += 1;
+                let first = keys[i].1 as usize;
+                let bytes = row.before[first + n] - row.before[first];
+                let group: Vec<u32> = keys[i..j].iter().map(|x| x.1).collect();
+                for p in &group {
+                    class[*p as usize] = classes;
+                    places.push(*p);
+                }
+                if bytes > CALL && (j - i) * (bytes - CALL) > bytes + 2 {
+                    heap.push(((j - i) * (bytes - CALL) - bytes, n, usize::MAX - first, groups.len()));
+                    groups.push(group);
+                }
+            }
+            i = j;
+        }
+        if places.is_empty() {
+            break;
+        }
+    }
+    let mut used = vec![false; count];
+    // The places to change: where, how many instructions, how, and the fragment.
+    let mut changes: Vec<(usize, usize, Use, usize)> = Vec::new();
+    let any = bodies.len();
+    while let Some((_, n, _, g)) = heap.pop() {
+        let mut how: Option<(Use, usize)> = None;
+        let mut kept: Vec<u32> = Vec::new();
+        let mut from = 0;
+        for p in groups[g].iter() {
+            let at = *p as usize;
+            if at < from || used[at..at + n].contains(&true) {
+                continue;
+            }
+            let Some(x) = row.suits(bodies, apart, at, n) else {
+                continue;
+            };
+            if how.is_some_and(|h| h.0 != x.0) {
+                continue;
+            }
+            how = Some(x);
+            kept.push(*p);
+            from = at + n;
+        }
+        let (Some((way, body)), Some(first)) = (how, kept.first().map(|p| *p as usize)) else {
+            continue;
+        };
+        let bytes = row.before[first + n] - row.before[first];
+        let gain = (kept.len() * (bytes - CALL)).saturating_sub(body);
+        if kept.len() < 2 || gain <= 2 {
+            continue;
+        }
+        if heap.peek().is_some_and(|x| x.0 > gain) {
+            groups[g] = kept;
+            heap.push((gain, n, usize::MAX - first, g));
+            continue;
+        }
+        let mut atoms = Vec::new();
+        for i in first..first + n {
+            let mut a = *row.atom(bodies, i)?;
+            if let To::Inside(t) = a.to {
+                a.to = To::Inside(i + t - row.owner[i].1 - first);
+            }
+            if way != Use::Tail {
+                a = lower(&a)?;
+            }
+            atoms.push(a);
+        }
+        if way == Use::Last {
+            let a = atoms.last_mut()?;
+            a.code[0] = 0xe9;
+            a.kind = Kind::End;
+        } else if way == Use::Whole {
+            let mut a = atom(&[0xc3])?;
+            a.kind = Kind::End;
+            atoms.push(a);
+        }
+        let mut below = false;
+        // It is called from another one only if it does not name what is on the stack.
+        apart.push(way != Use::Tail && atoms.iter().all(|a| a.stack == 0 && !matches!(a.to, To::Entry(k) if a.kind != Kind::Plain && !apart[k])));
+        for p in kept {
+            // What is below the stack pointer may still be needed in a fragment that is jumped to.
+            below |= bodies[row.owner[p as usize].0].as_ref()?.below;
+            for x in &mut used[p as usize..p as usize + n] {
+                *x = true;
+            }
+            changes.push((p as usize, n, way, bodies.len()));
+        }
+        bodies.push(Some(Body { atoms, tables: Vec::new(), below }));
+    }
+    changes.sort_unstable_by_key(|x| x.0);
+    let mut i = 0;
+    while i < changes.len() {
+        let k = row.owner[changes[i].0].0;
+        let body = bodies[k].as_mut()?;
+        let mut gone = vec![false; body.atoms.len()];
+        while i < changes.len() && row.owner[changes[i].0].0 == k {
+            let (p, n, way, fragment) = changes[i];
+            let at = row.owner[p].1;
+            let mut a = atom(&[if way == Use::Tail { 0xe9 } else { 0xe8 }, 0, 0, 0, 0])?;
+            a.field = 1;
+            a.to = To::Entry(fragment);
+            a.kind = if way == Use::Tail { Kind::End } else { Kind::Call };
+            body.atoms[at] = a;
+            for x in &mut gone[at + 1..at + n] {
+                *x = true;
+            }
+            i += 1;
+        }
+        body.without(&gone);
+    }
+    Some(bodies.len() > any)
+}

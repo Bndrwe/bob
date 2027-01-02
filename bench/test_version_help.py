@@ -49,6 +49,10 @@ class VersionAndHelp(unittest.TestCase):
         self.assertLess(len(fur.stdout.splitlines()), 9)
         self.assertIn("render(size=(w,h)", self.run_bob("spec", "render").stdout)
         self.assertEqual(self.run_bob("spec", "nosuchword").returncode, 1)
+        self.assertEqual(self.run_bob("spec", "gear", "nosuchword").returncode, 1)
+        self.assertEqual(self.run_bob("spec", "gear", "rig").stdout, self.run_bob("spec", "gear").stdout + self.run_bob("spec", "rig").stdout)
+        # The lines that are about it, not those that only mention it.
+        self.assertTrue(all(l.startswith(("cloth()", " ")) for l in self.run_bob("spec", "cloth").stdout.splitlines()))
         # With what is set in below it, without lines that only have it in a longer word or list its name.
         gear = self.run_bob("spec", "gear").stdout.splitlines()
         self.assertTrue(gear[0].startswith("gear(teeth") and gear[1].startswith(" bore gives"), gear)
@@ -59,7 +63,7 @@ class VersionAndHelp(unittest.TestCase):
 
     def test_each_name_that_the_core_sends_to_is_explained(self):
         core = self.run_bob("spec").stdout
-        names = next(l for l in core.splitlines() if l.startswith(" More")).split(": ", 1)[1].split()
+        names = next(l for l in core.splitlines() if l.startswith(" See")).split(": ", 1)[1].split()
         self.assertGreater(len(names), 25)
         for name in names:
             said = self.run_bob("spec", name).stdout

@@ -33,7 +33,7 @@ pub fn corners(vs: &[V3], c: &[u32; 3]) -> [V3; 3] {
     [get(vs, c[0] as usize), get(vs, c[1] as usize), get(vs, c[2] as usize)]
 }
 
-fn three_more(out: &mut Vec<V3>, p: [V3; 3]) {
+pub fn three_more(out: &mut Vec<V3>, p: [V3; 3]) {
     out.put(p[0]);
     out.put(p[1]);
     out.put(p[2]);
@@ -83,7 +83,7 @@ impl Mesh {
         let s = self.mat.uv();
         let (mut vs, mut ts) = self.tri_mesh();
         let mut g = Grid::new(Vec::new());
-        let mut near = Near { s, g: &mut g, eps: rl(0.0) };
+        let mut near = Near { s, step: 6, g: &mut g, eps: rl(0.0) };
         // Most triangles are the ones the UVs came on, in the same order; others are searched for.
         let mut j = 0usize;
         for c in &ts {
@@ -128,6 +128,25 @@ impl Mesh {
             b.soup(&mut out);
             self.mat.set(None, out);
         }
+        self.mix(b);
+    }
+
+    /// Takes the rest of `b` that a part has once, as it is about to join.
+    #[inline(never)]
+    pub fn mix(&mut self, b: &Mesh) {
+        // Of a layer and what is closed only the layer is open.
+        let two = [self.mat.thin, b.mat.thin].map(|t| t > 1);
+        if two[0] != two[1] {
+            self.mat.thin = if is_watertight(if two[0] { b } else { self }) { 2 } else { 1 };
+        }
+        if let Some(k) = b.mat.kid() {
+            let mut all = k.dup();
+            if let Some(o) = self.mat.kid() {
+                all.uv_with(o);
+                all.append(o);
+            }
+            self.mat.wear(std::sync::Arc::new(all));
+        }
     }
 }
 
@@ -137,13 +156,14 @@ fn same(s: &[V3], j: usize, out: &[V3], at: usize) -> bool {
     (at..out.len()).all(|i| s.get(j.plus(i.minus(at))) == out.get(i))
 }
 
-/// Finds the triangle of `s`, as `More::uv` has them, at a point.
+/// Finds the triangle of `s` at a point: `step` vectors each, as `More::uv` has them if that is 6.
 #[derive(Drop)]
-struct Near<'a> {
-    s: &'a [V3],
-    g: &'a mut Box<Grid>,
+pub struct Near<'a> {
+    pub s: &'a [V3],
+    pub step: usize,
+    pub g: &'a mut Box<Grid>,
     /// Loading welds points up to a millionth of the size apart. 0 before the first search.
-    eps: Real,
+    pub eps: Real,
 }
 
 impl<'a> Near<'a> {
@@ -153,7 +173,7 @@ impl<'a> Near<'a> {
         while i < self.s.len() {
             let p = three(self.s, i);
             boxes.put(tri_box(p[0], p[1], p[2]));
-            i = i.plus(6);
+            i = i.plus(self.step);
         }
         *self.g = Grid::new(boxes);
         self.eps = fmax(self.g.size.len() * 2e-6, rl(1e-300));
@@ -172,23 +192,26 @@ impl<'a> Near<'a> {
 
     /// The triangle nearest to `q`.
     #[inline(never)]
-    fn at(&mut self, q: V3) -> usize {
+    pub fn at(&mut self, q: V3) -> usize {
         if self.eps == rl(0.0) {
             self.start();
         }
         let (mut pad, mut got) = (self.eps, Vec::new());
         let mut best = (rl(1e300), 0);
         // In the end the pad reaches across the part.
-        while best.0 > pad && pad < rl(1e300) {
+        while pad < rl(1e300) {
+            best.0 = rl(1e300);
             self.g.query(q, q, pad, &mut got);
             for j in &got {
-                let j = (*j as usize).times(6);
+                let j = (*j as usize).times(self.step);
                 let p = three(self.s, j);
                 let d = point_tri_dist(q, p[0], p[1], p[2]);
                 if d < best.0 {
                     best = (d, j);
                 }
             }
+            // One that is farther than the pad may not be the nearest.
+            if best.0 <= pad { break; }
             pad = pad * 4.0;
         }
         free!(got);
@@ -472,6 +495,7 @@ pub fn is_png(b: &[u8]) -> bool {
 
 /// A JPEG, or a PNG picture of 8 or 16 bits a channel, not interlaced. `srgb` turns its values
 /// from sRGB into linear light, and has its alpha, if that hides something, in the top bits of `Img::raw`.
+#[inline(never)]
 pub fn decode_png(b: &[u8], srgb: bool, im: &mut Img) -> bool {
     if byte(b, 0) == 255 {
         jpeg(b, Some(im));
@@ -756,7 +780,7 @@ fn between(i: usize, n: usize, m: usize) -> ([usize; 2], Real) {
 
 /// Lookup of a repeating premultiplied RGBA picture at `uv` (see `Ctx::uv`), v up, moved by `off`
 /// texels. Returns `(premultiplied_rgb, alpha)`; non-finite UVs return zeros.
-pub fn sheet_rgba(im: &Img, uv: &[V3; 3], off: V3) -> (V3, Real) {
+pub fn sheet_rgba(im: &Img, uv: &[V3; 4], off: V3) -> (V3, Real) {
     if im.len() == 0 || im.alpha.is_empty() || im.w == 0 || im.h == 0 {
         return (V3::zero(), rl(0.0));
     }
@@ -765,7 +789,7 @@ pub fn sheet_rgba(im: &Img, uv: &[V3; 3], off: V3) -> (V3, Real) {
     if !u.is_finite() || !v.is_finite() {
         return (V3::zero(), rl(0.0));
     }
-    let mut n = uv[0].z * fmax(w, h);
+    let mut n = fmax(uv[3].x * w, uv[3].y * h);
     let mut at = (0usize, im.w, im.h);
     while n >= rl(2.0) && at.0 < im.len() {
         at = smaller(at);
@@ -813,19 +837,20 @@ fn once(x: Real, how: usize, n: Real) -> Real {
 
 /// Lookup of a repeating picture at `uv` (see `Ctx::uv`), v up, moved by `off` texels: between the two
 /// copies whose texels are about as big as what the ray covers.
-pub fn sheet(im: &Img, uv: &[V3; 3], off: V3) -> V3 {
+pub fn sheet(im: &Img, uv: &[V3; 4], off: V3) -> V3 {
     let (w, h) = (rl(im.w.f64()), rl(im.h.f64()));
     let (mut u, mut v) = (uv[0].x + off.dot(uv[1]) / w, uv[0].y + off.dot(uv[2]) / h);
     if im.wrap & 15 > 0 {
         (u, v) = (once(u, im.wrap & 3, w), once(v, im.wrap >> 2, h));
     }
-    let mut n = uv[0].z * fmax(w, h);
+    let mut n = fmax(uv[3].x * w, uv[3].y * h);
     let mut at = (0usize, im.w, im.h);
     while n >= rl(2.0) && at.0 < im.len() {
         at = smaller(at);
         n = n * 0.5;
     }
-    around(im, at, u, v).lerp(around(im, smaller(at), u, v), fmax(n - 1.0, rl(0.0)))
+    let c = around(im, at, u, v);
+    if n > rl(1.0) { c.lerp(around(im, smaller(at), u, v), n - 1.0) } else { c }
 }
 
 /// Bilinear lookup at (u, v), v up, of a repeating picture that starts at `at` in `im`.

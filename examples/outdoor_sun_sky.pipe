@@ -13,5 +13,5 @@ ball = sphere(0.45, segs=64, rings=32, at=(1.8, -2.0, 0.45)) | mat("brass", roug
 ground(color=(0.527, 0.634, 0.381), color2=(0.437, 0.547, 0.313), shader="noise", scale=1.5, roughness=0.95, bump=0.3)
 world(top=(0.506, 0.665, 0.896), horizon=(0.881, 0.916, 0.955), bottom=(0.537, 0.537, 0.506), strength=0.8, sun=(-0.55, 0.45, 0.42), sun_strength=4, sun_color=(1, 0.955, 0.896), sun_size=1.0)
 camera((5.5, -7.5, 2.3), (0.2, 0.6, 0.9), fov=42)
-render(size=(640, 400), spp=64, bounces=6)
+render(size=(640, 400), spp=32, bounces=6)
 # colours: sRGB (tools/srgb_convert.py)

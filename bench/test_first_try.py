@@ -42,6 +42,18 @@ class FirstTry(unittest.TestCase):
             self.assertIn(x, d["error"])
         return d["error"]
 
+    def test_revolve_filled_to_axis(self):
+        source = "a = revolve([(1,0),(2,0),(2,1),(1,1)%s], 32)\n"
+        for flags in ((), ("--no-strict",)):
+            self.assertEqual(self.warned(source % "", flags=flags),
+                             "line 1: revolve filled the profile to the axis; for a ring, end on the first point")
+            self.quiet(source % ",(1,0)", *flags)
+        # Once for a line, and not for what is solid or could not be a ring.
+        self.warned("a = [revolve([(1,0),(2,0),(2,1),(1,1)]) | move(5*k,0,0) for k in range(3)]\n")
+        for solid in ("(2,0),(2,1)", "(1,0),(2,0),(0.8,1),(2,2),(1,2)", "(1,0),(2,0),(1,1),(2,2),(1,2)", "(1,0.1),(1.1,0),(2,0),(2,1),(1,1)",
+                      "(0,0),(2,0),(2,1),(0,1)", "(1,0),(2,0),(2,1),(1.5,1)"):
+            self.quiet("a = revolve([%s])\n" % solid)
+
     def test_out_names_the_parts_it_leaves_out(self):
         with tempfile.TemporaryDirectory() as t:
             for f in ("x.stl", "x.3mf", "x.glb", "x.obj"):

@@ -1,0 +1,11 @@
+# A drawer opens and shuts: what lies in it rides along.
+render(frames=90, fps=30)
+chest = box(0.5,0.5,0.24,z0=0) | cut(box(0.46,0.5,0.2,at=(0,-0.02,0.12))) | mat("walnut")
+drawer = box(0.45,0.45,0.15,at=(0,-0.02,0.1)) | shell(0.012) | mat("oak")
+slider(drawer, chest, axis=-y, limits=(0,0.36), target=0.34 if t<1.8 else 0, speed=0.6)
+drop(drawer, density=600, hollow=true)
+ball = sphere(0.03,at=(-0.1,-0.1,0.075)) | mat("rubber", color="#c03a2b")
+die = box(0.05,at=(0.08,-0.05,0.065)) | bevel(all,0.006,segs=3) | mat("plastic", color="#3060c0")
+pen = cyl(0.008,0.15,axis=x,at=(0,0.1,0.05)) | mat("brass")
+drop([ball,die,pen])
+camera((1.1,-1.7,1.25), (0,-0.1,0.2), fov=34)

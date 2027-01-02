@@ -7,7 +7,9 @@ use crate::csg::*;
 use crate::inset::*;
 use crate::math::*;
 use crate::mesh::*;
-use crate::text::{among, fail, Fail, st, which};
+use crate::text::{fail, Fail, st, which, pick, any_of};
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::u8x32;
 
 #[derive(Drop)]
 pub struct EdgeInfo {
@@ -89,7 +91,7 @@ pub fn is_sharp(e: &EdgeInfo, angle_deg: Real) -> bool {
     // The margin keeps edges at exactly the threshold angle (e.g. the 30
     // degree side edges of a 12-segment cylinder) on one side regardless of
     // rounding, so the selection does not change under rigid motions.
-    e.n1.dot(e.n2) < deg(angle_deg).cos() - 1e-9
+    e.n1.dot_far(&e.n2) < deg(angle_deg).cos() - 1e-9
 }
 
 /// The names of edges that bevel() and fillet() take.
@@ -274,6 +276,7 @@ fn chain(mut es: Vec<(V3, V3, V3, V3)>, tol: Real) -> Vec<(V3, V3, V3, V3)> {
 }
 
 /// Whether a face with the normal n is a cap or a wall of a prism along ax.
+#[inline(never)]
 fn upright(n: V3, ax: V3) -> bool {
     let c = n.dot(ax).abs();
     c * (1.0 - c) < rl(1e-6)
@@ -296,7 +299,7 @@ fn reach(ps: &Vec<V3>, ax: V3) -> (Real, Real) {
 fn level_rims(m: &Mesh, es: &Vec<(V3, V3, V3, V3)>, ax: V3, tol: Real) -> &'static str {
     let mut at = Vec::new();
     for e in es {
-        if e.0.sub(e.1).dot(ax).abs() > tol || !upright(e.2, ax) || !upright(e.3, ax) {
+        if e.0.sub_far(&e.1).dot(ax).abs() > tol || !upright(e.2, ax) || !upright(e.3, ax) {
             return "";
         }
         at.put(e.0);
@@ -361,7 +364,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
     // On a smooth convex prism (a cylinder), whichever way it lies, all sharp edges are on its
     // rims, and take the rule for rims. One of the faces at the first edge is a cap.
     let (mut sel, mut ax) = (sel, v3(rl(0.0), rl(0.0), rl(1.0)));
-    if convex && among(sel, "all convex") {
+    if convex && any_of(sel, w!("all convex")) {
         for a in [ax, es[0].2, es[0].3] {
             let s = level_rims(m, &es, a, tol);
             if !s.is_empty() {
@@ -373,7 +376,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
     let flat_prism = sharp.iter().all(|e| upright(e.2, ax) && upright(e.3, ax));
     // The z selectors (vertical, horizontal, top, bottom, outer and the rims) start with these letters.
     let prism = matches!(sel.bytes().next(), Some(b'v' | b'h' | b't' | b'b' | b'o' | b'r')) && flat_prism;
-    let (top, bot) = match which(sel, "top_rim top bottom_rim bottom outer_rim rims rim all horizontal") {
+    let (top, bot) = match pick(sel, w!("top_rim top bottom_rim bottom outer_rim rims rim all horizontal")) {
         0 | 1 => (true, false),
         2 | 3 => (false, true),
         4..=7 => (true, true),
@@ -944,7 +947,7 @@ pub fn round_outline(p: &Vec<(Real, Real)>, w: Real, segs: usize, r: Real) -> Op
             own.put(i);
         } else {
             // A circular arc tangent to both sides where they are cut back by d.
-            let half = dot.acos() * 0.5;
+            let half = clamp(dot, rl(-1.0), rl(1.0)).acos() * 0.5;
             let side = fmin(l1, l2);
             let d = if r < rl(0.0) { fmin(w, side * 0.5) } else { fmin(w + r / half.tan(), side * 0.48) };
             let dc = d / half.cos() / (2.0 + 2.0 * dot).sqrt();
@@ -1397,7 +1400,7 @@ fn bevel_split(m: &Mesh, w: Real, segs: usize, eps: Real) -> Option<BoxMesh> {
         if bad.is_empty() {
             add_sides(&e, &norm, &pos, &mut o, &mut bad);
             let ts = tri_list(&o);
-            for i in crossings(&ts, eps) {
+            for i in crossings(&ts, &Vec::new(), eps) {
                 let (a, b, c) = (*ts.at(i));
                 bad.put(a);
                 bad.put(b);
@@ -2062,7 +2065,7 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
         let_go(split);
         return out;
     }
-    let tol = 1e-6 * fmax(hi.to(lo), rl(1.0));
+    let tol = 1e-6 * fmax_far(hi.to(lo), rl(1.0));
     let mut inner = offset_raw(m, t, hi.z, if open_top { tol } else { rl(-1.0) }, rl(1e-9));
     // The boolean can still close such a surface, with folds of zero
     // thickness that break the next boolean, so look at the faces themselves.
@@ -2079,7 +2082,7 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
             let z = (*m.verts.at(i)).z;
             // The faces that open can slope by 0.0448, see offset_raw.
             if hi.z - z < 0.045 * hi.to(lo) {
-                below = fmin(below, z - tol);
+                below = fmin_far(below, z - tol);
             }
             // Top vertices off a flat top face (a peak) still go straight up, out through
             // the faces beside them.
@@ -2092,7 +2095,7 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
     }
     // Corners whose fillet radius shrank to zero collapse into one point.
     let (ilo, ihi) = inner.bbox();
-    weld(&mut inner, 1e-6 * fmax(rl(1.0), ihi.to(ilo)));
+    weld(&mut inner, 1e-6 * fmax_far(rl(1.0), ihi.to(ilo)));
     // Walls that meet in a notch can pass through one another without a face turning over. The
     // boolean takes the inside of such a surface for outside, or not, by how the part is turned.
     if pierced(&inner) {
@@ -2101,7 +2104,7 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
     }
     // Where the wall shrinks to a point on an edge, that point is no corner of the edge any more, but
     // its place is still there twice.
-    let mut out = boolean_try(m, &inner, Op::Subtract, true);
+    let mut out = boolean_try(m, &inner, Op::Subtract, true).0;
     let thin = no_wall(m, &inner, &out, below, 1e-6 * hi.to(lo));
     let_go(inner);
     let_go(split);
@@ -2215,9 +2218,9 @@ fn catmull_clark(m: &Mesh, crease: Real) -> BoxMesh {
     for f in &m.faces {
         let mut c = V3::zero();
         for i in f {
-            c = c.add(*m.verts.at(*i as usize));
+            c = c.add_far(m.verts.at(*i as usize));
         }
-        let c = c.mul(rl(1.0) / f.len().f64());
+        let c = c.mul_far(rl(1.0) / f.len().f64());
         for i in f {
             meet(&mut near, *i, 0, c);
         }
@@ -2231,14 +2234,14 @@ fn catmull_clark(m: &Mesh, crease: Real) -> BoxMesh {
     while i < list.len() {
         let (a, b, f0) = list[i];
         i = i.up();
-        let both = m.verts.at(a as usize).add(*m.verts.at(b as usize));
-        let mid = both.mul(rl(0.5));
+        let both = m.verts.at(a as usize).add_far(m.verts.at(b as usize));
+        let mid = both.mul_far(rl(0.5));
         let (mut at, mut kinds) = (mid, 3);
         if let Some((c, d, f1)) = list.get(i) {
             if *c == a && *d == b {
                 i = i.up();
                 if !(crease > rl(0.0) && m.face_normal(m.faces.at(f0)).dot(m.face_normal(m.faces.at(*f1))) < ct) {
-                    (at, kinds) = (both.add(*fpts.at(f0)).add(*fpts.at(*f1)).mul(rl(0.25)), 2);
+                    (at, kinds) = (both.add_far(fpts.at(f0)).add_far(fpts.at(*f1)).mul_far(rl(0.25)), 2);
                 }
             }
         }
@@ -2257,13 +2260,13 @@ fn catmull_clark(m: &Mesh, crease: Real) -> BoxMesh {
         out.add_vert(if f.1 == 0 || b.1 > 2 || (b.1 > 0 && crease <= rl(0.0)) {
             *p
         } else if b.1 == 2 {
-            b.0.mul(rl(0.25)).add(p.mul(rl(0.5)))
+            b.0.mul_far(rl(0.25)).add_far(&p.mul_far(rl(0.5)))
         } else if b.1 == 1 {
-            b.0.add(*p).mul(rl(0.5))
+            b.0.add_far(p).mul_far(rl(0.5))
         } else {
             let n = f.1.f64();
-            let r = e.0.mul(rl(1.0) / e.1.f64_in());
-            f.0.mul(rl(1.0) / n).add(r.mul(rl(2.0))).add(p.mul(rl(n) - 3.0)).mul(rl(1.0) / n)
+            let r = e.0.mul_far(rl(1.0) / e.1.f64_in());
+            f.0.mul_far(rl(1.0) / n).add_far(&r.mul_far(rl(2.0))).add_far(&p.mul_far(rl(n) - 3.0)).mul_far(rl(1.0) / n)
         });
     }
     let fbase = out.verts.len();
@@ -2411,7 +2414,7 @@ pub fn deform(m: &Mesh, md: usize, ax: usize, ang: Real, k: Real, steps: usize, 
     } else {
         ((ang.abs() / 12.0).ceil().to_usize()).max(8).min(24)
     };
-    let c = lo.lerp(hi, rl(0.5));
+    let c = lo.lerp_far(&hi, rl(0.5));
     let span = fmax(len, rl(1e-6));
     let g = deg(ang);
     let unit = |a: usize| put(V3::zero(), a, rl(1.0));
@@ -2464,15 +2467,15 @@ pub fn deform(m: &Mesh, md: usize, ax: usize, ang: Real, k: Real, steps: usize, 
                 p.add(da.mul(q * s - x)).add(db.mul(q - q * k))
             }
         } else if md < 3 {
-            let (turn, sc) = if md == 1 { (g * (u - rl(0.5)), rl(1.0)) } else { (rl(0.0), fmax(rl(1.0) + clamp(k, rl(-0.95), rl(4.0)) * u, rl(0.05))) };
+            let (turn, sc) = if md == 1 { (g * (u - rl(0.5)), rl(1.0)) } else { (rl(0.0), fmax(rl(1.0) + clamp_far(k, rl(-0.95), rl(4.0)) * u, rl(0.05))) };
             let (s, cs) = (turn.sin(), turn.cos());
             let (x, y) = (r.dot(di), r.dot(dj));
             p.add(di.mul((x * cs - y * s) * sc - x)).add(dj.mul((x * s + y * cs) * sc - y))
         } else {
-            let h = |a: usize| clamp(r.axis(a) / fmax(sz.axis(a), rl(1e-6)) + rl(0.5), rl(0.0), rl(1.0));
+            let h = |a: usize| clamp_far(r.axis(a) / fmax(sz.axis(a), rl(1e-6)) + rl(0.5), rl(0.0), rl(1.0));
             let (h0, h1) = (h(0), h(1));
-            let e = |a: usize| c8.at(a).lerp(*c8.at(a.up()), h0).lerp(c8.at(a.plus(2)).lerp(*c8.at(a.plus(3)), h0), h1);
-            e(0).lerp(e(4), h(2))
+            let e = |a: usize| c8.at(a).lerp_far(c8.at(a.up()), h0).lerp_far(&c8.at(a.plus(2)).lerp_far(c8.at(a.plus(3)), h0), h1);
+            e(0).lerp_far(&e(4), h(2))
         };
     }
     o.drape(None);
@@ -2794,6 +2797,21 @@ fn uniform_cell(p: usize, step: [usize; 3], votes: &Vec<u8>) -> bool {
     true
 }
 
+/// How many cells from `p` on along x are uniform, up to 31.
+#[inline(never)]
+fn uniform_cells(p: usize, step: [usize; 3], votes: &Vec<u8>) -> usize {
+    let (mut all, mut some) = (u32::MAX, 0u32);
+    for at in [p, p.plus(step[1]), p.plus(step[2]), p.plus(step[1]).plus(step[2])] {
+        calm();
+        let Some(row) = votes.get(at..at.plus(32)) else { return usize::from(uniform_cell(p, step, votes)) };
+        let on = u8x32::from_slice(row).simd_ge(u8x32::splat(2)).to_bitmask() as u32;
+        (all, some) = (all & on, some | on);
+    }
+    // Where all eight corners are on, or none is.
+    let same = all & all >> 1 | !(some | some >> 1);
+    (!same | 1 << 31).trailing_zeros() as usize
+}
+
 /// Diagonal contact across a grid face would make four quads share
 /// an edge. Two opposite corners in an otherwise uniform cell would
 /// also pinch two separate fans into one vertex. Fill the outside sample
@@ -2805,7 +2823,8 @@ pub fn separate_cells(step: [usize; 3], votes: &mut Vec<u8>, dist: &Vec<Real>) -
         let mut changed = false;
         let mut p = 0usize;
         while p < end {
-            if uniform_cell(p, step, votes) { p += 1; continue; }
+            let same = uniform_cells(p, step, votes);
+            if same > 0 { p = p.plus(same); continue; }
             let mut k = 0;
             while k < 3 {
                 let a = p.plus(*step.at(k));
@@ -2865,7 +2884,8 @@ pub fn surface_net(dims: [usize; 3], step: [usize; 3], votes: &Vec<u8>, dist: &V
     let end = votes.len().minus(step[0]).minus(step[1]).minus(step[2]);
     let unit = [vf(1.0, 0.0, 0.0), vf(0.0, 1.0, 0.0), vf(0.0, 0.0, 1.0)];
     while p < end {
-        if uniform_cell(p, step, votes) { p += 1; continue; }
+        let same = uniform_cells(p, step, votes);
+        if same > 0 { p = p.plus(same); continue; }
         let x = p.modulo(dims[0]);
         let y = p.over(dims[0]).modulo(dims[1]);
         let z = p.over(step[2]);
@@ -2957,7 +2977,7 @@ pub fn remesh(m: &Mesh, size: Real, warn: &mut Vec<String>) -> Result<BoxMesh, F
     }
     if !separate_cells(step, &mut votes, &dist) {
         free!(votes, dist, tris);
-        return Err(m!("remesh: ambiguous cells, try a smaller voxel_size").fail());
+        return Err(m!("remesh: try a smaller voxel_size").fail());
     }
     let mut thin = closed && !sampled(&tris, &step, &votes);
     let mut out = surface_net(dims, step, &votes, &dist, rl(0.2));
@@ -2965,7 +2985,7 @@ pub fn remesh(m: &Mesh, size: Real, warn: &mut Vec<String>) -> Result<BoxMesh, F
     if out.faces.is_empty() || !is_watertight(&out) {
         free!(votes, tris);
         let_go(out);
-        return Err(m!("remesh: no closed surface at this voxel size, try a smaller voxel_size").fail());
+        return Err(m!("remesh: no closed surface, try a smaller voxel_size").fail());
     }
     for p in out.verts.iter_mut() { *p = p.sub(shift); }
     // Averaging crossings rounds off corners. Move vertices along local normals

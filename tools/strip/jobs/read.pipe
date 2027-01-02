@@ -1,0 +1,7 @@
+g = load("fine.glb") | move(0, 0, 0)
+s = load("fine.stl") | move(9, 0, 0)
+p = load("fine.ply") | move(18, 0, 0)
+o = load("fine.obj") | move(27, 0, 0)
+m = load("fine.3mf") | move(36, 0, 0)
+q = box(1, 1, 1) | move(0, 0, 9) | mat("plaster", texture="p.jpg", tscale=1)
+r = box(1, 1, 1) | move(3, 0, 9) | mat("plaster", texture="q.jpg", tscale=1)
