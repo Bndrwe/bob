@@ -8,10 +8,14 @@
 </p>
 
 <p>
-<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Support Bob here, on Buy Me a Coffee" width="400"></a>
+<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Support Bob on Buy Me a Coffee" width="400"></a>
 </p>
 
 <sub>Bob is free. If you like it, <a href="https://buymeacoffee.com/bndrw88">buy me a coffee</a> and keep the work going.</sub>
+
+<p>
+<img src="docs/bob.webp" alt="Bob, a green furry character with a pencil behind a horn, waving" width="300">
+</p>
 
 <h3>A 3D modeling, lighting and rendering engine for AI agents</h3>
 
@@ -489,7 +493,7 @@ bazel build //:bob_proved                  # proves the kernel's contracts and t
 
 <div align="center">
 
-<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Support Bob here, on Buy Me a Coffee" width="260"></a>
+<a href="https://buymeacoffee.com/bndrw88"><img src="docs/coffee.svg" alt="Support Bob on Buy Me a Coffee" width="260"></a>
 
 </div>
 
