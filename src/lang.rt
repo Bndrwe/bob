@@ -6754,7 +6754,7 @@ fn about(name: &str, a: &Args, log: &mut Vec<String>) -> Result<Option<Value>, F
         let (x, y, op) = (a.pos.far(0), a.pos.far(1), (a.num(2, w!("op"), rl(0.0)).to_usize() & 0xff) as u8);
         a.get(1, w!("b"));
         let holds = match (x, y) {
-            (Value::Num(x), Value::Num(y)) if op <= OP_NE => ((*x - *y).abs() <= fmax(x.abs(), rl(1.0)) * 1e-9) == (op == OP_EQ),
+            (Value::Num(x), Value::Num(y)) if op <= OP_NE => ((*x - *y).abs() <= fmax(x.abs(), y.abs()) * 1e-9) == (op == OP_EQ),
             _ => truthy(&binop(op, x.clone(), y.clone())?),
         };
         let m = a.get(3, w!("msg")).map_or("it does not hold", word);

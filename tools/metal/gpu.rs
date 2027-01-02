@@ -205,11 +205,25 @@ pub(super) fn render(
     if ctx.mats.iter().any(|m| m.tscale < super::rl(-16_777_216.0)) {
         return Err("Metal supports up to 5.5 million triangles in a part with pictures on by UVs; use --cpu".to_owned());
     }
+    let mut orig: Vec<u32> = (0..n as u32).collect();
+    if bvh.quads.len() > 1 {
+        for qi in 1..bvh.quads.len() {
+            let q = &bvh.quads[qi];
+            let base = q.base as usize;
+            let end = bvh.quads.get(qi + 1).map_or(n, |nq| nq.base as usize).min(n);
+            for j in 0..4.min(end.saturating_sub(base)) {
+                orig[base + j] = q.was[j];
+            }
+        }
+    }
     let mut vertices = Vec::with_capacity(n * 3);
-    for t in &bvh.tris {
-        for p in [t.p0, t.p0.add(t.e1), t.p0.add(t.e2)] {
-            let v = xyz(p, 0.0);
-            if !v.iter().all(|x| x.is_finite()) {
+    for (k, t) in bvh.tris.iter().enumerate() {
+        let m = bvh.attrs[k].mat;
+        let rank = bvh.rank.get(m as usize).copied().unwrap_or(m);
+        let ws = [0.0, f32::from_bits(rank), f32::from_bits(orig[k])];
+        for (p, w) in [t.p0, t.p0.add(t.e1), t.p0.add(t.e2)].into_iter().zip(ws) {
+            let v = xyz(p, w);
+            if ![v[0], v[1], v[2]].iter().all(|x| x.is_finite()) {
                 return Err("Metal requires finite single-precision coordinates".to_owned());
             }
             vertices.push(v);

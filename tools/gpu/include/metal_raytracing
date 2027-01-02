@@ -80,6 +80,7 @@ template <class> struct intersector {
         float2 triangle_barycentric_coord;
         float distance;
         bool in;  // not in Metal: the ray enters there
+        uint rank, orig;
     };
     bool any = false, enter = false;
     FN void assume_geometry_type(geometry_type) {}
@@ -91,7 +92,7 @@ template <class> struct intersector {
     FN void enter_first() { enter = true; }
 
     FN result intersect(ray r, primitive_acceleration_structure g) const {
-        result best = {intersection_type::none, 0u, float2(0.0f), r.hi, false};
+        result best = {intersection_type::none, 0u, float2(0.0f), r.hi, false, 0u, 0u};
         tree_walk(r, g.nodes, best.distance, enter ? 1.000004f : 1.0f,
                   [&](uint i) { return corner(r, g.corners + 3u * i, best) && any; });
         return best;
@@ -110,10 +111,24 @@ private:
         float t = dot(a, ng) / det;
         // ng here is the outward normal turned round, so det > 0 is a way in.
         bool in = det > 0.0f;
+        uint rank = as_type<uint>(v[1].w), orig = as_type<uint>(v[2].w);
         float to = best.distance;
-        if (enter && best.type != intersection_type::none && in != best.in) to = in ? min(to * 1.000002f, r.hi) : to * 0.999998f;
+        if (enter && best.type != intersection_type::none) {
+            if (in != best.in) {
+                to = in ? min(to * 1.000002f, r.hi) : to * 0.999998f;
+            } else {
+                // Coplanar same-facing tie: later part wins, then earlier original triangle (Bvh::above).
+                float tol = best.distance * 2e-6f;
+                if (abs(t - best.distance) <= tol) {
+                    if (!(t > r.lo) || sum == 0.0f) return false;
+                    if (rank < best.rank || (rank == best.rank && orig >= best.orig)) return false;
+                    best = {intersection_type::triangle, as_type<uint>(v[0].w), float2(u, w) / sum, min(t, best.distance), in, rank, orig};
+                    return true;
+                }
+            }
+        }
         if (!(t > r.lo && t < to) || sum == 0.0f) return false;
-        best = {intersection_type::triangle, as_type<uint>(v[0].w), float2(u, w) / sum, t, in};
+        best = {intersection_type::triangle, as_type<uint>(v[0].w), float2(u, w) / sum, t, in, rank, orig};
         return true;
     }
 };
