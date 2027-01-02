@@ -17,10 +17,10 @@ struct RawMat {
     float4 edge;        // xyz edge tint, w rough_var
     float4 tex;         // xyz bbox centre, w half-height
     float4 sssRadius;   // w bitcast: where a bent part's corners before the bend are, past its first edge record
-    float4 sssColor;    // w bitcast: 1-based clearcoat picture, and normal map times 65536 (0 = none)
+    float4 sssColor;    // w bitcast: 0..7 clearcoat_tex, 8 has_ink_color, 16..23 normal_tex, 24..31 ink_tex
     float4 grain;       // xyz direction the piece runs in, w finish (0 or 1 = none, 2 solid, 3 cloth)
     float4 thin;        // xyz its thinnest way across, w lumps of the finish to a unit of length
-    uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush
+    uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush (0..1) | 10-bit sRGB ink_color (2..31)
 };
 
 struct Mat {
@@ -31,6 +31,7 @@ struct Mat {
     float3 edge;
     float asp;
     float3 bt;          // brushed rough direction before projection, zero for default
+    float sss_scale;    // 1 - ink coverage, attenuating substrate subsurface scattering
     bool lam;
 #ifdef BOB_FUR  // the strands of fur, in ../../gpu/fur.h
     bool strand;

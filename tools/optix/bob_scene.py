@@ -43,6 +43,8 @@ _LOSSY = {
     "clearcoat_tex",
     "bump_tex",
     "normal_tex",
+    "ink_tex",
+    "ink_color",
     "wear",
     "dirt",
     "subsurface",

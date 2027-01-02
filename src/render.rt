@@ -1276,6 +1276,7 @@ struct Mat {
     asp: Real,  // anisotropy: alpha along the brush frame's t is a / asp, along b a * asp
     bt: V3,     // brush: the rough direction t before projection, zero = the default frame
     lam: u8, // 1: plain Lambert (where a subsurface walk leaves the surface), 2: a strand (see `strand`), 3: a flake or a drop
+    sss_scale: Real, // 1 - ink coverage, attenuating substrate subsurface scattering under opaque ink
 }
 
 impl Mat {
@@ -1283,7 +1284,7 @@ impl Mat {
     #[inline(always)]
     fn none() -> Mat {
         let (o, z) = (rl(0.0), V3::zero());
-        Mat { base: z, metallic: o, rough: o, transmission: o, ior: o, f0: o, clearcoat: o, sheen: o, emit: z, cc_a: o, edge: z, asp: o, bt: z, lam: 0 }
+        Mat { base: z, metallic: o, rough: o, transmission: o, ior: o, f0: o, clearcoat: o, sheen: o, emit: z, cc_a: o, edge: z, asp: o, bt: z, lam: 0, sss_scale: rl(1.0) }
     }
 }
 
@@ -1460,7 +1461,33 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
             if m.brush == 1 { r } else if m.brush == 2 { vf(0.0, 0.0, 1.0).cross(r) } else { V3::zero() }
         },
         lam: 0,
+        sss_scale: rl(1.0),
     };
+    // Straight-RGBA ink overlay: alpha=0 keeps substrate, alpha=1 is opaque non-metallic satin ink
+    // (roughness 0.35, f0 0.04). Clearcoat/normal stay on top so varnish and relief coexist.
+    if m.ink > 0 && uv[0].z > rl(0.0) {
+        let (pm, ia) = crate::uv::sheet_rgba(imgs.at((m.ink as usize).minus(1)), uv, V3::zero());
+        let a = clamp(ia, rl(0.0), rl(1.0));
+        if a > rl(1e-6) {
+            let keep = 1.0 - a;
+            if m.ink_color.x >= rl(0.0) {
+                out.base = out.base.mul(keep).add(m.ink_color.mul(a));
+            } else {
+                let pm_c = v3(clamp(pm.x, rl(0.0), a), clamp(pm.y, rl(0.0), a), clamp(pm.z, rl(0.0), a));
+                out.base = out.base.mul(keep).add(pm_c);
+            }
+            out.metallic *= keep;
+            out.rough = out.rough * keep + 0.35 * a;
+            out.transmission *= keep;
+            out.ior = out.ior * keep + 1.5 * a;
+            out.f0 = out.f0 * keep + 0.04 * a;
+            out.sheen *= keep;
+            out.edge = out.edge.mul(keep);
+            out.asp = out.asp * keep + a;
+            out.emit = out.emit.mul(keep);
+            out.sss_scale = keep;
+        }
+    }
     nn
 }
 
@@ -2748,6 +2775,7 @@ impl<'a> Ctx<'a> {
             asp: rl(1.0),
             bt: s.ng,
             lam: if flying { 3 } else { 2 },
+            sss_scale: rl(1.0),
         }
     }
 }
@@ -2882,7 +2910,7 @@ fn sample_emitter(c: &Ctx, p: V3, n: V3, least: Real, rng: &mut Rng) -> Option<L
         return None;
     }
     let pdf = le.lum() * dist2 / (c.emit_total * cos_l);
-    let plain = mt.ti[0] | mt.ti[5] == 0 && (mt.sk == 0 || (mt.sk != SH_WINDOWS && mt.lit <= rl(0.0)));
+    let plain = mt.ti[0] | mt.ti[5] | mt.ink == 0 && (mt.sk == 0 || (mt.sk != SH_WINDOWS && mt.lit <= rl(0.0)));
     let le = if plain { le } else {
         let mut m = Mat::none();
         c.material(mi, &q, &ng, (k, r1 * (1.0 - r2), r1 * r2), &wi, rl(1e3), rl(0.0), &mut m);
@@ -3267,7 +3295,7 @@ fn trace(c: &Ctx, mut o: V3, mut d: V3, rng: &mut Rng, st: &mut Stack) -> (V3, V
         if raw.sss > rl(0.0) && (thin || s.front && raw.sss_radius.max_comp() > travel * c.pix * 4.0) {
             // Subsurface, where a pixel is fine enough to show it: half the time the light goes in and walks (weight 2 x the diffuse
             // share), else the surface keeps only its gloss and the non-subsurface diffuse.
-            let sw = clamp(raw.sss, rl(0.0), rl(1.0)) * (1.0 - m.metallic);
+            let sw = clamp(raw.sss, rl(0.0), rl(1.0)) * (1.0 - m.metallic) * m.sss_scale;
             let both = if thin { 1.0 / (1.0 + sw * m.base.max_comp()) } else { 1.0 - sw };
             if rng.f() < 0.5 * sw {
                 let alb = if raw.sss_color.max_comp() > rl(0.0) { raw.sss_color } else { m.base };
@@ -3937,6 +3965,9 @@ fn tells(s: &Scene) -> u64 {
     for (_, p) in &s.parts {
         let m = &p.mat;
         tally(&mut h, m.color.add(m.color2).add(V3::splat(m.alpha)).add(m.emissive.mul(m.emission_strength)), &[v3(m.shader_scale, m.snow + m.lit, m.tscale + p.verts.len().f64())]);
+        // Even a small change in ink colour needs its own shutter samples.
+        h = crate::rig::mix(h, m.ink_color);
+        h = crate::rig::mix(h, v3(rl(f64::from(m.ink)), rl(0.0), rl(0.0)));
         tally(&mut h, V3::zero(), m.uv());
     }
     h
@@ -4506,7 +4537,7 @@ fn rest_records(mt: &mut Material, idx: &Vec<u32>, vs: &Vec<V3>, eb: u32, edges:
 #[inline(never)]
 
 fn uv_records(mt: &mut Material, uv: &Vec<V3>, eb: u32, edges: &mut Vec<V3>) -> u32 {
-    if mt.ti == [0; 6] || uv.is_empty() {
+    if (mt.ti == [0; 6] && mt.ink == 0) || uv.is_empty() {
         return eb;
     }
     mt.tscale = rl(-uv.len().f64());
@@ -5504,6 +5535,9 @@ fn shape(p: &Mesh, sc: &Scene, unit: Real) -> u64 {
     }
     let [a, b, c, d, e, f] = m.ti;
     h ^= u64::from_le_bytes([a, b, c, d, e, f, m.sk, m.fin | m.brush << 4]);
+    if m.ink > 0 {
+        h = stirred(stir(h, u64::from(m.ink)), &m.ink_color);
+    }
     let (alpha, cut) = sc.cut(m);
     let more = [
         v3(alpha, m.metallic, m.roughness), v3(m.emission_strength, m.transmission, m.ior), v3(m.depth, m.clearcoat, m.sheen), v3(m.shader_scale, m.bump, m.snow),

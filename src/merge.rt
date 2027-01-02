@@ -69,7 +69,7 @@ pub fn merge(parts: &Vec<(&str, &Mesh)>, takes: &Vec<Take>, told: &mut String) -
             w!("see-through")
         } else if mt.sheen > rl(0.0) {
             w!("sheen")
-        } else if mt.ti != [0; 6] {
+        } else if mt.ti != [0; 6] || mt.ink > 0 {
             w!("textured")
         } else {
             w!("")

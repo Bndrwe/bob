@@ -37,6 +37,7 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
  texture="f.hdr"|"f.png"|"f.jpg" (alpha cuts holes), rough_tex=, bump_tex=, tscale=tile m: maps boxed on in world space (tools/totex.py makes them); color= tints, emissive= lights the picture (signs, screens)
  texture= with UVs (loaded, unwrap(), t=0) goes on by those, in the GLB too, also normal_tex= (OpenGL, bump= strength); tscale= or uv=false boxes it on. PNG and JPEG colour is sRGB, the rest linear
  clearcoat_tex= replaces clearcoat, boxed on: linear luminance, 0..1, not in GLB
+ ink_tex="plate.png", uv=true: straight RGBA PNG ink overlay on OBJ UVs or after unwrap() (alpha 0 keeps substrate, 1 is opaque non-metallic satin ink, distinct from alpha= cutout; clearcoat/normal stay on top; not exported to GLB or FBX). Optional ink_color=(r,g,b)|"#rrggbb" replaces PNG RGB and uses only alpha
  round=m: edges shade as if rounded by m (render(round=): all); by default a little, 0: sharp
  wear=0..1 smudges (presets have a few, fabric is woven; 0: spotless); dirt=0..1 grime in crevices; rough_var=0..1 uneven gloss; plank=m wood boards m wide; vary=0..1 how much 3 or more copies or alike pieces of a join differ
  aniso=0..1 brushed metal, brush=spun|sunburst grooves round|out from the vertical axis; edge=(r,g,b) metal grazing tint

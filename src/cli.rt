@@ -9,7 +9,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::morph::Shapes;
 use crate::num::parse_f64;
-use crate::uv::{self, byte, decode_png, shrink};
+use crate::uv::{self, byte, decode_png, decode_png_rgba, shrink};
 use crate::text::{fail, Fail, Words, find, has, is, among, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which, pick, any_of};
 use crate::{coat, export, files, merge, read, render};
 use crate::conv::{Strict, ToF64, ToUsize};
@@ -584,9 +584,18 @@ fn load_images(sc: &mut Scene, files: &mut Vec<Box<read::Loaded>>) -> Result<(),
     let mut wanted = Vec::new();
     for (i, f) in sc.tex.iter().enumerate() {
         if !f.is_empty() {
+            let slot = i.up();
+            let env = slot == sc.tex.len();
+            let is_ink = |m: &Material| m.ink as usize == slot;
+            let is_other = |m: &Material| m.ti[0] as usize == slot || m.ti[1] as usize == slot || m.ti[2] as usize == slot || m.ti[3] as usize == slot || m.ti[4] as usize == slot || m.ti[5] as usize == slot;
+            let ink = sc.parts.iter().any(|p| is_ink(&p.1.mat)) || is_ink(&sc.render.ground_mat);
+            let other = env || is(f, &sc.world.hdri) || sc.parts.iter().any(|p| is_other(&p.1.mat)) || is_other(&sc.render.ground_mat);
+            if ink && other {
+                return Err(words!(m!("can't reuse the same picture "), f, m!(" for ink_tex= and another map role")));
+            }
             let color = |m: &Material| m.ti[0] as usize == i.up() || m.ti[5] as usize == i.up();
             let color = sc.parts.iter().any(|p| color(&p.1.mat)) || color(&sc.render.ground_mat);
-            wanted.put((st(f), usize::from(small).times(2).plus(usize::from(color)).plus(4)));
+            wanted.put((st(f), usize::from(ink).times(8).plus(usize::from(small).times(2)).plus(usize::from(color)).plus(4)));
         }
     }
     // What is left makes room.
@@ -699,14 +708,18 @@ fn read_image(path: &str, how: usize) -> Result<Box<read::Loaded>, Fail> {
     let mut all = if im.cut > 0 { Vec::new() } else { read_bytes("can't read the picture ", file)? };
     let mut d = if at[2] > 0 || at[1] > 0 { read::part(&all, at) } else { std::mem::take(&mut all) };
     free!(all);
-    if im.cut == 0 && !(if byte(&d, 0) == 35 { decode_hdr(&d, &mut im) } else { decode_png(&d, how & 1 == 1, &mut im) }) {
+    if how & 8 == 8 {
+        if !decode_png_rgba(&d, true, &mut im) {
+            return Err(words!(m!("can't read the ink picture "), path, m!(": expected a valid straight RGBA PNG of 8 or 16 bits (not interlaced)")));
+        }
+    } else if im.cut == 0 && !(if byte(&d, 0) == 35 { decode_hdr(&d, &mut im) } else { decode_png(&d, how & 1 == 1, &mut im) }) {
         return Err(words!(m!("can't read the picture "), path, m!(": not a whole Radiance .hdr, JPEG or PNG of 8 or 16 bits (tools/totex.py converts others)")));
     }
     free!(d);
     let mut f = Box::new(read::Loaded { path: st(path), how, key, ..Default::default() });
     if im.cut > 0 {
         // Its alpha, as a grey picture.
-        let mut a = Img { w: im.w, h: im.h, raw: room(im.raw.len()), px: Vec::new(), tones: 256, wrap: im.wrap, cut: 0 };
+        let mut a = Img { w: im.w, h: im.h, raw: room(im.raw.len()), px: Vec::new(), tones: 256, wrap: im.wrap, cut: 0, alpha: Vec::new() };
         for c in &im.raw {
             a.raw.put((c >> 24) * 0x1_0101);
         }
@@ -1503,6 +1516,9 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let mut warns = if o.quiet { found } else { warnings(sc, found) };
     if sc.has_coat_map() && o.outs.iter().any(|p| kind(p, "glb") == 0) {
         warns.put(cat!(m!("GLB export omits clearcoat_tex")));
+    }
+    if sc.has_ink_map() && o.outs.iter().any(|p| kind(p, "glb") == 0) {
+        warns.put(cat!(m!("GLB export omits ink_tex (render only)")));
     }
     if !o.outs.is_empty() && picked(sc, &chosen, false).iter().any(|p| p.1.mat.fur().map_or(false, |f| f.num[7] <= rl(0.0))) {
         warns.put(cat!(m!("fur() shows in renders only: fur(export=true) puts it in the file")));
